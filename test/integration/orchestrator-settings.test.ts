@@ -20,7 +20,7 @@ import { defaultConfig, type PluginConfig } from '../../src/common/types/config.
 import { effortLabel } from '../../src/common/reasoning.ts'
 import { buildSpawnArgs, resolveEffectiveAgySettings, type AttemptDeps, type AttemptInput } from '../../src/provider/attempt.ts'
 import { runAgyAttempt } from '../../src/provider/attempt-outcome.ts'
-import { RunRegistry } from '../../src/host/recording.ts'
+import { RunRegistry } from '../../src/host/run-registry.ts'
 import { SessionStore } from '../../src/host/sessions.ts'
 import { runAgyOnce } from '../../src/host/oneshot.ts'
 import { renderStatus } from '../../src/host/commands/status.ts'

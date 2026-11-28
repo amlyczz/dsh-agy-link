@@ -23,7 +23,7 @@ import { prepareAccountTokenForSpawn } from '../../../src/host/credential-slot.t
 import { AccountPoolManager } from '../../../src/host/pool.ts'
 import { PoolAuthFlow } from '../../../src/host/pool-auth.ts'
 import { QuotaService } from '../../../src/host/quota.ts'
-import { RunRegistry } from '../../../src/host/recording.ts'
+import { RunRegistry } from '../../../src/host/run-registry.ts'
 import { SessionStore } from '../../../src/host/sessions.ts'
 import { persistRefreshedToken, quotaTokenFilePath, type QuotaTokenDeps } from '../../../src/features/quota/token.ts'
 import { AcpProcess } from '../../../src/features/acp/client.ts'

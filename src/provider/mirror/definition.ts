@@ -4,7 +4,7 @@
 // description, parameters, presenters and execute body.
 import { defineTool } from '@deepseek-ai/dsh-tools'
 import { checklistToDshTodos, formatChecklistMarkdown, parseChecklistSteps } from '../../common/checklist.ts'
-import type { RunRegistry } from '../../host/recording.ts'
+import type { RunRegistry } from '../../host/run-registry.ts'
 import { toolInput, unwrapMcpTool } from './args.ts'
 import { noteToolSeatFromRecording } from '../../features/orchestration/tool-seats.ts'
 import { toolStepBrief } from './brief.ts'

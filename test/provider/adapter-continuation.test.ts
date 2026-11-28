@@ -8,7 +8,7 @@ import { readFileSync } from 'node:fs'
 import { join } from 'node:path'
 import { type Message } from '@deepseek-ai/dsh-llm'
 import { detectContinuation, hasNewHumanTask, isSyntheticHarnessMessage, latestUserTaskText } from '../../src/host/adapter.ts'
-import { RunRegistry } from '../../src/host/recording.ts'
+import { RunRegistry } from '../../src/host/run-registry.ts'
 import { INTERRUPTION_NOTICE, promptIdentity } from '../../src/provider/prompt-identity.ts'
 import { collect, makeAdapter, msg, msgSrc, opts, runTurn, toolResultMsg, waitFor, workDir } from '../helpers/adapter-fixtures.ts'
 

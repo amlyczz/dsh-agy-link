@@ -18,7 +18,7 @@ import type { ManagedAccount } from '../../../src/common/pool-types.ts'
 import { AcpProcess } from '../../../src/features/acp/client.ts'
 import { AcpSessionPool } from '../../../src/features/acp/pool.ts'
 import { runAcpAttempt } from '../../../src/features/acp/run-attempt.ts'
-import { RunRegistry } from '../../../src/host/recording.ts'
+import { RunRegistry } from '../../../src/host/run-registry.ts'
 import { SessionStore } from '../../../src/host/sessions.ts'
 import type { AttemptDeps, AttemptInput, AttemptSlot } from '../../../src/provider/attempt.ts'
 

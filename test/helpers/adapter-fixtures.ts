@@ -9,7 +9,7 @@ import type { GenerateOptions, Message, StreamChunk } from '@deepseek-ai/dsh-llm
 import { AgyAdapter, type AgyAdapterDeps } from '../../src/host/adapter.ts'
 import { ModelCatalog } from '../../src/host/models.ts'
 import { SessionStore } from '../../src/host/sessions.ts'
-import { RunRegistry } from '../../src/host/recording.ts'
+import { RunRegistry } from '../../src/host/run-registry.ts'
 import { defineAgyMirrorTool, parseMirrorInvocation } from '../../src/host/mirror-tool.ts'
 import { defaultConfig, type PluginConfig } from '../../src/common/types.ts'
 

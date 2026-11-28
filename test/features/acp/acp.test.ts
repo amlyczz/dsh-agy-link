@@ -16,7 +16,7 @@ import {
   pickPermissionOption,
   runAcpAttempt,
 } from '../../../src/features/acp/index.ts'
-import { RunRegistry } from '../../../src/host/recording.ts'
+import { RunRegistry } from '../../../src/host/run-registry.ts'
 import { SessionStore } from '../../../src/host/sessions.ts'
 import { runAgyAttempt } from '../../../src/provider/attempt-outcome.ts'
 import type { AttemptDeps, AttemptInput, AttemptSlot } from '../../../src/provider/attempt.ts'

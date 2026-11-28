@@ -12,7 +12,7 @@ import { runAcpAttempt } from '../../../src/features/acp/run-attempt.ts'
 import { refreshAccountQuotaPipeline, type QuotaRefreshDeps } from '../../../src/features/quota/refresh.ts'
 import { readAgyAcpPlanTier } from '../../../src/host/agy-acp-tier.ts'
 import { AccountPoolManager } from '../../../src/host/pool.ts'
-import { RunRegistry } from '../../../src/host/recording.ts'
+import { RunRegistry } from '../../../src/host/run-registry.ts'
 import { SessionStore } from '../../../src/host/sessions.ts'
 import type { AttemptDeps, AttemptInput, AttemptSlot } from '../../../src/provider/attempt.ts'
 

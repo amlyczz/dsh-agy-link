@@ -8,7 +8,7 @@ import { defaultConfig, Err, type PluginConfig } from '../../src/common/types.ts
 import { AgyAdapter, type AgyAdapterDeps } from '../../src/host/adapter.ts'
 import { ModelCatalog } from '../../src/host/models.ts'
 import { AccountPoolManager } from '../../src/host/pool.ts'
-import { RunRegistry } from '../../src/host/recording.ts'
+import { RunRegistry } from '../../src/host/run-registry.ts'
 import { SessionStore } from '../../src/host/sessions.ts'
 import {
   AGY_PROMPT_SAFE_BYTES,

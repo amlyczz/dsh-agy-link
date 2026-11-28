@@ -1,6 +1,7 @@
 import { test } from 'node:test'
 import assert from 'node:assert/strict'
-import { RunRecording, RunRegistry } from '../../src/host/recording.ts'
+import { RunRecording } from '../../src/host/recording.ts'
+import { RunRegistry } from '../../src/host/run-registry.ts'
 import { defineAgyMirrorTool, presentMirrorCall, buildMirrorRunCode, parseMirrorInvocation, toolStepBrief, unwrapMcpTool } from '../../src/host/mirror-tool.ts'
 
 function fakeSignal(): AbortSignal {

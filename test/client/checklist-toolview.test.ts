@@ -16,7 +16,7 @@ import {
   summarizeChecklist,
 } from '../../src/common/checklist.ts'
 import { extractToolInfo } from '../../src/runtime/agy/db/extract.ts'
-import { RunRegistry } from '../../src/host/recording.ts'
+import { RunRegistry } from '../../src/host/run-registry.ts'
 import { defineAgyMirrorTool, presentMirrorCall, presentMirrorResult, toolStepBrief } from '../../src/host/mirror-tool.ts'
 import { mirrorCardModel } from '../../src/client/toolview/card-model.ts'
 import { AgyMirrorToolView, AgyRunCodeToolView } from '../../src/client/toolview.ts'
