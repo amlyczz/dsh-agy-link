@@ -1,0 +1,396 @@
+import assert from 'node:assert/strict'
+import { mkdtempSync, rmSync, writeFileSync } from 'node:fs'
+import { tmpdir } from 'node:os'
+import { join } from 'node:path'
+import { test } from 'node:test'
+import type { Message } from '@deepseek-ai/dsh-llm'
+import { defaultConfig } from '../../../src/common/types.ts'
+import type { ManagedAccount } from '../../../src/common/pool-types.ts'
+import { AcpProcess } from '../../../src/features/acp/client.ts'
+import { AcpSessionPool } from '../../../src/features/acp/pool.ts'
+import { runAcpAttempt } from '../../../src/features/acp/run-attempt.ts'
+import { refreshAccountQuotaPipeline, type QuotaRefreshDeps } from '../../../src/features/quota/refresh.ts'
+import { readAgyAcpPlanTier } from '../../../src/host/agy-acp-tier.ts'
+import { AccountPoolManager } from '../../../src/host/pool.ts'
+import { RunRegistry } from '../../../src/host/recording.ts'
+import { SessionStore } from '../../../src/host/sessions.ts'
+import type { AttemptDeps, AttemptInput, AttemptSlot } from '../../../src/provider/attempt.ts'
+
+function writeFakeAcpScript(
+  dir: string,
+  opts: {
+    name?: string
+    tierCapability?: boolean
+    sessions?: Array<{ sessionId: string; cwd?: string }>
+    resumeTier?: { id: string; name: string } | null
+    loadTier?: { id: string; name: string } | null
+    newTier?: { id: string; name: string } | null
+    hang?: boolean
+    crash?: boolean
+    logFile?: string
+  },
+): string {
+  const scriptPath = join(dir, `${opts.name ?? 'fake-agy'}.mjs`)
+  const script = `
+import { createInterface } from 'node:readline';
+import { appendFileSync } from 'node:fs';
+
+const cfg = ${JSON.stringify(opts)};
+if (cfg.crash) process.exit(2);
+const rl = createInterface({ input: process.stdin, crlfDelay: Infinity });
+function send(obj) { process.stdout.write(JSON.stringify(obj) + '\\n'); }
+function logMethod(m) {
+  if (cfg.logFile) appendFileSync(cfg.logFile, m + '\\n');
+}
+function metaFor(t) {
+  return t ? { _meta: { antigravity: { tier: t } } } : {};
+}
+
+rl.on('line', (line) => {
+  const trimmed = line.trim();
+  if (!trimmed) return;
+  let msg;
+  try { msg = JSON.parse(trimmed); } catch { return; }
+  logMethod(msg.method);
+  if (cfg.hang) return;
+
+  if (msg.method === 'initialize') {
+    const caps = cfg.tierCapability === false
+      ? { loadSession: true }
+      : { loadSession: true, _meta: { antigravity: { tier: true } } };
+    send({ jsonrpc: '2.0', id: msg.id, result: { protocolVersion: 1, agentCapabilities: caps } });
+    return;
+  }
+  if (msg.method === 'authenticate') {
+    send({ jsonrpc: '2.0', id: msg.id, error: { code: -32000, message: 'authenticate must not be called' } });
+    return;
+  }
+  if (msg.method === 'session/list') {
+    send({ jsonrpc: '2.0', id: msg.id, result: { sessions: cfg.sessions ?? [] } });
+    return;
+  }
+  if (msg.method === 'session/resume') {
+    if (cfg.resumeTier === null) {
+      send({ jsonrpc: '2.0', id: msg.id, error: { code: -32603, message: 'resume failed' } });
+    } else {
+      send({ jsonrpc: '2.0', id: msg.id, result: { sessionId: msg.params.sessionId, ...metaFor(cfg.resumeTier) } });
+    }
+    return;
+  }
+  if (msg.method === 'session/load') {
+    send({
+      jsonrpc: '2.0',
+      method: 'session/update',
+      params: { sessionId: msg.params.sessionId, update: { sessionUpdate: 'agent_message_chunk', content: { type: 'text', text: 'replayed' } } },
+    });
+    send({ jsonrpc: '2.0', id: msg.id, result: { sessionId: msg.params.sessionId, ...metaFor(cfg.loadTier) } });
+    return;
+  }
+  if (msg.method === 'session/new') {
+    send({ jsonrpc: '2.0', id: msg.id, result: { sessionId: 'new-sid-1', ...metaFor(cfg.newTier) } });
+    return;
+  }
+  if (msg.method === 'session/prompt') {
+    const sid = msg.params.sessionId;
+    send({
+      jsonrpc: '2.0',
+      method: 'session/update',
+      params: { sessionId: sid, update: { sessionUpdate: 'agent_message_chunk', content: { type: 'text', text: 'ok' } } },
+    });
+    send({ jsonrpc: '2.0', id: msg.id, result: { stopReason: 'end_turn' } });
+    return;
+  }
+  send({ jsonrpc: '2.0', id: msg.id, result: {} });
+});
+`
+  writeFileSync(scriptPath, script, 'utf8')
+  return scriptPath
+}
+
+function makeSlot(): AttemptSlot {
+  return {
+    armHandoff: () => ({ onFirstEvent: () => {}, dispose: () => {}, released: () => false, timedOut: () => false }),
+    releaseOnce: () => {},
+  }
+}
+
+function makeAttemptInput(overrides: Partial<AttemptInput> & { workspaceRoot: string }): AttemptInput {
+  const messages: Message[] = [{ role: 'user', content: [{ type: 'text', text: 'hi' }] } as unknown as Message]
+  return {
+    cfg: { ...defaultConfig(), transport: 'acp', permissionMode: 'skip' },
+    bin: 'agy',
+    permissionMode: 'skip',
+    sessionKey: 'sess-tier',
+    isAux: false,
+    account: undefined,
+    prompt: 'hi',
+    model: 'gemini-4-neon',
+    activeModel: 'gemini-4-neon',
+    effort: '',
+    addDirs: [],
+    persistBinding: false,
+    binding: undefined,
+    messages,
+    newlySentImageIds: [],
+    sessionAccountKey: 'sess-tier',
+    family: 'google',
+    signal: undefined,
+    agyOnEvent: undefined,
+    sandbox: false,
+    agent: '',
+    ...overrides,
+  }
+}
+
+function cleanupTempDir(dir: string): void {
+  try {
+    rmSync(dir, { recursive: true, force: true, maxRetries: 10, retryDelay: 50 })
+  } catch {
+    // Windows handle release delay
+  }
+}
+
+test('AcpProcess.openSession captures _meta.antigravity.tier across session/new, session/resume, and session/load', async () => {
+  const dir = mkdtempSync(join(tmpdir(), 'agy-acp-client-tier-'))
+  try {
+    const binNew = writeFakeAcpScript(dir, {
+      name: 'new-ultra',
+      newTier: { id: 'g1-ultra-tier', name: 'Google AI Ultra' },
+    })
+    const procNew = new AcpProcess({ bin: binNew, cwd: dir, permissionMode: 'skip' })
+    const openedNew = await procNew.openSession({ cwd: dir })
+    assert.equal(openedNew.planTier, 'ultra')
+    assert.equal(procNew.observedPlanTier, 'ultra')
+    await procNew.closeGracefully(500)
+
+    const binResume = writeFakeAcpScript(dir, {
+      name: 'resume-pro',
+      resumeTier: { id: 'g1-pro-tier', name: 'Google AI Pro' },
+    })
+    const procResume = new AcpProcess({ bin: binResume, cwd: dir, permissionMode: 'skip' })
+    const openedResume = await procResume.openSession({ cwd: dir, resumeId: 'prev-1' })
+    assert.equal(openedResume.status, 'resumed')
+    assert.equal(openedResume.planTier, 'pro')
+    await procResume.closeGracefully(500)
+
+    const binLoad = writeFakeAcpScript(dir, {
+      name: 'load-ultra',
+      resumeTier: null,
+      loadTier: { id: 'g1-ultra-tier', name: 'Google AI Ultra' },
+    })
+    const procLoad = new AcpProcess({ bin: binLoad, cwd: dir, permissionMode: 'skip' })
+    const openedLoad = await procLoad.openSession({ cwd: dir, resumeId: 'prev-2' })
+    assert.equal(openedLoad.status, 'loaded')
+    assert.equal(openedLoad.planTier, 'ultra')
+    await procLoad.closeGracefully(500)
+  } finally {
+    cleanupTempDir(dir)
+  }
+})
+
+test('runAcpAttempt records ACP-verified planTier on success and leaves pool untouched on identity mismatch', async () => {
+  const dir = mkdtempSync(join(tmpdir(), 'agy-acp-attempt-tier-'))
+  try {
+    const poolMgr = new AccountPoolManager(join(dir, 'pool'))
+    const acc = poolMgr.createAccountSlot('q98')
+    poolMgr.updateAccountQuotas(
+      acc.id,
+      { google: { remainingFraction: 1, weeklyFraction: 1, description: 'Gemini 4 Neon, Gemini 4 Argon' } },
+      'q98@gmail.com',
+    )
+    assert.equal(poolMgr.getAccount(acc.id)?.planTier, 'pro')
+
+    const acpBin = writeFakeAcpScript(dir, {
+      name: 'attempt-ultra',
+      newTier: { id: 'g1-ultra-tier', name: 'Google AI Ultra' },
+    })
+    const logOk = join(dir, 'ok.log')
+    writeFileSync(logOk, 'applyAuthResult: email=q98@gmail.com, authMethod=consumer\n', 'utf8')
+    const store = new SessionStore(join(dir, 'sessions.json'))
+
+    const acpPoolOk = new AcpSessionPool({
+      bin: () => acpBin,
+      cfg: () => defaultConfig(),
+      createProcess: (o) => new AcpProcess({ ...o, logFile: logOk }),
+    })
+    const deps: AttemptDeps = {
+      acquire: async () => () => {},
+      pool: poolMgr,
+      runs: new RunRegistry(),
+      store,
+      clearInFlightPrompt: () => {},
+      registerActiveRun: () => {},
+      unregisterActiveRun: () => {},
+      isSuperseded: () => false,
+      noteNetworkFailure: () => 0,
+      clearNetworkStreak: () => {},
+      dropFailoverBudget: () => {},
+      clearRateLimitFailover: () => {},
+      sharesSingleEgress: () => false,
+      lastAccountSpawnTime: new Map(),
+      minSpawnIntervalMs: 0,
+      agyVersion: () => '1.5.18',
+    }
+    const rec = await runAcpAttempt(
+      acpPoolOk,
+      deps,
+      makeAttemptInput({ workspaceRoot: dir, bin: acpBin, account: poolMgr.getAccount(acc.id)! }),
+      makeSlot(),
+    )
+    assert.ok(rec)
+    assert.equal(poolMgr.getAccount(acc.id)?.planTier, 'ultra')
+    assert.equal(poolMgr.getAccount(acc.id)?.planTierSource, 'acp')
+    const deadline = Date.now() + 3_000
+    while (!(rec as { isSettled?: boolean }).isSettled && Date.now() < deadline) {
+      await new Promise((r) => setTimeout(r, 15))
+    }
+    acpPoolOk.dispose()
+
+    // Identity mismatch during openSession must reject before persisting the foreign tier.
+    const accWrong = poolMgr.createAccountSlot('other')
+    poolMgr.updateAccountQuotas(
+      accWrong.id,
+      { google: { remainingFraction: 1, weeklyFraction: 1 } },
+      'expected@gmail.com',
+    )
+    const logMismatch = join(dir, 'mismatch.log')
+    writeFileSync(logMismatch, 'applyAuthResult: email=intruder@gmail.com, authMethod=consumer\n', 'utf8')
+    const acpPoolBad = new AcpSessionPool({
+      bin: () => acpBin,
+      cfg: () => defaultConfig(),
+      createProcess: (o) => new AcpProcess({ ...o, logFile: logMismatch }),
+    })
+    await runAcpAttempt(
+      acpPoolBad,
+      deps,
+      makeAttemptInput({ workspaceRoot: dir, bin: acpBin, account: poolMgr.getAccount(accWrong.id)! }),
+      makeSlot(),
+    )
+    assert.equal(poolMgr.getAccount(accWrong.id)?.planTier, 'pro')
+    assert.equal(poolMgr.getAccount(accWrong.id)?.planTierSource, undefined)
+    acpPoolBad.dispose()
+  } finally {
+    cleanupTempDir(dir)
+  }
+})
+
+test('readAgyAcpPlanTier probes via session/list+resume or session/new, never calls authenticate, and handles errors', async () => {
+  const dir = mkdtempSync(join(tmpdir(), 'agy-acp-probe-'))
+  try {
+    const callsResume = join(dir, 'calls-resume.log')
+    const binResume = writeFakeAcpScript(dir, {
+      name: 'probe-resume',
+      sessions: [{ sessionId: 'existing-1', cwd: dir }],
+      resumeTier: { id: 'g1-ultra-tier', name: 'Google AI Ultra' },
+      logFile: callsResume,
+    })
+    assert.equal(await readAgyAcpPlanTier({ bin: binResume, env: process.env, preemptAutoUpdate: false }), 'ultra')
+    const methodsResume = (await import('node:fs')).readFileSync(callsResume, 'utf8').trim().split(/\r?\n/)
+    assert.deepEqual(methodsResume, ['initialize', 'session/list', 'session/resume', 'session/close'])
+
+    const callsNew = join(dir, 'calls-new.log')
+    const binNew = writeFakeAcpScript(dir, {
+      name: 'probe-new',
+      sessions: [],
+      newTier: { id: 'g1-pro-tier', name: 'Google AI Pro' },
+      logFile: callsNew,
+    })
+    assert.equal(await readAgyAcpPlanTier({ bin: binNew, env: process.env, preemptAutoUpdate: false }), 'pro')
+    const methodsNew = (await import('node:fs')).readFileSync(callsNew, 'utf8').trim().split(/\r?\n/)
+    assert.deepEqual(methodsNew, ['initialize', 'session/list', 'session/new', 'session/close'])
+
+    const binNoCap = writeFakeAcpScript(dir, { name: 'probe-nocap', tierCapability: false })
+    assert.equal(await readAgyAcpPlanTier({ bin: binNoCap, env: process.env, preemptAutoUpdate: false }), null)
+
+    const binCrash = writeFakeAcpScript(dir, { name: 'probe-crash', crash: true })
+    assert.equal(await readAgyAcpPlanTier({ bin: binCrash, env: process.env, preemptAutoUpdate: false }), null)
+
+    const binHang = writeFakeAcpScript(dir, { name: 'probe-hang', hang: true })
+    assert.equal(
+      await readAgyAcpPlanTier({ bin: binHang, env: process.env, timeoutMs: 120, preemptAutoUpdate: false }),
+      null,
+    )
+  } finally {
+    cleanupTempDir(dir)
+  }
+})
+
+test('refreshAccountQuotaPipeline probes ACP tier on manual sync and first-time paid verification only', async () => {
+  const dir = mkdtempSync(join(tmpdir(), 'agy-refresh-acp-tier-'))
+  try {
+    const pool = new AccountPoolManager(dir)
+    const acc = pool.createAccountSlot('q98')
+    pool.updateAccountQuotas(
+      acc.id,
+      { google: { remainingFraction: 1, weeklyFraction: 1, description: 'Gemini 4 Neon, Gemini 4 Argon' } },
+      'q98@gmail.com',
+    )
+    let probeCalls = 0
+    const makeDeps = (acpResult: 'ultra' | 'pro' | null): QuotaRefreshDeps => ({
+      pool,
+      shouldUseCli: () => true,
+      readCliUsageFamilies: async () => ({
+        google: {
+          remainingFraction: 0.99,
+          resetTime: new Date(Date.now() + 3_600_000).toISOString(),
+          weeklyFraction: 0.99,
+          weeklyResetTime: new Date(Date.now() + 5 * 86_400_000).toISOString(),
+          description: 'Models within this group: Gemini 4 Neon, Gemini 4 Argon',
+          updatedAt: Date.now(),
+        },
+      }),
+      lastCliUsageGroups: () => [
+        {
+          name: 'Gemini Models',
+          description: 'Models within this group: Gemini 4 Neon, Gemini 4 Argon',
+          buckets: [
+            { id: 'gemini-5h', window: '5h', remainingFraction: 0.99 },
+            { id: 'gemini-weekly', window: 'weekly', remainingFraction: 0.99 },
+          ],
+        },
+      ],
+      readCliPlanTier: async () => {
+        probeCalls += 1
+        return acpResult
+      },
+      getValidAccessToken: async () => null,
+      proxyFor: () => undefined,
+      fetchUserInfo: async () => null,
+      fetchQuotaSummary: async () => null,
+      fetchAvailableModels: async () => null,
+      fetchUserQuota: async () => null,
+      getTokenFilePath: () => join(acc.dir, '.gemini', 'antigravity-cli', 'antigravity-oauth-token'),
+      detectEmailFromLogs: () => 'q98@gmail.com',
+      readPrimaryCredential: () => null,
+      writePrimaryCredential: () => true,
+      credentialFingerprint: () => null,
+    })
+
+    // 1. First background poll on unverified 'pro' probes once and upgrades to ACP 'ultra'.
+    await refreshAccountQuotaPipeline(makeDeps('ultra'), pool.getAccount(acc.id)!, false)
+    assert.equal(probeCalls, 1)
+    assert.equal(pool.getAccount(acc.id)?.planTier, 'ultra')
+    assert.equal(pool.getAccount(acc.id)?.planTierSource, 'acp')
+
+    // 2. Subsequent background poll (even beyond 10s cache window) skips ACP probe and preserves 'ultra'.
+    const cur = pool.getAccount(acc.id)!
+    cur.quotas.google!.updatedAt = Date.now() - 60_000
+    await refreshAccountQuotaPipeline(makeDeps('pro'), cur, false)
+    assert.equal(probeCalls, 1, 'already ACP-verified accounts skip background ACP probe')
+    assert.equal(pool.getAccount(acc.id)?.planTier, 'ultra')
+    assert.equal(pool.getAccount(acc.id)?.planTierSource, 'acp')
+
+    // 3. Manual sync (force = true) re-verifies against ACP.
+    await refreshAccountQuotaPipeline(makeDeps('pro'), pool.getAccount(acc.id)!, true)
+    assert.equal(probeCalls, 2)
+    assert.equal(pool.getAccount(acc.id)?.planTier, 'pro')
+    assert.equal(pool.getAccount(acc.id)?.planTierSource, 'acp')
+
+    // 4. Pinned override skips ACP probe even on manual sync.
+    pool.setPlanTierOverride(acc.id, 'ultra')
+    await refreshAccountQuotaPipeline(makeDeps('pro'), pool.getAccount(acc.id)!, true)
+    assert.equal(probeCalls, 2)
+  } finally {
+    cleanupTempDir(dir)
+  }
+})

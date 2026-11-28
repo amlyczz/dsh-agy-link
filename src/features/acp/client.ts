@@ -1,6 +1,8 @@
 // Persistent `agy acp` stdio JSON-RPC client process.
 import type { ChildProcess } from 'node:child_process'
 import { EventEmitter } from 'node:events'
+import type { AccountPlanTier } from '../../common/pool-types.ts'
+import { parseAcpPlanTier } from '../../common/plan-tier.ts'
 import type { PermissionMode } from '../../common/types.ts'
 import { looksLikeAuthFailure } from '../../common/types.ts'
 import { preemptAgyAutoUpdate } from '../../host/auto-updater.ts'
@@ -51,6 +53,7 @@ export interface AcpOpenSessionResult {
    * rebuild the context instead of silently continuing on an empty session.
    */
   resumeFailed: boolean
+  planTier?: AccountPlanTier
 }
 
 /** Absolute stderr kept per process; older bytes are dropped from the front. */
@@ -105,6 +108,7 @@ export class AcpProcess extends EventEmitter {
   private activePrompts = 0
   private readonly rebuiltSessions = new Set<string>()
   private availableCommands: AvailableCommand[] = []
+  private observedTier: AccountPlanTier | undefined
   private initPromise: Promise<Record<string, unknown>> | null = null
   lastUsedAt = Date.now()
 
@@ -114,6 +118,7 @@ export class AcpProcess extends EventEmitter {
 
   isAlive(): boolean { return this.alive && this.child !== null }
   get advertisedCommands(): readonly AvailableCommand[] { return this.availableCommands }
+  get observedPlanTier(): AccountPlanTier | undefined { return this.observedTier }
   /** Foreground prompts own the process until completion, timeout or cancellation. */
   hasActivePrompt(): boolean { return this.activePrompts > 0 }
   /** Live child pid, or null before start / after exit (stray reconciliation). */
@@ -444,24 +449,20 @@ export class AcpProcess extends EventEmitter {
     }
     this.openSessions.add(sid)
     await this.applySessionConfig(sid, opts)
-    return { sessionId: sid, status, resumeFailed }
+    return { sessionId: sid, status, resumeFailed, ...(this.observedTier !== undefined ? { planTier: this.observedTier } : {}) }
   }
 
-  /** Record the model ids a session advertises for the atomic switch path. */
+  /** Record advertised model ids and `_meta.antigravity.tier` from session responses. */
   private rememberModels(sid: string, r: Record<string, unknown>): void {
     const ids = collectAdvertisedModelIds(r)
     if (ids.size > 0) this.sessionModels.set(sid, ids)
+    const tier = parseAcpPlanTier(r)
+    if (tier !== undefined) this.observedTier = tier
   }
 
   /**
-   * Apply mode/model/effort to a session, skipping whatever is already in
-   * effect. A resumed session starts with an empty cache, so its settings are
-   * sent once — we cannot know what the server restored.
-   *
-   * A model change also resets the effort to that model's default (agy logs
-   * `Switching model in session <sid> to: X (High)` and then `… (Low)` for the
-   * follow-up thought_level call), so the effort has to be re-sent whenever the
-   * model changed, and the cached effort is dropped when no new one is given.
+   * Apply mode/model/effort to a session, skipping unchanged values (#167).
+   * A model switch resets thought_level on agy's side, so effort must be re-sent.
    */
   private async applySessionConfig(sid: string, opts: { model?: string; effort?: string; mode?: PermissionMode }): Promise<void> {
     const mode = opts.mode ?? this.opts.permissionMode
@@ -494,16 +495,13 @@ export class AcpProcess extends EventEmitter {
       await this.request('session/set_config_option', { sessionId: sid, configId: 'thought_level', value: effortToSend }, 15_000)
         .catch(() => undefined)
     }
-    // Remember what we just applied so the next turn can skip an unchanged
-    // openSession config (issue #167), then prove the process is the account we
-    // dispatched (Gate 2) before returning.
+    // Remember what we just applied so the next turn skips unchanged config (#167),
+    // then run Gate 2 identity verification before returning.
     this.sessionConfigs.set(sid, {
       mode,
       model: model === '' ? (prev?.model ?? '') : model,
       effort: effortToSend === '' ? '' : effortToSend,
     })
-    // Prove the process is the account we dispatched (Gate 2) before the caller
-    // starts a turn on it.
     await this.assertIdentity()
   }
 

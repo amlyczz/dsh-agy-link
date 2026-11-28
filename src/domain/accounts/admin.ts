@@ -13,10 +13,12 @@ import {
   isTerminalAuthError,
   sharedArgonPeerFamily,
   type AccountPlanTier,
+  type AccountPlanTierSource,
   type AccountPoolData,
   type ManagedAccount,
   type ModelFamily,
 } from '../../common/pool-types.ts'
+import { resolvePlanTierMutation } from '../../common/plan-tier.ts'
 import { normalizeModelFamily } from '../../common/quota-bench.ts'
 import { applyModelFailure, clearModelCooldown, cooldownUntilFor, dropLegacyModelScopedFamilyCooldowns } from './model-cooldown.ts'
 import { isModelScopedQuotaFailure, parseResetDurationMs } from '../../common/types.ts'
@@ -223,24 +225,20 @@ export class PoolAdmin {
     return true
   }
 
-  setAccountPlanTier(id: string, tier: AccountPlanTier | undefined): boolean {
+  setAccountPlanTier(id: string, tier: AccountPlanTier | undefined, source: AccountPlanTierSource = 'inferred'): boolean {
     const acc = this.account(id)
     if (!acc) return false
-    if (acc.planTier === tier) return true
-    if (tier === undefined || tier === 'unknown') delete acc.planTier
-    else acc.planTier = tier
+    const next = resolvePlanTierMutation(acc, tier, source)
+    if (!next.changed) return true
+    if (next.planTier === undefined) delete acc.planTier
+    else acc.planTier = next.planTier
+    if (next.planTierSource === undefined) delete acc.planTierSource
+    else acc.planTierSource = next.planTierSource
     this.deps.persist()
     return true
   }
 
-  /**
-   * Pin (or clear) the subscription tier the user states for this account.
-   *
-   * The inference can only prove `free` / `pro` / `enterprise`; Ultra has no
-   * provable signal in the quota data, so this override is the single honest
-   * path to show it — and it must not be clobbered by the hourly refresh, hence
-   * a field of its own instead of `planTier`.
-   */
+  /** Pin (or clear) the user-stated subscription tier (`/agy plan`). */
   setPlanTierOverride(id: string, tier: AccountPlanTier | undefined): boolean {
     const acc = this.account(id)
     if (!acc) return false
@@ -344,6 +342,7 @@ export class PoolAdmin {
     acc.quotas = {}
     delete acc.dedicatedGroups
     delete acc.planTier
+    delete acc.planTierSource
     delete acc.quotaUnavailable
     delete acc.authRequired
     delete acc.authError

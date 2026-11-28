@@ -43,6 +43,8 @@ const COMPONENT_TEST_MAP = {
   'src/host/credential-slot.ts': ['test/host/credential-slot.test.ts', 'test/host/external-disk-sign-in.test.ts', 'test/features/acp/acp-auth-heal-and-wsl-tokens.test.ts', 'test/provider/issue101-slot-failover.test.ts'],
   'src/host/agy-log.ts': ['test/host/auth-jitter.test.ts', 'test/provider/failure-classifier.test.ts'],
   'src/host/agy-usage.ts': ['test/host/agy-usage.test.ts'],
+  'src/host/agy-acp-tier.ts': ['test/features/acp/acp-plan-tier.test.ts', 'test/features/quota/quota-cli-usage.test.ts'],
+  'src/common/plan-tier.ts': ['test/domain/plan-tier-and-duplicates.test.ts', 'test/domain/plan-override.test.ts', 'test/features/quota/quota-weekly-window-filing.test.ts', 'test/integration/slice3-ssh-tier-143-145-152.test.ts', 'test/features/acp/acp-plan-tier.test.ts'],
   'src/host/parser.ts': ['test/host/parser.test.ts', 'test/provider/mapper.test.ts'],
   'src/host/mcp-bridge.ts': ['test/host/mcp-bridge-registry-and-agent.test.ts', 'test/host/mcp-ready-disposal.test.ts', 'test/host/mcp-bridge-call-id.test.ts'],
   'src/host/bridge-steps.ts': ['test/host/mcp-bridge-registry-and-agent.test.ts'],

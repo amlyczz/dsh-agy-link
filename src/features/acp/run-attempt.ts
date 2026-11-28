@@ -296,17 +296,8 @@ async function runAcpPrompt(opts: {
     }
     recorder.rec.append(resEv)
     input.agyOnEvent?.(resEv)
-    // An "end_turn" with no event and no text is NOT a successful empty answer:
-    // a broken proxy produces exactly that, with the real cause only in the
-    // agy log. Look there before believing the stopReason.
-    //
-    // The same is true when the only "answer" is agy's own failure banner
-    // ("⚠ failed to construct executor: ..."): agy reports end_turn with that
-    // text when it cannot reach Google, so treating it as a model reply turned a
-    // dead proxy into a green turn. Such a turn carries no model output at all.
-    // A turn that only ran tools is a SUCCESS: the model answered by acting, and
-    // demanding prose from it turned every such turn into a failed attempt (the
-    // old condition used ||, so an empty text half alone was enough to fail).
+    // An empty end_turn (or failure banner only) is not a valid reply; a
+    // tool-only turn still succeeds. Check agy logs for transport/auth causes.
     const textOnly = streamState.accumulatedText.trim()
     if (!sawRealOutput) {
       const errText = roundStderr()
@@ -450,6 +441,10 @@ export async function runAcpAttempt(
         const rebuilt = await rebuildAcpSession({ deps, input, proc, previousSid: sid, workspaceRoot })
         sid = rebuilt.sid
         prompt = rebuilt.prompt
+      }
+      const verifiedTier = opened.planTier ?? proc.observedPlanTier
+      if (account && verifiedTier !== undefined) {
+        deps.pool?.setAccountPlanTier?.(account.id, verifiedTier, 'acp')
       }
       break
     } catch (err) {

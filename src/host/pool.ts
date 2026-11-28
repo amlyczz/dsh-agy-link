@@ -15,6 +15,7 @@ import {
   resolveFamilyPinnedId,
   sharedArgonPeerFamily,
   type AccountPlanTier,
+  type AccountPlanTierSource,
   type AccountPoolData,
   type FamilyQuotaInfo,
   type ManagedAccount,
@@ -223,7 +224,7 @@ export class AccountPoolManager {
     return this.admin.setAccountAlias(id, alias)
   }
 
-  setAccountPlanTier(id: string, tier: AccountPlanTier | undefined): boolean { return this.admin.setAccountPlanTier(id, tier) }
+  setAccountPlanTier(id: string, tier: AccountPlanTier | undefined, source?: AccountPlanTierSource): boolean { return this.admin.setAccountPlanTier(id, tier, source) }
 
   setPlanTierOverride(id: string, tier: AccountPlanTier | undefined): boolean { return this.admin.setPlanTierOverride(id, tier) }
 
@@ -388,13 +389,13 @@ export class AccountPoolManager {
     acc.quotas = { ...acc.quotas, ...quotas }
     if (email) acc.email = email
 
-    // Heal a PERSISTED tier that the fresh evidence contradicts: an account
-    // whose quota now shows a 5-hour window is not Free, and one with no Argon
-    // evidence at all is not Ultra. resolveAccountPlanTier() only overrides a
-    // stored tier whose defining marker is missing, so a legit Ultra detected
-    // from richer CLI groups is never downgraded here.
+    // Heal a stored tier contradicted by fresh evidence (e.g. unverified Ultra
+    // or Free with a 5h window); ACP-verified Ultra survives via planTierSource.
     const healed = resolveAccountPlanTier(acc)
-    if (healed !== undefined && acc.planTier !== healed) acc.planTier = healed
+    if (healed !== undefined && acc.planTier !== healed) {
+      acc.planTier = healed
+      delete acc.planTierSource
+    }
 
     // Reconcile superseded cooldowns and proactively advance exhausted families
     // (a snapshot the user already overrode never rotates the pool).

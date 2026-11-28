@@ -4,6 +4,7 @@
 // `quotaUnavailable` marker. Lives in `common/` so both host and client can share it.
 import type {
   AccountPlanTier,
+  AccountPlanTierSource,
   FamilyQuotaInfo,
   ManagedAccount,
   ModelFamily,
@@ -170,43 +171,122 @@ export function inferAccountPlanTier(input: {
   return undefined
 }
 
+function extractTierRecord(payload: unknown): { id: string; name: string } | null {
+  if (payload === null || typeof payload !== 'object' || Array.isArray(payload)) return null
+  const obj = payload as Record<string, unknown>
+  const hasMeta = '_meta' in obj || 'meta' in obj
+  let candidate: unknown = obj
+  if (hasMeta) {
+    const meta = obj._meta ?? obj.meta
+    if (meta === null || typeof meta !== 'object' || Array.isArray(meta)) return null
+    const agy = (meta as Record<string, unknown>).antigravity
+    if (agy === null || typeof agy !== 'object' || Array.isArray(agy)) return null
+    candidate = (agy as Record<string, unknown>).tier
+  }
+  if (candidate === null || typeof candidate !== 'object' || Array.isArray(candidate)) return null
+  const rec = candidate as Record<string, unknown>
+  const id = typeof rec.id === 'string' ? rec.id.trim().toLowerCase() : ''
+  const name = typeof rec.name === 'string' ? rec.name.trim().toLowerCase() : ''
+  if (id === '' && name === '') return null
+  return { id, name }
+}
+
+/**
+ * Parse an Antigravity subscription tier from an `agy acp` response
+ * (`_meta.antigravity.tier`) or a direct `{ id, name }` tier object.
+ */
+export function parseAcpPlanTier(payload: unknown): AccountPlanTier | undefined {
+  const rec = extractTierRecord(payload)
+  if (!rec) return undefined
+  const { id, name } = rec
+  if (
+    /(?:^|[-_])(?:enterprise|business|workspace|paygo)(?:$|[-_])|^gcp[-_]/.test(id) ||
+    /\b(?:enterprise|business|workspace)\b/.test(name)
+  ) {
+    return 'enterprise'
+  }
+  if (/(?:^|[-_])ultra(?:$|[-_])/.test(id) || /\bultra\b/.test(name)) {
+    return 'ultra'
+  }
+  if (/(?:^|[-_])(?:pro|plus|standard)(?:$|[-_])/.test(id) || /\b(?:pro|plus|standard)\b/.test(name)) {
+    return 'pro'
+  }
+  if (/(?:^|[-_])(?:free|legacy)(?:$|[-_])/.test(id) || /\b(?:free|legacy)\b/.test(name)) {
+    return 'free'
+  }
+  return undefined
+}
+
 /**
  * True when a PERSISTED tier is contradicted by the evidence in front of us, in
  * which case the stored value is stale and must be recomputed.
  *
  * Each tier has one defining marker, so an absent marker invalidates the tier:
  *  - `free` requires "no 5-hour window" (Free is weekly-only),
- *  - `ultra` requires a folded Argon pool. No quota signal can prove that (see
- *    `collectPlanTierEvidence`), so a stored Ultra is always recomputed —
- *    showing Ultra without a licence read would be a guess, and the wrong guess
- *    (six Pro accounts badged Ultra) is what this rule exists to prevent.
+ *  - `ultra` without `source === 'acp'` is always recomputed (legacy quota-guessed
+ *    Ultra badges had no licence proof); ACP-verified Ultra stays valid unless the
+ *    account clearly downgraded to free (`no_summary_access` with no 5h window).
  * Pro / Enterprise are never auto-downgraded here: a weaker probe must not erase
- * a tier that a richer probe (CLI `/usage` groups) legitimately detected.
+ * a tier that a richer probe (CLI `/usage` or `agy acp`) legitimately detected.
  */
 export function isStalePlanTier(
   tier: AccountPlanTier,
   ev: PlanTierEvidence,
   quotaUnavailable?: QuotaUnavailableState,
+  source?: AccountPlanTierSource,
 ): boolean {
   if (tier === 'free') return ev.has5h
-  if (tier === 'ultra') return true
+  if (tier === 'ultra') {
+    return source === 'acp'
+      ? quotaUnavailable?.reason === 'no_summary_access' && !ev.has5h
+      : true
+  }
   // A refused summary on an account with NO 5-hour window is the free-tier
-  // shape, so a persisted "pro" contradicts the evidence in front of us. Without
-  // this the badge stayed Pro while the same card carried an empty 5h bar,
-  // which is the "every number on this card is wrong" report of 2026-11-24.
-  // A paid account keeps its 5h reading through `undoWeeklyInFiveHourSlot`, so
-  // it still proves `has5h` and is never downgraded by a transient refusal.
+  // shape, so a persisted "pro" contradicts the evidence in front of us.
   if (tier === 'pro') return quotaUnavailable?.reason === 'no_summary_access' && !ev.has5h
   return false
+}
+
+/**
+ * Resolve how `setAccountPlanTier` mutates `(planTier, planTierSource)`,
+ * keeping ACP-verified `'ultra'`/`'enterprise'` safe from conservative `'pro'`
+ * quota inference while allowing ACP or real downgrades to update it.
+ */
+export function resolvePlanTierMutation(
+  current: { planTier?: AccountPlanTier; planTierSource?: AccountPlanTierSource },
+  nextTier: AccountPlanTier | undefined,
+  source: AccountPlanTierSource = 'inferred',
+): { changed: boolean; planTier: AccountPlanTier | undefined; planTierSource: AccountPlanTierSource | undefined } {
+  const normalized = nextTier === 'unknown' ? undefined : nextTier
+  if (source === 'acp') {
+    const planTierSource: AccountPlanTierSource | undefined = normalized === undefined ? undefined : 'acp'
+    return {
+      changed: current.planTier !== normalized || current.planTierSource !== planTierSource,
+      planTier: normalized,
+      planTierSource,
+    }
+  }
+  if (current.planTierSource === 'acp') {
+    if (normalized === current.planTier) {
+      return { changed: false, planTier: current.planTier, planTierSource: current.planTierSource }
+    }
+    if ((current.planTier === 'ultra' || current.planTier === 'enterprise') && normalized === 'pro') {
+      return { changed: false, planTier: current.planTier, planTierSource: current.planTierSource }
+    }
+  }
+  const planTierSource: AccountPlanTierSource | undefined = undefined
+  return {
+    changed: current.planTier !== normalized || current.planTierSource !== planTierSource,
+    planTier: normalized,
+    planTierSource,
+  }
 }
 
 export function resolveAccountPlanTier(
   acc: ManagedAccount,
   discoveredModelIds?: readonly string[],
 ): AccountPlanTier | undefined {
-  // A tier the user pinned outranks everything: it is the only source that can
-  // prove Ultra (no quota signal can — see planTierOverride), and it must also
-  // survive a refresh that would otherwise re-infer the conservative default.
+  // A tier the user pinned outranks everything.
   const pinned = acc.planTierOverride !== undefined && acc.planTierOverride !== 'unknown'
     ? acc.planTierOverride
     : undefined
@@ -226,6 +306,6 @@ export function resolveAccountPlanTier(
   if (persisted === undefined) return inferred
   // A stored tier that its own defining marker contradicts is stale (e.g. a
   // "free" badge on an account that clearly has a 5-hour paid window).
-  if (isStalePlanTier(persisted, evidence, acc.quotaUnavailable)) return inferred ?? persisted
+  if (isStalePlanTier(persisted, evidence, acc.quotaUnavailable, acc.planTierSource)) return inferred ?? persisted
   return persisted
 }

@@ -256,7 +256,7 @@ export async function handlePool(deps: CommandDeps, ctx: CommandContext): Promis
     deps.notifyPicker?.()
     return ok([
       `Plan badge for **${resolved.id}** pinned to **${tier}**.`,
-      `- Quota data cannot prove Pro vs Ultra any more, so the badge uses this pin until you clear it.`,
+      `- Overrides both ACP-detected and inferred plan tiers until you clear it.`,
       `- Clear it with \`/agy plan ${selector} auto\`.`,
     ].join('\n'))
   }

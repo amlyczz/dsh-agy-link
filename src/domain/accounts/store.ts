@@ -188,7 +188,13 @@ export class PoolStore {
             const diskTos = Boolean(diskAcc.authRequired && isTerminalAuthError(diskAcc.authError))
             const baseTos = Boolean(baseAcc?.authRequired && isTerminalAuthError(baseAcc.authError))
             const adoptTos = diskTos && !baseTos && !ourAcc.authRequired
-            if (nextQuot === ourAcc.quotas && nextCd === ourAcc.cooldowns && !adoptTos) return ourAcc
+            const adoptAcpTier =
+              diskAcc.planTierSource === 'acp'
+              && diskAcc.planTier !== undefined
+              && (diskAcc.planTier !== baseAcc?.planTier || baseAcc?.planTierSource !== 'acp')
+              && ourAcc.planTier === baseAcc?.planTier
+              && ourAcc.planTierSource === baseAcc?.planTierSource
+            if (nextQuot === ourAcc.quotas && nextCd === ourAcc.cooldowns && !adoptTos && !adoptAcpTier) return ourAcc
             accountMerged = true
             // Mutate in place as well so callers holding `data` see the merged state immediately.
             ourAcc.quotas = nextQuot
@@ -200,6 +206,10 @@ export class PoolStore {
               ourAcc.authRequired = true
               ourAcc.authError = diskAcc.authError
               ourAcc.authMarkedAt = diskAcc.authMarkedAt
+            }
+            if (adoptAcpTier) {
+              ourAcc.planTier = diskAcc.planTier
+              ourAcc.planTierSource = diskAcc.planTierSource
             }
             return ourAcc
           })

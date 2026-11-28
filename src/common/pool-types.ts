@@ -2,8 +2,11 @@
 
 export type ModelFamily = 'google' | 'argon' | 'anthropic' | 'openai' | 'unknown'
 
-/** Subscription plan tier inferred from authoritative quota groups / models. */
+/** Subscription plan tier inferred from quota/model evidence or ACP metadata. */
 export type AccountPlanTier = 'ultra' | 'pro' | 'free' | 'enterprise' | 'unknown'
+
+/** Provenance of `ManagedAccount.planTier`. Only `'acp'` proves Ultra without a user pin. */
+export type AccountPlanTierSource = 'inferred' | 'acp'
 
 /** Check if a model identifier belongs to the Gemini 4 Argon family. */
 export function isArgonModel(modelId?: string): boolean {
@@ -192,17 +195,13 @@ export interface ManagedAccount {
    * cleared, because its argon cooldowns come from real 429s.
    */
   dedicatedGroups?: ModelFamily[]
-  /** Subscription tier (`ultra` | `pro` | `free` | `enterprise`), inferred from quota/model evidence. */
+  /** Subscription tier (`ultra` | `pro` | `free` | `enterprise`), inferred or read from `agy acp`. */
   planTier?: AccountPlanTier
+  /** How `planTier` was obtained (`'acp'` survives conservative quota refreshes). */
+  planTierSource?: AccountPlanTierSource
   /**
-   * An explicit tier the user pinned for this account (`/agy plan <id|alias> <tier>`).
-   *
-   * WHY: the quota API cannot tell Pro from Ultra any more — agy 1.5.15 lists
-   * Argon inside the shared Gemini group for every paid plan, exposes no tier
-   * field, and the Antigravity licence service is not reachable from here
-   * (2026-11-24). Inference therefore reports the conservative `pro`; this field
-   * is the only truthful way to show a genuinely different plan, and it outranks
-   * every inferred value in `resolveAccountPlanTier`.
+   * Explicit tier pinned by `/agy plan <id|alias> <tier>`.
+   * Outranks both inferred and ACP-detected values in `resolveAccountPlanTier`.
    */
   planTierOverride?: AccountPlanTier
   /**

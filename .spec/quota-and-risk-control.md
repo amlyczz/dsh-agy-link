@@ -73,17 +73,20 @@ Google Cloud Code / Antigravity 风控网关会联合校验 TLS 指纹（Go `cry
 - **已落盘的错行必须能自愈**：`undoWeeklyInFiveHourSlot()` 把「5 小时行里装着周窗口、且周行缺失或与该窗口同一时刻」的行搬回周行。否则 `mergeFallbackFamilyQuota` 会用它当「last-known-good」把错误和旧时间戳一起永久冻住（面板上的「数据停留在 …」正是这么来的）。
 - **套餐徽章必须与卡片一致**：`isStalePlanTier('pro', ev, quotaUnavailable)` —— 账号处于 `no_summary_access` 且**没有任何 5h 证据**时，持久化的 `pro` 与证据矛盾，按 Free 呈现。有 5h 读数的付费账号不受瞬时拒绝影响（`has5h` 仍成立）。
 
-### Pro / Ultra 不能从配额数据推断（2026-11-24）
+### Pro / Ultra 判别：配额不区分支档，权威来源为 `agy acp` `_meta.antigravity.tier`（2026-11-24 / 2026-11-29）
 
-实测结论（agy 1.5.15，7 账号实测）：
+实测结论（agy 1.5.15–1.5.18）：
 
 - **所有付费账号的 Gemini 组 description 都枚举 `… Gemini 4 Argon …`**，且 `groups` 里没有独立的 Argon 组；所有账号的模型目录也都列出 argon 模型。于是「description 含 argon / 目录含 argon 模型 ⇒ Ultra（折叠共享池）」这条判据对 **Pro 与 Ultra 同样为真**，把 6 个 Pro 账号全部标成了 Ultra（用户报告：「我大多数都是 pro」）。
-- `/usage` 的 JSON 不含任何 tier 字段；本机也没有持久化的用户档位（`jetsy_state.pbtxt` 只有 onboarding 状态）。
-- `loadCodeAssist`（cloudcode-pa）返回的是 **Gemini Code Assist** 的档位，不是 Antigravity 订阅：实测所有账号都是 `currentTier.id = "free-tier"`、`allowedTiers = [free-tier*, standard-tier]`，与「能不能跑 Argon」无关。Antigravity 真实档位在 `google.gca.aicode.v1main.FetchLicensesResponse.userTier`（binary 内含 `G1_PRO_TIER` / `G1_ULTRA_TIER` / `G1_ULTRA_LITE_TIER` / `gcp-ge-ultra-tier` 等），但 `:fetchLicenses` 在 `cloudcode-pa` / `aicode.googleapis.com` 两个主机上都 404（需要 project/parent 上下文），**当前不探测**。
-- 结论：**没有可证的 Ultra 信号时不得声称 Ultra**。付费账号（有 5h 窗口或独立 Argon 桶）一律呈现 **Pro**——既是常见套餐，也是保守答案；`isStalePlanTier('ultra')` 恒为 `true`，持久化的 Ultra 会被重算掉。真要显示 Ultra，必须补一条许可证读取（`userTier`）或用户手动指定档位，而不是从配额数据猜。
-- **用户手动指定档位已落地**（`planTierOverride` + `/agy plan <id|alias> <pro|ultra|free|enterprise|auto>`，`src/host/commands/pool.ts`）：`resolveAccountPlanTier` 先看这个 pin，再用推断；pin 存在 `pool.json` 的账号上，**不受每小时配额刷新影响**（刷新只写 `planTier`，不碰 pin）。`auto` 清除 pin。这是目前唯一诚实的 Ultra 来源，UI 上不额外标注（命令会回报当前状态）。
-- 锚点：`test/domain/plan-tier-and-duplicates.test.ts`（description 枚举形态 → Pro；无证据时 stored Ultra 会被重算）。
-- 锚点：`test/features/quota/quota-weekly-window-filing.test.ts`。
+- `/usage` 的 JSON 与 REST 配额接口仍不含任何 tier 字段；本机也没有持久化的用户档位（`jetski_state.pbtxt` 只有 onboarding 状态）。
+- `loadCodeAssist`（cloudcode-pa）在外部直调或缺少 scope 时不能作为节点侧依据，且消费级凭据的 `:fetchLicenses` 在直连时返回 403/404，**绝不在 Node.js 侧直调 `loadCodeAssist` / `fetchLicenses`**。
+- **权威来源（2026-11-29 实测 agy 1.5.18）**：官方 `agy acp` 二进制在 `initialize` 声明 `agentCapabilities._meta.antigravity.tier: true`，并在 `session/new`、`session/resume`、`session/load` 响应中直接返回 `_meta.antigravity.tier`（含 Google Family Group 共享的 Ultra 账号 `q98` → `{"id":"g1-ultra-tier","name":"Google AI Ultra"}`；普通 Pro 账号 `god` → `{"id":"g1-pro-tier","name":"Google AI Pro"}`）。
+- **零风险采集与持久化规则**：
+  1. **被动零成本采集**：`AcpProcess.openSession()` 从每次 `session/new` / `session/resume` / `session/load` 响应中解析 `parseAcpPlanTier(r)`；在 `runAcpAttempt()` 通过 Gate 2 身份核验（`assertIdentity`）后，写入 `pool.setAccountPlanTier(account.id, tier, 'acp')`，记录 `planTierSource: 'acp'`。
+  2. **主动 ACP 探针（`src/host/agy-acp-tier.ts`）**：`readAgyAcpPlanTier()` 遵循与 `/usage` 相同的 SSH 隔离 / Windows 凭据槽锁门控（绝不调用 ACP `authenticate`，绝不弹浏览器），仅经 `initialize` → `session/list` → `session/resume`（无可用会话时回退 `session/new`）→ `session/close` 获取 `_meta.antigravity.tier`。在 `/usage` 之后**串行**触发，触发条件为：用户手动点击「同步」（`force = true`）**或**付费账号首次校验（`account.planTierSource !== 'acp' && cliTier === 'pro'`，且未设置 `planTierOverride`）。
+  3. **防误判与防覆盖不变量**：无 `planTierSource === 'acp'` 佐证的历史持久化 `planTier: 'ultra'` 仍由 `isStalePlanTier()` 判为过期并重算回 `'pro'`（保留原防伪规则）；一旦 `planTierSource === 'acp'` 落地，常规配额轮询的保守 `'pro'` 推断（`resolvePlanTierMutation(..., 'inferred')`）不得将其降级，多宿主并发写入时 `PoolStore.persist()` 三方合并同步采纳更新的 `'acp'` 档位；账号被外部换号重登（`resetAccountIdentity`）或明确降级为免费版（`no_summary_access` 且无 5h 证据）时清除 `planTierSource`。
+- **用户手动指定档位**（`planTierOverride` + `/agy plan <id|alias> <pro|ultra|free|enterprise|auto>`，`src/host/commands/pool.ts`）仍拥有最高优先级，不受自动推断与 ACP 探测覆盖。
+- 锚点：`test/domain/plan-tier-and-duplicates.test.ts`、`test/features/acp/acp-plan-tier.test.ts`、`test/features/quota/quota-weekly-window-filing.test.ts`。
 
 ## 3. Proto3 零值省略与耗尽态解析
 

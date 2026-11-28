@@ -14,6 +14,7 @@ import { existsSync, readdirSync, readFileSync, statSync } from 'node:fs'
 import { homedir } from 'node:os'
 import { join } from 'node:path'
 import {
+  type AccountPlanTier,
   type FamilyQuotaInfo,
   type ManagedAccount,
   type ModelFamily,
@@ -21,6 +22,7 @@ import {
 import type { AccountPoolManager } from './pool.ts'
 import { readPrimaryCredential, parseCredentialDoc, credentialFingerprint, writePrimaryCredential, credentialSlotMutex } from './credential-slot.ts'
 import { readAgyUsage, usageGroupsToFamilies, type AgyUsageGroup } from './agy-usage.ts'
+import { probeCliPlanTierWithGate } from './agy-acp-tier.ts'
 import { supportsSshIsolation } from '../runtime/agy/env.ts'
 import { buildAgyEnvWithProxy, pickProxy } from '../runtime/net/account-env.ts'
 import { CLI_USAGE_TIMEOUT_RETRY_MS } from '../common/timeouts.ts'
@@ -142,6 +144,8 @@ export class QuotaService {
   private readonly lastCliUsageGroups = new Map<string, readonly AgyUsageGroup[]>()
   /** accountId -> don't spawn `agy /usage` again before this time (it timed out). */
   private readonly cliUsageSkipUntil = new Map<string, number>()
+  /** accountId -> don't spawn `agy acp` tier probe again before this time. */
+  private readonly acpTierSkipUntil = new Map<string, number>()
 
   /**
    * @param globalProxy resolves the plugin-wide proxy URL; used when the
@@ -315,6 +319,20 @@ export class QuotaService {
     } finally {
       releaseMutex?.()
     }
+  }
+
+  /** Probe authoritative plan tier via `agy acp` under the same slot/SSH gates. */
+  private readCliPlanTier(account: ManagedAccount): Promise<AccountPlanTier | null> {
+    return probeCliPlanTierWithGate({
+      account,
+      bin: this.cliDeps.bin?.(),
+      agyVersion: this.agyVersion(),
+      env: buildAgyEnvWithProxy({ account, proxy: pickProxy(account.proxyUrl, this.globalProxy()) }),
+      preemptAutoUpdate: this.cliDeps.preemptAutoUpdate?.() !== false,
+      skipUntil: this.acpTierSkipUntil,
+      cliSlotHoldsAccount: (a) => this.cliSlotHoldsAccount(a),
+      prepareCliToken: (a, sync) => this.prepareCliToken(a, sync),
+    })
   }
 
   /** Same safety-window prep for an SSH-isolated account run elsewhere (external lease): it reads only its own token file, so the slot is never written. */
@@ -535,6 +553,7 @@ export class QuotaService {
       credentialFingerprint: (raw) => credentialFingerprint(raw),
       summaryFailure: () => this.summaryFailures.get(account.id) ?? null,
       lastCliUsageGroups: () => this.lastCliUsageGroups.get(account.id),
+      readCliPlanTier: (a) => this.readCliPlanTier(a),
     }
     return refreshAccountQuotaPipeline(deps, account, force)
   }

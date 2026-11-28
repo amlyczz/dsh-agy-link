@@ -6,6 +6,7 @@ import { existsSync, readFileSync } from 'node:fs'
 import { homedir } from 'node:os'
 import type {
   AccountPlanTier,
+  AccountPlanTierSource,
   FamilyQuotaInfo,
   ManagedAccount,
   ModelFamily,
@@ -49,8 +50,8 @@ export interface QuotaRefreshPool {
   noteQuotaUnavailable(id: string, state: QuotaUnavailableState): void
   /** Clears that marker once an authoritative snapshot arrives. */
   clearQuotaUnavailable(id: string): void
-  /** Persist inferred subscription tier (optional for lightweight test doubles). */
-  setAccountPlanTier?(id: string, tier: AccountPlanTier | undefined): boolean
+  /** Persist inferred or ACP-verified subscription tier (optional for lightweight test doubles). */
+  setAccountPlanTier?(id: string, tier: AccountPlanTier | undefined, source?: AccountPlanTierSource): boolean
 }
 
 /**
@@ -78,6 +79,8 @@ export interface QuotaRefreshDeps {
   summaryFailure?(): QuotaSummaryFailure | null
   /** Raw CLI `/usage` groups from the most recent readCliUsageFamilies call. */
   lastCliUsageGroups?(): readonly PlanTierGroupLike[] | undefined
+  /** Active ACP tier probe for manual sync or first-time paid verification. */
+  readCliPlanTier?(account: ManagedAccount): Promise<AccountPlanTier | null>
 }
 
 /** Map the HTTP verdict onto the account-level marker. */
@@ -199,8 +202,17 @@ export async function refreshAccountQuotaPipeline(
         groups: deps.lastCliUsageGroups?.(),
         quotas: cliFamilies,
       })
-      if (cliTier !== undefined) {
-        deps.pool.setAccountPlanTier?.(account.id, cliTier)
+      const shouldProbeAcpTier =
+        deps.readCliPlanTier !== undefined
+        && account.planTierOverride === undefined
+        && (force || (account.planTierSource !== 'acp' && cliTier === 'pro'))
+      const acpTier = shouldProbeAcpTier
+        ? await deps.readCliPlanTier!(account).catch(() => null)
+        : null
+      if (acpTier !== null && acpTier !== undefined) {
+        deps.pool.setAccountPlanTier?.(account.id, acpTier, 'acp')
+      } else if (cliTier !== undefined) {
+        deps.pool.setAccountPlanTier?.(account.id, cliTier, 'inferred')
       }
       deps.pool.updateAccountQuotas(account.id, cliFamilies, email)
       return cliFamilies
@@ -406,7 +418,7 @@ export async function refreshAccountQuotaPipeline(
     modelIds: Object.keys(modelsCatalog),
   })
   if (restTier !== undefined) {
-    deps.pool.setAccountPlanTier?.(account.id, restTier)
+    deps.pool.setAccountPlanTier?.(account.id, restTier, 'inferred')
   }
 
   deps.pool.updateAccountQuotas(account.id, familyQuotas, email)
