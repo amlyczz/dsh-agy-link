@@ -1,5 +1,15 @@
 # Changelog
 
+## 0.6.115 (2026-11-29)
+
+### English
+
+- **Fix(auth): a consent URL printed on stderr no longer crashes the DSH host (merges PR #240 by @xiaobaifly7).** The sign-in probe handed agy's raw stderr `Buffer` straight to `extractAuthUrl()`, which calls `text.match()` — an uncaught `TypeError: text.match is not a function` that took the whole host down. It hit precisely when the user was signed out and needed the link, because that is when agy prints `Authentication required. Please visit the URL to log in:` on stderr. stderr is now decoded into complete lines with the console's encoding — which also keeps a URL split across pipe chunks from being cut in half — flushed at EOF for a line without a final newline, and a superseded probe can no longer capture the URL of a newer login flow. Verified against the previous code: five of the six new cases fail there with exactly that error.
+
+### 中文
+
+- **修复(认证)：打印在 stderr 上的授权链接不再让 DSH 宿主崩溃（合并 PR #240，作者 @xiaobaifly7）。** 登录探测把 agy 的原始 stderr `Buffer` 直接交给 `extractAuthUrl()`，而后者调用 `text.match()`——一个未捕获的 `TypeError: text.match is not a function`，会让整个宿主进程退出。它恰恰在用户已登出、最需要这个链接的时候触发，因为 agy 正是在那种情况下把 `Authentication required. Please visit the URL to log in:` 打到 stderr。现在 stderr 会按控制台编码解码成完整的行——顺带避免了链接被管道块边界截断——没有结尾换行的行在 EOF 时补齐，并且被取代的旧探测进程不能再抢走新登录流程的链接。已对着修复前的代码验证：六个新用例中有五个在那里以同样的错误失败。
+
 ## 0.6.114 (2026-11-29)
 
 ### English
