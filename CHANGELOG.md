@@ -1,5 +1,15 @@
 # Changelog
 
+## 0.6.116 (2026-11-29)
+
+### English
+
+- **Refactor: `RunRegistry` lives in `host/run-registry.ts`.** `host/recording.ts` sat at the line budget with two responsibilities in it: `RunRecording`, the event log of one run, and `RunRegistry`, the bookkeeping across runs — which runs are kept for continuation spans, which are pinned while a span drives them, and when one is evicted. The registry is its own module now; importers take it from there rather than through a re-export that would have closed a dependency cycle. An unused `FullArgsResolver` type goes. No behaviour change.
+
+### 中文
+
+- **重构：`RunRegistry` 移入 `host/run-registry.ts`。** `host/recording.ts` 贴着行数预算，里面是两个职责：`RunRecording`（单次运行的事件日志）与 `RunRegistry`（跨运行的登记——哪些运行留给续跑片段、哪些在片段驱动期间被固定、何时淘汰）。登记簿现在是独立模块；引用方直接从它导入，而不是经由一个会闭合依赖环的再导出。顺带删除一个已无人引用的 `FullArgsResolver` 类型。无行为变化。
+
 ## 0.6.115 (2026-11-29)
 
 ### English
