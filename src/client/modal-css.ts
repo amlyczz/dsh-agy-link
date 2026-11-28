@@ -23,6 +23,14 @@ export const MODAL_CSS = `
 	padding: clamp(20px, 6vh, 48px) 16px 20px;
 	box-sizing: border-box;
 }
+/* Full-bleed sibling scrim behind .agy-modal-panel so non-passive wheel/touch
+   isolation lives off any ancestor of .agy-modal-body, keeping GPU compositor
+   scrolling active inside the console list. */
+.agy-modal-scrim {
+	position: absolute;
+	inset: 0;
+	z-index: 0;
+}
 /* While the console is open, freeze the conversation scroller behind it so
    nothing moves/reflows under the fixed overlay. scrollbar-gutter:stable on the
    host scroller keeps the width from jumping when overflow flips to hidden. */
@@ -32,8 +40,8 @@ html.agy-modal-open [data-conversation-scroll] {
 }
 /* Belt for the shell itself: if the host page (or a shell wrapper) is the thing
    that scrolls, locking only the conversation scroller leaves a scroller free
-   behind the overlay. The wheel/touch blocker in the dialog is the primary fix;
-   this makes the intent explicit for any element that follows the document. */
+   behind the overlay. The wheel/touch blocker on the scrim + header handles the
+   pointer; this makes the intent explicit for any element following document. */
 html.agy-modal-open,
 html.agy-modal-open body {
 	overflow: hidden !important;
@@ -41,6 +49,7 @@ html.agy-modal-open body {
 }
 .agy-modal-panel {
 	position: relative;
+	z-index: 1;
 	width: 100%;
 	max-width: 640px;
 	max-height: min(820px, calc(100vh - 68px));
@@ -62,20 +71,11 @@ html.agy-modal-open body {
 	   needs neither hint; plain overflow: hidden already clips it. */
 }
 .agy-modal-body { scrollbar-gutter: stable; overflow-anchor: none; }
-/* While a scroll gesture is in flight (scroll-guard toggles html.agy-scrolling),
-   freeze every decorative effect inside the console PANEL - header spinner and
-   status chips included, they share the layer the scroller moves in. Continuous animation
-   under a moving scroller keeps Chromium re-painting that subtree each frame and,
-   with the panel's rounded clip + shadow, shows up as the recurring "scrolling
-   the console flashes" symptom (2026-11-25). Paused effects resume when the
-   gesture settles, so nothing looks permanently frozen. */
-html.agy-scrolling :is(.agy-modal-panel, .agy-modal-panel *) {
-	animation-play-state: paused !important;
-	transition: none !important;
-}
-/* Pause transitions/animations for embedded consoles (Settings / Plugins pages)
-   as well, since they mount outside .agy-modal-panel. */
-html.agy-scrolling :is(.agy-console, .agy-console *) {
+/* While a scroll gesture is in flight (scroll-guard toggles html.agy-scrolling
+   only when a console/overlay is open), pause every animated/transitioned class
+   inside the console panel/body WITHOUT a universal '*' selector, avoiding
+   whole-subtree style invalidation on every scroll start/pause. */
+html.agy-scrolling :is(.agy-modal-panel, .agy-console) :is(.agy-spinner, .agy-shimmer-track::after, .agy-progress-fill, .agy-card-hover, .agy-btn, .agy-toggle, .agy-pulse-dot) {
 	animation-play-state: paused !important;
 	transition: none !important;
 }

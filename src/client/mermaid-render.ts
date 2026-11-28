@@ -289,14 +289,14 @@ async function renderInto(block: HTMLElement, source: string, lang = ''): Promis
 // Streaming conversations mutate the DOM at high frequency; the scan itself
 // walks every code block, so coalesce mutation bursts into one pass.
 let scanTimer: ReturnType<typeof setTimeout> | null = null
-export function scheduleScan(): void {
+export function scheduleScan(delayMs = 150): void {
 	if (isInteractionLocked()) return
 	if (scanTimer !== null) return
 	scanTimer = setTimeout(() => {
 		scanTimer = null
 		if (isInteractionLocked()) return
 		scan()
-	}, 150)
+	}, delayMs)
 }
 
 /**

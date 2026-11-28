@@ -10,8 +10,8 @@ import { useAccounts } from '../hooks/useAccounts.ts';
 import { useAuthFlow } from '../hooks/useAuthFlow.ts';
 import { useConfig } from '../hooks/useConfig.ts';
 import { agyIcon, uiIcon } from '../icons.ts';
-import { h, useEffect, useRef, useState } from '../react.ts';
-import { acquireOverlaySuspend } from '../scroll-guard.ts';
+import { h, useEffect, useMemo, useRef, useState } from '../react.ts';
+import { acquireOverlaySuspend, isScrollActive } from '../scroll-guard.ts';
 import { useAgyStatus } from '../status.ts';
 import { S } from '../styles.ts';
 import { Button } from '../ui/Button.ts';
@@ -99,13 +99,18 @@ export function createSettingsSection(locale: LocaleLike): (props?: SettingsSect
 		useEffect(() => acquireOverlaySuspend(), []);
 
 		// Cooldown expiry and quota countdowns are Date.now()-derived while the
-		// payload itself does NOT change when they lapse — tick every 30s.
+		// payload itself does NOT change when they lapse — tick every 30s (skipped mid-scroll).
 		const [, setTimeTick] = useState(0);
 		useEffect(() => {
-			const timer = setInterval(() => setTimeTick((n) => n + 1), 30_000);
+			const timer = setInterval(() => {
+				if (!isScrollActive()) setTimeTick((n) => n + 1);
+			}, 30_000);
 			(timer as unknown as { unref?: () => void })?.unref?.();
 			return () => clearInterval(timer);
 		}, []);
+
+		const hiddenModelSet = useMemo(() => new Set(status?.hiddenModels ?? []), [status?.hiddenModels]);
+		const selectedModelSet = useMemo(() => new Set(status?.selectedModels ?? []), [status?.selectedModels]);
 
 		const auth = useAuthFlow({ status, refresh, showToast, setLoadingAction, t });
 		const config = useConfig({ status, refresh, showToast, setLoadingAction, t });
@@ -151,8 +156,8 @@ export function createSettingsSection(locale: LocaleLike): (props?: SettingsSect
 			renderConsoleTabContent({
 				t, activeTab, onSelectTab: selectTab, status, pool, accounts,
 				accountModels: status.accountModels, catalogModels,
-				hiddenModelSet: new Set(status.hiddenModels ?? []),
-				selectedModelSet: new Set(status.selectedModels ?? []),
+				hiddenModelSet,
+				selectedModelSet,
 				loadingAction, effortLabels: effortLabels(t),
 				addAccountSection: renderAddAccountSection(t, auth, pool, loadingAction !== null, loadingAction),
 				proxyInputs, setProxyInputs, editingProxyId, setEditingProxyId,

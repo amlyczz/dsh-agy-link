@@ -1,3 +1,4 @@
+import { observeBodyMutations } from './dom-observer.ts';
 import { translateOr } from './i18n-bridge.ts';
 import { isInteractionLocked, onScrollSettle } from './scroll-guard.ts';
 
@@ -289,14 +290,14 @@ let decisionChipsDispose: (() => void) | null = null;
 let decisionScanTimer: ReturnType<typeof setTimeout> | null = null;
 let unbindDecisionSettle: (() => void) | null = null;
 
-function scheduleDecisionScan(): void {
+function scheduleDecisionScan(delayMs = 100): void {
   if (isInteractionLocked()) return;
   if (decisionScanTimer !== null) return;
   decisionScanTimer = setTimeout(() => {
     decisionScanTimer = null;
     if (isInteractionLocked()) return;
     scanAndEnhanceDecisions();
-  }, 100);
+  }, delayMs);
 }
 
 /** Chip copy: localized through the shared bridge (issue #153). */
@@ -309,33 +310,21 @@ const COPY = {
 export function installDecisionChips(): () => void {
   if (typeof window === 'undefined' || typeof document === 'undefined') return () => {};
   // Same lifecycle contract as installImageEnhancer: a reload replaces the
-  // observer instead of accumulating one per plugin load.
+  // handler instead of accumulating one per plugin load.
   decisionChipsDispose?.();
   injectStyles();
 
-  const observer = new MutationObserver(() => {
-    scheduleDecisionScan();
-  });
+  const unbindBody = observeBodyMutations(
+    () => scheduleDecisionScan(100),
+    () => scanAndEnhanceDecisions(),
+  );
 
   unbindDecisionSettle = onScrollSettle(() => {
-    scheduleDecisionScan();
+    scheduleDecisionScan(200);
   });
 
-  const setup = () => {
-    if (document.body) {
-      observer.observe(document.body, { childList: true, subtree: true });
-      scanAndEnhanceDecisions();
-    }
-  };
-
-  if (document.readyState === 'loading') {
-    window.addEventListener('DOMContentLoaded', setup, { once: true });
-  } else {
-    setup();
-  }
-
   const dispose = (): void => {
-    observer.disconnect();
+    unbindBody();
     if (unbindDecisionSettle !== null) {
       unbindDecisionSettle();
       unbindDecisionSettle = null;
@@ -344,7 +333,6 @@ export function installDecisionChips(): () => void {
       clearTimeout(decisionScanTimer);
       decisionScanTimer = null;
     }
-    window.removeEventListener('DOMContentLoaded', setup);
     if (decisionChipsDispose === dispose) decisionChipsDispose = null;
   };
   decisionChipsDispose = dispose;

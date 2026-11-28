@@ -31,13 +31,16 @@ function cssRule(cssSrc: string, selector: string): string {
 }
 
 test('embedded .agy-console and modal body share anti-flicker CSS safeguards', () => {
-	const modalScrollPause = cssRule(MODAL_CSS, 'html.agy-scrolling :is(.agy-modal-panel, .agy-modal-panel *)');
-	assert.match(modalScrollPause, /animation-play-state:\s*paused\s*!important/);
-	assert.match(modalScrollPause, /transition:\s*none\s*!important/);
+	const scrollPause = cssRule(
+		MODAL_CSS,
+		'html.agy-scrolling :is(.agy-modal-panel, .agy-console) :is(.agy-spinner, .agy-shimmer-track::after, .agy-progress-fill, .agy-card-hover, .agy-btn, .agy-toggle, .agy-pulse-dot)',
+	);
+	assert.match(scrollPause, /animation-play-state:\s*paused\s*!important/);
+	assert.match(scrollPause, /transition:\s*none\s*!important/);
+	assert.doesNotMatch(MODAL_CSS.replace(/\/\*[\s\S]*?\*\//g, ''), /html\.agy-scrolling[^{]*\*/);
 
-	const consoleScrollPause = cssRule(MODAL_CSS, 'html.agy-scrolling :is(.agy-console, .agy-console *)');
-	assert.match(consoleScrollPause, /animation-play-state:\s*paused\s*!important/);
-	assert.match(consoleScrollPause, /transition:\s*none\s*!important/);
+	const hoverRule = cssRule(GLOBAL_CSS, 'html:not(.agy-scrolling) .agy-card-hover:hover');
+	assert.match(hoverRule, /border-color:/);
 
 	const modalBodyRule = cssRule(MODAL_CSS, '.agy-modal-body');
 	assert.match(modalBodyRule, /overflow-anchor:\s*none/);

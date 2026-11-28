@@ -30,20 +30,23 @@ const idleListeners = new Set<() => void>();
 // This flag is the single source of truth for "an overlay owns the screen".
 let overlaySuspended = false;
 let overlaySuspendRefs = 0;
+let scrollClassApplied = false;
 
 /**
- * Publish "a scroll gesture is active" to CSS.
+ * Publish "a scroll gesture is active" to CSS while an overlay/console is open.
  *
  * Decorative animation (the quota shimmer, progress transitions) keeps the
  * compositor repainting its subtree every frame; under a moving scroller with a
  * rounded, shadowed panel that is the observable "scrolling the console flashes"
- * symptom. The class lets global-css pause those effects for the duration of the
- * gesture instead of asking every component to subscribe to scroll state.
+ * symptom. Toggling on <html> ONLY when a console/overlay is actually mounted
+ * avoids pointless root class mutations (and style invalidation) while
+ * scrolling the conversation timeline.
  */
 function syncScrollClass(active: boolean): void {
 	if (typeof document === 'undefined' || !document.documentElement) return;
 	try {
 		document.documentElement.classList.toggle('agy-scrolling', active);
+		scrollClassApplied = active;
 	} catch {
 		/* a host without classList must not break scrolling */
 	}
@@ -52,13 +55,15 @@ function syncScrollClass(active: boolean): void {
 function onScrollActivity(): void {
 	if (!isScrolling) {
 		isScrolling = true;
-		syncScrollClass(true);
+		if ((overlaySuspended || overlaySuspendRefs > 0) && !scrollClassApplied) {
+			syncScrollClass(true);
+		}
 	}
 	if (scrollTimer !== null) clearTimeout(scrollTimer);
 	scrollTimer = setTimeout(() => {
 		isScrolling = false;
 		scrollTimer = null;
-		syncScrollClass(false);
+		if (scrollClassApplied) syncScrollClass(false);
 		for (const fn of idleListeners) {
 			try { fn(); } catch { /* ignore listener errors */ }
 		}
@@ -86,6 +91,7 @@ export function setOverlaySuspended(active: boolean): void {
 	if (overlaySuspended === active) return;
 	overlaySuspended = active;
 	if (!active && overlaySuspendRefs === 0) {
+		if (scrollClassApplied) syncScrollClass(false);
 		for (const fn of settleListeners) {
 			try { fn(); } catch { /* ignore listener errors */ }
 		}
@@ -101,6 +107,7 @@ export function acquireOverlaySuspend(): () => void {
 		released = true;
 		overlaySuspendRefs = Math.max(0, overlaySuspendRefs - 1);
 		if (!overlaySuspended && overlaySuspendRefs === 0) {
+			if (scrollClassApplied) syncScrollClass(false);
 			for (const fn of settleListeners) {
 				try { fn(); } catch { /* ignore listener errors */ }
 			}

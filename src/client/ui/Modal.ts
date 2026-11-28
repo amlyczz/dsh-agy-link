@@ -7,7 +7,7 @@
 // suspends the plugin's DOM scanners and toggles `agy-modal-open` on <html> so
 // CSS locks the conversation scroller.
 
-import { h, useEffect, reactDom } from '../react.ts';
+import { h, useEffect, useRef, reactDom } from '../react.ts';
 import { win } from '../api.ts';
 import { uiIcon } from '../icons.ts';
 import { setOverlaySuspended } from '../scroll-guard.ts';
@@ -94,8 +94,24 @@ export interface ModalProps {
 	children: unknown;
 }
 
-/** Generic full-screen console overlay: backdrop + panel + header + scroll body. */
+function attachWheelBlock(el: HTMLElement | null): () => void {
+	if (!el || typeof el.addEventListener !== 'function') return () => {};
+	const block = (e: Event): void => {
+		e?.preventDefault?.();
+	};
+	el.addEventListener('wheel', block, { passive: false });
+	el.addEventListener('touchmove', block, { passive: false });
+	return () => {
+		el.removeEventListener?.('wheel', block);
+		el.removeEventListener?.('touchmove', block);
+	};
+}
+
+/** Generic full-screen console overlay: scrim + panel + header + scroll body. */
 export function Modal({ heading, closeLabel, onClose, ariaLabelledby, children }: ModalProps): unknown {
+	const scrimRef = useRef<HTMLElement | null>(null);
+	const headRef = useRef<HTMLElement | null>(null);
+
 	useEffect(() => {
 		const onKey = (e: any) => {
 			if (e.key === 'Escape') {
@@ -107,25 +123,16 @@ export function Modal({ heading, closeLabel, onClose, ariaLabelledby, children }
 		return () => win.removeEventListener?.('keydown', onKey, true);
 	}, []);
 
-	// The overlay owns the pointer. Wheel/touch over ANY part of the console that
-	// is not its own scroll area must not reach the page behind it: React attaches
-	// wheel passively, so preventDefault() inside onWheel is ignored — this is a
-	// native NON-PASSIVE capture listener instead.
+	// Isolate wheel/touch chaining ONLY on the full-bleed backdrop scrim and
+	// modal header — NEVER on document or any ancestor of `.agy-modal-body`.
+	// That keeps Chromium GPU compositor-thread scrolling enabled inside `.agy-modal-body`
+	// while overscroll-behavior:contain stops edge momentum leakage.
 	useEffect(() => {
-		if (typeof document === 'undefined') return;
-		const block = (e: any): void => {
-			const target = e?.target as { closest?: (selector: string) => unknown } | null;
-			if (typeof target?.closest !== 'function') return;
-			if (target.closest('.agy-modal-backdrop') === null) return;
-			// The console's own scroller keeps its native scrolling.
-			if (target.closest('.agy-modal-body') !== null) return;
-			e.preventDefault?.();
-		};
-		document.addEventListener('wheel', block, { passive: false, capture: true });
-		document.addEventListener('touchmove', block, { passive: false, capture: true });
+		const offScrim = attachWheelBlock(scrimRef.current);
+		const offHead = attachWheelBlock(headRef.current);
 		return () => {
-			document.removeEventListener('wheel', block, true);
-			document.removeEventListener('touchmove', block, true);
+			offScrim();
+			offHead();
 		};
 	}, []);
 
@@ -135,9 +142,16 @@ export function Modal({ heading, closeLabel, onClose, ariaLabelledby, children }
 			if (e.target === e.currentTarget) onClose();
 		},
 	},
+		h('div', {
+			className: 'agy-modal-scrim',
+			'aria-hidden': true,
+			ref: (el: HTMLElement | null) => { scrimRef.current = el; },
+			onClick: onClose,
+		}),
 		h('div', { className: 'agy-modal-panel', role: 'dialog', 'aria-modal': true, ...(ariaLabelledby ? { 'aria-labelledby': ariaLabelledby } : {}) },
 			h('div', {
 				className: 'agy-modal-head',
+				ref: (el: HTMLElement | null) => { headRef.current = el; },
 				style: {
 					display: 'flex',
 					alignItems: 'center',

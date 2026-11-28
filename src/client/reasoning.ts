@@ -1,3 +1,4 @@
+import { observeBodyMutations } from './dom-observer.ts';
 import { isInteractionLocked, onScrollSettle } from './scroll-guard.ts';
 
 // Client-side reasoning presentation (dsh-agy-link).
@@ -138,6 +139,8 @@ export function tryExpandThinkRow(root: HTMLElement): void {
 	// clientHeight to avoid forced synchronous layout (Layout Thrashing).
 	const isExpanded =
 		toggle.getAttribute('aria-expanded') === 'true' ||
+		toggle.getAttribute('data-state') === 'open' ||
+		root.getAttribute('data-state') === 'open' ||
 		toggle.dataset.expanded === 'true' ||
 		root.dataset.expanded === 'true' ||
 		(!body.hidden && body.style.display !== 'none' && body.clientHeight > 8);
@@ -173,64 +176,47 @@ export function scanThinkingRows(): void {
 // Streaming conversations mutate the DOM at high frequency: coalesce
 // mutation bursts into one scan pass (mirrors the mermaid scanner's debounce).
 let scanTimer: ReturnType<typeof setTimeout> | null = null;
-function scheduleScan(): void {
+function scheduleScan(delayMs = 150): void {
 	if (isInteractionLocked()) return;
 	if (scanTimer !== null) return;
 	scanTimer = setTimeout(() => {
 		scanTimer = null;
 		if (isInteractionLocked()) return;
 		scanThinkingRows();
-	}, 150);
+	}, delayMs);
 }
 
-let activeObserver: MutationObserver | null = null;
-let domContentLoadedHandler: (() => void) | null = null;
+let unbindBody: (() => void) | null = null;
 let unbindSettle: (() => void) | null = null;
 
 /**
  * Install the auto-expand reasoning overlay. Returns a disposer that
- * disconnects the MutationObserver — wrap it in ctx.effect so a plugin
- * reload cannot stack observers.
+ * disconnects the observer subscription — wrap it in ctx.effect so a plugin
+ * reload cannot stack handlers.
  */
 export function installAutoExpandReasoning(): () => void {
 	if (typeof window === 'undefined' || typeof document === 'undefined') return () => {};
 	disposeAutoExpandReasoning();
 	injectStyles();
-	const observer = new MutationObserver(() => {
-		scheduleScan();
-	});
-	activeObserver = observer;
+	unbindBody = observeBodyMutations(
+		() => scheduleScan(150),
+		() => scanThinkingRows(),
+	);
 	unbindSettle = onScrollSettle(() => {
-		scheduleScan();
+		scheduleScan(60);
 	});
-	const setupObserver = () => {
-		if (document.body) {
-			observer.observe(document.body, { childList: true, subtree: true });
-			scanThinkingRows();
-		}
-	};
-	if (document.readyState === 'loading') {
-		domContentLoadedHandler = setupObserver;
-		window.addEventListener('DOMContentLoaded', setupObserver, { once: true });
-	} else {
-		setupObserver();
-	}
 	return disposeAutoExpandReasoning;
 }
 
 /** Disconnect the observer and cancel pending work. */
 export function disposeAutoExpandReasoning(): void {
-	if (activeObserver !== null) {
-		activeObserver.disconnect();
-		activeObserver = null;
+	if (unbindBody !== null) {
+		unbindBody();
+		unbindBody = null;
 	}
 	if (unbindSettle !== null) {
 		unbindSettle();
 		unbindSettle = null;
-	}
-	if (domContentLoadedHandler !== null) {
-		window.removeEventListener('DOMContentLoaded', domContentLoadedHandler);
-		domContentLoadedHandler = null;
 	}
 	if (scanTimer !== null) {
 		clearTimeout(scanTimer);

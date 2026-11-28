@@ -85,7 +85,7 @@ export function AccountsPanel(props: AccountsPanelProps): unknown {
 	const pinnedIds = resolveFamilyPinnedIds(pool, optimisticActiveByFamily, optimisticActiveId);
 	const now = Date.now();
 
-	return accounts.map((acc: ManagedAccount) => {
+	return accounts.map((acc: ManagedAccount, accIndex: number) => {
 		const isPrimary = acc.id === pool?.primaryAccountId;
 		const authState = accountAuthState(acc);
 		const isAuthRequired = authState !== 'healthy';
@@ -105,7 +105,6 @@ export function AccountsPanel(props: AccountsPanelProps): unknown {
 		const isEditingProxy = editingProxyId === acc.id;
 		const isEditingAlias = editingAliasId === acc.id;
 		const isExpanded = expandedModels[acc.id] ?? false;
-		const accIndex = accounts.indexOf(acc);
 
 		const cardStyle = {
 			...S.card!,
@@ -123,7 +122,7 @@ export function AccountsPanel(props: AccountsPanelProps): unknown {
 		};
 		const displayAlias = accountDisplayAlias(acc, accIndex, t);
 
-		const childModels = buildAccountModelRows(acc, accountModels?.[acc.id]);
+		const childModels = isExpanded ? buildAccountModelRows(acc, accountModels?.[acc.id]) : [];
 		const renderQuotaBar = (label: string, familyKey: QuotaFamily): unknown => {
 			const cooling = isFamilyCooling(acc, familyKey, now);
 			const isFamActive = Boolean(acc.enabled && !isAuthRequired && !cooling && activeIds[familyKey] === acc.id);

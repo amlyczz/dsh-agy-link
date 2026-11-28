@@ -272,7 +272,7 @@ body.dark,
 .agy-card-hover {
 	transition: border-color 0.12s ease;
 }
-.agy-card-hover:hover {
+html:not(.agy-scrolling) .agy-card-hover:hover {
 	border-color: var(--agy-border-card-primary, #3b82f6) !important;
 }
 

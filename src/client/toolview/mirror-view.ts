@@ -49,7 +49,8 @@ function useSeat(run: string, step: number): ReturnType<typeof toolSeatFor> {
 	const subscribe = R2.useEffect;
 	if (subscribe !== undefined) {
 		subscribe(() => {
-			const unsubscribe = subscribeToolSeats(() => setTick((n) => n + 1));
+			if (run === '') return undefined;
+			const unsubscribe = subscribeToolSeats(() => setTick((n) => n + 1), run);
 			// First lookup may start the fetch that will notify us.
 			toolSeatFor(run, step);
 			return unsubscribe;

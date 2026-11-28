@@ -1,3 +1,4 @@
+import { observeBodyMutations } from './dom-observer.ts';
 import { isInteractionLocked, onScrollSettle } from './scroll-guard.ts';
 import { formatTokenCount, calcTokenReduction, formatCompactionSummary } from '../common/compaction.ts';
 import { translateOr } from './i18n-bridge.ts';
@@ -337,6 +338,10 @@ export function scanAndEnhanceCompactionCards(root: ParentNode = document): void
     'p:not([data-agy-compaction-scanned="true"]):not([data-agy-compaction-rendered="true"])',
   );
   for (const p of Array.from(paragraphs)) {
+    if (typeof p.closest === 'function' && p.closest('.agy-modal-backdrop, .agy-console, .agy-compaction-card') !== null) {
+      p.setAttribute('data-agy-compaction-scanned', 'true');
+      continue;
+    }
     const text = p.textContent || '';
     if (!text.includes('class="agy-compaction-card"') && !text.includes('agy-compaction-card')) {
       p.setAttribute('data-agy-compaction-scanned', 'true');
@@ -396,14 +401,14 @@ let compactionDispose: (() => void) | null = null;
 let compactionScanTimer: ReturnType<typeof setTimeout> | null = null;
 let unbindCompactionSettle: (() => void) | null = null;
 
-function scheduleCompactionScan(): void {
+function scheduleCompactionScan(delayMs = 100): void {
   if (isInteractionLocked()) return;
   if (compactionScanTimer !== null) return;
   compactionScanTimer = setTimeout(() => {
     compactionScanTimer = null;
     if (isInteractionLocked()) return;
     scanAndEnhanceCompactionCards();
-  }, 100);
+  }, delayMs);
 }
 
 export function installCompactionCard(): () => void {
@@ -411,35 +416,24 @@ export function installCompactionCard(): () => void {
   compactionDispose?.();
   injectStyles();
 
-  const observer = new MutationObserver(() => {
-    scheduleCompactionScan();
-  });
+  const unbindBody = observeBodyMutations(
+    () => scheduleCompactionScan(100),
+    () => scanAndEnhanceCompactionCards(),
+  );
 
   unbindCompactionSettle = onScrollSettle(() => {
-    scheduleCompactionScan();
+    scheduleCompactionScan(240);
   });
 
-  const setup = () => {
-    if (document.body) {
-      observer.observe(document.body, { childList: true, subtree: true });
-      scanAndEnhanceCompactionCards();
-    }
-  };
-
-  if (document.readyState === 'loading') {
-    document.addEventListener('DOMContentLoaded', setup, { once: true });
-  } else {
-    setup();
-  }
-
   const dispose = () => {
+    unbindBody();
     if (compactionScanTimer !== null) {
       clearTimeout(compactionScanTimer);
       compactionScanTimer = null;
     }
-    observer.disconnect();
     unbindCompactionSettle?.();
     unbindCompactionSettle = null;
+    if (compactionDispose === dispose) compactionDispose = null;
   };
 
   compactionDispose = dispose;

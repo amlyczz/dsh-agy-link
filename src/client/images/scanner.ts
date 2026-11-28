@@ -1,4 +1,5 @@
 // DOM scanner that turns rendered image/media alt-text and file links into previews and native file handlers.
+import { observeBodyMutations } from '../dom-observer.ts';
 import { isInteractionLocked, onScrollSettle } from '../scroll-guard.ts';
 import { translateOr } from '../i18n-bridge.ts';
 import { buildMediaUrl, getOrigin, isImageFile, isVideoFile, isAudioFile, isLocalFilePath, openInSystem, shouldUseBuiltInMediaOnly } from './media.ts';
@@ -513,14 +514,14 @@ let imageScanTimer: ReturnType<typeof setTimeout> | null = null;
 let unbindImageSettle: (() => void) | null = null;
 let delegatedClickListener: ((e: MouseEvent) => void) | null = null;
 
-function scheduleImageScan(): void {
+function scheduleImageScan(delayMs = 100): void {
   if (isInteractionLocked()) return;
   if (imageScanTimer !== null) return;
   imageScanTimer = setTimeout(() => {
     imageScanTimer = null;
     if (isInteractionLocked()) return;
     scanAndEnhanceImages();
-  }, 100);
+  }, delayMs);
 }
 
 function handleGlobalLinkClick(e: MouseEvent): void {
@@ -549,32 +550,23 @@ export function installImageEnhancer(ctx?: any): () => void {
   imageEnhancerDispose?.();
   injectStyles();
 
-  const observer = new MutationObserver((mutations) => {
-    if (hasRelevantMutation(mutations)) scheduleImageScan();
-  });
+  const unbindBody = observeBodyMutations(
+    (mutations) => {
+      if (isInteractionLocked()) return;
+      if (hasRelevantMutation(mutations)) scheduleImageScan(100);
+    },
+    () => scanAndEnhanceImages(),
+  );
 
   unbindImageSettle = onScrollSettle(() => {
-    scheduleImageScan();
+    scheduleImageScan(100);
   });
 
   delegatedClickListener = handleGlobalLinkClick;
   document.addEventListener('click', delegatedClickListener, true);
 
-  const setup = () => {
-    if (document.body) {
-      observer.observe(document.body, { childList: true, subtree: true });
-      scanAndEnhanceImages();
-    }
-  };
-
-  if (document.readyState === 'loading') {
-    window.addEventListener('DOMContentLoaded', setup, { once: true });
-  } else {
-    setup();
-  }
-
   const dispose = (): void => {
-    observer.disconnect();
+    unbindBody();
     if (unbindImageSettle !== null) {
       unbindImageSettle();
       unbindImageSettle = null;
@@ -587,7 +579,6 @@ export function installImageEnhancer(ctx?: any): () => void {
       document.removeEventListener('click', delegatedClickListener, true);
       delegatedClickListener = null;
     }
-    window.removeEventListener('DOMContentLoaded', setup);
     if (imageEnhancerDispose === dispose) imageEnhancerDispose = null;
   };
   imageEnhancerDispose = dispose;

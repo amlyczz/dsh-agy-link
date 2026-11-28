@@ -6,7 +6,7 @@
 import type { AccountPoolData } from '../common/pool-types.ts';
 import type { WarmupStatusSnapshot } from '../common/warmup-types.ts';
 import { base, win, timedSignal, STATUS_TIMEOUT_MS } from './api.ts';
-import { useEffect, useState } from './react.ts';
+import { useEffect, useRef, useState } from './react.ts';
 import { isScrollActive, onScrollIdle } from './scroll-guard.ts';
 import { setBuiltInMediaPreviewOnly } from './images/media.ts';
 
@@ -149,11 +149,58 @@ function loadInitialStatusCache(): StatusPayload | null {
 let statusCache: StatusPayload | null = loadInitialStatusCache();
 setBuiltInMediaPreviewOnly(statusCache?.builtInMediaPreviewOnly === true);
 let lastEtag: string | null = null;
-let inFlightStatus: Promise<{ kind: 'ok'; data: StatusPayload } | { kind: 'not-modified' } | { kind: 'error' }> | null = null;
+let lastPublishedEtag: string | null = null;
+let lastPublishedJson: string | null = null;
+let pendingPersistHandle: { kind: 'idle' | 'timer'; id: number } | null = null;
+let pendingPersistJson: string | null = null;
+let inFlightStatus: Promise<{ kind: 'ok'; data: StatusPayload; etag: string | null } | { kind: 'not-modified' } | { kind: 'error' }> | null = null;
 
-async function fetchStatusRaw(force: boolean): Promise<{ kind: 'ok'; data: StatusPayload } | { kind: 'not-modified' } | { kind: 'error' }> {
+function safeStringify(st: StatusPayload | null): string | null {
+	if (st === null) return null;
+	try {
+		return JSON.stringify(st);
+	} catch {
+		return null;
+	}
+}
+
+function cancelPendingPersist(): void {
+	if (pendingPersistHandle === null) return;
+	const cancelIdle = (win as unknown as { cancelIdleCallback?: (id: number) => void }).cancelIdleCallback;
+	if (pendingPersistHandle.kind === 'idle' && typeof cancelIdle === 'function') {
+		cancelIdle(pendingPersistHandle.id);
+	} else {
+		clearTimeout(pendingPersistHandle.id);
+	}
+	pendingPersistHandle = null;
+}
+
+function schedulePersistStatus(json: string): void {
+	if (!win.localStorage) return;
+	pendingPersistJson = json;
+	if (pendingPersistHandle !== null) return;
+	const flush = () => {
+		pendingPersistHandle = null;
+		const payload = pendingPersistJson;
+		pendingPersistJson = null;
+		if (payload === null) return;
+		try {
+			win.localStorage?.setItem(STATUS_CACHE_KEY, payload);
+		} catch {
+			// Ignore storage quota / parsing errors
+		}
+	};
+	const ric = (win as unknown as { requestIdleCallback?: (cb: () => void, opts?: { timeout: number }) => number }).requestIdleCallback;
+	if (typeof ric === 'function') {
+		pendingPersistHandle = { kind: 'idle', id: ric(flush, { timeout: 1000 }) };
+	} else {
+		pendingPersistHandle = { kind: 'timer', id: setTimeout(flush, 0) as unknown as number };
+	}
+}
+
+async function fetchStatusRaw(force: boolean): Promise<{ kind: 'ok'; data: StatusPayload; etag: string | null } | { kind: 'not-modified' } | { kind: 'error' }> {
 	if (!force && inFlightStatus !== null) return inFlightStatus;
-	const job = (async (): Promise<{ kind: 'ok'; data: StatusPayload } | { kind: 'not-modified' } | { kind: 'error' }> => {
+	const job = (async (): Promise<{ kind: 'ok'; data: StatusPayload; etag: string | null } | { kind: 'not-modified' } | { kind: 'error' }> => {
 		try {
 			const init: Record<string, unknown> = {};
 			const signal = timedSignal(STATUS_TIMEOUT_MS);
@@ -173,7 +220,7 @@ async function fetchStatusRaw(force: boolean): Promise<{ kind: 'ok'; data: Statu
 			const etag = res.headers?.get?.('etag') ?? res.headers?.get?.('ETag') ?? null;
 			if (typeof etag === 'string' && etag !== '') lastEtag = etag;
 			const data = (await res.json?.()) as StatusPayload;
-			return data && typeof data === 'object' ? { kind: 'ok', data } : { kind: 'error' };
+			return data && typeof data === 'object' ? { kind: 'ok', data, etag: typeof etag === 'string' && etag !== '' ? etag : null } : { kind: 'error' };
 		} catch {
 			return { kind: 'error' };
 		}
@@ -245,13 +292,14 @@ function bindSettleFlush(): void {
 }
 
 /** Single writer for the shared status snapshot (poll loop, refresh, tests). */
-function publishStatus(st: StatusPayload): void {
+function publishStatus(st: StatusPayload, etag: string | null = null, preSerialized: string | null = null): void {
+	const json = preSerialized ?? safeStringify(st);
 	statusCache = st;
+	lastPublishedEtag = etag;
+	lastPublishedJson = json;
 	setBuiltInMediaPreviewOnly(st.builtInMediaPreviewOnly === true);
-	try {
-		win.localStorage?.setItem(STATUS_CACHE_KEY, JSON.stringify(st));
-	} catch {
-		// Ignore storage quota / parsing errors
+	if (json !== null) {
+		schedulePersistStatus(json);
 	}
 	if (isScrollActive()) {
 		pendingPublish = st;
@@ -268,7 +316,7 @@ export function getStatusSnapshot(): StatusPayload | null {
 
 /** Publish an externally obtained snapshot to every mounted consumer. */
 export function publishStatusSnapshot(st: StatusPayload): void {
-	publishStatus(st)
+	publishStatus(st, null, null)
 }
 
 async function statusPollTick(force = false): Promise<void> {
@@ -277,11 +325,20 @@ async function statusPollTick(force = false): Promise<void> {
 	const seq = ++statusFetchSeq;
 	const res = await fetchStatusRaw(force);
 	// A slow response from an older tick must never overwrite newer data.
-	// 304 Not Modified or equal JSON skips notification and re-renders.
+	// 304 Not Modified, unchanged ETag, or equal JSON skips notification and re-renders.
 	if (res.kind === 'ok' && seq === statusFetchSeq) {
-		if (!isStatusEqual(statusCache, res.data)) {
-			publishStatus(res.data);
+		if (res.etag !== null && res.etag === lastPublishedEtag) return;
+		const nextJson = safeStringify(res.data);
+		if (lastPublishedJson !== null && nextJson !== null) {
+			if (nextJson === lastPublishedJson) {
+				lastPublishedEtag = res.etag;
+				return;
+			}
+		} else if (isStatusEqual(statusCache, res.data)) {
+			lastPublishedEtag = res.etag;
+			return;
 		}
+		publishStatus(res.data, res.etag, nextJson);
 	}
 }
 
@@ -338,6 +395,10 @@ export function disposeStatusPolling(): void {
 	visibilityCleanup?.();
 	visibilityCleanup = null;
 	lastEtag = null;
+	lastPublishedEtag = null;
+	lastPublishedJson = null;
+	cancelPendingPersist();
+	pendingPersistJson = null;
 	inFlightStatus = null;
 	pendingPublish = null;
 }
@@ -360,4 +421,27 @@ export function useAgyStatus(): { status: StatusPayload | null; refresh: () => P
 	}, []);
 	const refresh = (): Promise<void> => statusPollTick(true);
 	return { status, refresh };
+}
+
+/**
+ * Subscribe only to a derived slice of StatusPayload so per-message timeline
+ * controls ignore unrelated quota/warmup ticks.
+ */
+export function useStatusSelector<T>(selector: (status: StatusPayload | null) => T): T {
+	const [selected, setSelected] = useState<T>(() => selector(statusCache));
+	const selectorRef = useRef(selector);
+	selectorRef.current = selector;
+	useEffect(() => {
+		const listener = (next: StatusPayload): void => {
+			const computed = selectorRef.current(next);
+			setSelected((prev) => (Object.is(prev, computed) ? prev : computed));
+		};
+		statusListeners.add(listener);
+		ensureStatusPolling();
+		return () => {
+			statusListeners.delete(listener);
+			stopStatusPollingIfIdle();
+		};
+	}, []);
+	return selected;
 }

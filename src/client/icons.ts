@@ -5,6 +5,7 @@
 
 import { BRAND_COLORS, BRAND_PATHS, UI_PATHS } from './brand-icons.ts';
 import { h } from './react.ts';
+import { isScrollActive, onScrollIdle } from './scroll-guard.ts';
 
 export type BrandKey = keyof typeof BRAND_PATHS;
 export type UiIconKey = keyof typeof UI_PATHS;
@@ -173,6 +174,22 @@ function navIconCss(logoUrl: string): string {
 	].join('\n');
 }
 
+const NAV_SYNC_DEBOUNCE_MS = 150;
+
+function isOnlyConversationMutation(mutations: readonly MutationRecord[]): boolean {
+	if (mutations.length === 0) return false;
+	for (let i = 0; i < mutations.length; i++) {
+		const m = mutations[i];
+		if (!m) continue;
+		const t = m.target as Node | null | undefined;
+		const el = t && t.nodeType === 1 ? (t as Element) : t?.parentElement ?? null;
+		if (!el || typeof el.closest !== 'function' || el.closest('[data-conversation-scroll]') === null) {
+			return false;
+		}
+	}
+	return true;
+}
+
 export function installSettingsNavIcon(_ctx: unknown, resolveLabel: () => string): () => void {
 	if (typeof document === 'undefined') return () => {};
 	const tag = document.createElement('style');
@@ -182,10 +199,11 @@ export function installSettingsNavIcon(_ctx: unknown, resolveLabel: () => string
 	const head = document.head ?? document.documentElement;
 	if (head) head.appendChild(tag);
 	let disposed = false;
-	let scheduled = false;
+	let syncTimer: ReturnType<typeof setTimeout> | null = null;
+	let unbindScrollIdle: (() => void) | null = null;
 	const sync = () => {
-		scheduled = false;
-		if (disposed) return;
+		syncTimer = null;
+		if (disposed || isScrollActive()) return;
 		const wanted = resolveLabel();
 		// Only touch the DOM when the marker is not already correct. Unconditional
 		// writes made every sync pass enqueue another sync pass (the observer
@@ -199,17 +217,29 @@ export function installSettingsNavIcon(_ctx: unknown, resolveLabel: () => string
 			else row.removeAttribute(NAV_ICON_MARKER);
 		}
 	};
-	const schedule = () => {
-		if (scheduled || disposed) return;
-		scheduled = true;
-		queueMicrotask(sync);
+	const schedule = (mutations?: readonly MutationRecord[]) => {
+		if (disposed) return;
+		if (mutations && isOnlyConversationMutation(mutations)) return;
+		if (isScrollActive()) {
+			if (unbindScrollIdle === null) {
+				unbindScrollIdle = onScrollIdle(() => {
+					const unbind = unbindScrollIdle;
+					unbindScrollIdle = null;
+					unbind?.();
+					if (!disposed) schedule();
+				});
+			}
+			return;
+		}
+		if (syncTimer !== null) return;
+		syncTimer = setTimeout(sync, NAV_SYNC_DEBOUNCE_MS);
 	};
 	sync();
 	let observer: MutationObserver | null = null;
 	const setupObserver = () => {
 		if (disposed || !document.body) return;
 		try {
-			observer = new MutationObserver(schedule);
+			observer = new MutationObserver((mutations) => schedule(mutations));
 			// attributeFilter is load-bearing: sync() writes NAV_ICON_MARKER, and an
 			// unfiltered subtree observer re-fires on its own writes (measured 5
 			// self-induced passes per host mutation). characterData is deliberately
@@ -232,6 +262,15 @@ export function installSettingsNavIcon(_ctx: unknown, resolveLabel: () => string
 	}
 	return () => {
 		disposed = true;
+		if (syncTimer !== null) {
+			clearTimeout(syncTimer);
+			syncTimer = null;
+		}
+		if (unbindScrollIdle !== null) {
+			unbindScrollIdle();
+			unbindScrollIdle = null;
+		}
+		window.removeEventListener('DOMContentLoaded', setupObserver);
 		if (observer !== null) {
 			observer.disconnect();
 			observer = null;

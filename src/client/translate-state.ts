@@ -8,7 +8,8 @@
 
 import { h, useEffect, useState, win, base, currentSessionId, type ClientContextLike } from './translate-context.ts'
 import { timedSignal, STATUS_TIMEOUT_MS } from './api.ts'
-import { isUiVisible, useAgyStatus } from './status.ts'
+import { isScrollActive, onScrollIdle } from './scroll-guard.ts'
+import { isUiVisible, useStatusSelector } from './status.ts'
 import { geminiMark } from './translate-card.ts'
 
 const TRANSLATE_REQUEST_TIMEOUT_MS = 180_000
@@ -241,6 +242,19 @@ function tooltipText(props: Record<string, unknown> | undefined, key: string, fa
 const ACTION_STATE = new Map<string, ActionState>()
 const ACTION_INFLIGHT = new Set<string>()
 const ACTION_LISTENERS = new Map<string, Set<(next: ActionState) => void>>()
+const MAX_PROBED_CACHE = 512
+const PROBE_CACHE_TTL_MS = 60_000
+const PROBED_AT = new Map<string, number>()
+
+function markProbed(key: string): void {
+	PROBED_AT.delete(key)
+	PROBED_AT.set(key, Date.now())
+	while (PROBED_AT.size > MAX_PROBED_CACHE) {
+		const oldest = PROBED_AT.keys().next().value
+		if (oldest === undefined) break
+		PROBED_AT.delete(oldest)
+	}
+}
 
 function actionKey(sessionId: string, messageId: string): string {
 	return sessionId + '\u0000' + messageId
@@ -256,6 +270,8 @@ export function setActionState(key: string, next: ActionState): void {
 	ACTION_STATE.set(key, next)
 	if (next === 'working') ACTION_INFLIGHT.add(key)
 	else ACTION_INFLIGHT.delete(key)
+	if (next === 'done') markProbed(key)
+	else if (next === 'idle') PROBED_AT.delete(key)
 	const listeners = ACTION_LISTENERS.get(key)
 	if (listeners === undefined) return
 	for (const listener of [...listeners]) {
@@ -313,6 +329,7 @@ export const TranslateAction = (props?: Record<string, unknown>): unknown => {
 	const ctx = props?.ctx as ClientContextLike | undefined
 	const sessionId = injectedSession !== '' ? injectedSession : ctx === undefined ? '' : currentSessionId(ctx)
 	const key = actionKey(sessionId, messageId)
+	const visible = useStatusSelector((s) => isUiVisible(s, 'showTranslateAction'))
 	const [state, setState] = useState<ActionState>(() => actionStateOf(key))
 
 	// Live updates: whoever owns the in-flight request, every mounted instance —
@@ -323,11 +340,17 @@ export const TranslateAction = (props?: Record<string, unknown>): unknown => {
 	// durable record already exists for this reply. While the host reports it busy
 	// (an auto-translation this page did not start), keep asking: no request of
 	// ours will settle that spinner, so it used to stick until the next remount.
+	// Skip when hidden, recently probed for this message, or actively scrolling
+	// past historical items (messages that unmount before settle cost 0 fetches).
 	useEffect(() => {
-		if (messageId === '' || sessionId === '') return
+		if (!visible || messageId === '' || sessionId === '') return
+		if (ACTION_INFLIGHT.has(key)) return
+		const cachedAt = PROBED_AT.get(key)
+		if (cachedAt !== undefined && Date.now() - cachedAt < PROBE_CACHE_TTL_MS) return
 		let alive = true
 		let sawBusy = false
 		let timer: ReturnType<typeof setTimeout> | undefined
+		let cancelScroll: (() => void) | null = null
 		const probe = (): void => {
 			void getMessageState(sessionId, messageId).then((res) => {
 				if (!alive) return
@@ -345,18 +368,32 @@ export const TranslateAction = (props?: Record<string, unknown>): unknown => {
 					// The host finished without a record (failed or cancelled): release
 					// the spinner this probe raised so the reply can be translated again.
 					setActionState(key, 'idle')
+				} else {
+					markProbed(key)
 				}
 			})
 		}
-		probe()
+		if (isScrollActive()) {
+			cancelScroll = onScrollIdle(() => {
+				const unbind = cancelScroll
+				cancelScroll = null
+				unbind?.()
+				if (alive) probe()
+			})
+		} else {
+			probe()
+		}
 		return () => {
 			alive = false
 			if (timer !== undefined) clearTimeout(timer)
+			if (cancelScroll !== null) {
+				cancelScroll()
+				cancelScroll = null
+			}
 		}
-	}, [key, messageId, sessionId])
+	}, [key, messageId, sessionId, visible])
 
-	const { status } = useAgyStatus()
-	if (!isUiVisible(status, 'showTranslateAction')) return null
+	if (!visible) return null
 	if (messageId === '' || sessionId === '') return null
 
 	const apply = (next: ActionState): void => {

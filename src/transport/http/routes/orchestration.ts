@@ -10,12 +10,12 @@
 // used to drop, and the window from `usage_update.size`.
 import type { HostServices } from '../../../host/services.ts'
 import { snapshotOrchestration } from '../../../features/orchestration/live.ts'
-import { queryParam, runRoute, sendJson, type RawRes, type RouteRegistrar } from '../respond.ts'
+import { queryParam, runRoute, sendJsonWithEtag, type RawRes, type RouteRegistrar } from '../respond.ts'
 
 function handleOrchestration(_services: HostServices, req: unknown, res: unknown): void {
   runRoute(res, async () => {
     const session = queryParam(req, 'session')
-    sendJson(res as RawRes, 200, {
+    sendJsonWithEtag(req, res as RawRes, 200, {
       ok: true,
       orchestration: snapshotOrchestration(session),
     })

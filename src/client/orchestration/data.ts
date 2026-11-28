@@ -3,8 +3,9 @@
 // One fetch per tick of `/plugins/agy-link/orchestration`, shared by everything
 // on screen: the panel body and the header chip read the same snapshot, so a
 // live turn costs one request per tick, not one per component.
-import { getJson } from '../api.ts'
+import { base, STATUS_TIMEOUT_MS, timedSignal, win } from '../api.ts'
 import { useEffect, useState } from '../react.ts'
+import { isScrollActive, onScrollIdle } from '../scroll-guard.ts'
 import type { OrchestrationResponse, OrchestrationSnapshot } from './types.ts'
 
 /** Fast enough to feel live while a turn streams, cheap because it is one GET. */
@@ -31,9 +32,41 @@ let currentSession = ''
 let timer: ReturnType<typeof setTimeout> | null = null
 let inFlight = false
 let failures = 0
+let lastEtag: string | null = null
+let lastSnapshotJson: string | null = null
+let pendingEmit = false
+let cancelScrollIdle: (() => void) | null = null
 
 function emit(): void {
-  for (const listener of listeners) listener()
+  for (const listener of [...listeners]) listener()
+}
+
+function clearDeferredEmit(): void {
+  pendingEmit = false
+  if (cancelScrollIdle !== null) {
+    cancelScrollIdle()
+    cancelScrollIdle = null
+  }
+}
+
+function scheduleEmit(): void {
+  if (isScrollActive()) {
+    pendingEmit = true
+    if (cancelScrollIdle === null) {
+      cancelScrollIdle = onScrollIdle(() => {
+        const unbind = cancelScrollIdle
+        cancelScrollIdle = null
+        unbind?.()
+        if (pendingEmit) {
+          pendingEmit = false
+          emit()
+        }
+      })
+    }
+    return
+  }
+  clearDeferredEmit()
+  emit()
 }
 
 function schedule(ms: number): void {
@@ -53,23 +86,65 @@ function noteFailure(): void {
   // page that has never loaded turns its spinner into an explanation.
   if (state.snapshot === null && failures >= UNAVAILABLE_AFTER_FAILURES && !state.unavailable) {
     state = { ...state, unavailable: true }
-    emit()
+    scheduleEmit()
   }
 }
 
 async function poll(): Promise<void> {
   if (inFlight || currentSession === '') return
+  if ((win.document as { hidden?: boolean } | undefined)?.hidden === true) {
+    if (currentSession !== '' && listeners.size > 0) {
+      schedule(state.snapshot?.live === true ? LIVE_POLL_MS : IDLE_POLL_MS)
+    }
+    return
+  }
   const session = currentSession
   inFlight = true
   try {
-    const res = await getJson<OrchestrationResponse>(
-      `/plugins/agy-link/orchestration?session=${encodeURIComponent(session)}`,
-    )
+    const init: Record<string, unknown> = {}
+    const signal = timedSignal(STATUS_TIMEOUT_MS)
+    if (signal !== undefined) init.signal = signal
+    if (lastEtag !== null) init.headers = { 'If-None-Match': lastEtag }
+    const res = await win.fetch?.(
+      `${base}/plugins/agy-link/orchestration?session=${encodeURIComponent(session)}`,
+      init,
+    ) as {
+      ok?: boolean
+      status?: number
+      headers?: { get?: (name: string) => string | null }
+      json?: () => Promise<unknown>
+    } | undefined
     if (currentSession !== session) return
-    if (res !== null && res.orchestration !== undefined) {
+    if (!res) {
+      noteFailure()
+      return
+    }
+    if (res.status === 304) {
       failures = 0
-      state = { snapshot: res.orchestration, loaded: true, unavailable: false }
-      emit()
+      return
+    }
+    if (!res.ok) {
+      noteFailure()
+      return
+    }
+    const payload = (await res.json?.()) as OrchestrationResponse | null | undefined
+    if (currentSession !== session) return
+    if (payload && payload.orchestration !== undefined) {
+      failures = 0
+      const etag = res.headers?.get?.('etag') ?? res.headers?.get?.('ETag') ?? null
+      lastEtag = typeof etag === 'string' && etag !== '' ? etag : null
+      let nextJson: string | null = null
+      try {
+        nextJson = JSON.stringify(payload.orchestration)
+      } catch {
+        nextJson = null
+      }
+      if (state.loaded && !state.unavailable && nextJson !== null && nextJson === lastSnapshotJson) {
+        return
+      }
+      lastSnapshotJson = nextJson
+      state = { snapshot: payload.orchestration, loaded: true, unavailable: false }
+      scheduleEmit()
       return
     }
     noteFailure()
@@ -102,6 +177,9 @@ export function useOrchestration(sessionId: string): {
     if (sessionId !== '' && sessionId !== currentSession) {
       currentSession = sessionId
       failures = 0
+      lastEtag = null
+      lastSnapshotJson = null
+      clearDeferredEmit()
       state = { snapshot: null, loaded: false, unavailable: false }
       emit()
     }
@@ -115,6 +193,9 @@ export function useOrchestration(sessionId: string): {
         }
         currentSession = ''
         failures = 0
+        lastEtag = null
+        lastSnapshotJson = null
+        clearDeferredEmit()
         state = { snapshot: null, loaded: false, unavailable: false }
       }
     }
@@ -125,6 +206,7 @@ export function useOrchestration(sessionId: string): {
     unavailable: state.unavailable,
     refresh: () => {
       failures = 0
+      lastEtag = null
       if (state.unavailable) {
         state = { ...state, unavailable: false }
         emit()
@@ -139,6 +221,9 @@ export function resetOrchestrationDataForTests(): void {
   state = { snapshot: null, loaded: false, unavailable: false }
   currentSession = ''
   failures = 0
+  lastEtag = null
+  lastSnapshotJson = null
+  clearDeferredEmit()
   if (timer !== null) {
     clearTimeout(timer)
     timer = null

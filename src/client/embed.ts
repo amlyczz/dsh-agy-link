@@ -1,6 +1,7 @@
 // Generative UI renderer: upgrades `/plugins/agy-link/embed?path=...` links
 // produced from `<agent-embed>` into sandboxed, auto-resizing, theme-synced iframes.
 import { isInteractionLocked, onScrollSettle } from './scroll-guard.ts';
+import { observeBodyMutations } from './dom-observer.ts';
 import { translateOr } from './i18n-bridge.ts';
 import { getOrigin, openInSystem } from './images/media.ts';
 import { openInRightSidebar } from './images/scanner.ts';
@@ -124,6 +125,19 @@ function readThemePayload(): { type: 'agy-embed-theme'; dark: boolean; vars: Rec
 
 let seq = 0;
 
+/** Ignore transient scroll/modal classes so scrolling never triggers getComputedStyle. */
+function themeAttrSignature(root: Element): string {
+	const rawClass = typeof (root as { className?: unknown }).className === 'string' ? (root as HTMLElement).className : '';
+	const tokens = rawClass
+		.split(/\s+/)
+		.filter((t) => t !== '' && t !== 'agy-scrolling' && t !== 'agy-modal-open')
+		.sort()
+		.join(' ');
+	const dt = root.getAttribute?.('data-theme') ?? '';
+	const st = root.getAttribute?.('style') ?? '';
+	return `${tokens}\u0000${dt}\u0000${st}`;
+}
+
 export function installAgentEmbedRenderer(): () => void {
 	if (typeof window === 'undefined' || typeof document === 'undefined' || typeof window.addEventListener !== 'function') {
 		return () => {};
@@ -131,6 +145,8 @@ export function installAgentEmbedRenderer(): () => void {
 	injectEmbedStyles();
 	const frameMap = new Map<string, HTMLIFrameElement>();
 	let scanTimer: ReturnType<typeof setTimeout> | null = null;
+	let themePostHandle: { kind: 'raf' | 'timer'; id: number } | null = null;
+	let lastThemeSig = document.documentElement ? themeAttrSignature(document.documentElement) : '';
 
 	const pruneDisconnected = () => {
 		for (const [id, frame] of frameMap) {
@@ -138,8 +154,19 @@ export function installAgentEmbedRenderer(): () => void {
 		}
 	};
 
+	const cancelThemePost = () => {
+		if (themePostHandle === null) return;
+		if (themePostHandle.kind === 'raf' && typeof cancelAnimationFrame === 'function') {
+			cancelAnimationFrame(themePostHandle.id);
+		} else {
+			clearTimeout(themePostHandle.id);
+		}
+		themePostHandle = null;
+	};
+
 	const postThemeToAll = () => {
 		pruneDisconnected();
+		if (frameMap.size === 0) return;
 		const payload = readThemePayload();
 		for (const frame of frameMap.values()) {
 			try {
@@ -147,6 +174,29 @@ export function installAgentEmbedRenderer(): () => void {
 			} catch {
 				// ignore detached frame
 			}
+		}
+	};
+
+	const onThemeMutation = () => {
+		pruneDisconnected();
+		if (!document.documentElement) return;
+		const nextSig = themeAttrSignature(document.documentElement);
+		if (nextSig === lastThemeSig) return;
+		lastThemeSig = nextSig;
+		if (frameMap.size === 0) return;
+		cancelThemePost();
+		if (typeof requestAnimationFrame === 'function') {
+			const id = requestAnimationFrame(() => {
+				themePostHandle = null;
+				postThemeToAll();
+			});
+			themePostHandle = { kind: 'raf', id };
+		} else {
+			const id = setTimeout(() => {
+				themePostHandle = null;
+				postThemeToAll();
+			}, 0) as unknown as number;
+			themePostHandle = { kind: 'timer', id };
 		}
 	};
 
@@ -257,32 +307,29 @@ export function installAgentEmbedRenderer(): () => void {
 		}
 	};
 
-	const scheduleScan = () => {
+	const scheduleScan = (delayMs = 100) => {
 		if (isInteractionLocked() || scanTimer !== null) return;
 		scanTimer = setTimeout(() => {
 			scanTimer = null;
 			scan();
-		}, 100);
+		}, delayMs);
 	};
 
-	const domObserver = typeof MutationObserver === 'function' ? new MutationObserver(() => scheduleScan()) : null;
-	const themeObserver = typeof MutationObserver === 'function' ? new MutationObserver(() => postThemeToAll()) : null;
-	const unbindSettle = onScrollSettle(() => scheduleScan());
+	const themeObserver = typeof MutationObserver === 'function' ? new MutationObserver(() => onThemeMutation()) : null;
+	const unbindBody = observeBodyMutations(() => scheduleScan(100), () => scan(), { deferWhileLoading: false });
+	const unbindSettle = onScrollSettle(() => scheduleScan(130));
 
 	window.addEventListener('message', onMessage);
-	if (document.body) {
-		domObserver?.observe(document.body, { childList: true, subtree: true });
-		scan();
-	}
 	if (document.documentElement) {
 		themeObserver?.observe(document.documentElement, { attributes: true, attributeFilter: ['class', 'data-theme', 'style'] });
 	}
 
 	return () => {
 		window.removeEventListener?.('message', onMessage);
-		domObserver?.disconnect();
+		unbindBody();
 		themeObserver?.disconnect();
 		unbindSettle();
+		cancelThemePost();
 		if (scanTimer !== null) clearTimeout(scanTimer);
 		frameMap.clear();
 	};

@@ -6,7 +6,7 @@
 // translate-state.ts.
 
 import { BRAND_PATHS } from './brand-icons.ts'
-import { useAgyStatus } from './status.ts'
+import { useStatusSelector } from './status.ts'
 import { h, useState, win, STYLE_ID } from './translate-context.ts'
 
 const CSS = `
@@ -321,7 +321,7 @@ export const TranslationCard = (props?: Record<string, unknown>): unknown => {
 	const [open, setOpen] = useState(true)
 	const [showOriginal, setShowOriginal] = useState(false)
 	const [copied, setCopied] = useState(false)
-	const replace = useAgyStatus().status?.translateDisplay === 'replace'
+	const replace = useStatusSelector((s) => s?.translateDisplay === 'replace')
 	const text = typeof data.text === 'string' ? data.text : ''
 	const original = typeof data.original === 'string' ? data.original : ''
 	if (text.trim() === '') return null

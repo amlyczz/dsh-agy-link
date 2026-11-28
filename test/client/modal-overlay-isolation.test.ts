@@ -135,17 +135,27 @@ test('REGRESSION: the decorative shimmer does not pin a layer', () => {
 	assert.equal(/will-change\s*:/.test(rule), false, 'will-change pins a compositing layer for an infinite decorative loop')
 })
 
-test('REGRESSION: wheel/touch over the overlay cannot scroll the page behind it', () => {
-	// Non-passive native capture listener: React's onWheel is passive, so
-	// preventDefault() there is ignored. The console's own scroller is exempt.
-	assert.match(
-		modalSrc,
-		/addEventListener\(['"]wheel['"][^)]*passive:\s*false[^)]*capture:\s*true/,
-		'the dialog must attach its own non-passive wheel blocker',
+test('REGRESSION: wheel/touch over the scrim/header cannot scroll behind the overlay without blocking compositor scrolling in .agy-modal-body', () => {
+	// Never attach non-passive wheel/touchmove listeners to document/window or any
+	// ancestor of .agy-modal-body — doing so forces every wheel tick inside the
+	// console list back through the main thread. Block locally on scrim + head instead.
+	assert.equal(
+		/(?:document|win(?:dow)?)\.addEventListener\(['"](?:wheel|touchmove)['"]/.test(modalSrc),
+		false,
+		'Modal must NOT attach non-passive wheel/touchmove listeners to document/window ancestors',
 	)
-	assert.match(modalSrc, /target\.closest\(['"]\.agy-modal-backdrop['"]\)/, 'the blocker only acts inside the overlay')
-	assert.match(modalSrc, /target\.closest\(['"]\.agy-modal-body['"]\)/, 'the console scroller keeps native wheel scrolling')
-	assert.match(modalSrc, /addEventListener\(['"]touchmove['"][^)]*passive:\s*false/, 'touch is blocked the same way')
+	assert.match(modalSrc, /agy-modal-scrim/, 'Modal must render a full-bleed sibling scrim behind .agy-modal-panel')
+	assert.match(modalSrc, /attachWheelBlock\(scrimRef\.current\)/, 'the scrim blocks wheel/touch chaining behind the panel')
+	assert.match(modalSrc, /attachWheelBlock\(headRef\.current\)/, 'the header blocks wheel/touch chaining above the scroll body')
+	assert.match(modalSrc, /el\.addEventListener\(['"]wheel['"][^)]*passive:\s*false/, 'local wheel blocker must be non-passive')
+	assert.match(modalSrc, /el\.addEventListener\(['"]touchmove['"][^)]*passive:\s*false/, 'local touchmove blocker must be non-passive')
+
+	const scrimRule = cssRule('.agy-modal-scrim')
+	assert.match(scrimRule, /position\s*:\s*absolute/)
+	assert.match(scrimRule, /inset\s*:\s*0/)
+	assert.match(scrimRule, /z-index\s*:\s*0/)
+	const panelRule = cssRule('.agy-modal-panel')
+	assert.match(panelRule, /z-index\s*:\s*1/)
 })
 
 test('REGRESSION: the shell itself is locked while the console is open', () => {
@@ -199,10 +209,8 @@ test('REGRESSION: modal pins top edge, lets bottom adapt to tab height, and refr
 // rounded clip + shadow that is a well-known Electron/Chromium flicker source.
 // The contract: while a scroll gesture is active, decorative animation inside
 // the overlay is PAUSED — nothing repaints under the moving scroller.
-test('REGRESSION: decorative animation inside the console pauses while scrolling', () => {
-	// The whole panel, not just its scroller: the header carries the spinner and
-	// status chips, and those repaint the same layer the scroller moves in.
-	const scrollingRule = cssRule('html.agy-scrolling :is(.agy-modal-panel, .agy-modal-panel *)')
+test('REGRESSION: decorative animation inside the console pauses while scrolling without wildcard invalidation', () => {
+	const scrollingRule = cssRule('html.agy-scrolling :is(.agy-modal-panel, .agy-console) :is(.agy-spinner, .agy-shimmer-track::after, .agy-progress-fill, .agy-card-hover, .agy-btn, .agy-toggle, .agy-pulse-dot)')
 	assert.match(
 		scrollingRule,
 		/animation-play-state\s*:\s*paused/,
@@ -212,6 +220,12 @@ test('REGRESSION: decorative animation inside the console pauses while scrolling
 		scrollingRule,
 		/transition\s*:\s*none/,
 		'transitions inside the scrolling console body must not run mid-scroll',
+	)
+	const strippedCss = cssSrc.replace(/\/\*[\s\S]*?\*\//g, '')
+	assert.equal(
+		/html\.agy-scrolling[^{]*\*/.test(strippedCss),
+		false,
+		'scroll-time animation pause must target explicit animated classes instead of `*` wildcard invalidation',
 	)
 	// The toggle must come from the scroll guard, not from a component effect.
 	const guardSrc = readFileSync(join(root, 'src/client/scroll-guard.ts'), 'utf8')
