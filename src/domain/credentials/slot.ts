@@ -13,6 +13,7 @@ import type { ManagedAccount } from '../../common/pool-types.ts'
 import {
   accountTokenFilePath,
   credentialFingerprint,
+  isProtectedNonConsumerCredential,
   normalizeCredentialJsonForDisk,
   readPrimaryCredentialAt,
   readTokenFileRaw,
@@ -218,7 +219,8 @@ class SlotAcquire {
   private fastPathPrimary(): SlotLease | null {
     if (!this.parallel || !this.isPrimarySlot || isSlotSwitchPending() || this.signal?.aborted) return null
     const stored = readPrimaryCredentialAt(this.baseDir)
-    if (!stored || !sameCredentialGrant(this.io.readSlot(), stored.raw)) return null
+    const live = stored ? this.io.readSlot() : null
+    if (!stored || isProtectedNonConsumerCredential(live, stored.raw) || !sameCredentialGrant(live, stored.raw)) return null
     // The slot's grant matches the stored primary, but the identity agy recorded
     // in it may belong to another account (a refreshed foreign document can keep
     // the same shape). Never fast-path a slot we cannot identify.
@@ -234,7 +236,7 @@ class SlotAcquire {
         // concurrent releases writing identical content are harmless.
         try {
           const afterRaw = this.io.readSlot()
-          if (afterRaw && afterRaw !== stored.raw && sameCredentialGrant(afterRaw, stored.raw) && this.slotEmailMatches(stored.email)) {
+          if (afterRaw && afterRaw !== stored.raw && !isProtectedNonConsumerCredential(afterRaw, stored.raw) && sameCredentialGrant(afterRaw, stored.raw) && this.slotEmailMatches(stored.email)) {
             writePrimaryCredentialAt({ raw: afterRaw, email: stored.email, savedAt: Date.now() }, this.baseDir)
           }
         } catch {
@@ -257,7 +259,8 @@ class SlotAcquire {
     }
     // Prove the slot still carries this grant: never join an identity the
     // machine no longer holds (another host may have replaced it).
-    if (!sameCredentialGrant(this.io.readSlot(), this.requestedRaw)) return null
+    const live = this.io.readSlot()
+    if (isProtectedNonConsumerCredential(live, this.requestedRaw) || !sameCredentialGrant(live, this.requestedRaw)) return null
     if (!this.slotEmailMatches(this.account.email)) return null
     state.holders += 1
     return {
@@ -415,17 +418,12 @@ class SlotAcquire {
   /** Primary run: slot repair (or full serialization when parallel is off). */
   private primaryLease(primary: PrimaryCredential): SlotLease {
     const live = this.io.readSlot()
+    assertPrimarySlotSafeToReassert({
+      liveSlotRaw: live, primaryRaw: primary.raw, baseDir: this.baseDir,
+      log: this.log, respectExternalSignIn: this.respectExternalSignIn,
+    })
     const identityOk = this.slotEmailMatches(primary.email)
     if (!identityOk || !sameCredentialGrant(live, primary.raw)) {
-      if (!sameCredentialGrant(live, primary.raw)) {
-        assertPrimarySlotSafeToReassert({
-          liveSlotRaw: live,
-          primaryRaw: primary.raw,
-          baseDir: this.baseDir,
-          log: this.log,
-          respectExternalSignIn: this.respectExternalSignIn,
-        })
-      }
       this.log('[agy-link] re-asserting the primary credential into the Windows credential slot')
       installSlotTracked(this.io, primary.raw, this.baseDir, this.log, 'primary')
     }
@@ -438,18 +436,16 @@ class SlotAcquire {
       release: (): void => {
         try {
           const afterRaw = this.io.readSlot()
-          if (sameCredentialGrant(afterRaw, primary.raw)) {
+          if (isProtectedNonConsumerCredential(afterRaw, primary.raw)) {
+            this.log('[agy-link] non-consumer / GCP Antigravity sign-in detected (during primary run) — preserving credential in Windows slot')
+          } else if (sameCredentialGrant(afterRaw, primary.raw)) {
             if (afterRaw && afterRaw !== primary.raw && this.slotEmailMatches(primary.email)) {
               writePrimaryCredentialAt({ raw: afterRaw, email: primary.email, savedAt: Date.now() }, this.baseDir)
             }
           } else if (afterRaw) {
             const restored = restorePrimarySlotRespectingExternal({
-              io: this.io,
-              primaryRaw: primary.raw,
-              baseDir: this.baseDir,
-              log: this.log,
-              respectExternalSignIn: this.respectExternalSignIn,
-              contextLabel: 'during primary run',
+              io: this.io, primaryRaw: primary.raw, baseDir: this.baseDir,
+              log: this.log, respectExternalSignIn: this.respectExternalSignIn, contextLabel: 'during primary run',
             })
             if (restored) writePrimaryCredentialAt(primary, this.baseDir)
           }
@@ -518,6 +514,10 @@ class SlotAcquire {
     accountFingerprint: string,
   ): SlotLease {
     const label = this.account.alias || this.account.id
+    assertPrimarySlotSafeToReassert({
+      liveSlotRaw: this.io.readSlot(), primaryRaw: primary.raw, baseDir: this.baseDir,
+      log: this.log, respectExternalSignIn: this.respectExternalSignIn, actionLabel: `switching the slot to ${label}`,
+    })
     installSlotTracked(this.io, accountRaw, this.baseDir, this.log, label)
     // Gate 1 after the write: prove agy will load THIS account (with one fresh-read retry).
     if (!this.slotEmailMatches(this.account.email)) {
@@ -544,7 +544,7 @@ class SlotAcquire {
         try {
           const afterRaw = this.io.readSlot()
           const afterFingerprint = credentialFingerprint(afterRaw)
-          if (sameCredentialGrant(afterRaw, accountRaw)) {
+          if (!isProtectedNonConsumerCredential(afterRaw, accountRaw) && sameCredentialGrant(afterRaw, accountRaw)) {
             // Slot still carries this account's GRANT — but a grant is not an
             // identity: another process can refresh the same grant while naming
             // a different account in the document. Copying that back would put

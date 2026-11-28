@@ -14,7 +14,7 @@ import { normalizeStoredToken, type StoredToken } from '../../domain/quota/ident
 import { formatLocalIso, refreshTokens } from '../../host/oauth.ts'
 import { readWindowsCredentialRawAsync } from '../../host/wincred.ts'
 import { readAccountCredential, saveCredentialBackup } from '../../domain/credentials/backup.ts'
-import { isExternalDiskSignIn } from '../../domain/credentials/docs.ts'
+import { isExternalDiskSignIn, isNonConsumerCredential } from '../../domain/credentials/docs.ts'
 import { unwrapGoKeyringPayload } from '../../runtime/agy/keychain.ts'
 
 /** Durable primary credential record (mirrors credential-slot.PrimaryCredential). */
@@ -179,7 +179,7 @@ export async function readWindowsCredentialToken(): Promise<StoredToken | null> 
   if (process.platform !== 'win32') return null
   try {
     const raw = await readWindowsCredentialRawAsync('gemini:antigravity')
-    if (!raw) return null
+    if (!raw || isNonConsumerCredential(raw)) return null
     return parseGoKeyringPayload(raw)
   } catch {
     return null
@@ -333,25 +333,32 @@ export function persistRefreshedToken(
     if (!grantMatchesDisk && !isWinPrimary) {
       return
     }
-    if (isWinPrimary && !grantMatchesDisk) {
-      // The disk file holds another grant while we refreshed the primary's own.
-      // Under WSL UNC `cwd` agy reads that file, so an external standalone
-      // sign-in there is protected exactly like the Windows slot (issue #232).
+    if (!isWinPrimary && isPrimary && isNonConsumerCredential(existingRaw)) {
+      return
+    }
+    if (isWinPrimary && (isNonConsumerCredential(existingRaw) || !grantMatchesDisk)) {
+      // The disk file holds a non-consumer/GCP credential OR another grant while
+      // we refreshed the primary's own. Under WSL UNC `cwd` agy reads that file,
+      // so non-consumer credentials (always) and external standalone sign-ins
+      // (when respectExternalSignIn is enabled) are preserved (issue #232).
       const stored = deps.readPrimaryCredential(deps.pool.dir)
       if (
-        deps.respectExternalSignIn === true &&
-        isExternalDiskSignIn(existingRaw, stored?.raw, deps.pool.dir)
+        isNonConsumerCredential(existingRaw) ||
+        (deps.respectExternalSignIn === true && isExternalDiskSignIn(existingRaw, stored?.raw, deps.pool.dir))
       ) {
-        const doc = {
-          token: {
-            access_token: tokens.access_token,
-            token_type: 'Bearer',
-            refresh_token: expectedRefreshToken ?? deps.parseCredentialDoc(stored?.raw)?.refreshToken,
-            ...(tokens.expiryMs ? { expiry: formatLocalIso(tokens.expiryMs) } : {}),
-          },
-          auth_method: 'consumer',
+        const refreshToken = tokens.refresh_token ?? expectedRefreshToken ?? deps.parseCredentialDoc(stored?.raw)?.refreshToken
+        if (refreshToken) {
+          const doc = {
+            token: {
+              access_token: tokens.access_token,
+              token_type: 'Bearer',
+              refresh_token: refreshToken,
+              ...(tokens.expiryMs ? { expiry: formatLocalIso(tokens.expiryMs) } : {}),
+            },
+            auth_method: 'consumer',
+          }
+          deps.writePrimaryCredential({ raw: JSON.stringify(doc), email: stored?.email, savedAt: Date.now() }, deps.pool.dir)
         }
-        deps.writePrimaryCredential({ raw: JSON.stringify(doc), email: stored?.email, savedAt: Date.now() }, deps.pool.dir)
         return
       }
     }

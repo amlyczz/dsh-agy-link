@@ -23,6 +23,12 @@ export interface CredentialDoc {
   accessToken?: string
   refreshToken?: string
   expiryMs?: number
+  /** Auth mode written by agy / Antigravity Desktop (e.g. `'consumer'`, `'google_cloud'`, `'enterprise'`). */
+  authMethod?: string
+  /** GCP project bound to Pay-as-you-go / Enterprise Antigravity Desktop credentials (`project_id`). */
+  projectId?: string
+  /** Workload Identity Federation provider (`wif_provider`) for enterprise/non-consumer credentials. */
+  wifProvider?: string
   /**
    * Account identity carried by agy's own slot document (`id_token_email`).
    * The Windows credential slot is machine-wide, so this is the only reliable
@@ -64,11 +70,9 @@ export function parseCredentialDoc(raw: string | null | undefined): CredentialDo
     const parsedMs = Date.parse(rawExpiry)
     if (!Number.isNaN(parsedMs)) expiryMs = parsedMs
   }
-  // agy writes the identity it loaded the token for next to (not inside) the
-  // token object, so the outer document is consulted as well.
-  const emailOf = (): string | undefined => {
-    for (const k of ['id_token_email', 'idTokenEmail', 'email']) {
-      for (const src of [inner, outer]) {
+  const fieldOf = (sources: readonly Record<string, unknown>[], ...keys: string[]): string | undefined => {
+    for (const k of keys) {
+      for (const src of sources) {
         const v = src[k]
         if (typeof v === 'string' && v.trim() !== '') return v.trim()
       }
@@ -79,8 +83,36 @@ export function parseCredentialDoc(raw: string | null | undefined): CredentialDo
     accessToken: str('access_token', 'accessToken'),
     refreshToken: str('refresh_token', 'refreshToken'),
     expiryMs,
-    email: emailOf(),
+    authMethod: fieldOf([outer, inner], 'auth_method', 'authMethod'),
+    projectId: fieldOf([outer, inner], 'project_id', 'projectId'),
+    wifProvider: fieldOf([outer, inner], 'wif_provider', 'wifProvider'),
+    // agy writes the identity it loaded the token for next to (not inside) the
+    // token object, so the outer document is consulted as well.
+    email: fieldOf([inner, outer], 'id_token_email', 'idTokenEmail', 'email'),
   }
+}
+
+/**
+ * True when `raw` holds a non-consumer credential (GCP Pay-as-you-go,
+ * Business/Enterprise, or Workload Identity Federation). `dsh-agy-link` only
+ * manages consumer OAuth credentials and must never overwrite these.
+ */
+export function isNonConsumerCredential(raw: string | null | undefined): boolean {
+  const doc = parseCredentialDoc(raw)
+  if (!doc) return false
+  const method = doc.authMethod?.trim().toLowerCase()
+  if (method !== undefined && method !== '' && method !== 'consumer') return true
+  if (doc.projectId && doc.projectId.trim() !== '') return true
+  if (doc.wifProvider && doc.wifProvider.trim() !== '') return true
+  return false
+}
+
+/** True when `liveRaw` is non-consumer/GCP while the credential being written (`targetRaw`) is consumer. */
+export function isProtectedNonConsumerCredential(
+  liveRaw: string | null | undefined,
+  targetRaw: string | null | undefined,
+): boolean {
+  return isNonConsumerCredential(liveRaw) && !isNonConsumerCredential(targetRaw)
 }
 
 /**
@@ -207,6 +239,7 @@ export function isExternalCredentialGrant(
   baseDir?: string,
 ): boolean {
   if (!liveRaw) return false
+  if (isProtectedNonConsumerCredential(liveRaw, primaryRaw)) return true
   if (sameCredentialGrant(liveRaw, primaryRaw)) return false
   const liveHash = hashCredentialFingerprint(liveRaw)
   if (!liveHash) return false
@@ -222,7 +255,8 @@ export function isExternalCredentialGrant(
  * neither the saved primary nor a grant this plugin installed: an external,
  * file-based standalone AGY sign-in (Windows + WSL UNC `cwd` reads this file
  * instead of Credential Manager). A document without a refresh token cannot
- * authenticate anyone, so it never counts as an external sign-in.
+ * authenticate anyone, so it never counts as an external sign-in (unless it is
+ * a non-consumer/GCP/WIF credential, which is always protected).
  */
 export function isExternalDiskSignIn(
   existingRaw: string | null | undefined,
@@ -230,6 +264,7 @@ export function isExternalDiskSignIn(
   baseDir?: string,
 ): boolean {
   if (!isExternalCredentialGrant(existingRaw, primaryRaw, baseDir)) return false
+  if (isProtectedNonConsumerCredential(existingRaw, primaryRaw)) return true
   return Boolean(parseCredentialDoc(existingRaw)?.refreshToken)
 }
 
@@ -275,9 +310,9 @@ export function normalizeCredentialJsonForDisk(raw: string | null | undefined): 
  * Issue #232: the mirror honours `respectExternalSignIn` the same way the
  * Windows slot does. An existing file that provably belongs to another grant
  * (a complete, external file-based sign-in) is preserved when the setting is
- * on; the plugin's own grant — same refresh token, or the one this plugin
- * last installed — is always replaceable, so the revoked-token self-heal that
- * motivated this mirror keeps working for the primary account itself.
+ * on; non-consumer/GCP credentials are always preserved; the plugin's own
+ * grant — same consumer refresh token, or the one this plugin last installed
+ * — is always replaceable, so the revoked-token self-heal keeps working.
  */
 export function syncPrimaryDiskTokenFile(
   raw: string | null | undefined,
@@ -294,6 +329,10 @@ export function syncPrimaryDiskTokenFile(
     try {
       const existing = readFileSync(file, 'utf8')
       if (existing.trim() !== '') {
+        if (isProtectedNonConsumerCredential(existing, plain)) {
+          log?.('[agy-link] non-consumer / GCP Antigravity sign-in detected in the file-based token — preserving it')
+          return false
+        }
         if (isExternalDiskSignIn(existing, plain, opts.baseDir)) {
           if (opts.respectExternalSignIn === true) {
             log?.('[agy-link] external standalone AGY sign-in detected in the file-based token — preserving it (respectExternalSignIn)')

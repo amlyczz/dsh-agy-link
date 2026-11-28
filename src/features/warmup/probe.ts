@@ -57,6 +57,8 @@ export interface WarmupProbeContext {
   agyVersion: () => string | null
   log: (msg: string) => void
   bin?: () => string | null
+  /** Test seam; defaults to the real `acquireCredentialSlot` outside node:test. */
+  acquireSlot?: typeof acquireCredentialSlot
 }
 
 /**
@@ -133,17 +135,21 @@ async function runDefaultCliProbe(
   }
   const start = Date.now()
   let slotLease: Awaited<ReturnType<typeof acquireCredentialSlot>>
+  const slotAcquirer =
+    ctx.acquireSlot
+    ?? (process.env.NODE_TEST_CONTEXT === undefined ? acquireCredentialSlot : undefined)
   const needsWinSlot =
     process.platform === 'win32'
-    && process.env.NODE_TEST_CONTEXT === undefined
+    && slotAcquirer !== undefined
     && !(account.dir && !account.systemHome && supportsSshIsolation(ctx.agyVersion()))
-  if (needsWinSlot) {
+  if (needsWinSlot && slotAcquirer) {
     try {
-      slotLease = await acquireCredentialSlot(account, ctx.pool, {
+      slotLease = await slotAcquirer(account, ctx.pool, {
         baseDir: ctx.pool.dir,
         proxyUrl: account.proxyUrl?.trim() || ctx.proxy() || undefined,
         dispatchTimeoutMs: 10_000,
         parallel: cfg.parallelSameAccount !== false,
+        respectExternalSignIn: cfg.respectExternalSignIn,
         log: ctx.log,
       })
     } catch (e) {

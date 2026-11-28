@@ -1,5 +1,5 @@
 import type { ManagedAccount } from '../common/pool-types.ts'
-import { isSlotAtLeastAsFresh, sameCredentialGrant } from '../domain/credentials/docs.ts'
+import { isProtectedNonConsumerCredential, isSlotAtLeastAsFresh, sameCredentialGrant } from '../domain/credentials/docs.ts'
 import { installSlotTracked, isExternalSlotSignIn } from '../domain/credentials/external-guard.ts'
 import type { CredentialPlatform } from '../domain/credentials/platform.ts'
 import { defaultSlotIo, readPrimaryCredential, syncPrimaryDiskToken } from './credential-slot.ts'
@@ -12,7 +12,7 @@ export interface SyncPrimarySlotOpts {
 /**
  * Push `.primary-credential.json` into `io`'s Windows Credential Manager slot
  * whenever the slot is missing, expired/stale, or holds a different grant that
- * is not a protected external sign-in (issue #199).
+ * is not a protected external sign-in or non-consumer/GCP credential (issue #199).
  */
 export function syncPrimarySlotFromStore(
   io: CredentialPlatform,
@@ -27,6 +27,10 @@ export function syncPrimarySlotFromStore(
     log: opts.log,
   }
   const live = io.readSlot()
+  if (isProtectedNonConsumerCredential(live, raw)) {
+    opts.log('[agy-link] quota token sync skipped: preserving non-consumer / GCP credential in Windows slot')
+    return false
+  }
   if (isSlotAtLeastAsFresh(live, raw)) {
     syncPrimaryDiskToken(raw, diskOpts)
     return true

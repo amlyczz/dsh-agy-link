@@ -487,6 +487,10 @@ export function resolveConfig(
     const mfa = asBool(env.DSH_AGY_MAC_FILE_AUTH_ONLY)
     if (mfa !== undefined) cfg.macFileAuthOnly = mfa
   }
+  if (env.DSH_AGY_RESPECT_EXTERNAL_SIGN_IN !== undefined) {
+    const res = asBool(env.DSH_AGY_RESPECT_EXTERNAL_SIGN_IN)
+    if (res !== undefined) cfg.respectExternalSignIn = res
+  }
   cfg.backgroundWakeupTtlMinutes = Math.min(240, Math.max(1, Math.floor(cfg.backgroundWakeupTtlMinutes)))
   cfg.backgroundWakeupMaxPerSession = Math.min(100, Math.max(1, Math.floor(cfg.backgroundWakeupMaxPerSession)))
   const release = asNum(env.DSH_AGY_SCHEDULE_RELEASE_SECONDS)

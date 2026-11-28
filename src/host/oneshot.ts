@@ -19,6 +19,7 @@ import {
   shouldUsePromptStdin,
   stripNulBytes,
 } from './runner.ts'
+import { supportsSshIsolation } from '../runtime/agy/env.ts'
 import { buildAgyEnv } from '../runtime/net/account-env.ts'
 import { parseEffortUnsupported, sameModelId } from '../provider/effort-policy.ts'
 import { settleRunFailure, settleSlotUnavailable } from './run-settlement.ts'
@@ -147,10 +148,26 @@ export interface OneShotDeps {
   cfg: () => PluginConfig
   bin: () => string | null
   pool?: () => AccountPoolManager | undefined
+  agyVersion?: () => string | null
   acquire?: (signal?: AbortSignal) => Promise<() => void>
+  /** Test seam; defaults to the real `acquireCredentialSlot` outside node:test. */
+  acquireSlot?: typeof acquireCredentialSlot
   log?: (msg: string) => void
   effortUnsupported?: () => readonly string[]
   onEffortUnsupported?: (model: string) => void
+}
+
+/** True when a one-shot invocation must acquire the shared Windows credential slot. */
+export function shouldAcquireOneShotSlot(opts: {
+  platform: NodeJS.Platform
+  account: ManagedAccount | undefined
+  agyVersion: string | null
+}): boolean {
+  if (opts.platform !== 'win32' || !opts.account) return false
+  if (opts.account.dir && !opts.account.systemHome && supportsSshIsolation(opts.agyVersion)) {
+    return false
+  }
+  return true
 }
 
 type SingleOneShotAttemptOutcome =
@@ -195,14 +212,27 @@ async function runSingleOneShotAttempt(opts: {
   try {
     try {
       if (deps.acquire) releaseSem = await deps.acquire(signal)
-      if (process.platform === 'win32' && process.env.NODE_TEST_CONTEXT === undefined && pool && account) {
-        slotLease = await acquireCredentialSlot(account, pool, {
+      const slotAcquirer =
+        deps.acquireSlot
+        ?? (process.env.NODE_TEST_CONTEXT === undefined ? acquireCredentialSlot : undefined)
+      if (
+        slotAcquirer
+        && pool
+        && account
+        && shouldAcquireOneShotSlot({
+          platform: process.platform,
+          account,
+          agyVersion: deps.agyVersion?.() ?? null,
+        })
+      ) {
+        slotLease = await slotAcquirer(account, pool, {
           baseDir: pool.dir,
           proxyUrl: account.proxyUrl || cfg.proxyUrl || detectSystemProxy() || undefined,
           log: deps.log,
           signal,
           dispatchTimeoutMs: cfg.dispatchTimeoutMinutes > 0 ? cfg.dispatchTimeoutMinutes * 60_000 : 60_000,
           parallel: cfg.parallelSameAccount,
+          respectExternalSignIn: cfg.respectExternalSignIn,
         })
       }
     } catch (e) {

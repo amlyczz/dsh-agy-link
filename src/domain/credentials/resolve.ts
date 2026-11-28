@@ -7,6 +7,7 @@
 import type { ManagedAccount } from '../../common/pool-types.ts'
 import {
   credentialFingerprint,
+  isNonConsumerCredential,
   parseCredentialDoc,
   readPrimaryCredentialAt,
   readTokenFileRaw,
@@ -75,6 +76,10 @@ export async function resolvePrimaryCredentialAt(
 
   for (const candidate of candidates) {
     if (!candidate.raw) continue
+    if (isNonConsumerCredential(candidate.raw)) {
+      log(`[agy-link] primary credential candidate "${candidate.where}" is a non-consumer / GCP credential — skipped`)
+      continue
+    }
     // A credential without a refresh token cannot be identified across access
     // token rotations, and would degrade the durable store back to an
     // unidentifiable document. Never adopt one.

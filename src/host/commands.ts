@@ -39,6 +39,7 @@ export function buildAgyCommandDeps(opts: {
       cfg: getConfig,
       bin,
       pool: () => pool,
+      agyVersion: version,
       acquire: (sig) => services.semaphore.acquire(sig),
       log,
       effortUnsupported: () => readEffortUnsupported(),

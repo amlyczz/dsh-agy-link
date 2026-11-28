@@ -386,6 +386,7 @@ export function createBtwServiceForHost(opts: {
   onEffortUnsupported: (model: string) => void
   sessions: () => { get(id: unknown): unknown } | undefined
   activeRun: CommandDeps['activeRun']
+  agyVersion?: () => string | null
 }): BtwService {
   return new BtwService({
     cfg: opts.cfg,
@@ -400,6 +401,7 @@ export function createBtwServiceForHost(opts: {
       cfg: opts.cfg,
       bin: opts.bin,
       pool: () => opts.pool,
+      ...(opts.agyVersion === undefined ? {} : { agyVersion: opts.agyVersion }),
       acquire: (sig) => opts.semaphore.acquire(sig),
       log: opts.log,
       effortUnsupported: opts.effortUnsupported,

@@ -322,10 +322,11 @@ export function reinstallCredential(
       platform: io,
       log: options.log ?? noop,
       ...(options.proxyUrl === undefined ? {} : { proxyUrl: options.proxyUrl }),
+      ...(options.respectExternalSignIn === undefined ? {} : { respectExternalSignIn: options.respectExternalSignIn }),
     },
     label,
   )
-  if (ok && (options.syncPrimaryDisk === true || label === 'primary')) {
+  if (ok && (options.syncPrimaryDisk ?? label === 'primary')) {
     syncPrimaryDiskToken(raw, {
       baseDir,
       respectExternalSignIn: options.respectExternalSignIn === true,
@@ -359,6 +360,8 @@ export {
   accountTokenFilePath,
   credentialFingerprint,
   findDuplicateCredentialIdentities,
+  isNonConsumerCredential,
+  isProtectedNonConsumerCredential,
   parseCredentialDoc,
   primaryStorePath,
   sameCredentialGrant,

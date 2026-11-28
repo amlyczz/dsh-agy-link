@@ -338,7 +338,7 @@ export function createHostServices(ctx: Context, entryConfig: Record<string, unk
   // authenticates as someone else and spends their quota.
   let restoringSlot = false
   const restorePrimarySlot = async (trigger: string): Promise<void> => {
-    if (restoringSlot || process.platform !== 'win32') return
+    if (restoringSlot || process.platform !== 'win32' || process.env.NODE_TEST_CONTEXT !== undefined) return
     restoringSlot = true
     try {
       const res = await recoverPrimaryCredential(pool, {
@@ -478,8 +478,8 @@ export function createHostServices(ctx: Context, entryConfig: Record<string, unk
     appendAcpNotice,
     noteAcpReport: (sessionKey, text, seq) => backgroundWakeup.noteAcpReport(sessionKey, text, seq),
     reinstallCredentialSlot: (account) => {
-      if (process.platform !== 'win32') return false
       const isPrimary = Boolean(account.systemHome || !account.dir)
+      if (process.platform !== 'win32' || (!isPrimary && supportsSshIsolation(version()))) return false
       const raw = isPrimary
         ? (readPrimaryCredential(pool.dir)?.raw ?? null)
         : readAccountCredential(join(account.dir, '.gemini', 'antigravity-cli', 'antigravity-oauth-token'), log)
@@ -572,7 +572,7 @@ export function createHostServices(ctx: Context, entryConfig: Record<string, unk
   })
 
   const btw = createBtwServiceForHost({
-    cfg: getConfig, bin, pool, catalog, semaphore, log,
+    cfg: getConfig, bin, pool, catalog, semaphore, log, agyVersion: version,
     effortUnsupported: () => effortStore.read(),
     onEffortUnsupported: (model) => effortStore.remember(model),
     sessions: sessionsSvc,

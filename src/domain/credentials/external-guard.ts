@@ -5,6 +5,7 @@
 //   3. `slot ∉ {primary, last}`  -> external manual sign-in (refuse overwrite when respectExternalSignIn is on)
 import {
   isExternalCredentialGrant,
+  isProtectedNonConsumerCredential,
   sameCredentialGrant,
   writeLastInstalledFingerprintAt,
 } from './docs.ts'
@@ -33,7 +34,7 @@ export function installSlotTracked(
   writeLastInstalledFingerprintAt(raw, baseDir)
 }
 
-/** Best-effort restore that respects an external manual sign-in when `respectExternalSignIn` is enabled. */
+/** Best-effort restore that respects non-consumer credentials and (when enabled) external consumer sign-ins. */
 export function restorePrimarySlotRespectingExternal(opts: {
   io: CredentialPlatform
   primaryRaw: string
@@ -44,6 +45,10 @@ export function restorePrimarySlotRespectingExternal(opts: {
 }): boolean {
   const { io, primaryRaw, baseDir, log, respectExternalSignIn, contextLabel } = opts
   const live = io.readSlot()
+  if (isProtectedNonConsumerCredential(live, primaryRaw)) {
+    log(`[agy-link] non-consumer / GCP Antigravity sign-in detected (${contextLabel}) — preserving credential in Windows slot`)
+    return false
+  }
   if (sameCredentialGrant(live, primaryRaw)) return true
   if (isExternalSlotSignIn(live, primaryRaw, baseDir)) {
     if (respectExternalSignIn) {
@@ -57,15 +62,23 @@ export function restorePrimarySlotRespectingExternal(opts: {
   return true
 }
 
-/** Throw SlotUnavailableError when `respectExternalSignIn` is enabled and an external sign-in occupies the slot. */
+/** Throw SlotUnavailableError when a protected non-consumer credential or (with respectExternalSignIn) external sign-in occupies the slot. */
 export function assertPrimarySlotSafeToReassert(opts: {
   liveSlotRaw: string | null | undefined
   primaryRaw: string
   baseDir: string
   log: (msg: string) => void
   respectExternalSignIn: boolean
+  actionLabel?: string
 }): void {
-  const { liveSlotRaw, primaryRaw, baseDir, log, respectExternalSignIn } = opts
+  const { liveSlotRaw, primaryRaw, baseDir, log, respectExternalSignIn, actionLabel } = opts
+  if (isProtectedNonConsumerCredential(liveSlotRaw, primaryRaw)) {
+    throw new SlotUnavailableError(
+      'Windows Credential Manager holds a non-consumer / GCP Pay-as-you-go Antigravity sign-in. ' +
+        'Refusing to overwrite it with a consumer credential so Antigravity Desktop stays on GCP.',
+      'primary',
+    )
+  }
   if (!isExternalSlotSignIn(liveSlotRaw, primaryRaw, baseDir)) return
   if (respectExternalSignIn) {
     throw new SlotUnavailableError(
@@ -74,5 +87,7 @@ export function assertPrimarySlotSafeToReassert(opts: {
       'primary',
     )
   }
-  log('[agy-link] notice: Windows credential slot holds an unrecognised external sign-in; re-asserting saved primary (set respectExternalSignIn: true to preserve external sign-ins)')
+  log(
+    `[agy-link] notice: Windows credential slot holds an unrecognised external sign-in; ${actionLabel ?? 're-asserting saved primary'} (set respectExternalSignIn: true to preserve external sign-ins)`,
+  )
 }

@@ -321,6 +321,7 @@ export function apply(ctx: Context, entryConfig: Record<string, unknown> = {}): 
           cfg: getConfig,
           bin,
           pool: () => pool,
+          agyVersion: version,
           acquire: (sig) => services.semaphore.acquire(sig),
           log,
           catalog: () => catalog.get(),

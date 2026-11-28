@@ -16,9 +16,18 @@
 // Split out of slot.ts to keep that state machine under the module budget; the
 // counter is module state here so every caller shares one instance.
 
-import { parseCredentialDoc, sameCredentialGrant, type PrimaryCredential } from './docs.ts'
+import {
+  accountTokenFilePath,
+  hashCredentialFingerprint,
+  isProtectedNonConsumerCredential,
+  parseCredentialDoc,
+  readLastInstalledFingerprintAt,
+  readPrimaryCredentialAt,
+  readTokenFileRaw,
+  sameCredentialGrant,
+  type PrimaryCredential,
+} from './docs.ts'
 import { installSlotTracked, isExternalSlotSignIn } from './external-guard.ts'
-import { installSlotOrThrow } from './lease.ts'
 import type { CredentialPlatform } from './platform.ts'
 import { resolvePrimaryCredentialAt, type AccountPoolLike } from './resolve.ts'
 import { fastPathRunCount, isSlotSwitchPending } from './switch-state.ts'
@@ -90,7 +99,7 @@ export function slotEmailMatches(io: CredentialPlatform, expected: string | unde
 export interface PrimaryRecoveryResult {
   /** True when this call put the primary credential back into the slot. */
   restored: boolean
-  reason: 'restored' | 'already-primary' | 'busy' | 'unverifiable' | 'failed'
+  reason: 'restored' | 'already-primary' | 'external' | 'busy' | 'unverifiable' | 'failed'
 }
 
 /**
@@ -99,15 +108,26 @@ export interface PrimaryRecoveryResult {
  * Used by gate 2: when a freshly spawned agy reports an identity that does not
  * match the account we dispatched, the slot itself is wrong (another process
  * refreshed it at its own ~1h mark), so it must be rewritten before the retry.
- * Returns false instead of throwing — the caller already has a failure to report.
+ * Always preserves non-consumer/GCP credentials, and preserves external
+ * consumer sign-ins when `respectExternalSignIn` is enabled.
  */
 export function reinstallAccountCredentialAt(
   accountRaw: string,
   input: AcquireInput,
   label = 'primary',
 ): boolean {
+  const live = input.platform.readSlot()
+  if (isProtectedNonConsumerCredential(live, accountRaw)) {
+    input.log('[agy-link] credential reinstall skipped: preserving non-consumer / GCP credential in Windows slot')
+    return false
+  }
+  const primaryRaw = readPrimaryCredentialAt(input.baseDir)?.raw ?? accountRaw
+  if (input.respectExternalSignIn === true && isExternalSlotSignIn(live, primaryRaw, input.baseDir)) {
+    input.log('[agy-link] credential reinstall skipped: preserving external standalone AGY sign-in in Windows slot')
+    return false
+  }
   try {
-    installSlotOrThrow(input.platform, accountRaw, input.log, label)
+    installSlotTracked(input.platform, accountRaw, input.baseDir, input.log, label)
     return true
   } catch {
     return false
@@ -120,15 +140,33 @@ export function reinstallAccountCredentialAt(
  * periodically from the idle sweep, so an account switch can never leave the
  * machine holding someone else's login.
  *
- * Refuses while any same-identity run or queued switch is live: overwriting the
- * slot under a running agy would feed it the wrong credential on its next
- * in-run token refresh.
+ * Only replaces a leftover credential that this plugin installed (matching
+ * `.last-installed-fingerprint.json` or a pool secondary's token file); never
+ * overwrites an external sign-in, non-consumer/GCP session, or empty slot.
  */
 /** True when the raw credential blob itself names `email` (or names nobody). */
 function credentialDocEmailMatches(raw: string, email: string): boolean {
   const doc = parseCredentialDoc(raw)
   const actual = (doc?.email ?? '').trim().toLowerCase()
   return actual === '' || actual === email
+}
+
+/** True when `live` matches the fingerprint last installed by this plugin or any isolated secondary in `pool`. */
+function isPluginInstalledSlotLeftover(
+  live: string,
+  pool: AccountPoolLike | undefined,
+  baseDir: string,
+  homeDir: string,
+): boolean {
+  const lastInstalled = readLastInstalledFingerprintAt(baseDir)
+  const liveHash = hashCredentialFingerprint(live)
+  if (lastInstalled !== null && liveHash !== null && liveHash === lastInstalled) return true
+  for (const acc of pool?.getAccounts() ?? []) {
+    if (!acc.dir || acc.systemHome) continue
+    const secRaw = readTokenFileRaw(accountTokenFilePath(acc, homeDir))
+    if (secRaw !== null && sameCredentialGrant(live, secRaw)) return true
+  }
+  return false
 }
 
 export async function recoverPrimarySlotAt(
@@ -161,10 +199,16 @@ export async function recoverPrimarySlotAt(
     input.log(`[agy-link] primary slot recovery refused: stored primary claims ${primary.email} but its credential names another account`)
     return { restored: false, reason: 'unverifiable' }
   }
-  if (sameCredentialGrant(io.readSlot(), primary.raw)) return { restored: false, reason: 'already-primary' }
-  if (input.respectExternalSignIn && isExternalSlotSignIn(io.readSlot(), primary.raw, input.baseDir)) {
+  const live = io.readSlot()
+  if (!live || live.trim() === '') return { restored: false, reason: 'external' }
+  if (isProtectedNonConsumerCredential(live, primary.raw)) {
+    input.log('[agy-link] primary slot recovery skipped: preserving non-consumer / GCP credential in Windows slot')
+    return { restored: false, reason: 'external' }
+  }
+  if (sameCredentialGrant(live, primary.raw)) return { restored: false, reason: 'already-primary' }
+  if (!isPluginInstalledSlotLeftover(live, pool, input.baseDir, input.homeDir)) {
     input.log('[agy-link] primary slot recovery skipped: preserving external standalone AGY sign-in in Windows slot')
-    return { restored: false, reason: 'already-primary' }
+    return { restored: false, reason: 'external' }
   }
   try {
     installSlotTracked(io, primary.raw, input.baseDir, input.log, 'primary')
