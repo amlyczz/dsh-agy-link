@@ -287,7 +287,7 @@ export function startMcpBridge(opts: {
             cid: string,
           ): Promise<{ settled?: unknown; err?: unknown }> => {
             try {
-              const result = await svc.execute({
+              const invoke = () => svc.execute({
                 calls: [{
                   type: 'tool-call',
                   id: cid,
@@ -307,6 +307,7 @@ export function startMcpBridge(opts: {
                 arguments: targetArgs ?? {},
                 ...(isPtc ? { parent: Symbol(cid) } : {}),
               })
+              const result = await (step?.runInInitiator ? step.runInInitiator(invoke) : invoke())
               if (step && !Array.isArray((result as { results?: unknown } | null)?.results)) {
                 throw new Error('The host returned no tool batch for this step')
               }

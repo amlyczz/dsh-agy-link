@@ -25,6 +25,8 @@ export interface SpanDeps {
   getMediaBaseUrl?: () => string | null
   /** Live check that `agy_tool` is currently registered & visible to `sessionId`. */
   isMirrorToolAvailable?: (sessionId?: string) => boolean
+  /** Live goal check so turn-end completion skips goals already transitioned via MCP. */
+  sessionGoal?: (sessionId: string) => { goalId: string; revision: number } | null | undefined
 }
 
 class ChunkQueue {
@@ -279,6 +281,15 @@ export async function* driveSpanBody(
       resolvedThoughts,
       mediaBaseUrl: deps.getMediaBaseUrl?.() ?? undefined,
       goalContext,
+      ...(deps.sessionGoal === undefined || sessionId === undefined || sessionId === ''
+        ? {}
+        : {
+            resolveGoalContext: () => {
+              const live = deps.sessionGoal!(sessionId)
+              if (live === undefined) return goalContext ?? null
+              return live === null ? null : { goalId: live.goalId, revision: live.revision }
+            },
+          }),
       supportsGoalUpdate: tools.goalUpdate,
       supportsPlanExit: tools.planExit,
       supportsAskUser: tools.askUser,
