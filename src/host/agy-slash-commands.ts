@@ -40,7 +40,17 @@ function toCommandContext(sub: string, rawInput: string, invocation?: CommandInv
 function validateAgyProvider(agent: FollowupAgentLike | undefined): string | null {
   const provider = agent?.options?.provider
   if (typeof provider === 'string' && provider !== '' && provider !== PROVIDER_ID) {
-    return `Current session uses provider \`${provider}\`. Switch the session model to Antigravity (\`${PROVIDER_ID}\`) before running this command.`
+    // The DSH command API has no per-session menu filter, so the /a* catalog is
+    // always listed. Make the mismatch self-explanatory instead of repeating a
+    // terse error: say what happened, why, and the exact next step (issue #241).
+    return [
+      '**This /a* shortcut needs an Antigravity session.**',
+      '',
+      `Current session provider: \`${provider}\`. The command was not executed.`,
+      '',
+      `Switch this session's model to Antigravity (\`${PROVIDER_ID}\`), then run the same command again.`,
+      `The \`/agy ...\` commands work in every session; only the \`/a*\` shortcuts require Antigravity.`,
+    ].join('\n')
   }
   return null
 }

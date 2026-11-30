@@ -1,12 +1,13 @@
 import assert from 'node:assert/strict'
 import { test, type TestContext } from 'node:test'
-import { mkdtempSync, rmSync } from 'node:fs'
+import { mkdtempSync } from 'node:fs'
 import { join } from 'node:path'
 import { tmpdir } from 'node:os'
 import type { Context } from '@deepseek-ai/cordis'
 import { createHostServices } from '../../src/host/services.ts'
 import { register as registerStatus } from '../../src/transport/http/routes/status.ts'
 import { register as registerPool } from '../../src/transport/http/routes/pool.ts'
+import { removeTempDir } from '../helpers/temp.ts'
 
 function createSandbox(t: TestContext) {
   const root = mkdtempSync(join(tmpdir(), 'agy-status-sandbox-'))
@@ -24,7 +25,7 @@ function createSandbox(t: TestContext) {
     for (const [k, v] of Object.entries(saved)) {
       if (v !== undefined) process.env[k] = v
     }
-    rmSync(root, { recursive: true, force: true })
+    removeTempDir(root)
   })
   return root
 }

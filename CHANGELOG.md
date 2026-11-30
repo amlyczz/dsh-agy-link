@@ -1,5 +1,15 @@
 # Changelog
 
+## 0.6.117 (2026-11-30)
+
+### English
+
+- **Fix(commands): the `/a*` shortcuts now explain a non-Antigravity session instead of repeating a terse error (fixes #241).** DSH's `CommandDefinition` has no per-session visibility hook, so the catalog is registered globally and a user running another provider sees the entries in every session. When invoked there, the provider guard now returns a structured multi-line card: it names the current provider, states that nothing was executed, gives the exact switch-to-Antigravity-and-retry step, and points out that `/agy ...` works in every session. The README command table documents the prerequisite.
+
+### 中文
+
+- **修复(命令)：`/a*` 快捷命令在非 Antigravity 会话中改为给出完整说明，而不是重复一句简短报错（修复 #241）。** DSH 的 `CommandDefinition` 没有按会话过滤菜单的钩子，因此命令目录是全局注册的，使用其他 provider 的会话也会看到这些入口。现在在那种会话里调用时，provider 守卫会返回一张结构化的多行说明卡：写明当前 provider、明确「未执行任何操作」、给出切换到 Antigravity 后重发的具体步骤，并说明 `/agy ...` 在所有会话都可用。README 的命令表补充了这一前置条件。
+
 ## 0.6.116 (2026-11-29)
 
 ### English
