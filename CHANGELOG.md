@@ -1,5 +1,19 @@
 # Changelog
 
+## 0.6.118 (2026-11-30)
+
+### English
+
+- **Fix(mcp, goal): agy can complete a goal through the reverse MCP bridge again (merges PR #242 by @hssqz).** DSH's goal tools are authorized by four things at once: the exact live agent, `status === 'running'`, the agent being the *current initiator* of an `AsyncLocalStorage` boundary, and an open model turn. A reverse MCP call arrives on an HTTP server callback, outside that async chain, so `update_goal` / `get_goal` / `create_goal` were rejected with "goal tools require the exact live calling agent inside its active driver" — agy could start a goal but never finish one. A bridge step now captures the boundary re-entry when it is created *inside that agent's own driver* and re-checks, on every entry, that the call is not aborted and that the session still resolves to the same live agent; a boundary that cannot be verified is never minted, and legacy header-only calls never get one. The goal tool keeps every check of its own, so attribution alone still authorizes nothing.
+- **Fix(goal): the turn end no longer overwrites a goal that was transitioned mid-turn.** With `update_goal` reachable during the turn, the mapper's synthetic completion at turn end would have fired again — a duplicate `call_id`, or a completed goal resurrected. It now re-reads the live goal: a goal already completed or blocked ends the turn quietly, and one edited mid-turn is completed with its fresh revision.
+- **Hardening (review follow-up): a disposed agents registry degrades instead of failing.** `currentInitiator()` throws once the agents service is torn down, and the boundary capture read it inline on a path that never touched the service before. Both reads are defensive now: no verifiable boundary means no boundary, and the step is still issued.
+
+### 中文
+
+- **修复(mcp / goal)：agy 又能通过反向 MCP 桥完成目标了（合并 PR #242，作者 @hssqz）。** DSH 的目标工具要同时满足四个条件才被授权：确切的活 Agent、`status === 'running'`、该 Agent 是 `AsyncLocalStorage` 边界当前的发起者、以及回合仍处于打开状态。反向 MCP 调用来自 HTTP 服务的回调，在这条异步链之外，于是 `update_goal` / `get_goal` / `create_goal` 一律被拒（“goal tools require the exact live calling agent inside its active driver”）——agy 能开一个目标，却永远完成不了。现在桥接步骤只会在**该 Agent 自己的驱动作用域内**创建时捕获边界重入，并在每次进入前复查：调用未被中止、会话仍解析到同一个活 Agent；无法验证的边界一律不建立，只有 legacy 头部的调用永远拿不到边界。目标工具自身的全部校验保持不变，所以仅有归属并不授予任何权限。
+- **修复(goal)：回合结束时不再覆盖回合中已被切换的目标。** 当 `update_goal` 在回合中可达时，映射器在回合末的合成完成调用会再发一次——重复的 `call_id`，或把已完成的目标复活。现在它会重新读取实时目标：已完成或已阻塞的目标安静收尾，回合中被编辑过的则用最新修订完成。
+- **加固（审阅后续）：agents 服务被释放时退化为“无边界”，而不是让步骤失败。** `currentInitiator()` 在服务被销毁后会抛异常，而边界捕获是在一条此前从不接触该服务的路径上内联调用它的。现在两处读取都有防护：验证不了边界就不建立边界，步骤照常签发。
+
 ## 0.6.117 (2026-11-30)
 
 ### English
