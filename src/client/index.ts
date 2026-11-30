@@ -44,7 +44,7 @@ export interface ClientContext extends Context {
 		register(
 			// `id` for list slots (settings.section entries), `key` for keyed
 			// slots (plugins.bundle.config is keyed by package name).
-			opts: { name: string; key?: string; id?: string; order?: number; label?: string | (() => string); locale?: string },
+			opts: { name: string; key?: string; id?: string; order?: number; priority?: number; label?: string | (() => string); locale?: string },
 			Component: (props?: unknown) => unknown,
 		): () => void;
 	};
