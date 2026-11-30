@@ -139,6 +139,28 @@ describe('MCP bridge initiator boundary (goal tools)', () => {
 })
 
 describe('EventMapper live goal re-check at turn end', () => {
+  it('degrades to no boundary when the agents registry cannot be read (disposed), instead of failing the step', () => {
+    // DSH's `currentInitiator()` throws once the agents service is disposed. This
+    // path used to never touch that service; a boundary we cannot verify must
+    // simply not be minted, and the step must still be issued.
+    const agent = { id: 'sess-disposed', status: 'running', session: { id: 'sess-disposed' } }
+    const agents = {
+      get: () => agent,
+      currentInitiator: (): unknown => {
+        throw new Error('agents service disposed')
+      },
+      withInitiator: <T>(_a: unknown, operation: () => T): T => operation(),
+    }
+    const steps = new BridgeSteps()
+    const ac = new AbortController()
+    const schemas = [{ name: 'get_goal', description: 'Read current goal', parameters: { type: 'object' } }]
+    steps.capture({ agent, signal: ac.signal, toolSet: { view: () => new Map(schemas.map((s) => [s.name, s])) } })
+    const ctx = { get: (k: string) => (k === 'agents' ? agents : undefined) } as unknown as Context
+    const lease = enterHostStep(ctx, steps, { sessionId: agent.id, signal: ac.signal, tools: schemas })
+    assert.ok(lease, 'the step is still issued; only the initiator boundary is unavailable')
+    assert.equal(steps.resolve(lease.bind('acc-1'))?.runInInitiator, undefined)
+  })
+
   it('skips synthetic update_goal when the goal was already transitioned mid-turn via MCP', () => {
     let liveGoal: { goalId: string; revision: number } | null = null
     const mapper = new EventMapper({

@@ -108,18 +108,49 @@ type AgentsWithInitiator = {
   withInitiator?<T>(agent: unknown, operation: () => T): T
 }
 
+/**
+ * The boundary re-entry for a bridge step, or undefined when one must not be
+ * minted.
+ *
+ * DSH's contract is explicit: `withInitiator` grants nothing by itself
+ * ("presence is neither liveness proof nor authorization"), and a wire receiver
+ * may establish the boundary only after identifying the caller and resolving
+ * the exact live Agent. This is that resolution, done once where the step is
+ * created (inside the driver's own scope) and re-checked on every entry (the
+ * agent may be gone by the time the call arrives).
+ *
+ * Both reads are defensive: `currentInitiator()` and `get()` throw once the
+ * agents service is disposed, and a boundary we cannot verify must not be
+ * established — the step is still issued, and the call simply behaves as it
+ * did before this boundary existed.
+ */
+function boundaryFor<T>(agents: AgentsWithInitiator | undefined, agent: object, sessionId: unknown): (<R>(fn: () => R) => R) | undefined {
+  if (agents === undefined || typeof agents.withInitiator !== 'function') return undefined
+  if (typeof agents.currentInitiator === 'function') {
+    try {
+      if (agents.currentInitiator() !== agent) return undefined
+    } catch {
+      return undefined
+    }
+  }
+  const stillTheSameLiveAgent = (): boolean => {
+    try {
+      return agents.get(sessionId) === agent
+    } catch {
+      return false
+    }
+  }
+  // Method-call form: the service keeps its own `this` (it delegates internally).
+  return <R>(fn: () => R): R => (stillTheSameLiveAgent() ? agents.withInitiator!(agent, fn) : fn())
+}
+
 export function enterHostStep(ctx: Context, steps: BridgeSteps, options: Parameters<BridgeSteps['enter']>[1], serverName = '') {
   if (!options.sessionId) return
   const agents = ctx.get('agents') as AgentsWithInitiator | undefined
   const agent = agents?.get(options.sessionId)
   // Only re-enter DSH's initiator AsyncLocalStorage boundary for calls backed by
   // a live capability token captured inside the agent's own active driver.
-  const runInInitiator =
-    agent !== undefined &&
-    typeof agents?.withInitiator === 'function' &&
-    (typeof agents.currentInitiator !== 'function' || agents.currentInitiator() === agent)
-      ? <T>(fn: () => T): T => (agents.get(options.sessionId) === agent ? agents.withInitiator!(agent, fn) : fn())
-      : undefined
+  const runInInitiator = agent !== undefined ? boundaryFor(agents, agent, options.sessionId) : undefined
   const lease = steps.enter(agent, options, runInInitiator)
   return lease && { ...lease, serverName }
 }
