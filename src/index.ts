@@ -26,7 +26,7 @@ import { agyNotInstalledMessage } from './provider/call-context.ts'
 import { sweepDir } from './host/media.ts'
 import { sweepMediaCache } from './host/media-transcode.ts'
 import { stateDir } from './common/config.ts'
-import { agyMcpConfigPath, registerBridgeMcpConfig, startMcpBridge, teardownBridgeState, type ToolsServiceLike } from './host/mcp-bridge.ts'
+import { mcpRegistryTargets, pruneDeadBridgeEntries, registerBridgeMcpConfig, startMcpBridge, teardownBridgeState, type ToolsServiceLike } from './host/mcp-bridge.ts'
 import { observeBridgeAssemblies } from './host/bridge-steps.ts'
 import type { GoalServiceLike } from './host/commands/shared.ts'
 import { runBootHygiene } from './host/boot-hygiene.ts'
@@ -508,8 +508,24 @@ export function apply(ctx: Context, entryConfig: Record<string, unknown> = {}): 
   // services.bridgeState (created in services.ts).
   let bridgeDisposed = false
   let bridgeStarting = false
+  /** Every agy registry file this plugin writes to, for the current config. */
+  const registryTargets = (cfg: ReturnType<typeof getConfig>): string[] =>
+    mcpRegistryTargets(cfg, pool.getAccounts().flatMap((acc) => (acc.dir ? [acc.dir] : [])), isolatedHomeEnv, process.cwd())
   const syncMcpBridge = (): void => {
     const cfg = getConfig()
+    // Dead `dsh-tools-*` entries are pruned whether or not the bridge runs: with
+    // `mcpBridge: false` nothing else touches these files, so a host that was
+    // force-killed left entries that make every agy spawn dial a dead server
+    // (issue #243). Idempotent: a clean file is not rewritten.
+    if (cfg.enabled) {
+      for (const file of registryTargets(cfg)) {
+        try {
+          pruneDeadBridgeEntries(file, log)
+        } catch (err) {
+          log('mcp: could not prune ' + file + ': ' + String(err))
+        }
+      }
+    }
     const want = cfg.mcpBridge && cfg.enabled
     if (want && bridgeState.bridge === null && !bridgeStarting) {
       bridgeStarting = true
@@ -535,23 +551,9 @@ export function apply(ctx: Context, entryConfig: Record<string, unknown> = {}): 
             return
           }
           bridgeState.bridge = bridge
-          const root = cfg.workspaceRoot !== '' ? cfg.workspaceRoot : process.cwd()
           // `agy` 1.4+ ignores a workspace `.mcp.json` and only loads the global
           // registry, so that is the default target (issue #55).
-          const targets: string[] = []
-          if (cfg.mcpConfigScope === 'global' || cfg.mcpConfigScope === 'both') {
-            targets.push(agyMcpConfigPath(cfg.mcpConfigPath))
-            // Also register in every pool account's isolated home
-            for (const acc of pool.getAccounts()) {
-              if (acc.dir) {
-                targets.push(agyMcpConfigPath('', isolatedHomeEnv(acc.dir)))
-              }
-            }
-          }
-          if (cfg.mcpConfigScope === 'workspace' || cfg.mcpConfigScope === 'both') {
-            targets.push(join(root, '.mcp.json'))
-          }
-          const uniqueTargets = Array.from(new Set(targets))
+          const uniqueTargets = registryTargets(cfg)
           for (const file of uniqueTargets) registerBridgeMcpConfig(bridgeState, file)
           log('mcp bridge ready at ' + bridge.url + ' (registries: ' + uniqueTargets.join(', ') + ')' + (toolsSvc ? '' : ' (tools service not yet available)'))
         } catch (e) {

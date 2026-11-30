@@ -8,9 +8,11 @@
 // are all registry-file concerns — kept here so `mcp-bridge.ts` stays the
 // transport/bridge file it was.
 import { chmodSync, existsSync, readFileSync, rmSync, unlinkSync } from 'node:fs'
-import { dirname, join, resolve } from 'node:path'
+import { basename, dirname, join, resolve } from 'node:path'
+import { homedir } from 'node:os'
 import { writeFileAtomicSync } from '../common/atomic-write.ts'
 import { SANITIZE_SHIM_NAME, unwrapForeignServers, wrapForeignServers } from './mcp-sanitize.ts'
+import type { PluginConfig } from '../common/types.ts'
 
 /** Registry key stem shared with the bridge (`dsh-tools-<port>`). */
 export const BRIDGE_SERVER_KEY = 'dsh-tools'
@@ -105,6 +107,51 @@ export function unwrapIfOrphaned(servers: Record<string, unknown>): string[] {
   }
   return unwrapForeignServers(servers)
 }
+/**
+ * Where agy keeps its configuration: `GEMINI_CLI_HOME` when the caller sets it
+ * (pool accounts get an isolated home), else `$HOME`.
+ */
+export function agyConfigHome(env: NodeJS.ProcessEnv = process.env): string {
+  const home = env.GEMINI_CLI_HOME
+  if (typeof home === 'string' && home !== '') return home
+  const plain = env.HOME
+  if (typeof plain === 'string' && plain !== '') return plain
+  return homedir()
+}
+
+export function agyMcpConfigPath(override = '', env: NodeJS.ProcessEnv = process.env): string {
+  if (override !== '') return override
+  const gch = env.GEMINI_CLI_HOME
+  if (typeof gch === 'string' && gch !== '') {
+    return basename(gch) === '.gemini'
+      ? join(gch, 'config', 'mcp_config.json')
+      : join(gch, '.gemini', 'config', 'mcp_config.json')
+  }
+  const home = typeof env.HOME === 'string' && env.HOME !== '' ? env.HOME : homedir()
+  return join(home, '.gemini', 'config', 'mcp_config.json')
+}
+
+export function mcpServerKey(port: number): string {
+  return BRIDGE_SERVER_KEY + '-' + String(port)
+}
+
+export function mcpRegistryTargets(
+  cfg: Pick<PluginConfig, 'mcpConfigScope' | 'mcpConfigPath' | 'workspaceRoot'>,
+  accountDirs: readonly string[],
+  isolatedHome: (dir: string) => NodeJS.ProcessEnv,
+  cwd: string,
+): string[] {
+  const targets: string[] = []
+  if (cfg.mcpConfigScope === 'global' || cfg.mcpConfigScope === 'both') {
+    targets.push(agyMcpConfigPath(cfg.mcpConfigPath))
+    for (const dir of accountDirs) targets.push(agyMcpConfigPath('', isolatedHome(dir)))
+  }
+  if (cfg.mcpConfigScope === 'workspace' || cfg.mcpConfigScope === 'both') {
+    targets.push(join(cfg.workspaceRoot !== '' ? cfg.workspaceRoot : cwd, '.mcp.json'))
+  }
+  return Array.from(new Set(targets))
+}
+
 /** Atomic 0600 write: the registry embeds `DSH_MCP_TOKEN`. */
 export function writePrivateMcpFile(file: string, content: string): void {
   writeFileAtomicSync(file, content, 0o600)

@@ -24,6 +24,17 @@ import { basename, dirname, join } from 'node:path'
 import { randomBytes, randomUUID, timingSafeEqual } from 'node:crypto'
 import { readJsonBody } from './read-json-body.ts'
 import { extractMcpContentBlocks, prepareMcpTools } from './mcp-schema.ts'
+import { agyConfigHome, agyMcpConfigPath, mcpRegistryTargets, mcpServerKey } from './mcp-registry.ts'
+export { agyConfigHome, agyMcpConfigPath, mcpRegistryTargets, mcpServerKey } from './mcp-registry.ts'
+import { pruneBridgeEntries } from './mcp-registry-prune.ts'
+/**
+ * Every agy MCP registry file this plugin writes to: the global registry (plus
+ * each pool account's isolated home, which needs its own copy) and/or the
+ * workspace `.mcp.json`, by `mcpConfigScope`. One builder for both the prune and
+ * the register path, so the two can never drift apart.
+ */
+
+export { pruneDeadBridgeEntries } from './mcp-registry-prune.ts'
 import {
   annotateDeferredRetry,
   DEFER_EXECUTE_TOOL_NAME,
@@ -403,13 +414,6 @@ export function startMcpBridge(opts: {
 }
 
 /** `agy` home the CLI reads its configs from (mirrors the runner's isolated-home rule). */
-export function agyConfigHome(env: NodeJS.ProcessEnv = process.env): string {
-  const home = env.GEMINI_CLI_HOME
-  if (typeof home === 'string' && home !== '') return home
-  const plain = env.HOME
-  if (typeof plain === 'string' && plain !== '') return plain
-  return homedir()
-}
 
 /**
  * Absolute path of the MCP server registry `agy` 1.4+ actually loads.
@@ -417,22 +421,8 @@ export function agyConfigHome(env: NodeJS.ProcessEnv = process.env): string {
  * Correctly distinguishes between a home dir (`/path/to/home`) and a
  * direct .gemini dir (`/path/to/home/.gemini`).
  */
-export function agyMcpConfigPath(override = '', env: NodeJS.ProcessEnv = process.env): string {
-  if (override !== '') return override
-  const gch = env.GEMINI_CLI_HOME
-  if (typeof gch === 'string' && gch !== '') {
-    return basename(gch) === '.gemini'
-      ? join(gch, 'config', 'mcp_config.json')
-      : join(gch, '.gemini', 'config', 'mcp_config.json')
-  }
-  const home = typeof env.HOME === 'string' && env.HOME !== '' ? env.HOME : homedir()
-  return join(home, '.gemini', 'config', 'mcp_config.json')
-}
 
 /** Registry key for one bridge instance: unique per port so two DSH hosts sharing a global file never clobber each other. */
-export function mcpServerKey(port: number): string {
-  return MCP_SERVER_KEY + '-' + String(port)
-}
 
 /**
  * Merge our server entry into the MCP registry file at `file` (`agy` 1.4+
@@ -440,16 +430,6 @@ export function mcpServerKey(port: number): string {
  * Returns a restore function that puts the previous content back (or deletes
  * the file we created). Never throws.
  */
-function isPidAlive(pid: number): boolean {
-  if (!Number.isInteger(pid) || pid <= 0) return false
-  if (pid === process.pid) return true
-  try {
-    process.kill(pid, 0)
-    return true
-  } catch (err) {
-    return (err as NodeJS.ErrnoException)?.code === 'EPERM'
-  }
-}
 
 /**
  * The `mcpServers` entry that points Antigravity at our stdio bridge.
@@ -519,6 +499,29 @@ export async function teardownBridgeState(state: BridgeRegistryState): Promise<v
   }
 }
 
+/**
+ * Drop this plugin's own bridge registrations from `servers` that cannot be
+ * alive, keeping `keepKey` (the entry about to be written) and every live
+ * concurrent host untouched. Returns how many entries were dropped.
+ *
+ * Entries written before `DSH_MCP_PID` existed can never be proven alive, so
+ * they were never pruned and piled up (8-9 per account seen in the wild). agy
+ * waits for EVERY registered server before sending the turn, so dead bridges
+ * stall each warmup probe until `--print-timeout` with 0 tokens used, and the
+ * quota window is never activated. Treat them as stale.
+ */
+
+/**
+ * Prune this plugin's dead bridge entries from one agy MCP registry file.
+ *
+ * Called on every host start **regardless of `mcpBridge`**: when the bridge is
+ * off, nothing else writes these files, so a host that was force-killed leaves
+ * entries that make every agy spawn dial a dead MCP server (issue #243). A
+ * missing, unparsable, or already-clean file is left exactly as it was.
+ *
+ * @returns how many entries were dropped (0 when nothing changed).
+ */
+
 export function writeMcpConfig(file: string, bridge: McpBridge, log?: (message: string) => void): () => void {
   const key = mcpServerKey(bridge.port)
   let previous: string | null = null
@@ -537,26 +540,7 @@ export function writeMcpConfig(file: string, bridge: McpBridge, log?: (message: 
     }
   }
   const servers = (root.mcpServers && typeof root.mcpServers === 'object' ? root.mcpServers : {}) as Record<string, unknown>
-  if (MCP_SERVER_KEY in servers) {
-    delete servers[MCP_SERVER_KEY]
-  }
-  // Prune stale dsh-tools-<port> entries left behind by crashed host PIDs while
-  // keeping live concurrent hosts untouched.
-  for (const [existingKey, val] of Object.entries(servers)) {
-    if (existingKey === key || !existingKey.startsWith(MCP_SERVER_KEY + '-')) continue
-    const envObj = (val as { env?: Record<string, unknown> } | null)?.env
-    const rawPid = envObj?.DSH_MCP_PID
-    // Entries written before DSH_MCP_PID existed can never be proven alive, so
-    // they were never pruned and piled up (8-9 per account seen in the wild).
-    // agy waits for EVERY registered server before sending the turn, so dead
-    // bridges stall each warmup probe until `--print-timeout` with 0 tokens
-    // used, and the quota window is never activated. Treat them as stale.
-    const legacyWithoutPid = rawPid === undefined
-    const deadPid = typeof rawPid === 'string' && /^\d+$/.test(rawPid) && !isPidAlive(Number(rawPid))
-    if (legacyWithoutPid || deadPid) {
-      delete servers[existingKey]
-    }
-  }
+  pruneBridgeEntries(servers, key)
   servers[key] = mcpServerEntry(bridge, process.execPath, process.versions.electron !== undefined)
   // Foreign stdio servers (godot, blender, chrome-devtools, …) are declared to
   // Google verbatim by `agy`: ONE array without `items` fails every turn with
