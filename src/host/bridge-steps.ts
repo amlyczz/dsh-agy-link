@@ -14,6 +14,8 @@ interface AssemblyStep {
 }
 export interface BridgeStep extends AssemblyStep {
   schemas: StepSchemas
+  /** Re-enter the host driver's initiator scope for this validated live step. */
+  runInInitiator?: <T>(fn: () => T) => T
 }
 
 // The host owns the admitted set. Only an active generation may borrow it.
@@ -37,7 +39,11 @@ export class BridgeSteps {
     }
   }
 
-  enter(agent: object | undefined, options: Pick<GenerateOptions, 'tools' | 'signal'> & { sessionId?: string; purpose?: string }) {
+  enter(
+    agent: object | undefined,
+    options: Pick<GenerateOptions, 'tools' | 'signal'> & { sessionId?: string; purpose?: string },
+    runInInitiator?: <T>(fn: () => T) => T,
+  ) {
     const assembly = agent && this.assemblies.get(agent)
     if (!agent || !assembly || assembly.signal.aborted || !options.signal ||
       options.signal !== assembly.signal || String(options.sessionId) !== String(assembly.agent.session.id) ||
@@ -45,7 +51,16 @@ export class BridgeSteps {
     this.leases.get(agent)?.abort()
     const stop = new AbortController()
     this.leases.set(agent, stop)
-    const step = { ...assembly, schemas: options.tools ?? [], signal: AbortSignal.any([assembly.signal, stop.signal]), stop }
+    const signal = AbortSignal.any([assembly.signal, stop.signal])
+    const step: BridgeStep & { stop: AbortController } = {
+      ...assembly,
+      schemas: options.tools ?? [],
+      signal,
+      stop,
+      ...(runInInitiator
+        ? { runInInitiator: <T>(fn: () => T): T => (signal.aborted ? fn() : runInInitiator(fn)) }
+        : {}),
+    }
     let token: string | undefined
     const close = () => {
       stop.abort()
@@ -87,10 +102,25 @@ export function observeBridgeAssemblies(ctx: Context, steps: BridgeSteps, enable
   })
 }
 
+type AgentsWithInitiator = {
+  get(id: unknown): object | undefined
+  currentInitiator?(): unknown
+  withInitiator?<T>(agent: unknown, operation: () => T): T
+}
+
 export function enterHostStep(ctx: Context, steps: BridgeSteps, options: Parameters<BridgeSteps['enter']>[1], serverName = '') {
   if (!options.sessionId) return
-  const agents = ctx.get('agents') as { get(id: unknown): object | undefined } | undefined
-  const lease = steps.enter(agents?.get(options.sessionId), options)
+  const agents = ctx.get('agents') as AgentsWithInitiator | undefined
+  const agent = agents?.get(options.sessionId)
+  // Only re-enter DSH's initiator AsyncLocalStorage boundary for calls backed by
+  // a live capability token captured inside the agent's own active driver.
+  const runInInitiator =
+    agent !== undefined &&
+    typeof agents?.withInitiator === 'function' &&
+    (typeof agents.currentInitiator !== 'function' || agents.currentInitiator() === agent)
+      ? <T>(fn: () => T): T => (agents.get(options.sessionId) === agent ? agents.withInitiator!(agent, fn) : fn())
+      : undefined
+  const lease = steps.enter(agent, options, runInInitiator)
   return lease && { ...lease, serverName }
 }
 

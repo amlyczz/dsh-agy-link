@@ -82,6 +82,8 @@ export interface EventMapperOptions {
   mediaBaseUrl?: string
   /** Active DSH goal context for the current turn, if running under <goal_round>. */
   goalContext?: GoalContext | null
+  /** Live goal re-check at turn end so MCP update_goal transitions are never overwritten. */
+  resolveGoalContext?: () => GoalContext | null
   /** Whether the host provides the `update_goal` tool to mark the goal completed. */
   /** How `update_goal` can be reached: `false`, `'direct'`, or `'run_code'` under PTC (issue #233). */
   supportsGoalUpdate?: HostToolSupport
@@ -506,8 +508,11 @@ export class EventMapper {
     // If running in a DSH goal continuation round and DSH provided the update_goal tool:
     // Emit a synthetic update_goal call to mark the goal complete and prevent infinite loop continuation rounds.
     // Require a resolved goalId so we never emit a guaranteed-failing CAS call against a dummy id.
-    if (this.opts.supportsGoalUpdate && this.opts.goalContext?.goalId) {
-      for (const ch of buildGoalCompleteToolCallBlock(this.opts.goalContext, this.blockIdx, this.opts.supportsGoalUpdate === 'run_code' ? 'run_code' : 'direct')) yield ch
+    const activeGoal = this.opts.goalContext?.goalId
+      ? (this.opts.resolveGoalContext ? this.opts.resolveGoalContext() : this.opts.goalContext)
+      : null
+    if (this.opts.supportsGoalUpdate && activeGoal?.goalId) {
+      for (const ch of buildGoalCompleteToolCallBlock(activeGoal, this.blockIdx, this.opts.supportsGoalUpdate === 'run_code' ? 'run_code' : 'direct')) yield ch
       this.blockIdx++
       yield {
         type: 'finish',
