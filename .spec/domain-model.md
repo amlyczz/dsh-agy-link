@@ -31,6 +31,15 @@
 | **Quota Hops（换号预算）** | 一次请求内允许因配额再试的账号数上限（`min(启用账号数-1,16)`）。 | `poolQuotaHops` |
 | **Failover（失败接管）** | 冷却/暂停当前账号并切到下一个可用账号；TOS 终态**永不**跨账号。 | `quota-failover.ts` |
 
+### 账号池生命周期：主账号只播种一次
+
+1. **主账号（`acc_primary`，`systemHome`）只在「首次安装」自动出现**：启动时只有 `pool.json` 与 `pool.json.last-good` **都不存在**（`PoolStore.load().firstRun`）才播种；播种后写入 `primarySeeded: true`。
+2. **删除主账号是终局决定**：`primarySeeded` 为真时启动**绝不**重建主账号（`deleteAccount` 同步落盘该标记）。升级前的旧池（无该标记）同样按「已安装」处理：缺失即遵从，只回填标记，不重建。
+3. **回填/迁移不重写账号数据**：`primarySeeded` 只在播种、删除、显式登录三种动作时写入；仅仅加载已有池（例如切换 locale）不落盘（沿用「本地化不改写账号数据」）。
+4. **唯一显式恢复路径是用户动作**：`/agy auth`（主账号登录）走 `materializePrimaryAccount()` 就地重建/归一化 `systemHome` 行；**严禁**回落到 `accounts[0]` 之类的隔离账号（那会把系统账号的邮箱/配额头衔挂到备用账号上）。`pool.json` 被清空等同于重新安装。
+5. **损坏的 `pool.json` 不算首次安装**：留 `.corrupt-*` 取证副本，池以空集启动，由用户显式重新添加账号（不变量 5：无可用账号必须显式报错）。
+6. **旧标记 `primaryDismissed` 与 `primarySeeded` 同步维护**：`primaryDismissed` 是早期版本写下的同一决定的标记，快照合并（`PoolStore.persist`）仍在读它，因此删除时一并置位、启动时一并尊重、显式登录时一并清除；两者不一致会表现为「重启后主账号又回来」。
+
 ### 调度不变量（任何改动都不得破坏）
 
 1. **族冷却 ⇒ 全族不可用；模型冷却 ⇒ 仅该模型不可用。** 模型级 429 禁止写族冷却。

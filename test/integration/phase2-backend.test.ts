@@ -130,7 +130,8 @@ test('PoolStore.persist merges fresher quotas, longer cooldowns and terminal TOS
   const dir = mkdtempSync(join(tmpdir(), 'agy-p2-store-'))
   try {
     const storeA = new PoolStore(dir)
-    const initial = storeA.bootstrapDefaultAccount(storeA.load().data)
+    const loadedA = storeA.load()
+    const initial = storeA.bootstrapDefaultAccount(loadedA.data, undefined, { firstRun: loadedA.firstRun })
     storeA.markKnown('acc_primary')
 
     // Process B loads the same pool.json and writes a 429 cooldown + newer quota + TOS ban

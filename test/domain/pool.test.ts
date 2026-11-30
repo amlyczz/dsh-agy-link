@@ -216,9 +216,13 @@ test('Sticky Sequential Drain: stays on current active account until it runs out
 test('Corrupt pool.json recovers gracefully', () => {
   const dir = mkdtempSync(join(tmpdir(), 'agy-pool-corrupt-'))
   writeFileSync(join(dir, 'pool.json'), '{ broken json', 'utf8')
+  // A corrupt file is NOT a first install (the file exists), so boot does not
+  // resurrect the primary: the pool comes up empty and the user re-adds an
+  // account explicitly. Nothing throws, and the torn file is kept for forensics.
   const pool = new AccountPoolManager(dir)
-  assert.equal(pool.getAccounts().length, 1)
-  assert.equal(pool.getAccounts()[0]?.id, 'acc_primary')
+  assert.deepEqual(pool.getAccounts().map((a) => a.id), [])
+  assert.equal(pool.selectAccount('google'), null)
+  assert.ok(readdirSync(dir).some((f) => f.startsWith('pool.json.corrupt-')), 'the torn file is kept for forensics')
 })
 
 import { parseResetDurationMs } from '../../src/common/types.ts'
@@ -262,10 +266,57 @@ test('recordFailure parses reset duration from error text and sets safety buffer
 
 import { getAccountHealth } from '../../src/common/pool-types.ts'
 
-test('primary slot is re-bootstrapped when missing while other accounts remain', () => {
+test('an explicit sign-in re-creates a deleted primary and never hijacks a backup slot', () => {
+  const dir = mkdtempSync(join(tmpdir(), 'agy-primary-restore-'))
+  const pool = new AccountPoolManager(dir)
+  const backup = pool.createAccountSlot('backup')
+  pool.updateAccountQuotas(backup.id, {}, 'backup@example.com')
+  assert.equal(pool.deleteAccount('acc_primary'), true)
+  assert.deepEqual(pool.getAccounts().map((a) => a.id), [backup.id])
+
+  // `/agy auth` on the system login asks for the primary row back.
+  const primary = pool.ensurePrimaryAccount('http://127.0.0.1:7890')
+  assert.equal(primary.id, 'acc_primary')
+  assert.equal(primary.systemHome, true)
+  assert.equal(primary.dir, '')
+  assert.equal(primary.proxyUrl, 'http://127.0.0.1:7890')
+  assert.equal(pool.getAccounts()[0]?.id, 'acc_primary', 'the primary slot sits at the front')
+  assert.equal(pool.getPoolData().primaryAccountId, 'acc_primary')
+  // The backup account keeps its own identity: no relabel, no dir swap.
+  const kept = pool.getAccount(backup.id)!
+  assert.equal(kept.email, 'backup@example.com')
+  assert.equal(kept.systemHome, undefined)
+  assert.equal(kept.dir, backup.dir)
+  // The decision survives the next start.
+  const reloaded = new AccountPoolManager(dir)
+  assert.equal(reloaded.getAccount('acc_primary')?.systemHome, true)
+  assert.equal(reloaded.getAccounts().length, 2)
+})
+
+test('the primary slot is seeded on a first install only, so deleting it sticks', () => {
   const dir = mkdtempSync(join(tmpdir(), 'agy-primary-reboot-'))
-  // Simulate the broken on-disk state: user deleted the primary slot while
-  // an isolated account remained (old code never recreated it).
+  // First install: an empty data dir gets the system-HOME primary exactly once.
+  const first = new AccountPoolManager(dir)
+  assert.deepEqual(first.getAccounts().map((a) => a.id), ['acc_primary'])
+  const seeded = JSON.parse(readFileSync(join(dir, 'pool.json'), 'utf8')) as { primarySeeded?: boolean }
+  assert.equal(seeded.primarySeeded, true, 'the one-time seed is recorded in pool.json')
+
+  const orphan = first.createAccountSlot('orphan')
+  // The user deletes the primary on purpose — that decision must survive a restart.
+  assert.equal(first.deleteAccount('acc_primary'), true)
+  assert.deepEqual(first.getAccounts().map((a) => a.id), [orphan.id])
+
+  const reloaded = new AccountPoolManager(dir)
+  assert.deepEqual(reloaded.getAccounts().map((a) => a.id), [orphan.id])
+  assert.equal(reloaded.getAccount('acc_primary'), undefined)
+  assert.equal(reloaded.getPoolData().primaryAccountId, undefined)
+  assert.equal(reloaded.getAccount(orphan.id)?.alias, 'orphan', 'the isolated account is untouched')
+})
+
+test('a pre-marker pool file without the primary slot is adopted, never re-seeded', () => {
+  const dir = mkdtempSync(join(tmpdir(), 'agy-primary-legacy-'))
+  // An install that predates the `primarySeeded` marker and whose primary slot
+  // was already deleted: adopting the missing slot is the user's intent.
   const orphan = {
     id: 'acc_1787000000000_xx',
     alias: 'orphan',
@@ -283,15 +334,12 @@ test('primary slot is re-bootstrapped when missing while other accounts remain',
   )
 
   const pool = new AccountPoolManager(dir)
-  const accounts = pool.getAccounts()
-  assert.equal(accounts.length, 2)
-  // Primary recreated at the FRONT and marked as the pool primary.
-  assert.equal(accounts[0]?.id, 'acc_primary')
-  assert.equal(accounts[0]?.systemHome, true)
-  assert.equal(pool.getPoolData().primaryAccountId, 'acc_primary')
-  // The isolated account is untouched.
-  assert.equal(accounts[1]?.id, orphan.id)
-  assert.equal(accounts[1]?.email, 'old.pool.account@gmail.com')
+  assert.deepEqual(pool.getAccounts().map((a) => a.id), [orphan.id])
+  assert.equal(pool.getAccount('acc_primary'), undefined)
+  // The decision is back-filled so every later boot keeps it.
+  const persisted = JSON.parse(readFileSync(join(dir, 'pool.json'), 'utf8')) as { primarySeeded?: boolean }
+  assert.equal(persisted.primarySeeded, true)
+  assert.equal(pool.getAccounts()[0]?.email, 'old.pool.account@gmail.com')
 })
 
 test('resetAccountIdentity clears identity-bound state on external re-login', () => {
@@ -1223,9 +1271,11 @@ test('deleting acc_primary sets primaryDismissed, removes stale primary files, a
   assert.equal(afterConcurrentClear.getPoolData().primaryAccountId, 'acc_primary')
   assert.equal(afterConcurrentClear.getPoolData().primaryDismissed, undefined)
 
-  // Deleting ALL accounts resets an empty pool back to bootstrapping acc_primary on reload.
+  // Deleting ALL accounts leaves an empty pool empty: the seed is a first
+  // install's business only, and this install already happened. A reload must
+  // not resurrect a row the user removed twice.
   assert.equal(afterStaleWrite.deleteAccount('acc_primary'), true)
   assert.equal(afterStaleWrite.deleteAccount(iso.id), true)
   assert.equal(afterStaleWrite.getPoolData().primaryDismissed, undefined)
-  assert.deepEqual(new AccountPoolManager(dir).getAccounts().map((a) => a.id), ['acc_primary'])
+  assert.deepEqual(new AccountPoolManager(dir).getAccounts().map((a) => a.id), [])
 })

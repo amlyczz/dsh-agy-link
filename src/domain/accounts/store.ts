@@ -22,6 +22,12 @@ export interface PoolStoreLoadResult {
   data: AccountPoolData
   /** True when load() had to fall back to pool.json.last-good. */
   recoveredFromLastGood: boolean
+  /**
+   * True only when NO pool file existed at all: a genuinely fresh install.
+   * A pool whose accounts the user deleted still HAS a file, so it is not a
+   * first run (and must not resurrect the primary slot).
+   */
+  firstRun: boolean
 }
 
 function isPrimarySlotAccount(acc: ManagedAccount): boolean {
@@ -207,7 +213,7 @@ export class PoolStore {
 
   load(): PoolStoreLoadResult {
     const primary = this.readPoolFile(this.file)
-    if (primary) return { data: primary, recoveredFromLastGood: false }
+    if (primary) return { data: primary, recoveredFromLastGood: false, firstRun: false }
     // Torn or corrupt file (concurrent hosts, truncated download, manual edit):
     // keep a forensic copy, then prefer the last snapshot this process wrote
     // cleanly instead of presenting the user with an empty pool.
@@ -217,8 +223,10 @@ export class PoolStore {
       // best effort
     }
     const lastGood = this.readPoolFile(this.file + '.last-good')
-    if (lastGood) return { data: lastGood, recoveredFromLastGood: true }
-    return { data: defaultPoolData(), recoveredFromLastGood: false }
+    if (lastGood) return { data: lastGood, recoveredFromLastGood: true, firstRun: false }
+    // No pool file anywhere: nothing has ever been installed here.
+    const firstRun = !existsSync(this.file) && !existsSync(this.file + '.last-good')
+    return { data: defaultPoolData(), recoveredFromLastGood: false, firstRun }
   }
 
   private readPoolFile(file: string): AccountPoolData | null {
@@ -382,7 +390,7 @@ export class PoolStore {
   }
 
   /**
-   * Bootstraps the primary account on first start.
+   * Seeds the primary (system-HOME) account on FIRST INSTALL ONLY.
    *
    * The primary account rides the REAL system HOME with no directory
    * isolation: agy 1.1.15+ persists credentials in the macOS Keychain
@@ -392,15 +400,40 @@ export class PoolStore {
    * Only SECONDARY pool accounts get isolated HOME directories, created
    * and signed in via /agy add-account.
    *
+   * Deleting the primary slot is a deliberate user decision and is FINAL:
+   * re-creating it on every boot resurrected a row the user had removed. The
+   * decision is recorded as `primarySeeded` (persisted), so it survives
+   * restarts, upgrades and multi-process boots. `/agy auth` (or a fresh
+   * `pool.json`) is the explicit way back.
+   *
    * `getSysProxy` is called only when a primary actually has to be created
    * (the caller owns the host dependency), so the system-proxy probe keeps its
    * old lazy timing.
    */
-  bootstrapDefaultAccount(data: AccountPoolData, getSysProxy?: () => string | undefined): AccountPoolData {
-    const hasSystemHome = data.accounts.some((a) => a.systemHome)
-    if (hasSystemHome) return data
+  bootstrapDefaultAccount(
+    data: AccountPoolData,
+    getSysProxy: (() => string | undefined) | undefined,
+    opts: { firstRun: boolean },
+  ): AccountPoolData {
+    if (data.accounts.some((a) => a.systemHome)) {
+      // A live primary exists: the seed already happened. Nothing to write —
+      // loading an existing pool must never rewrite account data (locale
+      // changes are display-only).
+      return data
+    }
+    // The marker is the authority: once seeded, a missing primary means the
+    // user deleted it. `primaryDismissed` is honoured too: it is the flag an
+    // older build wrote for exactly this decision, and a pool written by that
+    // build must not resurrect the row either.
+    if (data.primarySeeded === true) return data
     if (data.primaryDismissed === true && data.accounts.length > 0) return data
-    if (data.primaryDismissed) delete data.primaryDismissed
+    // Pre-marker installs (pool.json written before this flag existed): the
+    // installation already happened, so a missing primary slot is an existing
+    // decision, not a first run. Adopt it and back-fill the marker.
+    if (!opts.firstRun) {
+      data.primarySeeded = true
+      return this.persist(data)
+    }
 
     const sysProxy = getSysProxy?.()
     const primary: ManagedAccount = {
@@ -418,25 +451,8 @@ export class PoolStore {
 
     data.accounts.unshift(primary)
     data.primaryAccountId = primary.id
+    data.primarySeeded = true
     return this.persist(data)
-  }
-
-  /** Clear any dismissal flag and ensure the system-HOME primary account exists. */
-  ensurePrimaryAccount(data: AccountPoolData, getSysProxy?: () => string | undefined): { data: AccountPoolData; primary: ManagedAccount } {
-    const existing = data.accounts.find((a) => a.id === 'acc_primary' || a.systemHome)
-    if (existing) {
-      let next = data
-      if (data.primaryDismissed) {
-        delete data.primaryDismissed
-        next = this.persist(data)
-      }
-      return { data: next, primary: next.accounts.find((a) => a.id === existing.id) ?? existing }
-    }
-    if (data.primaryDismissed) delete data.primaryDismissed
-    const next = this.bootstrapDefaultAccount(data, getSysProxy)
-    const primary = next.accounts.find((a) => a.id === 'acc_primary' || a.systemHome)!
-    this.markKnown(primary.id)
-    return { data: next, primary }
   }
 
   /**

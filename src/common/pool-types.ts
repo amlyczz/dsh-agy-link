@@ -529,6 +529,12 @@ export interface AccountPoolData {
   primaryAccountId?: string
   /** True after deleting the system-HOME primary while other accounts remain. */
   primaryDismissed?: boolean
+  /**
+   * Set once the primary (system-HOME) slot has been seeded. A missing primary
+   * while this is true means the user deleted it on purpose, so boot must NOT
+   * re-create it (first install is the only time the slot is auto-added).
+   */
+  primarySeeded?: boolean
   /** Currently active account id per model family for sticky sequential drain */
   activeAccountIds?: Partial<Record<ModelFamily, string>>
   /**

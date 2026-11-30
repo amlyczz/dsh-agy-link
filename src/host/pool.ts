@@ -94,7 +94,7 @@ export class AccountPoolManager {
     const loaded = this.store.load()
     this.data = loaded.data
     this.recoveredFromLastGood = loaded.recoveredFromLastGood
-    this.data = this.store.bootstrapDefaultAccount(this.data, detectSystemProxy)
+    this.data = this.store.bootstrapDefaultAccount(this.data, detectSystemProxy, { firstRun: loaded.firstRun })
     this.data = this.store.normalizeLegacyPrimary(this.data)
     this.store.snapshot(this.data)
     for (const acc of this.data.accounts) this.store.markKnown(acc.id)
@@ -216,6 +216,13 @@ export class AccountPoolManager {
       if (next) this.onAccountSwitch?.(next)
     }
     return ok
+  }
+
+  /** Explicit sign-in after a deliberate delete: the only way the primary row comes back. */
+  ensurePrimaryAccount(proxyUrl?: string, alias?: string): ManagedAccount {
+    // A freshly created slot carries the system proxy, as the first-install
+    // seed does; an existing row keeps whatever it already had.
+    return this.admin.ensurePrimaryAccount(proxyUrl || detectSystemProxy(), alias)
   }
 
   setAccountProxy(id: string, proxyUrl?: string): boolean {
@@ -586,12 +593,5 @@ export class AccountPoolManager {
   /** Earliest moment ANY enabled account can serve `family` again. */
   getEarliestAvailableCountdown(family: ModelFamily): number | null {
     return earliestAvailableCountdown(this.data.accounts, family)
-  }
-
-  /** Re-create or retrieve the system-HOME primary slot on explicit user login. */
-  ensurePrimaryAccount(proxyUrl?: string): ManagedAccount {
-    const res = this.store.ensurePrimaryAccount(this.data, () => proxyUrl || detectSystemProxy())
-    this.data = res.data
-    return res.primary
   }
 }

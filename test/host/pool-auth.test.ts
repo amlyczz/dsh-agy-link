@@ -303,13 +303,16 @@ test('beginPrimary completion clears authRequired and cooldowns on primary accou
   assert.ok(installs[0]?.includes('primary_acc'), 'the machine store receives the freshly exchanged token')
 })
 
-test('beginPrimary completion after deleting acc_primary recreates acc_primary without clobbering isolated accounts', async () => {
+test('a primary login after the primary slot was deleted re-creates it instead of relabelling a backup', async () => {
   const { pool, quota } = fixture()
   quota.refreshAccountQuota = async () => null
-  const iso = pool.createAccountSlot('q98')
-  pool.updateAccountQuotas(iso.id, { google: { remainingFraction: 0.9, updatedAt: Date.now() } }, 'q98@example.com')
+  const backup = pool.createAccountSlot('Backup')
+  pool.updateAccountQuotas(backup.id, {}, 'backup@example.com')
+  // Deleting the primary is final for boot — but an explicit sign-in is the
+  // user asking for the system-HOME slot back.
   assert.equal(pool.deleteAccount('acc_primary'), true)
   assert.equal(pool.getPoolData().primaryDismissed, true)
+  assert.deepEqual(pool.getAccounts().map((a) => a.id), [backup.id])
 
   const flow = new PoolAuthFlow(pool, quota, () => {}, {
     ...noMachineWrites,
@@ -326,8 +329,15 @@ test('beginPrimary completion after deleting acc_primary recreates acc_primary w
   assert.equal(done.ok, true)
   assert.equal(done.code, 'primary_activated')
   assert.equal(pool.getPoolData().primaryDismissed, undefined)
-  assert.equal(pool.getAccount('acc_primary')?.systemHome, true)
-  assert.equal(pool.getAccount('acc_primary')?.email, 'newprimary@example.com')
-  assert.equal(pool.getAccount(iso.id)?.email, 'q98@example.com')
-  assert.equal(pool.getAccount(iso.id)?.alias, 'q98')
+
+  const primary = pool.getAccount('acc_primary')
+  assert.ok(primary, 'the explicit primary login re-creates the system-HOME slot')
+  assert.equal(primary.systemHome, true)
+  assert.equal(primary.email, 'newprimary@example.com')
+  assert.equal(pool.getPoolData().primaryAccountId, 'acc_primary')
+  // The backup slot is never relabelled with the system account's identity.
+  const kept = pool.getAccount(backup.id)!
+  assert.equal(kept.email, 'backup@example.com')
+  assert.equal(kept.systemHome, undefined)
+  assert.equal(pool.getAccounts().length, 2)
 })

@@ -1,5 +1,14 @@
 # Changelog
 
+## Unreleased
+
+### English
+
+- **Fix(pool): the system-HOME primary account is seeded on a first install only — deleting it is now final.** `bootstrapDefaultAccount` used to re-create `acc_primary` on every start whenever no `systemHome` account was present, so a user who deliberately deleted that row got it back after each restart. Only a genuinely fresh install (no `pool.json` and no `pool.json.last-good`) now seeds it, and the decision is recorded as `primarySeeded` in `pool.json` (written when seeding, and back-filled for pre-marker pools that already lack the slot, so upgrading does not resurrect a deleted row either). Loading an existing pool still never rewrites account data. Signing the system account in again (`/agy auth`) is the explicit way back and now materializes the primary row itself (`materializePrimaryAccount`) instead of falling back to `accounts[0]` — that fallback used to relabel a backup slot with the system account's email and quota state after the primary had been deleted. A corrupt `pool.json` with no last-good snapshot is not treated as a first install: it starts empty with a `.corrupt-*` forensic copy and the user adds an account explicitly.
+
+### 中文
+
+- **修复(账号池)：系统 HOME 主账号只在首次安装时播种，删除后不再自动加回。** 以前只要池里没有 `systemHome` 账号，`bootstrapDefaultAccount` 就会在每次启动时重建 `acc_primary`，用户刻意删掉这一行后重启又冒出来。现在只有真正的首次安装（`pool.json` 与 `pool.json.last-good` 都不存在）才会播种，并把决定写入 `pool.json` 的 `primarySeeded`（播种时写入；升级前的老池若已缺失该行，则只回填标记、不重建，因此升级也不会复活被删的主账号）。加载已有池依旧不重写账号数据。想让系统账号回来，走 `/agy auth` 显式登录：它现在由 `materializePrimaryAccount()` 就地重建主账号行，而不再回落到 `accounts[0]`——那个回落会在主账号被删后把系统账号的邮箱与配额状态挂到某个备用账号上。损坏且无 last-good 快照的 `pool.json` 不算首次安装：池以空集启动、保留 `.corrupt-*` 取证副本，由用户显式添加账号。
 ## 0.6.126 (2026-12-02)
 
 ### English

@@ -455,37 +455,33 @@ export class PoolAuthFlow {
       }
       if (flow.primary) {
         // System-HOME login: update the primary account in place, never
-        // stage/commit and NEVER delete the real home directory.
-        const primary =
-          this.pool.getAccount('acc_primary') ??
-          this.pool.getAccounts().find((a) => a.systemHome) ??
-          (typeof this.pool.ensurePrimaryAccount === 'function'
-            ? this.pool.ensurePrimaryAccount(flow.proxyUrl)
-            : this.pool.getAccounts()[0])
-        if (primary) {
-          if (flow.proxyUrl && !primary.proxyUrl) {
-            this.pool.setAccountProxy(primary.id, flow.proxyUrl)
-          }
-          // Issue #152 part 2: when the primary slot is re-authenticated as a
-          // DIFFERENT Google account, reset identity-bound state and restore
-          // the default primary label so the previous account's custom alias
-          // never lingers next to the new email address.
-          const emailChanged = Boolean(
-            email && primary.email && primary.email.toLowerCase() !== email.toLowerCase(),
-          )
-          if (emailChanged && email) {
-            this.pool.resetAccountIdentity(primary.id, email, true)
-          }
-          this.pool.clearAuthRequired(primary.id, true)
-          this.pool.clearCooldown(primary.id, undefined, true)
-          this.pool.updateAccountQuotas(primary.id, emailChanged ? {} : primary.quotas, email)
-          void this.quota.refreshAccountQuota(primary, true).catch(() => undefined)
+        // stage/commit and NEVER delete the real home directory. A deleted
+        // primary slot is re-created here (and ONLY here): boot never does it,
+        // and this must never fall back to `accounts[0]` — that used to put the
+        // system account's identity onto a backup slot.
+        const primary = this.pool.ensurePrimaryAccount(flow.proxyUrl)
+        if (flow.proxyUrl && !primary.proxyUrl) {
+          this.pool.setAccountProxy(primary.id, flow.proxyUrl)
         }
+        // Issue #152 part 2: when the primary slot is re-authenticated as a
+        // DIFFERENT Google account, reset identity-bound state and restore
+        // the default primary label so the previous account's custom alias
+        // never lingers next to the new email address.
+        const emailChanged = Boolean(
+          email && primary.email && primary.email.toLowerCase() !== email.toLowerCase(),
+        )
+        if (emailChanged && email) {
+          this.pool.resetAccountIdentity(primary.id, email, true)
+        }
+        this.pool.clearAuthRequired(primary.id, true)
+        this.pool.clearCooldown(primary.id, undefined, true)
+        this.pool.updateAccountQuotas(primary.id, emailChanged ? {} : primary.quotas, email)
+        void this.quota.refreshAccountQuota(primary, true).catch(() => undefined)
         this.log(`primary account signed in${email ? ` <${email}>` : ''}`)
         this.flow = null
         if (flow.listener) void flow.listener.close().catch(() => undefined)
         this.setStatus({ phase: 'done', alias: email, code: 'primary_activated' })
-        if (primary) this.onAccountReauthenticated?.(primary.id)
+        this.onAccountReauthenticated?.(primary.id)
         this.onUpdate?.()
         return
       }

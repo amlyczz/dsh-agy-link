@@ -25,6 +25,7 @@ import { applyModelFailure, clearModelCooldown, cooldownUntilFor, dropLegacyMode
 import { isModelScopedQuotaFailure, parseResetDurationMs } from '../../common/types.ts'
 import { isAccountEligible, orderByExpiry, type DedicatedGroupSource } from './selection.ts'
 import { AccountAuthFlags } from './auth-state.ts'
+import { materializePrimaryAccount, settleRemovedAccount } from './primary-slot.ts'
 
 /** State and capabilities AccountPoolManager lends to PoolAdmin. */
 export interface PoolAdminDeps {
@@ -197,14 +198,8 @@ export class PoolAdmin {
         }
       }
     }
-    if (data.primaryAccountId === id) data.primaryAccountId = undefined
-    if (data.accounts.length === 0) delete data.primaryDismissed
-    else if (removed && (removed.systemHome || removed.id === 'acc_primary')) data.primaryDismissed = true
-    if (removed && (removed.systemHome || removed.id === 'acc_primary')) {
-      for (const f of ['.primary-credential.json', '.last-installed-fingerprint.json']) {
-        try { rmSync(join(this.deps.baseDir, f), { force: true }) } catch {}
-      }
-    }
+    // Primary-slot bookkeeping (id, dismissal markers, durable credentials).
+    settleRemovedAccount(data, removed, this.deps.baseDir)
     if (data.lastActiveAccountId === id) {
       data.lastActiveAccountId = undefined
     }
@@ -215,6 +210,11 @@ export class PoolAdmin {
     }
     this.deps.persist()
     return true
+  }
+
+  /** Explicit `/agy auth` is the only way to re-create a deleted primary slot. */
+  ensurePrimaryAccount(proxyUrl?: string, alias?: string): ManagedAccount {
+    return materializePrimaryAccount(this.deps.getData(), this.deps, { proxyUrl, alias })
   }
 
   setAccountProxy(id: string, proxyUrl?: string): boolean {
