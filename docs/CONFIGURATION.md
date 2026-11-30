@@ -91,6 +91,7 @@ Resolution order (highest first): `DSH_AGY_*` environment variable → runtime o
 | `mcpConfigScope` | `DSH_AGY_MCP_CONFIG_SCOPE` | `global` | `global` / `workspace` / `both` |
 | `mcpConfigPath` | `DSH_AGY_MCP_CONFIG_PATH` | `''` | Explicit agy MCP config path |
 | `mcpToolAllowlist` | `DSH_AGY_MCP_TOOL_ALLOWLIST` | `''` | Only expose these MCP tools (comma separated) |
+| `mcpAlwaysLoadMaxBytes` | `DSH_AGY_MCP_ALWAYS_LOAD_MAX_BYTES` | `0` (disabled) | Opt-in per-tool serialized byte cap for `antigravity/alwaysLoad`. When `0`, every bridged tool is marked `alwaysLoad: true`. When positive (e.g. `600`), larger tools omit `alwaysLoad` so `agy` keeps them lazy (`call_mcp_tool`) instead of dropping them in setups that hit an ACP eager-tool limit |
 
 Scope selection takes effect when the bridge is enabled. It applies to discovery, direct calls and the inner tools available to PTC. With an explicit allowlist, include both `run_code` and the inner tools you need. For bridged tools that share an AGY built-in name, the prompt names the session's MCP server and requires that route.
 

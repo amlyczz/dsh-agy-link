@@ -216,6 +216,10 @@ export function resolveConfig(
     mcpConfigScope: asMcpConfigScope(get('mcpConfigScope')) ?? base.mcpConfigScope,
     mcpConfigPath: asString(get('mcpConfigPath')) ?? base.mcpConfigPath,
     mcpToolAllowlist: asString(get('mcpToolAllowlist')) ?? base.mcpToolAllowlist,
+    mcpAlwaysLoadMaxBytes: (() => {
+      const v = asNum(get('mcpAlwaysLoadMaxBytes'))
+      return v !== undefined && v >= 0 ? Math.floor(v) : base.mcpAlwaysLoadMaxBytes
+    })(),
     rateLimitPerMinute: asNum(get('rateLimitPerMinute')) ?? base.rateLimitPerMinute,
     autoFallbackModel: asBool(get('autoFallbackModel')) ?? base.autoFallbackModel,
     logRetentionDays: asNum(get('logRetentionDays')) ?? base.logRetentionDays,
@@ -360,6 +364,10 @@ export function resolveConfig(
     if (b !== undefined) cfg.mcpBridge = b
   }
   if (env.DSH_AGY_MCP_TOOL_ALLOWLIST) cfg.mcpToolAllowlist = env.DSH_AGY_MCP_TOOL_ALLOWLIST
+  if (env.DSH_AGY_MCP_ALWAYS_LOAD_MAX_BYTES !== undefined) {
+    const cap = asNum(env.DSH_AGY_MCP_ALWAYS_LOAD_MAX_BYTES)
+    if (cap !== undefined && cap >= 0) cfg.mcpAlwaysLoadMaxBytes = Math.floor(cap)
+  }
   if (env.DSH_AGY_MCP_CONFIG_PATH) cfg.mcpConfigPath = env.DSH_AGY_MCP_CONFIG_PATH
   if (env.DSH_AGY_MCP_CONFIG_SCOPE !== undefined) {
     const scope = asMcpConfigScope(env.DSH_AGY_MCP_CONFIG_SCOPE)

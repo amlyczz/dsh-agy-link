@@ -33,6 +33,11 @@ export function validateConfigValue(key: string, value: unknown): string | null 
   if (key === 'mcpBridgeScope') {
     return value === 'all' || value === 'host-only' ? null : 'mcpBridgeScope must be all or host-only'
   }
+  if (key === 'mcpAlwaysLoadMaxBytes') {
+    return typeof value === 'number' && Number.isInteger(value) && value >= 0 && value <= 100_000
+      ? null
+      : 'mcpAlwaysLoadMaxBytes must be an integer between 0 and 100000 (0 = disabled)'
+  }
   if (key === 'transport') {
     return typeof value === 'string' && TRANSPORTS.has(value)
       ? null
@@ -127,7 +132,7 @@ function handleConfig(services: HostServices, req: unknown, res: unknown): void 
         const body = await readBody(req)
         const key = typeof body.key === 'string' ? body.key : ''
         const allowed = [
-          'enabled', 'permissionMode', 'sandbox', 'agent', 'agySettings', 'transport', 'imageTool', 'syncAccountCustomizations', 'backgroundWakeup', 'mcpBridge', 'mcpBridgeScope', 'btwEnabled', 'slashCommandsEnabled', 'tslEnabled',
+          'enabled', 'permissionMode', 'sandbox', 'agent', 'agySettings', 'transport', 'imageTool', 'syncAccountCustomizations', 'backgroundWakeup', 'mcpBridge', 'mcpBridgeScope', 'mcpAlwaysLoadMaxBytes', 'btwEnabled', 'slashCommandsEnabled', 'tslEnabled',
           'cloakSystemPrompt', 'respectExternalSignIn', 'macFileAuthOnly', 'auxNeutralWorkspace',
           'defaultModel', 'defaultEffort',
           'orchestratorPlannerModel', 'orchestratorPlannerEffort', 'orchestratorExecutorModel', 'orchestratorExecutorEffort',

@@ -191,6 +191,12 @@ export interface PluginConfig {
   mcpConfigPath: string
   /** Comma-separated tool-name allowlist for the MCP bridge (empty = all non-internal). */
   mcpToolAllowlist: string
+  /**
+   * Opt-in per-tool wire-byte cap for `antigravity/alwaysLoad` (0 = disabled, default).
+   * When > 0, bridged tools whose serialized definition exceeds this cap omit
+   * `antigravity/alwaysLoad` so agy keeps them lazy instead of dropping them.
+   */
+  mcpAlwaysLoadMaxBytes: number
   /** Maximum requests allowed per minute across all sessions (0 = disabled). */
   rateLimitPerMinute: number
   /** Automatically fallback to available lower-tier model if active model is exhausted. */
@@ -468,6 +474,7 @@ export function defaultConfig(): PluginConfig {
     mcpConfigScope: 'global',
     mcpConfigPath: '',
     mcpToolAllowlist: '',
+    mcpAlwaysLoadMaxBytes: 0,
     rateLimitPerMinute: 0,
     autoFallbackModel: false,
     logRetentionDays: 7,
