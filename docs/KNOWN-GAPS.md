@@ -215,6 +215,23 @@ reference-counted slot is the strongest isolation the plugin can provide.
 
 ## Upstream behaviors observed
 
+- **Switching to another plugin's model compacts with THIS provider first
+  (issue #245).** DSH's `dsh-compaction-basic` prices the switch against the
+  TARGET model's window, but the summary itself is produced by the session's
+  previous model unless `summarizationProvider` / `summarizationModel` are
+  configured (`summarizeWithLlm`: `configured ?? latest ?? agentTarget`). With
+  an Antigravity model as `latest`, a drained pool turns the switch into
+  `Cannot switch to …: context compaction failed: All Antigravity accounts are
+  unavailable …` and the previous model is kept. Two ways out, neither of them
+  a bridge change:
+  1. point the summarizer at a provider that is always available —
+     `compaction.summarizationProvider` + `summarizationModel` in the DSH
+     config — so a switch never needs Antigravity; or
+  2. make sure the pool can serve at switch time (an enabled account outside
+     its cooldown; `/agy clear-cooldown` clears a stale one).
+  Note that step-boundary compaction failure is only a warning in DSH; the
+  model-switch one is fatal by design.
+
 - Permission prompts hang print mode (upstream issue #318) — hence the
   permission-mode design.
 - `--sandbox` must not combine with `--dangerously-skip-permissions`
