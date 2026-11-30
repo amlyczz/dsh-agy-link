@@ -540,6 +540,7 @@ export function apply(ctx: Context, entryConfig: Record<string, unknown> = {}): 
             tools: () => (ctx.get('tools') as ToolsServiceLike | undefined),
             allowlist: () => getConfig().mcpToolAllowlist,
             scope: () => getConfig().mcpBridgeScope,
+            alwaysLoadMaxBytes: () => getConfig().mcpAlwaysLoadMaxBytes,
             resolveStep: token => services.bridgeSteps.resolve(token),
             log,
           })

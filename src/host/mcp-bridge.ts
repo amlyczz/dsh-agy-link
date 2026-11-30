@@ -168,6 +168,7 @@ export function startMcpBridge(opts: {
   tools: () => ToolsServiceLike | undefined
   allowlist: () => string
   scope?: () => PluginConfig['mcpBridgeScope']
+  alwaysLoadMaxBytes?: () => number
   /** Map the spawning DSH session id to the agent the call runs on behalf of. */
   resolveAgent?: (sessionId: string) => unknown | Promise<unknown>
   resolveStep?: (token: string) => BridgeStep | undefined
@@ -212,7 +213,7 @@ export function startMcpBridge(opts: {
             description: tool.description,
             inputSchema: { type: 'object', ...tool.parameters },
           }))
-        const tools = prepareMcpTools(rawTools)
+        const tools = prepareMcpTools(rawTools, undefined, opts.alwaysLoadMaxBytes?.() ?? 0)
         sendJson(res, 200, { tools })
         return;
       }

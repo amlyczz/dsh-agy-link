@@ -352,14 +352,40 @@ export function stripNestedDescriptions(node: unknown, depth = 0): unknown {
   return out;
 }
 
+/** Serialized UTF-8 byte length of one tool's name, description and schema as agy caches it. */
+export function estimateToolWireBytes(tool: McpToolDef): number {
+  return Buffer.byteLength(
+    JSON.stringify({
+      name: tool.name,
+      description: tool.description,
+      inputSchema: tool.inputSchema,
+    }),
+    'utf8',
+  )
+}
+
+function applyAlwaysLoadPolicy(tools: readonly McpToolDef[], alwaysLoadMaxBytes: number): McpToolDef[] {
+  const cap = Number.isFinite(alwaysLoadMaxBytes) && alwaysLoadMaxBytes > 0 ? Math.floor(alwaysLoadMaxBytes) : 0
+  return tools.map((t) => {
+    if (cap === 0 || estimateToolWireBytes(t) <= cap) {
+      return { ...t, _meta: { ...AGY_ALWAYS_LOAD_META, ...(t._meta ?? {}) } }
+    }
+    const { ['antigravity/alwaysLoad']: _dropped, ...restMeta } = t._meta ?? {}
+    const { _meta: _prevMeta, ...restTool } = t
+    return Object.keys(restMeta).length > 0 ? { ...restTool, _meta: restMeta } : restTool
+  })
+}
+
 /**
- * Sanitize every tool's schema, attach `_meta: { 'antigravity/alwaysLoad': true }`,
- * and progressively trim verbose descriptions if the serialized toolbox exceeds
+ * Sanitize every tool's schema, attach `_meta: { 'antigravity/alwaysLoad': true }`
+ * (optionally omitting it for tools above `alwaysLoadMaxBytes` when > 0), and
+ * progressively trim verbose descriptions if the serialized toolbox exceeds
  * `maxTokens` (default 18,000, safely under agy's 20,000 hard drop ceiling).
  */
 export function prepareMcpTools(
   rawTools: readonly McpToolDef[],
   maxTokens = AGY_MCP_SAFE_TOKEN_BUDGET,
+  alwaysLoadMaxBytes = 0,
 ): McpToolDef[] {
   let tools: McpToolDef[] = rawTools.map((t) => ({
     ...t,
@@ -370,17 +396,17 @@ export function prepareMcpTools(
     _meta: { ...AGY_ALWAYS_LOAD_META, ...(t._meta ?? {}) },
   }))
 
-  if (estimateMcpToolsTokens(tools) <= maxTokens) return tools
+  if (estimateMcpToolsTokens(tools) <= maxTokens) return applyAlwaysLoadPolicy(tools, alwaysLoadMaxBytes)
 
   // Stage 1: strip `title` fields across schemas
   tools = tools.map((t) => ({ ...t, inputSchema: stripTitles(t.inputSchema) as Record<string, unknown> }))
-  if (estimateMcpToolsTokens(tools) <= maxTokens) return tools
+  if (estimateMcpToolsTokens(tools) <= maxTokens) return applyAlwaysLoadPolicy(tools, alwaysLoadMaxBytes)
 
   // Stage 1b: drop nested property prose, keep the tool + top-level descriptions
   // (issue #215). Recovers much more than stubbing every description, and the
   // parameters keep their names, types, enums and `required`.
   tools = tools.map((t) => ({ ...t, inputSchema: stripNestedDescriptions(t.inputSchema) as Record<string, unknown> }))
-  if (estimateMcpToolsTokens(tools) <= maxTokens) return tools
+  if (estimateMcpToolsTokens(tools) <= maxTokens) return applyAlwaysLoadPolicy(tools, alwaysLoadMaxBytes)
 
   // Stage 2: progressive description trimming (never drops any tool!)
   const caps = [320, 180, 100, 60, 32]
@@ -390,10 +416,10 @@ export function prepareMcpTools(
       description: t.description.length > cap ? t.description.slice(0, cap - 1).trimEnd() + '…' : t.description,
       inputSchema: trimDescriptions(t.inputSchema, cap) as Record<string, unknown>,
     }))
-    if (estimateMcpToolsTokens(tools) <= maxTokens) return tools
+    if (estimateMcpToolsTokens(tools) <= maxTokens) return applyAlwaysLoadPolicy(tools, alwaysLoadMaxBytes)
   }
 
-  return tools
+  return applyAlwaysLoadPolicy(tools, alwaysLoadMaxBytes)
 }
 
 /** Extract MCP-compatible content blocks (text + image) when a tool returns image blocks. */
