@@ -24,6 +24,32 @@
 
 **为什么记下来而不是一次全抽**：这几处分别属于 ACP、凭证、宿主调度三条高风险链路；一次性大改会让回归范围失控。按上表逐个推进，每次只动一个概念。
 
+## 2026-11-30 覆盖率基线（origin/main @ 0.6.119）
+
+`npm run test:coverage` 的阈值是**行 85 / 分支 80 / 函数 80**。实测：
+
+| 指标 | 值 | 阈值 |
+| --- | --- | --- |
+| 行 | **90.90%** | 85 ✔ |
+| 分支 | **81.52%** | 80 ✔ |
+| 函数 | **82.71%** | 80 ✔ |
+
+2110 例测试，本地仅 `test/features/btw/btw.test.ts` 失败（本地 node_modules 里 `@deepseek-ai/dsh-llm` 缺 `CallId` 导出，非仓库问题；CI 同提交为绿）。
+
+**跑法很重要**：CI 是 `build` → `test:coverage`。覆盖率命令**单独跑会假失败**——5 个客户端套件与 `bridge.mjs` 测试会 `ENOENT`/`MODULE_NOT_FOUND`，因为 `dist/` 被 git 忽略。先 `npm run build` 再跑，或直接以 CI 为准。
+
+**覆盖薄弱处**（下次体检的候选，按缺口排序）：
+
+| 模块 | 行 | 分支 | 函数 |
+| --- | --- | --- | --- |
+| `runtime/agy/process-table.ts` | 38.46 | 93.33 | **25.00** |
+| `transport/http/routes/btw.ts` | 38.66 | 34.15 | 76.47 |
+| `transport/http/routes/tool-seats.ts` | 65.00 | 100.00 | **33.33** |
+| `runtime/agy/db/reader.ts` | 84.94 | 63.49 | 100.00 |
+| `runtime/agy/keychain.ts` | 81.55 | 84.00 | 83.33 |
+
+`process-table.ts` 最值得注意：它是进程表读取器，#229 那轮刚改过它的异步路径（孤儿进程扫描），25% 的函数覆盖意味着"按快照杀进程"的边界大多没有测试。**下次体检优先补它的用例**，不建议再动它的实现。
+
 ## 2026-11-28 扫描（402 模块 / 77,889 行 / 0 环 / 0 方向违规；测试 216 文件 / 57,778 行）
 
 四天相对 11-24：+59 模块、+15% 源码；**贴上限（≥580 行）的文件从 9 个变成 18 个**，其中 4 个正好停在 599：`host/services.ts`、`host/recording.ts`、`features/background/watcher.ts`、`client/sections/AccountsPanel.ts`。增长本身是健康的（新职责基本都开了新模块：provider +13、host +8、acp +6、common +6），要盯的是"往同一批大文件里继续加"的趋势——这几天两侧各撞了三次预算。
