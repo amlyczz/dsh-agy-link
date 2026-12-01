@@ -143,8 +143,14 @@ export function extractAttemptBackgroundSignals(
         ignoredRecurringCron = true
         continue
       }
-      if (duration !== undefined && duration > 0 && ev.state !== 'ERROR' && ev.state !== 'CANCELED' && ev.state !== 'CANCELLED') {
-        scheduleCandidates.push({
+      const failed = ev.state === 'ERROR' || ev.state === 'CANCELED' || ev.state === 'CANCELLED'
+      if (failed) {
+        // Collapse by stepKey: a failed/canceled update retracts any earlier ACTIVE schedule entry.
+        for (let k = scheduleCandidates.length - 1; k >= 0; k--) {
+          if (scheduleCandidates[k]?.item.stepKey === ev.stepKey) scheduleCandidates.splice(k, 1)
+        }
+      } else if (duration !== undefined && duration > 0) {
+        const entry = {
           index: i,
           ts: evTs,
           item: {
@@ -155,7 +161,10 @@ export function extractAttemptBackgroundSignals(
             timerCondition: cond,
             ...(cron ? { cronExpression: cron } : {}),
           },
-        })
+        }
+        const existingIdx = scheduleCandidates.findIndex((c) => c.item.stepKey === ev.stepKey)
+        if (existingIdx >= 0) scheduleCandidates[existingIdx] = entry
+        else scheduleCandidates.push(entry)
       }
       continue
     }

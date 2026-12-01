@@ -337,8 +337,10 @@ export class TranslationWorkerPool {
     model: string,
     effort: string,
     promptLen: number,
+    sessionScope: string,
   ): ActiveWorker {
-    const key = `${account?.id ?? 'default'}|${model}|${effort}`
+    // Scope by session so different DSH conversations NEVER share one warm agy transcript.
+    const key = `${account?.id ?? 'default'}|${sessionScope}|${model}|${effort}`
     const maxTurns = this.deps.maxTurns ?? DEFAULT_MAX_TURNS
     const maxChars = this.deps.maxPromptChars ?? DEFAULT_MAX_PROMPT_CHARS
     const idleTtlMs = this.deps.idleTtlMs ?? DEFAULT_IDLE_TTL_MS
@@ -433,10 +435,11 @@ export class TranslationWorkerPool {
       }
     }
     const prompt = stripNulBytes(req.prompt)
+    const sessionScope = req.sessionId && req.sessionId.trim() !== '' ? req.sessionId.trim() : 'anon'
     for (let effortAttempt = 0; effortAttempt < 2; effortAttempt++) {
       const wantedEffort = effortAttempt === 0 ? (req.effort ?? '').trim() : ''
       const effort = wantedEffort !== '' && !this.deps.isEffortUnsupported?.(resolvedModel) ? wantedEffort : ''
-      const active = this.ensureWorker(bin, cfg, account, resolvedModel, effort, prompt.length)
+      const active = this.ensureWorker(bin, cfg, account, resolvedModel, effort, prompt.length, sessionScope)
       const outcome = await awaitWorkerTurn(active, prompt, req.timeoutMs, req.signal, () => this.dropWorker(active))
       const res = this.handleOutcome(active, outcome, prompt.length, family, resolvedModel, account, effort, effortAttempt === 0, startedAt)
       if (res === 'retry-without-effort') continue

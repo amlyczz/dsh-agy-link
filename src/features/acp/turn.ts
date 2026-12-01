@@ -29,6 +29,8 @@ export interface AcpPromptOptions {
   scheduleReleaseMs?: number
   /** Called when the turn was released for a pending schedule, before it resolves. */
   onScheduleRelease?: (info: { delayMs: number }) => void
+  /** Receives a keepalive trigger that external observers (e.g. SubagentTracker) can call to refresh idle timers. */
+  onKeepaliveReady?: (trigger: () => void) => void
   signal?: AbortSignal
   onUpdate: (update: Record<string, unknown>) => void
 }
@@ -151,7 +153,10 @@ export async function runAcpTurn(host: AcpTurnHost, opts: AcpPromptOptions): Pro
   const onUpdate = (update: Record<string, unknown>) => {
     lastActivityAt = Date.now()
     const kind = typeof update.sessionUpdate === 'string' ? update.sessionUpdate : ''
-    if (kind === 'tool_call' || kind === 'tool_call_update') {
+    if (kind === 'agent_message_chunk' || kind === 'agent_thought_chunk') {
+      // Model resumed generating text/thought: clear stale open tool markers (aligned with CLI watchdog).
+      activeTools.clear()
+    } else if (kind === 'tool_call' || kind === 'tool_call_update') {
       const tcId = typeof update.toolCallId === 'string' && update.toolCallId !== '' ? update.toolCallId : ''
       const status = typeof update.status === 'string' ? update.status.toLowerCase() : ''
       if (tcId !== '') {
@@ -179,6 +184,11 @@ export async function runAcpTurn(host: AcpTurnHost, opts: AcpPromptOptions): Pro
   }
 
   const unsubscribe = host.subscribeSession(opts.sessionId, onUpdate)
+  opts.onKeepaliveReady?.(() => {
+    if (settled) return
+    lastActivityAt = Date.now()
+    armIdle()
+  })
   const onAbort = () => failWith(new Error('ACP session/prompt aborted'))
   opts.signal?.addEventListener('abort', onAbort, { once: true })
 

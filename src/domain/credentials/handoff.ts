@@ -20,6 +20,8 @@ export interface SlotHandoff {
   onFirstEvent(): void
   /** The run ended (or was abandoned) before the first event. */
   dispose(): void
+  /** Disarm the fallback timer WITHOUT releasing the underlying lease (used on transport re-arm). */
+  cancel?(): void
   /** True once the lease was handed back. */
   released(): boolean
   /** True when the timeout (not the first event) triggered the hand-off. */
@@ -79,6 +81,11 @@ export function armSlotHandoff(opts: {
   return {
     onFirstEvent: (): void => fire('first-event'),
     dispose: (): void => fire('run-end'),
+    cancel: (): void => {
+      if (done) return
+      done = true
+      clear()
+    },
     released: (): boolean => done,
     timedOut: (): boolean => byTimeout,
   }

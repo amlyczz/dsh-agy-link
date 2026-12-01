@@ -135,8 +135,9 @@ export class ParentQuotaMonitor {
     const resolved = resolveTranscriptPath(brainDir)
     if (!resolved) return
     if (!this.cursor || (resolved.isFull && !this.usingFull) || this.cursor.path !== resolved.path) {
+      const startOffset = this.lastStepIndex < 0 ? fileSizeOrZero(resolved.path) : 0
       this.usingFull = resolved.isFull
-      this.cursor = createLogCursor(resolved.path, 0)
+      this.cursor = createLogCursor(resolved.path, startOffset)
     }
     for (const line of readLogDelta(this.cursor)) {
       let row: {

@@ -161,6 +161,10 @@ export interface AttemptInput {
   jsonSchema?: string
   sandbox?: boolean
   transport?: AgyTransportMode
+  /** Account id whose token was already pre-refreshed by the caller (avoids double refresh). */
+  tokenRefreshedFor?: string
+  /** Optional system prompt text eligible for ACP `_meta.antigravity.systemPrompt.append`. */
+  systemPromptAppend?: string
 }
 
 function serializeOpt(v: string | Record<string, unknown> | undefined): string | undefined {
@@ -237,6 +241,21 @@ export interface SpawnPlan {
   stdinPayload: string | undefined
 }
 
+/** Strip NULs and tail-trim an over-budget prompt below agy's single-message ceiling. */
+export function sanitizeAndTrimPrompt(
+  rawPrompt: string,
+  cfg: PluginConfig,
+  log: ((msg: string) => void) | undefined,
+): string {
+  let prompt = stripNulBytes(rawPrompt)
+  const budget = promptBudgetBytes(cfg)
+  if (utf8Bytes(prompt) > budget) {
+    log?.('prompt is ' + utf8Bytes(prompt) + ' B (> prompt budget ' + budget + ' B) — trimming the tail')
+    prompt = trimToUtf8Bytes(prompt, budget)
+  }
+  return prompt
+}
+
 /**
  * Sanitize the prompt, build the argv, and pick the transport. NULs are removed
  * before `spawn` can see them; an over-budget prompt is tail-trimmed below
@@ -247,12 +266,7 @@ export function buildSpawnArgs(
   printTimeoutMinutes: number,
   log: ((msg: string) => void) | undefined,
 ): SpawnPlan {
-  let prompt = stripNulBytes(input.prompt)
-  const budget = promptBudgetBytes(input.cfg)
-  if (utf8Bytes(prompt) > budget) {
-    log?.('prompt is ' + utf8Bytes(prompt) + ' B (> prompt budget ' + budget + ' B) — trimming the tail')
-    prompt = trimToUtf8Bytes(prompt, budget)
-  }
+  const prompt = sanitizeAndTrimPrompt(input.prompt, input.cfg, log)
   const activeModelForArgs = input.activeModel === '' ? input.cfg.defaultModel : input.activeModel
   const conversationId = input.persistBinding && input.binding !== undefined ? input.binding.conversationId : undefined
   const effectiveAgySettings = resolveEffectiveAgySettings(input)

@@ -19,7 +19,7 @@ import {
   matchesTimerCondition,
   type WakeNoticeItem,
 } from './schedule-parse.ts'
-import { createWatchState, type SessionWatchState } from './watch-state.ts'
+import { createWatchState, isWatchStateIdle, type SessionWatchState } from './watch-state.ts'
 import {
   buildAnnouncementNudgeText,
   finalAssistantText,
@@ -251,20 +251,12 @@ export class BackgroundWakeWatcher implements BackgroundTurnObserver, AcpWatchHo
     const aliveSubagents = brainDir ? this.baselineBrainDir(st, brainDir) : false
     const hasPendingTasks = signals.backgroundTools.length > 0 || aliveSubagents
     const maxScheduleDelay = signals.schedules.reduce((m, s) => Math.max(m, s.delayMs), 0)
-    const watchWindow = Math.min(ttlMs, Math.max(ttlMs, maxScheduleDelay + 5_000))
+    const watchWindow = Math.max(ttlMs, maxScheduleDelay + 15_000)
 
     const keepsAcpAlive = hasPendingTasks || signals.schedules.length > 0
     if (signals.schedules.length === 0 && !hasPendingTasks) {
-      // Nothing new to watch — but a previous turn's background tool may still
-      // be live, or a report may still be waiting out its silence window.
-      // Releasing here would silence the rest of its reports.
-      if (
-        st.schedules.size === 0
-        && !st.hasActiveTasks
-        && st.acpOutstanding.size === 0
-        && st.acpReportTimer === null
-        && st.acpToolGraceTimer === null
-      ) {
+      // Nothing new to watch — keep any live previous-turn background watch or report timer.
+      if (isWatchStateIdle(st)) {
         this.releaseAcp(st)
       }
       return
@@ -474,9 +466,11 @@ export class BackgroundWakeWatcher implements BackgroundTurnObserver, AcpWatchHo
     const maxWakes = Math.max(1, cfg.backgroundWakeupMaxPerSession)
     if (st.pendingNotices.length > 0 && st.wakesUsed >= maxWakes) {
       st.pendingNotices = []
-      this.clearSessionWatches(st)
-      this.opts.log?.(`[background-wakeup] session=${sessionKey}: reached max wakes (${maxWakes}); pausing until next human turn`)
-      return
+      if (!nudge) {
+        this.clearSessionWatches(st)
+        this.opts.log?.(`[background-wakeup] session=${sessionKey}: reached max wakes (${maxWakes}); pausing until next human turn`)
+        return
+      }
     }
 
     st.dispatching = true

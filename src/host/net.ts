@@ -13,11 +13,16 @@
 import { EnvHttpProxyAgent, ProxyAgent, fetch as undiciFetch } from 'undici'
 import { detectSystemProxy } from './wincred.ts'
 
-const defaultEnvAgent = new EnvHttpProxyAgent()
+let defaultEnvAgent: EnvHttpProxyAgent | null = null
 const perProxyAgents = new Map<string, ProxyAgent>()
 const perScopeEnvAgents = new Map<string, EnvHttpProxyAgent>()
 
 const MAX_CACHED_AGENTS = 32
+
+function getDefaultEnvAgent(): EnvHttpProxyAgent {
+  defaultEnvAgent ??= new EnvHttpProxyAgent()
+  return defaultEnvAgent
+}
 
 export function dispatcherKeyFor(proxyUrl?: string, accountScope?: string): string {
   const scope = accountScope && accountScope.trim() !== '' ? accountScope.trim() : 'global'
@@ -28,26 +33,36 @@ export function dispatcherKeyFor(proxyUrl?: string, accountScope?: string): stri
 export function agentForScope(proxyUrl?: string, accountScope?: string): EnvHttpProxyAgent | ProxyAgent {
   const effective = (proxyUrl ?? '').trim() || (detectSystemProxy() ?? '').trim()
   if (effective) {
-    const key = dispatcherKeyFor(effective, accountScope)
-    let agent = perProxyAgents.get(key)
-    if (!agent) {
-      if (perProxyAgents.size >= MAX_CACHED_AGENTS) {
-        const oldestKey = perProxyAgents.keys().next().value
-        if (oldestKey !== undefined) {
-          const old = perProxyAgents.get(oldestKey)
-          perProxyAgents.delete(oldestKey)
-          void old?.close().catch(() => undefined)
+    const parsed = new URL(effective)
+    if (parsed.protocol === 'http:' || parsed.protocol === 'https:') {
+      const key = dispatcherKeyFor(effective, accountScope)
+      let agent = perProxyAgents.get(key)
+      if (agent) {
+        // Refresh LRU recency so primary/hot accounts are never evicted first.
+        perProxyAgents.delete(key)
+        perProxyAgents.set(key, agent)
+      } else {
+        if (perProxyAgents.size >= MAX_CACHED_AGENTS) {
+          const oldestKey = perProxyAgents.keys().next().value
+          if (oldestKey !== undefined) {
+            const old = perProxyAgents.get(oldestKey)
+            perProxyAgents.delete(oldestKey)
+            void old?.close().catch(() => undefined)
+          }
         }
+        agent = new ProxyAgent(effective)
+        perProxyAgents.set(key, agent)
       }
-      agent = new ProxyAgent(effective)
-      perProxyAgents.set(key, agent)
+      return agent
     }
-    return agent
   }
   if (accountScope && accountScope.trim() !== '') {
     const scopeKey = accountScope.trim()
     let envScoped = perScopeEnvAgents.get(scopeKey)
-    if (!envScoped) {
+    if (envScoped) {
+      perScopeEnvAgents.delete(scopeKey)
+      perScopeEnvAgents.set(scopeKey, envScoped)
+    } else {
       if (perScopeEnvAgents.size >= MAX_CACHED_AGENTS) {
         const oldestKey = perScopeEnvAgents.keys().next().value
         if (oldestKey !== undefined) {
@@ -61,15 +76,19 @@ export function agentForScope(proxyUrl?: string, accountScope?: string): EnvHttp
     }
     return envScoped
   }
-  return defaultEnvAgent
+  return getDefaultEnvAgent()
 }
 
-/** Close cached per-proxy and per-account dispatchers on plugin disposal. */
+/** Close cached per-proxy, per-account, and default dispatchers on plugin disposal. */
 export async function closeProxyAgents(): Promise<void> {
   const agents: Array<{ close(): Promise<void> }> = [
     ...perProxyAgents.values(),
     ...perScopeEnvAgents.values(),
   ]
+  if (defaultEnvAgent !== null) {
+    agents.push(defaultEnvAgent)
+    defaultEnvAgent = null
+  }
   perProxyAgents.clear()
   perScopeEnvAgents.clear()
   await Promise.allSettled(agents.map((a) => a.close()))

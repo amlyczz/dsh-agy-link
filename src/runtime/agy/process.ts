@@ -148,7 +148,8 @@ export function killTree(child: ChildProcess, opts: { escalateMs?: number } = {}
   if (IS_WIN) {
     // No Unix process groups on Windows: kill the whole tree via taskkill.
     try {
-      spawn('taskkill', ['/pid', String(child.pid), '/T', '/F'], { stdio: 'ignore', windowsHide: true })
+      const killer = spawn('taskkill', ['/pid', String(child.pid), '/T', '/F'], { stdio: 'ignore', windowsHide: true })
+      killer.on('error', () => {})
     } catch {
       try { child.kill() } catch { /* already gone */ }
     }
@@ -395,21 +396,45 @@ function attachOutputStreams(
       opts.onLine?.(line)
     }
   })
+  let stderrLineBuf = ''
+  const handleStderrLine = (line: string): void => {
+    if (line === '') return
+    if (/root agent idle;\s*waiting/i.test(line)) {
+      // agy finished its prompt turn and root agent is now idle, waiting up
+      // to hours for background tasks (e.g. dev servers or stuck GUI dialogs).
+      // The count it prints says whether that wait is legitimate (issue #144).
+      state.idleObserved = true
+      const waiting = backgroundTasksFrom(line)
+      if (waiting !== null) state.idleBackgroundTasks = waiting
+      armIdleGrace(child, opts, state)
+    } else if (opts.stderrKeepalive && !isBackgroundStderrNoise(line)) {
+      refreshWatchdog()
+    }
+  }
   child.stderr?.on('data', (chunk: Buffer) => {
     const text = stderrDecoder.push(chunk)
     if (text !== '') {
       state.stderr = (state.stderr + text).slice(-4096)
-      if (/root agent idle;\s*waiting/i.test(text)) {
-        // agy finished its prompt turn and root agent is now idle, waiting up
-        // to hours for background tasks (e.g. dev servers or stuck GUI dialogs).
-        // The count it prints says whether that wait is legitimate (issue #144).
-        state.idleObserved = true
-        const waiting = backgroundTasksFrom(text)
-        if (waiting !== null) state.idleBackgroundTasks = waiting
-        armIdleGrace(child, opts, state)
-      } else if (opts.stderrKeepalive && !isBackgroundStderrNoise(text)) {
-        refreshWatchdog()
+      stderrLineBuf += text
+      let nl: number
+      while ((nl = stderrLineBuf.indexOf('\n')) >= 0) {
+        handleStderrLine(stderrLineBuf.slice(0, nl).replace(/\r$/, ''))
+        stderrLineBuf = stderrLineBuf.slice(nl + 1)
       }
+      // Also check a complete un-newline-terminated line if it already matches the idle marker.
+      if (stderrLineBuf !== '' && /root agent idle;\s*waiting/i.test(stderrLineBuf)) {
+        const waiting = backgroundTasksFrom(stderrLineBuf)
+        if (waiting !== null) {
+          handleStderrLine(stderrLineBuf)
+          stderrLineBuf = ''
+        }
+      }
+    }
+  })
+  child.stderr?.on('end', () => {
+    if (stderrLineBuf !== '') {
+      handleStderrLine(stderrLineBuf.replace(/\r$/, ''))
+      stderrLineBuf = ''
     }
   })
   return { stdoutDecoder, stderrDecoder }
@@ -424,9 +449,14 @@ function awaitOutcome(
   started: number,
 ): Promise<RunOutcome> {
   return new Promise<RunOutcome>((resolve) => {
+    let exitFallback: NodeJS.Timeout | null = null
     const finish = (code: number | null, signal: NodeJS.Signals | null) => {
       if (state.settled) return
       state.settled = true
+      if (exitFallback) {
+        clearTimeout(exitFallback)
+        exitFallback = null
+      }
       if (state.watchdog) clearTimeout(state.watchdog)
       if (state.turnCap) clearTimeout(state.turnCap)
       if (state.idleGraceTimer) clearTimeout(state.idleGraceTimer)
@@ -456,7 +486,14 @@ function awaitOutcome(
         durationMs: Date.now() - started,
       })
     }
-    child.on('exit', (code, signal) => finish(code, signal))
+    // Prefer 'close' so buffered stdout/stderr pipes drain completely before settling;
+    // keep a bounded fallback after 'exit' in case an inherited grandchild keeps stdio open.
+    child.on('close', (code, signal) => finish(code, signal))
+    child.on('exit', (code, signal) => {
+      if (state.settled || exitFallback !== null) return
+      exitFallback = setTimeout(() => finish(code, signal), 1500)
+      exitFallback.unref?.()
+    })
     child.on('error', (err) => {
       state.stderr = (state.stderr + String(err)).slice(-4096)
       finish(null, null)

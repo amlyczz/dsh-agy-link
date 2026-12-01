@@ -1,0 +1,140 @@
+// Session restore & mode/model/effort configuration helpers for AcpProcess.
+import { looksLikeAuthFailure, type PermissionMode } from '../../common/types.ts'
+
+/** How a requested session id was resolved when the session was opened. */
+export type AcpSessionOpenStatus = 'cached' | 'resumed' | 'loaded' | 'created'
+
+export function isAuthRpcError(err: unknown): boolean {
+  const msg = err instanceof Error ? err.message : String(err)
+  return looksLikeAuthFailure(msg) || /\bauth_required\b|authentication required|invalid_grant|not logged into antigravity/i.test(msg)
+}
+
+export interface AcpSessionConfigState {
+  mode: string
+  model: string
+  effort: string
+}
+
+export interface AcpSessionOpsHost {
+  request(method: string, params: Record<string, unknown>, timeoutMs?: number): Promise<Record<string, unknown>>
+  subscribeSession(sessionId: string, listener: (u: Record<string, unknown>) => void): () => void
+  rememberModels(sid: string, response: Record<string, unknown>): void
+  closeSession(sessionId: string): Promise<void>
+  sessionModelsFor(sid: string): ReadonlySet<string> | undefined
+}
+
+/**
+ * Restore a previously persisted ACP session via `session/resume`, falling back
+ * to `session/load` with replay evidence. Empty `session/load` sessions are
+ * closed immediately so they do not leak inside the resident ACP server.
+ */
+export async function restoreAcpSession(
+  host: AcpSessionOpsHost,
+  sessionId: string,
+  cwd: string,
+  addDirs?: readonly string[],
+): Promise<{ sessionId: string; status: AcpSessionOpenStatus } | null> {
+  const baseParams: Record<string, unknown> = {
+    sessionId,
+    cwd,
+    mcpServers: [],
+    ...(addDirs && addDirs.length > 0 ? { additionalDirectories: [...addDirs] } : {}),
+  }
+  try {
+    const r = await host.request('session/resume', baseParams, 30_000)
+    const sid = typeof r.sessionId === 'string' && r.sessionId !== '' ? r.sessionId : sessionId
+    host.rememberModels(sid, r)
+    return { sessionId: sid, status: 'resumed' }
+  } catch (err) {
+    if (isAuthRpcError(err)) throw err
+  }
+  let replayed = 0
+  let cachedReadTokens = 0
+  const unsub = host.subscribeSession(sessionId, (u) => {
+    const kind = typeof u.sessionUpdate === 'string' ? u.sessionUpdate : ''
+    if (
+      kind === 'agent_message_chunk' || kind === 'agent_thought_chunk' ||
+      kind === 'user_message_chunk' || kind === 'tool_call' || kind === 'tool_call_update'
+    ) {
+      replayed += 1
+    }
+    if (kind === 'usage_update') {
+      const raw = u.cachedReadTokens ?? u.cache_read_tokens ?? u.cached_read_tokens
+      const n = typeof raw === 'number' ? raw : Number.NaN
+      if (Number.isFinite(n) && n > cachedReadTokens) cachedReadTokens = n
+    }
+  })
+  try {
+    const r = await host.request('session/load', baseParams, 30_000)
+    const sid = typeof r.sessionId === 'string' && r.sessionId !== '' ? r.sessionId : sessionId
+    host.rememberModels(sid, r)
+    if (replayed === 0) await new Promise((r2) => setTimeout(r2, 300))
+    if (replayed === 0 && cachedReadTokens === 0) {
+      void host.closeSession(sid)
+      return null
+    }
+    return { sessionId: sid, status: 'loaded' }
+  } catch (err) {
+    if (isAuthRpcError(err)) throw err
+    return null
+  } finally {
+    unsub()
+  }
+}
+
+/**
+ * Apply mode/model/effort to an ACP session, skipping unchanged fields (#167).
+ * Only records fields whose RPC actually succeeded, and resets `plan -> skip`
+ * back to `default` mode so a session never gets trapped read-only.
+ */
+export async function applyAcpSessionConfig(
+  host: AcpSessionOpsHost,
+  sid: string,
+  prev: AcpSessionConfigState | undefined,
+  opts: { mode: PermissionMode; model: string; effort: string },
+): Promise<AcpSessionConfigState> {
+  const { mode, model, effort } = opts
+  let appliedMode = prev?.mode ?? ''
+  if (prev?.mode !== mode) {
+    if (mode !== 'skip') {
+      const ok = await host.request('session/set_mode', { sessionId: sid, modeId: mode }, 15_000)
+        .then(() => true)
+        .catch(() => false)
+      if (ok) appliedMode = mode
+    } else if (prev?.mode && prev.mode !== 'skip') {
+      const ok = await host.request('session/set_mode', { sessionId: sid, modeId: 'default' }, 15_000)
+        .then(() => true)
+        .catch(() => false)
+      if (ok) appliedMode = 'skip'
+    } else {
+      appliedMode = 'skip'
+    }
+  }
+  const modelChanged = model !== '' && prev?.model !== model
+  let appliedAtomically = false
+  let appliedModel = prev?.model ?? ''
+  if (modelChanged) {
+    const atomicId = effort !== '' && !model.endsWith('-' + effort) ? `${model}-${effort}` : model
+    if (host.sessionModelsFor(sid)?.has(atomicId)) {
+      appliedAtomically = await host.request('session/set_model', { sessionId: sid, modelId: atomicId }, 15_000)
+        .then(() => true)
+        .catch(() => false)
+      if (appliedAtomically) appliedModel = model
+    }
+    if (!appliedAtomically) {
+      const ok = await host.request('session/set_config_option', { sessionId: sid, configId: 'model', value: model }, 15_000)
+        .then(() => true)
+        .catch(() => false)
+      if (ok) appliedModel = model
+    }
+  }
+  const effortToSend = effort !== '' ? effort : modelChanged ? '' : (prev?.effort ?? '')
+  let appliedEffort = appliedAtomically ? effortToSend : (modelChanged ? '' : (prev?.effort ?? ''))
+  if (!appliedAtomically && effortToSend !== '' && (modelChanged || prev?.effort !== effortToSend)) {
+    const ok = await host.request('session/set_config_option', { sessionId: sid, configId: 'thought_level', value: effortToSend }, 15_000)
+      .then(() => true)
+      .catch(() => false)
+    if (ok) appliedEffort = effortToSend
+  }
+  return { mode: appliedMode, model: appliedModel, effort: appliedEffort }
+}

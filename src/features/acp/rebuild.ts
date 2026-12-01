@@ -54,13 +54,15 @@ export async function rebuildAcpSession(opts: {
   }
   let sid = previousSid
   if (input.addDirs.some(dir => !previousDirs.includes(dir))) {
-    // The digest was spilled to a file; agy needs that directory in scope.
+    // Close the abandoned initial session before reopening with expanded addDirs.
+    if (typeof proc.closeSession === 'function') void proc.closeSession(previousSid)
     const reopened = await proc.openSession({
       cwd: workspaceRoot,
       addDirs: input.addDirs,
       model: resolveModelSlug(input.activeModel || input.cfg.defaultModel),
       ...(input.effort ? { effort: input.effort } : {}),
       mode: input.permissionMode,
+      ...(input.systemPromptAppend ? { systemPromptAppend: input.systemPromptAppend } : {}),
     })
     sid = reopened.sessionId
   }

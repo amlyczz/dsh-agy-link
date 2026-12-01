@@ -47,9 +47,20 @@ export function mapAgyQuestions(input: unknown): DshAskQuestion[] | null {
     const question = typeof o.question === 'string' ? o.question.trim() : ''
     if (question === '') return
     const heading = [o.header, o.title].find((h): h is string => typeof h === 'string' && h.trim() !== '')
-    const options = Array.isArray(o.options)
-      ? o.options.filter((x): x is string => typeof x === 'string' && x.trim() !== '').map((label) => ({ label: label.trim() }))
-      : []
+    const options: Array<{ label: string; description?: string }> = []
+    if (Array.isArray(o.options)) {
+      for (const x of o.options) {
+        if (typeof x === 'string' && x.trim() !== '') {
+          options.push({ label: x.trim() })
+        } else if (x !== null && typeof x === 'object') {
+          const rec = x as { label?: unknown; description?: unknown }
+          const label = typeof rec.label === 'string' ? rec.label.trim() : ''
+          if (label === '') continue
+          const description = typeof rec.description === 'string' && rec.description.trim() !== '' ? rec.description.trim() : undefined
+          options.push(description !== undefined ? { label, description } : { label })
+        }
+      }
+    }
     out.push({
       id: `q${i + 1}`,
       question,
@@ -218,13 +229,28 @@ export function askQuestionsOfCall(callId: string, messages: readonly Message[])
       const id = [b.id, b.toolCallId, b.tool_call_id].find((x) => typeof x === 'string')
       if (id !== callId) continue
       const args = typeof b.arguments === 'string' ? safeJson(b.arguments) : b.arguments
-      const questions = (args as { questions?: unknown } | null)?.questions
+      const directQuestions = (args as { questions?: unknown } | null)?.questions
+      // Under PTC (`run_code`), `ask_user_question({...})` is embedded inside `args.code`.
+      const questions = Array.isArray(directQuestions)
+        ? directQuestions
+        : extractQuestionsFromRunCode((args as { code?: unknown } | null)?.code)
       if (!Array.isArray(questions)) return null
       const valid = questions.filter((q) => q !== null && typeof q === 'object' && typeof (q as { question?: unknown }).question === 'string')
       return valid.length > 0 ? (valid as DshAskQuestion[]) : null
     }
   }
   return null
+}
+
+function extractQuestionsFromRunCode(code: unknown): unknown {
+  if (typeof code !== 'string' || !code.includes('ask_user_question')) return null
+  const idx = code.indexOf('ask_user_question(')
+  if (idx < 0) return null
+  const start = code.indexOf('{', idx)
+  const end = code.lastIndexOf('}')
+  if (start < 0 || end <= start) return null
+  const parsed = safeJson(code.slice(start, end + 1))
+  return (parsed as { questions?: unknown } | null)?.questions ?? null
 }
 
 function safeJson(text: string): unknown {

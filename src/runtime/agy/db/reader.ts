@@ -186,6 +186,7 @@ export async function loadAgyDbData(conversationId: string, accountHome?: string
     // node:sqlite first (no external binary — desktop hosts, issue #43);
     // the sqlite3 CLI stays as the fallback for runtimes without node:sqlite.
     let rows: RawStepRow[] | null = null
+    let cliErrCode: string | undefined
     try {
       rows = await queryRawViaNodeSqlite(dbPath, minIdx)
     } catch {
@@ -202,12 +203,15 @@ export async function loadAgyDbData(conversationId: string, accountHome?: string
           maxBuffer: 25 * 1024 * 1024,
         })
         rows = parseHexLines(stdout.split('\n'))
-      } catch {
+      } catch (cliErr) {
+        cliErrCode = (cliErr as { code?: string } | null)?.code
         rows = null
       }
     }
     if (rows === null) {
-      throw new Error('no sqlite reader available (node:sqlite and sqlite3 CLI both failed)')
+      const unavailable = new Error('no sqlite reader available (node:sqlite and sqlite3 CLI both failed)') as Error & { code?: string }
+      if (cliErrCode) unavailable.code = cliErrCode
+      throw unavailable
     }
 
     for (const row of rows) {

@@ -356,6 +356,7 @@ export function startCallbackListener(timeoutMs = 300_000): CallbackHandle {
     rejectResult(new Error('timed out waiting for the OAuth callback'))
     server.close()
   }, timeoutMs)
+  timeout.unref?.()
 
   return {
     result,

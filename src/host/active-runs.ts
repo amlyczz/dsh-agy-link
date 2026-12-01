@@ -21,6 +21,10 @@ interface PendingEntry extends LiveSessionAccount {
 export class ActiveRunTracker {
   private readonly active = new Map<string, RunRecording>()
   private readonly pending = new Map<string, PendingEntry>()
+  /** Monotonic per-session generation so late-settling preempted runs stay superseded even after the newer run finishes. */
+  private readonly latestGen = new Map<string, number>()
+  private readonly recGen = new WeakMap<RunRecording, number>()
+  private genSeq = 0
 
   get(sessionKey: string): RunRecording | undefined {
     return this.active.get(sessionKey)
@@ -31,12 +35,21 @@ export class ActiveRunTracker {
   }
 
   register(sessionKey: string, rec: RunRecording): void {
+    const gen = ++this.genSeq
+    this.recGen.set(rec, gen)
+    this.latestGen.set(sessionKey, gen)
+    if (this.latestGen.size > 256) {
+      const oldest = this.latestGen.keys().next().value
+      if (oldest !== undefined && oldest !== sessionKey && !this.active.has(oldest)) {
+        this.latestGen.delete(oldest)
+      }
+    }
     this.active.set(sessionKey, rec)
   }
 
   /** Map-compatible alias kept for callers/tests inspecting activeRuns directly. */
   set(sessionKey: string, rec: RunRecording): this {
-    this.active.set(sessionKey, rec)
+    this.register(sessionKey, rec)
     return this
   }
 
@@ -50,7 +63,10 @@ export class ActiveRunTracker {
 
   isSuperseded(sessionKey: string, rec: RunRecording): boolean {
     const cur = this.active.get(sessionKey)
-    return cur !== undefined && cur !== rec
+    if (cur !== undefined && cur !== rec) return true
+    const mine = this.recGen.get(rec)
+    const latest = this.latestGen.get(sessionKey)
+    return mine !== undefined && latest !== undefined && latest > mine
   }
 
   promptView(sessionKey: string): ActiveRunView | undefined {

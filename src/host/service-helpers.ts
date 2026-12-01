@@ -21,12 +21,20 @@ export class Semaphore {
   private active = 0
   private queue: Array<() => void> = []
   constructor(private readonly max: () => number) {}
+  private makeReleaser(): () => void {
+    let released = false
+    return () => {
+      if (released) return
+      released = true
+      this.releaseOne()
+    }
+  }
   async acquire(signal?: AbortSignal): Promise<() => void> {
     if (signal?.aborted) throw new Error('aborted before semaphore acquisition')
     const limit = this.max()
     if (limit <= 0 || this.active < limit) {
       this.active++
-      return () => this.releaseOne()
+      return this.makeReleaser()
     }
     return new Promise((resolve, reject) => {
       let entry: () => void
@@ -38,14 +46,14 @@ export class Semaphore {
       entry = () => {
         signal?.removeEventListener('abort', onAbort)
         this.active++
-        resolve(() => this.releaseOne())
+        resolve(this.makeReleaser())
       }
       signal?.addEventListener('abort', onAbort, { once: true })
       this.queue.push(entry)
     })
   }
   private releaseOne(): void {
-    this.active--
+    if (this.active > 0) this.active--
     const next = this.queue.shift()
     if (next) next()
   }

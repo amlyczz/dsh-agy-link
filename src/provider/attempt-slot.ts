@@ -35,6 +35,9 @@ export function createAttemptSlot(
     releaseOnce,
     armHandoff: () => {
       if (credentialLease === undefined) return null
+      // Disarm any earlier transport's handoff timer (e.g. ACP -> CLI fallback)
+      // without releasing the lease, so the stale timer cannot fire mid-CLI boot.
+      handoff?.cancel?.()
       handoff = armSlotHandoff({
         release: () => {
           try {

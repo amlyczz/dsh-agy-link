@@ -146,7 +146,8 @@ export function terminatePid(pid: number, opts: { escalateMs?: number } = {}): N
   if (!Number.isInteger(pid) || pid <= 0) return null
   if (process.platform === 'win32') {
     try {
-      spawn('taskkill', ['/pid', String(pid), '/T', '/F'], { stdio: 'ignore', windowsHide: true })
+      const killer = spawn('taskkill', ['/pid', String(pid), '/T', '/F'], { stdio: 'ignore', windowsHide: true })
+      killer.on('error', () => {})
     } catch {
       /* already gone */
     }

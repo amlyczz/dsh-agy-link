@@ -102,3 +102,14 @@ export function createWatchState(sessionKey: string): SessionWatchState {
     announcementTimer: null,
   }
 }
+
+/** True when a session has no active schedules, tasks, or pending ACP follow-up watches. */
+export function isWatchStateIdle(st: SessionWatchState): boolean {
+  return (
+    st.schedules.size === 0
+    && !st.hasActiveTasks
+    && st.acpOutstanding.size === 0
+    && st.acpReportTimer === null
+    && st.acpToolGraceTimer === null
+  )
+}

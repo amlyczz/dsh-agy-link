@@ -55,7 +55,7 @@ import {
 export { isAgyFailureBanner, shouldSelfHealAcpResult } from './settle.ts'
 import { AcpTranscriptUsageTailer } from './transcript-usage.ts'
 import { reportAcpCacheTurn } from './cache-turn.ts'
-import { FIRST_OUTPUT_GATE_MS, firstLine } from './turn-format.ts'
+import { FIRST_OUTPUT_GATE_MS, firstLine, loadInlineAcpImages } from './turn-format.ts'
 import { createBackgroundWaitMonitor, persistInterimAcpBinding } from './bg-wait-notice.ts'
 import { healAcpAuthOnce, isAcpPreStreamAuthError } from './auth-heal.ts'
 
@@ -99,6 +99,7 @@ async function runAcpPrompt(opts: {
       proc.cancelSession(sid)
     },
   })
+  let keepaliveTurn: (() => void) | null = null
   const subTracker = !input.isAux && sid !== ''
     ? new SubagentTracker({
         conversationId: sid,
@@ -108,6 +109,7 @@ async function runAcpPrompt(opts: {
         log: deps.log,
         onEvent: (ev) => wiring.onEvent(ev),
         onQuotaExhausted: (info) => quotaCtrl.handleQuotaExhausted(info),
+        noteActivity: () => keepaliveTurn?.(),
       })
     : null
 
@@ -153,8 +155,10 @@ async function runAcpPrompt(opts: {
     // configured timeout >= 60s) so large tool-argument generation never trips a
     // premature 600s idle timeout (#183).
     const idleMs = !input.isAux && cfg.timeoutMs >= 60_000 ? Math.max(cfg.timeoutMs, 15 * 60_000) : cfg.timeoutMs
-    const longToolIdleMs = cfg.longToolIdleMinutes > 0 ? cfg.longToolIdleMinutes * 60_000 : 0
-    const maxTurnMs = cfg.maxTurnMinutes > 0 ? cfg.maxTurnMinutes * 60_000 : 0
+    const longToolIdleMs = input.isBackgroundAux === true ? 0 : (cfg.longToolIdleMinutes > 0 ? cfg.longToolIdleMinutes * 60_000 : 0)
+    const maxTurnMs = input.isBackgroundAux === true
+      ? Math.min(cfg.timeoutMs > 0 ? cfg.timeoutMs : 180_000, 180_000)
+      : (cfg.maxTurnMinutes > 0 ? cfg.maxTurnMinutes * 60_000 : 0)
     // Issue #225: a turn that only waits on a one-shot agy `schedule` timer is
     // released after `scheduleReleaseSeconds` of quiet, and the host re-arms
     // the timer and wakes the session itself. Only with backgroundWakeup: with
@@ -162,19 +166,7 @@ async function runAcpPrompt(opts: {
     const scheduleReleaseMs = !input.isAux && cfg.backgroundWakeup && cfg.scheduleReleaseSeconds > 0
       ? cfg.scheduleReleaseSeconds * 1000
       : 0
-    const inlineImages: Array<{ data: string; mimeType: string }> = []
-    if (proc.supportsImageBlocks && input.stagedImages && input.stagedImages.length > 0) {
-      for (const img of input.stagedImages) {
-        try {
-          const buf = await readFile(img.path)
-          if (buf.length > 0 && buf.length <= cfg.mediaMaxBytes) {
-            inlineImages.push({ data: buf.toString('base64'), mimeType: img.mediaType })
-          }
-        } catch {
-          // keep path-based fallback already in prompt
-        }
-      }
-    }
+    const inlineImages = await loadInlineAcpImages(proc.supportsImageBlocks, input.stagedImages, cfg.mediaMaxBytes)
     const runOnePrompt = (promptText: string, includeImages: boolean) =>
       proc.prompt({
         sessionId: sid,
@@ -184,6 +176,7 @@ async function runAcpPrompt(opts: {
         idleTimeoutMs: idleMs,
         longToolIdleMs,
         maxTurnMs,
+        onKeepaliveReady: (trigger) => { keepaliveTurn = trigger },
         ...(scheduleReleaseMs > 0 ? { scheduleReleaseMs } : {}),
         onScheduleRelease: ({ delayMs }) => {
           const secs = Math.round(delayMs / 1000)
@@ -391,8 +384,8 @@ export async function runAcpAttempt(
     settingsTag = prep.settingsTag
   }
 
-  // Refresh/sync credentials for both primary (WSL disk token) and isolated accounts before spawn.
-  if (account && deps.ensureFreshToken) {
+  // Refresh/sync credentials before spawn unless already pre-refreshed for this account.
+  if (account && deps.ensureFreshToken && input.tokenRefreshedFor !== account.id) {
     const fresh = await deps.ensureFreshToken(account).catch(() => false)
     if (!fresh) deps.log?.('acp: token pre-flight for ' + account.id + ' could not be refreshed')
   }
@@ -434,6 +427,7 @@ export async function runAcpAttempt(
         model: resolveModelSlug(input.activeModel || cfg.defaultModel),
         ...(input.effort ? { effort: input.effort } : {}),
         mode: input.permissionMode,
+        ...(input.systemPromptAppend ? { systemPromptAppend: input.systemPromptAppend } : {}),
       })
       sid = opened.sessionId
       openedStatus = opened.resumeFailed ? 'rebuilt' : opened.status
@@ -487,14 +481,13 @@ export async function runAcpAttempt(
     return settleEarlyAbort(deps, input, slot, sid, 'request aborted after ACP session opened')
   }
 
-  const recorder = createAttemptRecorder(deps, cfg, account, sid, !input.isAux)
-  // One DSH turn = one orchestration turn: the panel starts from a clean slate
-  // (seats, steps, plan, checklist) and keeps the last one readable afterwards.
+  // Subagent tracking is owned solely by `runAcpPrompt`'s `subTracker` (with quotaCtrl + wiring);
+  // passing `false` here prevents spawning a duplicate tracker on every ACP turn.
+  const recorder = createAttemptRecorder(deps, cfg, account, sid, false)
   beginOrchestrationTurn(input.isAux, sessionKey, sid)
   recorder.rec.family = input.family
   recorder.setTrackerSession?.(input.sessionKey)
   recorder.streamCid = sid
-  recorder.startTracker?.()
   recorder.rec.requestAbort = () => {
     recorder.rec.markAbortRequested()
     proc.cancelSession(sid)
@@ -575,13 +568,17 @@ export async function runAcpAttempt(
       return null
     }
     handoff?.onFirstEvent()
+    if (result.failure?.code === Err.TIMEOUT || proc.isBusy) pool.discardProcess(proc)
     await finishAcpAttempt({ deps, input, recorder, slot, proc, sid, result })
     return recorder.rec
   }
 
   handoff?.onFirstEvent()
   void promptPromise
-    .then((result) => finishAcpAttempt({ deps, input, recorder, slot, proc, sid, result }))
+    .then((result) => {
+      if (result.failure?.code === Err.TIMEOUT || proc.isBusy) pool.discardProcess(proc)
+      return finishAcpAttempt({ deps, input, recorder, slot, proc, sid, result })
+    })
     .catch((e: unknown) => {
       recorder.stop()
       deps.unregisterActiveRun(sessionKey, recorder.rec)

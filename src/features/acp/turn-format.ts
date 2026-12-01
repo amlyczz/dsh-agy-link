@@ -1,4 +1,5 @@
-// Small pure formatting constants for one ACP turn.
+// Small pure formatting and staging helpers for one ACP turn.
+import { readFile } from 'node:fs/promises'
 
 /**
  * How long we watch a fresh ACP turn for its first event before handing the
@@ -12,4 +13,25 @@ export const FIRST_OUTPUT_GATE_MS = 20_000
 export function firstLine(text: string): string {
   const line = text.split('\n').find((l) => l.trim() !== '')
   return (line ?? text).trim().slice(0, 240)
+}
+
+/** Read staged image files into ACP inline base64 blocks under `maxBytes`. */
+export async function loadInlineAcpImages(
+  supported: boolean,
+  staged: readonly { path: string; mediaType: string }[] | undefined,
+  maxBytes: number,
+): Promise<Array<{ data: string; mimeType: string }>> {
+  const out: Array<{ data: string; mimeType: string }> = []
+  if (!supported || !staged || staged.length === 0) return out
+  for (const img of staged) {
+    try {
+      const buf = await readFile(img.path)
+      if (buf.length > 0 && buf.length <= maxBytes) {
+        out.push({ data: buf.toString('base64'), mimeType: img.mediaType })
+      }
+    } catch {
+      // keep path-based fallback already in prompt
+    }
+  }
+  return out
 }

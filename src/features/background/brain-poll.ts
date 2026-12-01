@@ -5,7 +5,7 @@
 // task, or a subagent. Those keep running after the `-p` process exits and write
 // their outcome here; polling these files is what turns "it finished" into a
 // wakeup instead of a result the user has to go looking for.
-import { existsSync, readdirSync, readFileSync, statSync } from 'node:fs'
+import { closeSync, existsSync, openSync, readdirSync, readFileSync, readSync, statSync } from 'node:fs'
 import { join } from 'node:path'
 import type { WakeNoticeItem } from './schedule-parse.ts'
 
@@ -47,13 +47,24 @@ function rawContent(rawObj: unknown): string {
 }
 
 function readTailText(filePath: string): string {
+  let fd: number | null = null
   try {
     const st = statSync(filePath)
     if (!st.isFile() || st.size === 0) return ''
-    const raw = readFileSync(filePath, 'utf8')
+    const maxBytes = 8192
+    const readLen = Math.min(st.size, maxBytes)
+    const offset = Math.max(0, st.size - readLen)
+    fd = openSync(filePath, 'r')
+    const buf = Buffer.allocUnsafe(readLen)
+    const bytesRead = readSync(fd, buf, 0, readLen, offset)
+    const raw = buf.subarray(0, bytesRead).toString('utf8')
     return raw.length <= 4096 ? raw : raw.slice(-4096)
   } catch {
     return ''
+  } finally {
+    if (fd !== null) {
+      try { closeSync(fd) } catch { /* ignore */ }
+    }
   }
 }
 

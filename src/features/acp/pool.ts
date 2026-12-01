@@ -48,6 +48,8 @@ export interface AcpPoolOptions {
   cfg: () => PluginConfig
   log?: (msg: string) => void
   maxProcesses?: number
+  /** Upper bound on total live processes including `|scope:` bridged peers (default `max(maxProcesses * 4, 16)`). */
+  maxScopedProcesses?: number
   idleTtlMs?: number
   createProcess?: (opts: AcpProcessOptions) => AcpProcess
   /** Called when a drained process hits its deadline and had to be closed. */
@@ -96,6 +98,7 @@ export class AcpSessionPool {
   private readonly retainedSessions = new Map<string, RetainedSession>()
   private readonly draining = new Map<string, DrainingEntry>()
   private readonly maxProcesses: number
+  private readonly maxScopedProcesses: number
   private readonly idleTtlMs: number
   private sweepTimer: NodeJS.Timeout | null = null
   /** Stray `agy acp` reaper bookkeeping; null when the sweep is disabled. */
@@ -106,6 +109,7 @@ export class AcpSessionPool {
 
   constructor(private readonly opts: AcpPoolOptions) {
     this.maxProcesses = opts.maxProcesses ?? 4
+    this.maxScopedProcesses = opts.maxScopedProcesses ?? Math.max(this.maxProcesses * 4, 16)
     this.idleTtlMs = opts.idleTtlMs ?? 15 * 60_000
     const strays: StrayDeps | null = opts.strays === undefined
       ? (process.env.NODE_TEST_CONTEXT === undefined ? realStrayDeps() : null)
@@ -208,7 +212,7 @@ export class AcpSessionPool {
     if (existing) this.procs.delete(key)
 
     while (this.procs.size >= this.maxProcesses) {
-      const victimKey = this.pickCapacityVictim()
+      const victimKey = this.pickCapacityVictim(this.procs.size >= this.maxScopedProcesses)
       if (victimKey === null) break
       const victim = this.procs.get(victimKey)
       if (!victim) break
@@ -249,14 +253,23 @@ export class AcpSessionPool {
     return proc
   }
 
-  /** Oldest process first, but idle (unretained) ones take priority over retained. */
-  private pickCapacityVictim(): string | null {
+  /** Oldest process first: idle un-scoped > retained un-scoped; evicts idle `|scope:` peers only once `maxScopedProcesses` is reached. */
+  private pickCapacityVictim(allowScoped: boolean): string | null {
     let oldestFree: string | null = null
     let oldestFreeAt = Infinity
     let oldestAny: string | null = null
     let oldestAnyAt = Infinity
+    let oldestScopedFree: string | null = null
+    let oldestScopedFreeAt = Infinity
     for (const [k, p] of this.procs) {
-      if (k.includes('|scope:') || p.isBusy) continue // Preserve session-bound bridge routes and in-flight turns.
+      if (p.isBusy) continue
+      if (k.includes('|scope:')) {
+        if (allowScoped && !this.hasRetainedSession(p) && p.lastUsedAt < oldestScopedFreeAt) {
+          oldestScopedFreeAt = p.lastUsedAt
+          oldestScopedFree = k
+        }
+        continue
+      }
       if (p.lastUsedAt < oldestAnyAt) {
         oldestAnyAt = p.lastUsedAt
         oldestAny = k
@@ -266,7 +279,7 @@ export class AcpSessionPool {
         oldestFree = k
       }
     }
-    return oldestFree ?? oldestAny
+    return oldestFree ?? oldestAny ?? (allowScoped ? oldestScopedFree : null)
   }
 
   /**
