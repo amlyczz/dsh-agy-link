@@ -76,6 +76,7 @@ export function defaultSlotIo(): SlotIo {
   return {
     platform: process.platform,
     readSlot: () => readWindowsCredentialRaw(SLOT_TARGET),
+    readSlotFresh: () => readWindowsCredentialRaw(SLOT_TARGET, 0),
     writeSlot: (raw) => writeWindowsCredentialRaw(raw, SLOT_TARGET),
     identify: identifyCredential,
   }
@@ -146,9 +147,11 @@ function resolveIo(options: ResolveOptions): SlotIo {
   const base = defaultSlotIo()
   const overrides = options.io
   if (!overrides) return base
+  const readSlot = overrides.readSlot ?? base.readSlot
   return {
     platform: overrides.platform ?? base.platform,
-    readSlot: overrides.readSlot ?? base.readSlot,
+    readSlot,
+    readSlotFresh: overrides.readSlotFresh ?? (overrides.readSlot ? overrides.readSlot : base.readSlotFresh),
     writeSlot: overrides.writeSlot ?? base.writeSlot,
     identify: overrides.identify ?? base.identify,
   }

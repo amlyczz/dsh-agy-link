@@ -12,19 +12,24 @@
 // Pure by construction: no IO, no clock, no config reads — the callers pass
 // everything in.
 import type { ModelFamily, ModelQuotaInfo, ManagedAccount } from '../../common/pool-types.ts'
-import { modelFamilyOf } from '../../common/pool-types.ts'
+import { accountHasArgon, effectiveFamilyQuota, modelFamilyOf } from '../../common/pool-types.ts'
 import { foldEfforts } from './parse.ts'
 import type { CatalogEntry, RawModel } from './parse.ts'
 
 /** Families whose quota rows describe models the picker may offer. */
 const QUOTA_FAMILIES: readonly ModelFamily[] = ['google', 'argon', 'anthropic', 'openai']
 
+function isQuotaCatalogNoise(slug: string): boolean {
+  const lower = slug.toLowerCase()
+  return /-sonar$/i.test(lower) || /-image(?:$|-)/i.test(lower) || /-tiered(?:$|-)/i.test(lower)
+}
+
 /**
  * Models an account's quota snapshot says are available.
  *
  * `displayName` is preferred over the raw slug for the label (agy's quota rows
  * say "Gemini 4 Neon (Low)", the picker should not show `gemini-4-neon-low`).
- * Rows without a usable `modelId` are skipped rather than guessed at.
+ * Rows without a usable `modelId` or internal `-sonar`/`-image`/`-tiered` noise are skipped.
  */
 export function quotaModelsForAccount(account: ManagedAccount | undefined | null): RawModel[] {
   const quotas = account?.quotas
@@ -37,7 +42,7 @@ export function quotaModelsForAccount(account: ManagedAccount | undefined | null
     for (const row of rows) {
       if (!row || typeof row.modelId !== 'string') continue
       const slug = row.modelId.trim()
-      if (slug === '' || seen.has(slug)) continue
+      if (slug === '' || seen.has(slug) || isQuotaCatalogNoise(slug)) continue
       seen.add(slug)
       const label = typeof row.displayName === 'string' && row.displayName.trim() !== '' ? row.displayName.trim() : slug
       out.push({ slug, label })
@@ -148,15 +153,23 @@ function unionEfforts(
   return all.size === left.length ? a : [...left, ...right.filter((e) => !left.includes(e))]
 }
 
-/** True when one account's quota rows cover `modelId` (base id or effort variant). */
+/** True when one account's quota rows cover `modelId` (base id, effort variant, folded Argon, or virtual orchestrator). */
 function accountQuotaOffers(account: ManagedAccount, wanted: string): boolean {
-  const rows = account.quotas?.[modelFamilyOf(wanted)]?.models
-  if (!Array.isArray(rows) || rows.length === 0) return false
-  return rows.some((row) => {
-    if (!row || typeof row.modelId !== 'string') return false
-    const candidate = row.modelId.trim().toLowerCase()
-    return candidate === wanted || candidate.startsWith(wanted + '-')
-  })
+  const fam = modelFamilyOf(wanted)
+  const rows = effectiveFamilyQuota(account, fam)?.models
+  const matches = (target: string): boolean =>
+    Array.isArray(rows) && rows.some((row) => {
+      if (!row || typeof row.modelId !== 'string') return false
+      const candidate = row.modelId.trim().toLowerCase()
+      return candidate === target || candidate.startsWith(target + '-')
+    })
+  if (matches(wanted)) return true
+  if (wanted === 'gemini-pro-orchestrator-neon') return matches('gemini-4-neon')
+  if (wanted === 'gemini-pro-orchestrator' || wanted === 'gemini-pro-orchestrator-carbon') return matches('gemini-4-carbon')
+  if (wanted === 'gemini-pro-orchestrator-g1-pro' || wanted === 'gemini-pro-orchestrator-argon') {
+    return accountHasArgon(account)
+  }
+  return false
 }
 
 /**

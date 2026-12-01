@@ -5,12 +5,13 @@
 // needs no host dependencies: the keychain hook, the scheduler and the
 // persistence/store are supplied by the caller. AccountPoolManager keeps thin
 // delegating methods with the original signatures, so callers are unchanged.
-import { existsSync, mkdirSync, readdirSync, renameSync, rmSync } from 'node:fs'
+import { existsSync, mkdirSync, readdirSync, renameSync, rmSync, statSync } from 'node:fs'
 import { isAbsolute, join, relative } from 'node:path'
 import {
   argonSharesGoogleGroup,
   effectiveFamilyCooldown,
   isTerminalAuthError,
+  isValidationRequiredAuthError,
   sharedArgonPeerFamily,
   type AccountPlanTier,
   type AccountPlanTierSource,
@@ -126,12 +127,17 @@ export class PoolAdmin {
    * attempts. Staging dirs are never referenced by committed accounts, so
    * sweeping them at boot is always safe. Returns the number removed.
    */
-  sweepStaleStaging(): number {
+  sweepStaleStaging(minAgeMs = 30 * 60_000): number {
     let removed = 0
+    const cutoff = Date.now() - Math.max(0, minAgeMs)
     try {
       for (const entry of readdirSync(this.deps.baseDir)) {
         if (!entry.startsWith('staging_')) continue
-        rmSync(join(this.deps.baseDir, entry), { recursive: true, force: true })
+        const full = join(this.deps.baseDir, entry)
+        if (minAgeMs > 0) {
+          try { if (statSync(full).mtimeMs > cutoff) continue } catch { continue }
+        }
+        rmSync(full, { recursive: true, force: true })
         removed++
       }
     } catch {
@@ -343,14 +349,18 @@ export class PoolAdmin {
     acc.email = newEmail
     acc.cooldowns = {}
     acc.quotas = {}
+    delete acc.modelCooldowns
+    delete acc.quotaGateClearedAt
     delete acc.dedicatedGroups
     delete acc.planTier
     delete acc.planTierSource
+    delete acc.planTierOverride
     delete acc.quotaUnavailable
     delete acc.authRequired
     delete acc.authError
     delete acc.authMarkedAt
     delete acc.authReverifyAttempts
+    this.deps.authStrikes.delete(id)
     if (resetAlias && acc.systemHome) {
       acc.alias = 'Primary account (system sign-in)'
       acc.defaultAlias = true
@@ -435,18 +445,13 @@ export class PoolAdmin {
     return true
   }
 
-  setMode(mode: 'sequential' | 'round-robin'): void {
-    this.deps.getData().mode = mode
+  /** Enforce sequential drain mode (round-robin removed per anti-ban policy). */
+  setMode(_mode: 'sequential' = 'sequential'): void {
+    this.deps.getData().mode = 'sequential'
     this.deps.persist()
   }
 
-  /**
-   * Drop cooldowns that were recorded from a MODEL-scoped refusal
-   * (`... exhausted your capacity on this model ...`). Such a cooldown never
-   * should have removed the account from rotation for the whole family: the
-   * other models still have quota. Runs once at pool init so an account frozen
-   * by the old classifier rejoins rotation immediately.
-   */
+  /** Drop legacy model-scoped family cooldowns at pool init. */
   dropModelScopedCooldowns(): number {
     const dropped = dropLegacyModelScopedFamilyCooldowns(this.deps.getData().accounts)
     if (dropped > 0) this.deps.persist()
@@ -504,9 +509,7 @@ export class PoolAdmin {
     if (acc && clearModelCooldown(acc, model)) this.deps.persist()
   }
 
-  /**
-   * Records a rate-limit / 429 error and sets cooldown for the requested model family.
-   */
+  /** Records a rate-limit / 429 error and sets cooldown for the requested model family. */
   recordFailure(id: string, family: ModelFamily, reason: string, serverResetTime?: string): void {
     const data = this.deps.getData()
     const acc = this.account(id)
@@ -519,24 +522,27 @@ export class PoolAdmin {
     acc.cooldowns[family] = entry
     const peer = sharedArgonPeerFamily(acc, family)
     if (peer) acc.cooldowns[peer] = { ...entry }
-    // Only advance if this account currently owns the family pointer (or fallback lastActiveAccountId).
+    // Only fall back to `lastActiveAccountId` for google (or folded argon).
     const owns = (fam: ModelFamily): boolean => {
       const p = data.activeAccountIds?.[fam]
-      return p === id || (p === undefined && (data.lastActiveAccountId === id || data.lastActiveAccountId === undefined))
+      if (p !== undefined) return p === id
+      const usesGoogleFallback = fam === 'google' || (fam === 'argon' && argonSharesGoogleGroup(acc))
+      return usesGoogleFallback && (data.lastActiveAccountId === id || data.lastActiveAccountId === undefined)
     }
     if (owns(family)) this.advanceAccount(id, family)
     if (peer && owns(peer)) this.advanceAccount(id, peer)
     this.deps.persist()
   }
 
-  /**
-   * Records a successful run, clearing failure counter and authRequired flag for the family.
-   */
+  /** Records a successful run, clearing failure counter and non-terminal authRequired flag. */
   recordSuccess(id: string, family: ModelFamily): void {
     const acc = this.account(id)
     if (!acc) return
     acc.lastUsedAt = Date.now()
-    if (acc.authRequired && !isTerminalAuthError(acc.authError)) {
+    const unavail = acc.quotaUnavailable?.reason
+    const stickyAuth = isTerminalAuthError(acc.authError) || isValidationRequiredAuthError(acc.authError)
+      || unavail === 'tos_violation' || unavail === 'validation_required'
+    if (acc.authRequired && !stickyAuth) {
       delete acc.authRequired
       delete acc.authError
       delete acc.authMarkedAt
@@ -545,8 +551,6 @@ export class PoolAdmin {
     if (acc.cooldowns?.[family]) delete acc.cooldowns[family]
     const peer = sharedArgonPeerFamily(acc, family)
     if (peer && acc.cooldowns?.[peer]) delete acc.cooldowns[peer]
-    // A successful run is positive proof the login is alive: drop any pending
-    // auth-confirmation streak so an old blip cannot harden later.
     this.deps.authStrikes.delete(id)
     this.deps.persist()
   }
@@ -557,7 +561,7 @@ export class PoolAdmin {
     const now = Date.now()
     const candidates = data.accounts.filter((a) => a.id !== fromId && isAccountEligible(a, family, now, this.deps.pool, model))
     if (candidates.length === 0) return null
-    const next = orderByExpiry(data.accounts, candidates, family, fromId, now)[0]!
+    const next = orderByExpiry(data.accounts, candidates, family, fromId, now, this.deps.authStrikes)[0]!
     if (!data.activeAccountIds) data.activeAccountIds = {}
     data.activeAccountIds[family] = next.id
     const peer = this.canSyncSharedPeer(data, next, family)
@@ -581,9 +585,9 @@ export class PoolAdmin {
         return pinned.id
       }
     }
-    if (pinnedId === undefined && data.lastActiveAccountId) {
+    if (pinnedId === undefined && data.lastActiveAccountId && (family === 'google' || family === 'argon')) {
       const active = data.accounts.find((a) => a.id === data.lastActiveAccountId)
-      if (active && isAccountEligible(active, family, now, this.deps.pool, model)) {
+      if (active && (family === 'google' || argonSharesGoogleGroup(active)) && isAccountEligible(active, family, now, this.deps.pool, model)) {
         return active.id
       }
     }

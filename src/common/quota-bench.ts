@@ -4,6 +4,7 @@
 import {
   argonSharesGoogleGroup,
   effectiveFamilyCooldown,
+  effectiveFamilyQuota,
   isTerminalAuthError,
   modelMatches,
   sharedArgonPeerFamily,
@@ -86,12 +87,7 @@ export function effectiveQuotaGateClearedAt(acc: ManagedAccount, family: ModelFa
  * cached row is no newer than that stamp, so a fresh poll always re-arms it.
  */
 export function isQuotaBenched(acc: ManagedAccount, family: ModelFamily, now: number, model?: string): boolean {
-  // Argon uses its own quota book when present, and only reads `quotas.google`
-  // when the backend explicitly declared Argon as a member of Gemini Models'
-  // group description (agy 1.5.15 paid plans); an absent row without that proof
-  // remains "unknown" (.spec/quota-and-risk-control.md).
-  const sharedArgon = family === 'argon' && argonSharesGoogleGroup(acc)
-  const quota = acc.quotas?.[family] ?? (sharedArgon ? acc.quotas?.google : undefined)
+  const quota = effectiveFamilyQuota(acc, family)
   if (!quota) return false
   const clearedAt = effectiveQuotaGateClearedAt(acc, family)
   if (is5hQuotaBenched(quota, clearedAt, now) || isWeeklyQuotaBenched(quota, clearedAt, now)) return true
@@ -137,7 +133,7 @@ export function isFamilyCooling(acc: ManagedAccount, family: ModelFamily, now: n
 export function accountKnownFamilies(acc: ManagedAccount): QuotaFamily[] {
   return QUOTA_FAMILIES.filter((fam) => {
     if (fam === 'argon') {
-      return acc.quotas?.argon !== undefined || (!argonSharesGoogleGroup(acc) && acc.cooldowns?.argon !== undefined)
+      return !argonSharesGoogleGroup(acc) && (acc.quotas?.argon !== undefined || acc.cooldowns?.argon !== undefined)
     }
     return acc.quotas?.[fam] !== undefined || acc.cooldowns?.[fam] !== undefined
   })

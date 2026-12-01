@@ -1,5 +1,7 @@
 // Domain types and models for the Antigravity Multi-Account Pool & Sequential Drain.
 
+import { EFFORT_SUFFIX_RE } from './reasoning.ts'
+
 export type ModelFamily = 'google' | 'argon' | 'anthropic' | 'openai' | 'unknown'
 
 /** Subscription plan tier inferred from quota/model evidence or ACP metadata. */
@@ -77,6 +79,21 @@ export function effectiveFamilyCooldown(
   if (!direct) return peer
   if (!peer) return direct
   return peer.cooldownUntil > direct.cooldownUntil ? peer : direct
+}
+
+/**
+ * Effective quota snapshot for `family`, prioritizing `quotas.google` when
+ * Argon is folded into the shared Gemini group (`argonSharesGoogleGroup`).
+ */
+export function effectiveFamilyQuota(
+  acc: ManagedAccount | null | undefined,
+  family: ModelFamily,
+): FamilyQuotaInfo | undefined {
+  if (!acc) return undefined
+  if (family === 'argon' && argonSharesGoogleGroup(acc)) {
+    return acc.quotas?.google ?? acc.quotas?.argon
+  }
+  return acc.quotas?.[family]
 }
 
 /**
@@ -331,11 +348,9 @@ export function accountHasArgon(
   return false
 }
 
-const EFFORT_SUFFIX_RE = /-(?:tiered-)?(?:low|medium|high|xhigh|tiered|thinking)$/i
-
 /**
  * Return the un-tiered base model slug (e.g. claude-opus-4-6-thinking -> claude-opus-4-6,
- * claude-opus-5-5-high -> claude-opus-5-5).
+ * claude-opus-5-5-high -> claude-opus-5-5, claude-opus-5-5-max -> claude-opus-5-5).
  */
 export function baseModelSlug(id: string): string {
   const s = id.trim().toLowerCase().replace(/\./g, '-')
@@ -474,70 +489,27 @@ export function shouldPollAccount(account: ManagedAccount): boolean {
   return true
 }
 
-/**
- * How many independent, NON-authoritative auth-classified failures are needed
- * before an account is sticky-quarantined. agy's "not signed in" stderr banner
- * is byte-identical for a real sign-out and for a keyring validation that died
- * on the network, so a SINGLE occurrence is not proof of a dead login (live
- * incident 2026-10-16: one afternoon of proxy jitter quarantined three healthy
- * accounts on first sight). Authoritative evidence (invalid_grant, revoked…)
- * and the explicit re-login paths bypass this gate entirely.
- */
-export const AUTH_CONFIRM_STRIKES = 2
-
-/**
- * After this long, an authRequired flag becomes eligible for ONE background
- * re-verification per poll cycle: a single transient failure used to
- * quarantine an account until a manual quota refresh cleared it.
- */
-export const AUTH_REVERIFY_DELAY_MS = 10 * 60_000
-
-/**
- * First re-verification delay for a fresh flag. The hourly pool poll used to be
- * the ONLY re-check, so a transient mis-classification painted a red 需重新登录
- * badge for up to ~70 minutes on a healthy account (reported 2026-11-23).
- */
-export const AUTH_FAST_REVERIFY_MS = 2 * 60_000
-
-/** Upper bound of the re-verification back-off (a dead login is still retried). */
-export const AUTH_REVERIFY_MAX_MS = 30 * 60_000
-
-/** Exponential re-verification back-off: 2m, 4m, 8m, 16m, then 30m. */
-export function authReverifyDelayMs(attempts: number): number {
-  const n = Number.isFinite(attempts) ? Math.max(0, Math.floor(attempts)) : 0
-  return Math.min(AUTH_FAST_REVERIFY_MS * 2 ** Math.min(n, 4), AUTH_REVERIFY_MAX_MS)
-}
-
-/**
- * A flagged account whose flag is old enough (or whose flag predates the
- * authMarkedAt bookkeeping) may be re-verified in the background. If the
- * stored token still works the flag clears itself; if not, the flag is
- * simply re-stamped.
- */
-/** A terminal account ban (Google TOS_VIOLATION) is not a transient auth error. */
-export function isTerminalAuthError(message?: string): boolean {
-  return typeof message === 'string' && /\bTOS_VIOLATION\b|violation of Terms of Service/i.test(message)
-}
-
-export function needsAuthReverify(
-  account: ManagedAccount,
-  now = Date.now(),
-  delayMs = AUTH_REVERIFY_DELAY_MS,
-): boolean {
-  if (!account.enabled) return false
-  if (!account.authRequired) return false
-  // A TOS-banned account still has a working refresh token, so the 10-minute
-  // "re-verify" would always succeed and clear the ban. Terminal states must
-  // wait for an explicit re-login / appeal, not a background poll (issue #114).
-  if (isTerminalAuthError(account.authError)) return false
-  if (typeof account.authMarkedAt !== 'number') return true
-  return now - account.authMarkedAt > delayMs
-}
+export {
+  AUTH_CONFIRM_STRIKES,
+  AUTH_FAST_REVERIFY_MS,
+  AUTH_REVERIFY_DELAY_MS,
+  AUTH_REVERIFY_MAX_MS,
+  authReverifyDelayMs,
+  isTerminalAuthError,
+  isValidationRequiredAuthError,
+  needsAuthReverify,
+} from './pool-health.ts'
 
 /** Compute real-time health indicator for an account. */
 export function getAccountHealth(account: ManagedAccount, family: ModelFamily = 'google'): AccountHealthInfo {
   if (!account.enabled) return { status: 'disabled', message: 'Account disabled' }
-  if (account.authRequired) return { status: 'auth_required', message: account.authError || 'Authentication required' }
+  const unavail = account.quotaUnavailable?.reason
+  if (account.authRequired || unavail === 'tos_violation' || unavail === 'validation_required') {
+    return {
+      status: 'auth_required',
+      message: account.authError || (unavail === 'tos_violation' ? 'TOS_VIOLATION' : unavail === 'validation_required' ? 'VALIDATION_REQUIRED' : 'Authentication required'),
+    }
+  }
   const cd = effectiveFamilyCooldown(account, family)
   if (cd && cd.cooldownUntil > Date.now()) {
     return {
@@ -551,7 +523,7 @@ export function getAccountHealth(account: ManagedAccount, family: ModelFamily = 
 
 export interface AccountPoolData {
   version: 1
-  mode: 'sequential' | 'round-robin'
+  mode: 'sequential'
   defaultCooldownMs: number
   maxCooldownMs: number
   primaryAccountId?: string

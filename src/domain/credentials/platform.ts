@@ -11,6 +11,8 @@
 export interface CredentialPlatform {
   platform: NodeJS.Platform
   readSlot(): string | null
+  /** Uncached live read from OS store (used for write-before/after verification & GCP guards). */
+  readSlotFresh?(): string | null
   writeSlot(raw: string): boolean
   identify(raw: string | null | undefined, proxyUrl?: string): Promise<string | undefined>
 }

@@ -10,6 +10,15 @@ import { basename, dirname, join } from 'node:path'
  * check, then `rename` with retries. Two host processes persisting at once used
  * to collide on one fixed `.pool.json.tmp` and silently truncate the pool.
  */
+function sleepBrief(ms: number): void {
+  try {
+    Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, ms)
+  } catch {
+    const until = Date.now() + ms
+    while (Date.now() < until) { /* fallback */ }
+  }
+}
+
 export function writeJsonAtomic(file: string, body: string): void {
   const dir = dirname(file)
   const tmp = join(dir, '.' + basename(file) + '.' + process.pid + '.' + randomBytes(6).toString('hex') + '.tmp')
@@ -17,12 +26,18 @@ export function writeJsonAtomic(file: string, body: string): void {
   // Never rename a truncated/unparsable snapshot over the real file.
   JSON.parse(readFileSync(tmp, 'utf8'))
   let lastErr: unknown
-  for (let attempt = 0; attempt < 3; attempt++) {
+  for (let attempt = 0; attempt < 5; attempt++) {
     try {
       renameSync(tmp, file)
       return
     } catch (e) {
       lastErr = e
+      const code = (e as NodeJS.ErrnoException)?.code
+      if (attempt < 4 && (code === 'EBUSY' || code === 'EPERM' || code === 'EACCES')) {
+        sleepBrief(25 * (attempt + 1))
+        continue
+      }
+      break
     }
   }
   try {

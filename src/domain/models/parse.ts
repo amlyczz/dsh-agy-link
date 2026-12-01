@@ -2,7 +2,7 @@
 // resolution (spec ADR-10). Extracted from host/models.ts so domain parsing
 // stays pure, side-effect-free, and well within the file budget.
 import type { FallbackModelDef, PluginConfig } from '../../common/types.ts'
-import { normalizeEfforts, splitEffortSuffix } from '../../common/reasoning.ts'
+import { EFFORT_LABEL_SUFFIX_RE, EFFORT_SUFFIXES, normalizeEfforts, splitEffortSuffix } from '../../common/reasoning.ts'
 import { PREFERRED_CLAUDE, PREFERRED_CLAUDE_OPUS, PREFERRED_GEMINI_HYDROGEN, PREFERRED_OPENAI } from '../../common/model-lineup.ts'
 
 export interface RawModel { slug: string; label: string }
@@ -149,6 +149,8 @@ export function foldEfforts(raw: readonly RawModel[]): CatalogEntry[] {
 }
 
 function stripEffortLabel(label: string, eff: string): string {
+  const byLabel = label.replace(EFFORT_LABEL_SUFFIX_RE, '').trim()
+  if (byLabel !== label.trim()) return byLabel
   const re = new RegExp('\\s*\\(?' + eff + '\\)?\\s*$', 'i')
   return label.replace(re, '').trim()
 }
@@ -185,6 +187,8 @@ export function sanitizeCatalogEntries(models: readonly CatalogEntry[]): {
   return { entries, dropped }
 }
 
+const CLAUDE55_SLUG_EFFORT_RE = new RegExp(`^(claude-(?:sonnet|opus)-5-5)-(?:${EFFORT_SUFFIXES.join('|')})$`)
+
 export function resolveModelSlug(id: string): string {
   const s = id.trim().toLowerCase()
   if (s === 'claude-opus') return PREFERRED_CLAUDE_OPUS
@@ -198,13 +202,10 @@ export function resolveModelSlug(id: string): string {
   if (s === 'gpt-oss-120b' || s === 'gpt-oss-20b' || s === 'gpt-oss') {
     return PREFERRED_OPENAI
   }
-  // `gemini-3.8-flash` was retired from Antigravity on 2026-11-30 and the
-  // `-tiered` form was only ever a quota bucket. Letting a persisted value
-  // through hands agy an id it rejects, so both are rewritten to Hydrogen.
   if (s === 'gemini-3.8-flash' || s === 'gemini-3.8-flash-tiered') {
     return PREFERRED_GEMINI_HYDROGEN
   }
-  const claude55 = s.match(/^(claude-(?:sonnet|opus)-5-5)-(?:low|medium|high)$/)
+  const claude55 = s.match(CLAUDE55_SLUG_EFFORT_RE)
   if (claude55 !== null && claude55[1] !== undefined) return claude55[1]
   return id.trim()
 }

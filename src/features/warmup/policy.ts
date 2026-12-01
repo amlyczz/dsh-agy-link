@@ -2,30 +2,34 @@
 // constants and the pure "which weekly windows are due" planner.
 // Zero direct HTTP endpoints or spoofed headers — probes run exclusively via
 // the official `agy` CLI binary.
-import type { FamilyQuotaInfo, ManagedAccount, ModelFamily } from '../../common/pool-types.ts'
+import { argonSharesGoogleGroup, type FamilyQuotaInfo, type ManagedAccount, type ModelFamily } from '../../common/pool-types.ts'
 import type { WarmupWindowMode } from '../../common/types.ts'
 import { isFamilyCooling } from '../../common/quota-bench.ts'
 import { PREFERRED_CLAUDE, PREFERRED_GEMINI_HYDROGEN, PREFERRED_OPENAI } from '../../common/model-lineup.ts'
+import { EFFORT_SUFFIXES } from '../../common/reasoning.ts'
+
+const CLAUDE55_EFFORT_RE = new RegExp(`^(claude-(?:sonnet|opus)-5-5)-(?:${EFFORT_SUFFIXES.join('|')})$`)
 
 /** Normalize a configured or quota-reported model ID into a clean `agy --model` CLI slug. */
 export function toCliWarmupModel(model: string): string {
   const clean = model.trim().toLowerCase()
-  // `gemini-3.8-flash` was retired from Antigravity on 2026-11-30; `gemini-3-flash`
-  // never named a runnable agy model and `-tiered` ids are quota buckets. All
-  // three still sit in persisted warmup lists, so they are rewritten onto the
-  // model that replaced them instead of being handed to agy as a dead id.
   if (clean === 'gemini-3-flash' || clean === 'gemini-3.8-flash' || clean === 'gemini-3.8-flash-tiered') {
     return PREFERRED_GEMINI_HYDROGEN
   }
   const tieredFlash = clean.match(/^(gemini-3\.\d+-flash)-tiered$/)
   if (tieredFlash?.[1]) return tieredFlash[1]
   if (clean === 'argon' || clean.startsWith('gemini-4-argon-')) return 'gemini-4-argon'
-  const claude55 = clean.match(/^(claude-(?:sonnet|opus)-5-5)-(?:low|medium|high)$/)
+  const claude55 = clean.match(CLAUDE55_EFFORT_RE)
   if (claude55?.[1]) return claude55[1]
   return model.trim()
 }
 
-/** Select target CLI model for a given family honoring user monitored_models preferences. */
+function isWarmupNoiseModel(id: string): boolean {
+  const lower = id.trim().toLowerCase()
+  return /-sonar$/i.test(lower) || /-image(?:$|-)/i.test(lower) || /-tiered(?:$|-)/i.test(lower)
+}
+
+/** Select target CLI model for a given family honoring user monitored_models and live account models. */
 export function pickWarmupModelForFamily(
   family: ModelFamily,
   monitoredModels: readonly string[] = [],
@@ -33,13 +37,13 @@ export function pickWarmupModelForFamily(
 ): string {
   if (family === 'argon') {
     if (account?.quotas?.argon?.models?.length) {
-      const m = account.quotas.argon.models.find((x) => x.modelId.includes('argon'))
+      const m = account.quotas.argon.models.find((x) => x.modelId.includes('argon') && !isWarmupNoiseModel(x.modelId))
       if (m) return toCliWarmupModel(m.modelId)
     }
     return 'gemini-4-argon'
   }
   if (family === 'anthropic') {
-    const accountModels = account?.quotas?.anthropic?.models?.map((m) => m.modelId) ?? []
+    const accountModels = account?.quotas?.anthropic?.models?.map((m) => m.modelId).filter((id) => !isWarmupNoiseModel(id)) ?? []
     if (accountModels.length > 0) {
       const preferred = monitoredModels.find((m) => accountModels.includes(m))
       if (preferred) return toCliWarmupModel(preferred)
@@ -54,14 +58,19 @@ export function pickWarmupModelForFamily(
     return toCliWarmupModel(found ?? PREFERRED_CLAUDE)
   }
   if (family === 'openai') {
+    const accountModels = account?.quotas?.openai?.models?.map((m) => m.modelId).filter((id) => !isWarmupNoiseModel(id)) ?? []
     const found = monitoredModels.find((m) => m.toLowerCase().includes('gpt'))
-    return toCliWarmupModel(found ?? PREFERRED_OPENAI)
+    if (found) return toCliWarmupModel(found)
+    if (accountModels.length > 0) return toCliWarmupModel(accountModels[0]!)
+    return toCliWarmupModel(PREFERRED_OPENAI)
   }
   const found = monitoredModels.find((m) => m.toLowerCase().includes('gemini') && !m.toLowerCase().includes('argon'))
-  // `found` is a user preference, so it wins even when a later agy build retires
-  // it (`toCliWarmupModel` rewrites the known-dead ids). With NO preference the
-  // default probe is the current workhorse, not the retired 3.8 Flash.
-  return toCliWarmupModel(found ?? PREFERRED_GEMINI_HYDROGEN)
+  if (found) return toCliWarmupModel(found)
+  const googleModels = account?.quotas?.google?.models?.map((m) => m.modelId).filter((id) => !isWarmupNoiseModel(id) && !id.toLowerCase().includes('argon')) ?? []
+  const liveHydrogen = googleModels.find((id) => id.toLowerCase().includes('hydrogen'))
+  if (liveHydrogen) return toCliWarmupModel(liveHydrogen.replace(/-(?:low|medium|high|xhigh|max)$/i, ''))
+  if (googleModels.length > 0) return toCliWarmupModel(googleModels[0]!.replace(/-(?:low|medium|high|xhigh|max)$/i, ''))
+  return toCliWarmupModel(PREFERRED_GEMINI_HYDROGEN)
 }
 
 export interface WarmupResult {
@@ -192,7 +201,8 @@ function warmupDue(params: {
         shouldWarm = true
       } else {
         const remainingMs = resetTs - now
-        if (now >= resetTs - 60_000 || remainingMs >= SIX_DAYS_MS) {
+        // Wait 15s past resetTime so probes never fire before the old window actually expires.
+        if (now >= resetTs + 15_000 || remainingMs >= SIX_DAYS_MS) {
           shouldWarm = true
         }
       }
@@ -235,7 +245,8 @@ function warmup5hDue(params: {
         shouldWarm = true
       } else {
         const remainingMs = resetTs - now
-        if (now >= resetTs - 60_000 || remainingMs >= FOUR_HOURS_MS) {
+        // Wait 15s past resetTime so probes never fire before the old 5h window expires.
+        if (now >= resetTs + 15_000 || remainingMs >= FOUR_HOURS_MS) {
           shouldWarm = true
         }
       }
@@ -280,6 +291,8 @@ export function planWarmupTargets(params: {
   const check5h = windows === '5h' || windows === 'both'
 
   for (const fam of families) {
+    // Avoid double-probing the same shared Gemini bucket when Argon is folded into google.
+    if (fam === 'argon' && argonSharesGoogleGroup(account) && quotas.google !== undefined) continue
     const q: FamilyQuotaInfo | undefined = quotas[fam]
     if (!q) continue
     if (!force && isFamilyCooling(account, fam, now)) continue

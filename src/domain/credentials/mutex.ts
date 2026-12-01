@@ -56,7 +56,7 @@ export class AsyncMutex {
     if (signal?.aborted) throw new AbortedWaitError('aborted before mutex acquisition')
     if (this.holders < 1 && this.queue.length === 0) {
       this.holders = 1
-      return () => this.releaseOne()
+      return this.onceReleaser()
     }
 
     const pollMs = opts.pollMs ?? 0
@@ -90,7 +90,7 @@ export class AsyncMutex {
         settled = true
         cleanup()
         entry = null
-        resolve(() => this.releaseOne())
+        resolve(this.onceReleaser())
       }
 
       const fail = (err: unknown): void => {
@@ -149,6 +149,15 @@ export class AsyncMutex {
     })
 
     return result
+  }
+
+  private onceReleaser(): () => void {
+    let released = false
+    return () => {
+      if (released) return
+      released = true
+      this.releaseOne()
+    }
   }
 
   private releaseOne(): void {

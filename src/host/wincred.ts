@@ -373,9 +373,8 @@ export function writeWindowsCredentialRaw(
     const b64 = Buffer.from(secret, 'utf8').toString('base64')
     const out = runWinCred(target, userName, 'write', b64)
     const ok = out.toLowerCase() === 'true'
-    if (ok) {
-      cachedWinCredRaw = { target, val: secret, time: Date.now() }
-    }
+    // Always invalidate cache on write so post-write verification reads true OS state.
+    cachedWinCredRaw = null
     return ok
   } catch {
     return false
@@ -388,9 +387,7 @@ export function deleteWindowsCredentialRaw(target = 'gemini:antigravity'): boole
   try {
     const out = runWinCred(target, 'antigravity', 'delete')
     const ok = out.toLowerCase() === 'true'
-    if (ok) {
-      cachedWinCredRaw = { target, val: null, time: Date.now() }
-    }
+    cachedWinCredRaw = null
     return ok
   } catch {
     return false

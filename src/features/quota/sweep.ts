@@ -36,22 +36,28 @@ export async function runStaggered<T>(
   const queue = [...items]
   if (queue.length === 0) return
   const width = Math.max(1, Math.min(Math.floor(limit), queue.length))
-  let starting = 0
-  let lastStart = 0
+  // Synchronous TAT (Theoretical Arrival Time) reservation: every worker claims
+  // its start timestamp BEFORE awaiting sleep, so concurrent workers on the
+  // same egress never start in a simultaneous burst.
+  let nextSlotAt = 0
+  let reserved = 0
 
   const worker = async (): Promise<void> => {
     for (;;) {
       const item = queue.shift()
       if (item === undefined) return
-      if (starting > 0) {
-        const gap = staggerMs()
-        if (gap > 0) {
-          const wait = lastStart + gap - Date.now()
-          if (wait > 0) await sleep(wait)
-        }
+      const now = Date.now()
+      let wait = 0
+      if (reserved === 0) {
+        nextSlotAt = now
+      } else {
+        const gap = Math.max(0, staggerMs())
+        const scheduled = Math.max(now, nextSlotAt + gap)
+        wait = scheduled - now
+        nextSlotAt = scheduled
       }
-      starting++
-      lastStart = Date.now()
+      reserved++
+      if (wait > 0) await sleep(wait)
       await run(item)
     }
   }

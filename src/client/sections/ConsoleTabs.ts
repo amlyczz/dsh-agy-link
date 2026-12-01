@@ -161,13 +161,9 @@ function renderAccountsTab(p: ConsoleTabsProps): unknown {
 				left: rowCaption(t('pool.label')),
 				right: segGroup([
 					h(Button, {
-						variant: pool?.mode === 'sequential' || !pool?.mode ? 'segActive' : 'seg',
+						variant: 'segActive',
 						onClick: () => void setMode('sequential'),
 					}, t('pool.sequential')),
-					h(Button, {
-						variant: pool?.mode === 'round-robin' ? 'segActive' : 'seg',
-						onClick: () => void setMode('round-robin'),
-					}, t('pool.roundRobin')),
 				]),
 			}),
 			h(Row, {

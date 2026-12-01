@@ -440,6 +440,9 @@ export async function runAcpAttempt(
       if (account && verifiedTier !== undefined) {
         deps.pool?.setAccountPlanTier?.(account.id, verifiedTier, 'acp')
       }
+      if (proc.advertisedModelIds.length > 0) {
+        deps.onAcpModels?.(proc.advertisedModelIds, account?.id)
+      }
       break
     } catch (err) {
       const msg = err instanceof Error ? err.message : String(err)

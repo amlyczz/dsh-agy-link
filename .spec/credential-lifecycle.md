@@ -118,3 +118,10 @@
 - **并发刷新**：同一账号的多个租约（以及插件自己的 ACP/CLI 运行）经 `prepareIsolatedCliToken` → `getValidAccessToken` 共用一个按账号的在途 Promise（`tokenRefreshInFlight`），同一时刻只有一次读取/刷新；刷新结果经 `writeFileAtomicSync` 原子改名写盘，不会写坏令牌文件。
 - **非 Windows**：取槽为空操作（`undefined` 租约），选号、TTL 与结算照常。测试运行（`NODE_TEST_CONTEXT`）下默认取槽同样为空操作，永不触碰真实凭据管理器。
 - 锚点：`test/host/external-lease.test.ts`、`test/transport/lease-routes.test.ts`、`test/provider/run-settlement.test.ts`。
+
+## 5. 槽位验证、幂等释放与 `agy 1.5.20` 兼容性不变式
+
+- **写后失效缓存与直读校验**：`writeWindowsCredentialRaw` / `deleteWindowsCredentialRaw` 写后立即清空 `cachedWinCredRaw`（绝不乐观回填调用方字符串），`CredentialPlatform.readSlotFresh()` 绕过短缓存，供所有写前 GCP 保护、写后 Gate 1 校验与主槽恢复调用。
+- **`oauth-personal` 消费级兼容**：`isNonConsumerCredential()` 在无 `project_id` / `wif_provider` 时将 `'consumer'` 与 `agy 1.5.20` 的 `'oauth-personal'` 同视为消费级凭据；`hasRefreshToken()` 先解包 `go-keyring-base64:` 再校验，`saveCredentialBackup()` 走原子替换写 `.bak`。
+- **锁顺序与幂等释放**：`AsyncMutex` 与 `SlotLease.release()` 严格幂等；`.credential-slot.lock` 仅在实际读写校验槽位时持有（绝不跨 `resolvePrimaryCredentialAt` 网络请求或 `drainPrimaryFastRuns` 持有），且使用 `nonce` + rename-verify 消除陈旧锁清理 TOCTOU；`recoverPrimarySlotAt`、`QuotaService.readCliUsageFamilies` 与 `probeCliPlanTierWithGate` 统一持有 `credentialSlotMutex` + `.credential-slot.lock`。
+- **锚点**：`test/domain/phase1-pool-quota-warmup-catalog.test.ts`。

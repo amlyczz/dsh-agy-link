@@ -301,7 +301,9 @@ export class PoolAuthFlow {
             const { homedir } = await import('node:os')
             const primaryFile = writeAgyTokenFile(homedir(), tokens)
             saveCredentialBackup(primaryFile)
-            this.writeKeyring(readFileSync(primaryFile, 'utf8'), homedir())
+            if (!macFileAuthOnly()) {
+              this.writeKeyring(readFileSync(primaryFile, 'utf8'), homedir())
+            }
           } catch {
             // best effort
           }
@@ -440,6 +442,7 @@ export class PoolAuthFlow {
         }
       }
       const email = await this.userEmail(tokens.access_token, flow.proxyUrl)
+      if (this.flow !== flow) return
       if (flow.primary && process.platform === 'win32') {
         try {
           // Record the freshly verified primary credential so every later slot
@@ -483,6 +486,34 @@ export class PoolAuthFlow {
         if (flow.listener) void flow.listener.close().catch(() => undefined)
         this.setStatus({ phase: 'done', alias: email, code: 'primary_activated' })
         if (primary) this.onAccountReauthenticated?.(primary.id)
+        this.onUpdate?.()
+        return
+      }
+      // Deduplicate by email when adding an isolated account: if this email already
+      // exists as an isolated account in the pool, update its credentials in place
+      // instead of creating a duplicate row that shares the same Google quota.
+      const normalizedNewEmail = email?.toLowerCase()
+      const duplicateIso = normalizedNewEmail
+        ? this.pool.getAccounts().find((a) => !a.systemHome && Boolean(a.dir) && a.email?.toLowerCase() === normalizedNewEmail)
+        : undefined
+      if (duplicateIso) {
+        const targetDir = join(duplicateIso.dir, '.gemini', 'antigravity-cli')
+        mkdirSync(targetDir, { recursive: true })
+        const targetFile = join(targetDir, 'antigravity-oauth-token')
+        renameSync(tokenFile, targetFile)
+        saveCredentialBackup(targetFile)
+        if (flow.alias?.trim()) this.pool.setAccountAlias(duplicateIso.id, flow.alias.trim())
+        if (flow.proxyUrl?.trim()) this.pool.setAccountProxy(duplicateIso.id, flow.proxyUrl.trim())
+        this.pool.clearAuthRequired(duplicateIso.id, true)
+        this.pool.clearCooldown(duplicateIso.id, undefined, true)
+        this.pool.updateAccountQuotas(duplicateIso.id, duplicateIso.quotas ?? {}, email)
+        this.pool.cleanupStagingSlot(flow.dir)
+        void this.quota.refreshAccountQuota(duplicateIso, true).catch(() => undefined)
+        this.log(`pool auth refreshed existing account ${duplicateIso.id}${email ? ` <${email}>` : ''} (deduplicated)`)
+        this.flow = null
+        if (flow.listener) void flow.listener.close().catch(() => undefined)
+        this.setStatus({ phase: 'done', alias: duplicateIso.alias || email, code: 'account_activated' })
+        this.onAccountReauthenticated?.(duplicateIso.id)
         this.onUpdate?.()
         return
       }

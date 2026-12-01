@@ -55,6 +55,18 @@ export const EFFORT_SUFFIXES: readonly string[] = [...REASONING_EFFORTS].sort(
   (a, b) => b.length - a.length || a.localeCompare(b),
 )
 
+/** Single source of truth for stripping effort/tiered/thinking suffixes from model slugs. */
+export const EFFORT_SUFFIX_RE = new RegExp(
+  `-(?:tiered-)?(?:${EFFORT_SUFFIXES.join('|')}|tiered|thinking)$`,
+  'i',
+)
+
+/** Single source of truth for stripping display effort labels like `(Low)`, `(Extra)`, `(Max)`. */
+export const EFFORT_LABEL_SUFFIX_RE = new RegExp(
+  `\\s*\\((?:${[...new Set([...REASONING_EFFORTS, ...Object.values(EFFORT_LABELS)])].join('|')})\\)\\s*$`,
+  'i',
+)
+
 /**
  * Split a discovered agy slug into (base, effort).
  *

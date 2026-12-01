@@ -76,7 +76,9 @@ export async function resolvePrimaryCredentialAt(
       raw: readTokenFileRaw(accountTokenFilePath(primary, homeDir)),
     })
   }
-  if (platform.platform === 'win32') candidates.push({ where: 'credential slot', raw: platform.readSlot() })
+  if (platform.platform === 'win32') {
+    candidates.push({ where: 'credential slot', raw: (platform.readSlotFresh ?? platform.readSlot)() })
+  }
 
   for (const candidate of candidates) {
     if (!candidate.raw) continue
@@ -93,7 +95,7 @@ export async function resolvePrimaryCredentialAt(
     }
     const email = await platform.identify(candidate.raw, proxyUrl)
     if (!email) continue
-    if (expectedEmail && email !== expectedEmail) {
+    if (expectedEmail && email.toLowerCase() !== expectedEmail.toLowerCase()) {
       log(
         `[agy-link] primary credential candidate "${candidate.where}" belongs to ${email}, ` +
           `expected ${expectedEmail} — skipped`,

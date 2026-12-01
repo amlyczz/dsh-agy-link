@@ -22,14 +22,16 @@ import { confirmedPrefix, type SystemWatermarks } from './system-budget.ts'
 import type { Message } from '@deepseek-ai/dsh-llm'
 import {
   Err,
+  extractQuotaErrorModel,
   isAuthoritativeAuthError,
+  isTransientBurstRateLimit,
   looksLikeHardRateLimit,
   isModelScopedQuotaFailure,
   parseResetDurationMs,
   shouldMarkAuthRequired,
   type RawUsage,
 } from '../common/types.ts'
-import type { ManagedAccount, ModelFamily } from '../common/pool-types.ts'
+import { effectiveFamilyQuota, type ManagedAccount, type ModelFamily } from '../common/pool-types.ts'
 import type { AccountPoolManager } from '../host/pool.ts'
 import { SENT_IMAGE_IDS_MAX, type SessionBinding, type SessionStore } from '../host/sessions.ts'
 import type { RunRecording } from '../host/recording.ts'
@@ -218,12 +220,26 @@ function rotateOnFailure(input: FinalizeInput, failure: AttemptFailure): void {
     qf?.modelScoped === true ||
     isModelScopedQuotaFailure(input.rawErrText) ||
     isModelScopedQuotaFailure(failure.message)
-  if (account && !outcome.aborted && (looksLikeHardRateLimit(input.rawErrText) || Boolean(qf))) {
+  const transientBurst = !qf && isTransientBurstRateLimit(input.rawErrText)
+  // Prompt WAF / bare-429 guard (.spec/quota-and-risk-control.md): a bare 429
+  // with NO server resetTime while cached family quota is >50% is likely a
+  // transient burst or prompt-level refusal — skip long cooldown & rotation.
+  const cachedFrac = account ? effectiveFamilyQuota(account, targetFamily)?.remainingFraction : undefined
+  const likelyPromptWafBare429 =
+    !qf &&
+    !modelScoped &&
+    serverResetTime === undefined &&
+    typeof cachedFrac === 'number' &&
+    cachedFrac > 0.5 &&
+    !/individual quota reached|exhausted your capacity|ai credits/i.test(input.rawErrText)
+  if (account && !outcome.aborted && !transientBurst && !likelyPromptWafBare429 && (looksLikeHardRateLimit(input.rawErrText) || Boolean(qf))) {
     if (modelScoped) {
-      // One model's own quota ran out (e.g. an image model). Rotate this turn
-      // so the retry does not land on the same exhausted model, but never put
-      // the whole family into cooldown — other models still have quota.
-      pool?.advanceAccount(account.id, targetFamily, input.activeModel)
+      // Model-scoped 429 (e.g. image model): pause ONLY that model without
+      // advancing the family's sticky pointer.
+      const errModel = extractQuotaErrorModel(qf?.rawErrorText ?? '') ?? extractQuotaErrorModel(input.rawErrText) ?? extractQuotaErrorModel(failure.message) ?? input.activeModel
+      if (errModel && typeof pool?.recordModelFailure === 'function') {
+        pool.recordModelFailure(account.id, errModel, failure.message, serverResetTime)
+      }
     } else {
       if (!qf?.cooledInLive) {
         pool?.recordFailure(account.id, targetFamily, failure.message, serverResetTime)

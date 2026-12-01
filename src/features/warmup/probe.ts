@@ -8,7 +8,7 @@
 // Hard invariant (see .spec/quota-and-risk-control.md): probes go through the
 // official binary only — never a Node HTTP call, never a spoofed header.
 import type { ManagedAccount } from '../../common/pool-types.ts'
-import type { PluginConfig } from '../../common/types.ts'
+import { extractAgyQuotaBanner, looksLikeHardRateLimit, type PluginConfig } from '../../common/types.ts'
 import { acquireCredentialSlot } from '../../host/credential-slot.ts'
 import { StreamJsonParser } from '../../host/parser.ts'
 import type { AccountPoolManager } from '../../host/pool.ts'
@@ -39,6 +39,8 @@ export interface WarmupCliDeps {
   onEffortUnsupported?: (model: string) => void
   /** Sleep hook (tests inject a no-op; production uses a real timer). */
   sleep?: (ms: number) => Promise<void>
+  /** True while interactive foreground runs are active; scheduled warmups defer to avoid slot/egress contention. */
+  isBusy?: () => boolean
 }
 
 export interface WarmupProbeResult {
@@ -57,6 +59,8 @@ export interface WarmupProbeContext {
   agyVersion: () => string | null
   log: (msg: string) => void
   bin?: () => string | null
+  /** Pre-refresh expiring token into the CLI safety window before spawning `agy`. */
+  prepareToken?: (account: ManagedAccount) => Promise<boolean>
   /** Test seam; defaults to the real `acquireCredentialSlot` outside node:test. */
   acquireSlot?: typeof acquireCredentialSlot
 }
@@ -79,11 +83,15 @@ function resolveBin(ctx: WarmupProbeContext): string | null {
 function classifyProbe(account: ManagedAccount, ctx: WarmupProbeContext, cliModel: string, raw: CliProbeOutcome): WarmupProbeResult {
   const parser = new StreamJsonParser()
   let responseText = ''
+  let sawResultEvent = false
   let resultTotalTokens: number | undefined
   for (const ev of [...parser.feed(raw.stdout + '\n'), ...parser.flush()]) {
     if (ev.kind === 'step' && ev.stepKind === 'text' && ev.text) responseText += ev.text + '\n'
-    if (ev.kind === 'result' && ev.response) responseText += ev.response
-    if (ev.kind === 'result' && typeof ev.usage?.total_tokens === 'number') resultTotalTokens = ev.usage.total_tokens
+    if (ev.kind === 'result') {
+      sawResultEvent = true
+      if (ev.response) responseText += ev.response
+      if (typeof ev.usage?.total_tokens === 'number') resultTotalTokens = ev.usage.total_tokens
+    }
   }
 
   const combinedText = [parser.stats.lastResultError ?? '', raw.stderr, responseText, raw.stdout].filter(Boolean).join('\n')
@@ -95,7 +103,18 @@ function classifyProbe(account: ManagedAccount, ctx: WarmupProbeContext, cliMode
   }
 
   if (/VALIDATION_REQUIRED|verify your account/i.test(combinedText)) {
+    ctx.pool.markAuthRequired(account.id, described.error)
     return { ok: false, status: 403, error: described.error, durationMs: raw.durationMs }
+  }
+
+  const quotaBanner = extractAgyQuotaBanner(responseText) ?? extractAgyQuotaBanner(combinedText)
+  if (quotaBanner !== undefined || looksLikeHardRateLimit(combinedText)) {
+    return {
+      ok: false,
+      status: 429,
+      error: (quotaBanner ?? parser.stats.lastResultError ?? raw.stderr ?? 'Rate limit / quota reached').trim().slice(0, 1000),
+      durationMs: raw.durationMs,
+    }
   }
 
   if (isModelUnavailableError(combinedText)) {
@@ -103,10 +122,7 @@ function classifyProbe(account: ManagedAccount, ctx: WarmupProbeContext, cliMode
   }
 
   if (raw.code === 0 && !parser.stats.lastResultError) {
-    // A turn that spent zero tokens never reached the model, so the quota
-    // window did not start. Reporting it as success hid the failure behind the
-    // long success cooldown (and lied to a user who clicked "warm up").
-    if (resultTotalTokens === 0) {
+    if (resultTotalTokens === 0 || (sawResultEvent && resultTotalTokens === undefined && responseText.trim() === '')) {
       return { ok: false, error: 'Warmup probe reached no model (0 tokens used); quota window not activated', durationMs: raw.durationMs }
     }
     return { ok: true, status: 200, durationMs: raw.durationMs }
@@ -132,6 +148,9 @@ async function runDefaultCliProbe(
   const cfg = ctx.cfg()
   if (account.dir && !account.systemHome) {
     ensureIsolatedKeychain(account.dir)
+  }
+  if (ctx.prepareToken) {
+    await ctx.prepareToken(account).catch(() => false)
   }
   const start = Date.now()
   let slotLease: Awaited<ReturnType<typeof acquireCredentialSlot>>

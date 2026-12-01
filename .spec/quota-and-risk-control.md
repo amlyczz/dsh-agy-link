@@ -105,10 +105,14 @@ Google Cloud Code PA 使用 Proto3 JSON 序列化：当配额耗尽（`remaining
    - 同时在 CLI 输出流（如 `[warning] This service has been disabled in this account for violation of Terms of Service`）与 HTTP 错误体中识别 `TOS_VIOLATION`（提取 `appeal_url`）和 `VALIDATION_REQUIRED`（提取 `validation_url`）。
    - 一旦某轮请求命中 `TOS_VIOLATION`，立即将该账号标记为终态隔离，且**本轮立即终止自动跨号重放（不消耗 failover 预算去连坐池内其余健康账号）**，向用户明确提示封禁原因与申诉链接。
 3. **同模型族严格单一活跃账号锁死（防同出口多号并发与乒乓切号）**：
-   - 同一个配额族（含 `argonSharesGoogleGroup(acc)` 共享组下的 `google` ↔ `argon`）在同一时刻全池严格只使用一个活跃账号（`activeAccountIds[family]`）；只有不可用或明确不支持当前请求模型时才按顺序轮换。
-   - 禁止 `stickyAccount()` 越过当前族活跃账号复活已轮换走的旧账号（旧账号 5h 配额恢复后必须留在待命池，直到新活跃号耗尽才轮换），禁止 `isInNarrowestTier` 在同族内按模型能力拆号；除跨模型族与生图单请求局部轮换（`quotaModel` + `findAccount`）外，严禁同代理出口下同族多号同时运行。
-4. **上游 Prompt WAF 瞬时裸 429 识别**：
-   - 当账号缓存额度健康（`> 50%`），而请求在极短时间内返回无 `resetTime` 的裸 429（常见于上游系统提示词/工具描述 WAF 拦截），不对其施加长冷却并避免无意义轮转污染全池账号。
+   - 账号池仅保留顺序耗尽模式（`mode: 'sequential'`），永久移除违反防封原则的 `round-robin` 调度模式；`PoolStore.load()` 与 `/pool/mode` 将历史残留值统一折叠为 `sequential`。
+   - 同一个配额族（含 `argonSharesGoogleGroup(acc)` 共享组下的 `google` ↔ `argon`）在同一时刻全池严格只使用一个活跃账号（`activeAccountIds[family]`）；只有不可用或明确不支持当前请求模型时才按顺序轮换；`effectiveFamilyQuota()` 为所有配额门控、排序与展示的唯一真相源，`orderByExpiry()` 使用离散 5 分钟桶键与 `authStrikes` 惩罚确保严格弱序（传递性）。
+   - 禁止 `stickyAccount()` 越过当前族活跃账号复活已轮换走的旧账号（旧账号 5h 配额恢复后必须留在待命池，直到新活跃号耗尽才轮换），禁止 `isInNarrowestTier` 在同族内按模型能力拆号；除跨模型族与生图单请求局部轮换（`quotaModel` + `findAccount`）外，严禁同代理出口下同族多号同时运行；单模型 429（`modelScoped`）仅写 `recordModelFailure`，不移动族粘性指针。
+4. **上游 Prompt WAF 瞬时裸 429 与 `VALIDATION_REQUIRED` 防护**：
+   - 当账号缓存额度健康（`> 50%`），而请求在极短时间内返回无 `resetTime` 的裸 429（或 ≤30s 瞬时突发限流），不对其施加长冷却并避免无意义轮转污染全池账号。
+   - `VALIDATION_REQUIRED` 与 `TOS_VIOLATION` 同属权威需人工介入态：`isAuthoritativeAuthError` 覆盖 `VALIDATION_REQUIRED`，`needsAuthReverify` 与 `AccountAuthFlags.clear(..., force=false)`、`recordSuccess` 均不自动解除，防止后台轮询与前端展示脑裂。
+5. **预热与同出口防并发加固**：
+   - `runStaggered()` 在 `await sleep` 前同步预占 TAT 启动时刻，确保同出口并发 worker 绝不突发撞车；`WarmupService` 锚定 `q.updatedAt` 观测滑动重置、仅在 `resetTime + 15s` 后触发、对 `isBusy()` 让路、按目标数执行 `warmupMaxProbesPerRun`、在 CLI 探针前预刷将过期 Token，且绝不把 exit 0 + 429 横幅判为成功。
 
 ## 5. 验证锚点
 

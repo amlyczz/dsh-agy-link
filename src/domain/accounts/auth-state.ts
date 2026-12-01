@@ -10,6 +10,7 @@
 import {
   AUTH_CONFIRM_STRIKES,
   isTerminalAuthError,
+  isValidationRequiredAuthError,
   type AccountPoolData,
   type ManagedAccount,
   type ModelFamily,
@@ -87,7 +88,17 @@ export class AccountAuthFlags {
   clear(id: string, force = false): void {
     const acc = this.account(id)
     if (!acc) return
-    if (!force && isTerminalAuthError(acc.authError)) return
+    const unavail = acc.quotaUnavailable?.reason
+    if (
+      !force && (
+        isTerminalAuthError(acc.authError) ||
+        isValidationRequiredAuthError(acc.authError) ||
+        unavail === 'tos_violation' ||
+        unavail === 'validation_required'
+      )
+    ) {
+      return
+    }
     delete acc.authRequired
     delete acc.authError
     delete acc.authMarkedAt

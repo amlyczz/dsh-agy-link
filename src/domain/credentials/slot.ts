@@ -183,14 +183,15 @@ class SlotAcquire {
     const joined = await this.acquireMutexOrJoin()
     if (joined !== null) return joined
 
-    await this.acquireFileLock()
-    // An abort that landed in the same tick as the grant must not run a turn
-    // nobody is reading anymore.
     if (this.signal?.aborted) {
       this.done()
       throw new AbortedWaitError('aborted after acquiring the credential slot')
     }
     return this.finish()
+  }
+
+  private readSlotFresh(): string | null {
+    return (this.io.readSlotFresh ?? this.io.readSlot)()
   }
 
   /**
@@ -219,23 +220,20 @@ class SlotAcquire {
   private fastPathPrimary(): SlotLease | null {
     if (!this.parallel || !this.isPrimarySlot || isSlotSwitchPending() || this.signal?.aborted) return null
     const stored = readPrimaryCredentialAt(this.baseDir)
-    const live = stored ? this.io.readSlot() : null
+    const live = stored ? this.readSlotFresh() : null
     if (!stored || isProtectedNonConsumerCredential(live, stored.raw) || !sameCredentialGrant(live, stored.raw)) return null
-    // The slot's grant matches the stored primary, but the identity agy recorded
-    // in it may belong to another account (a refreshed foreign document can keep
-    // the same shape). Never fast-path a slot we cannot identify.
     if (!this.slotEmailMatches(stored.email)) return null
     enterPrimaryFastRun()
     this.log('[agy-link] same-account fast path: slot already holds the primary credential — running without exclusivity')
+    let leaseReleased = false
     return {
       identity: stored.email,
       release: (): void => {
+        if (leaseReleased) return
+        leaseReleased = true
         leavePrimaryFastRun()
-        // Opportunistic in-place refresh capture: agy may have rotated the
-        // access token (same grant). Cheap and guarded by the grant check —
-        // concurrent releases writing identical content are harmless.
         try {
-          const afterRaw = this.io.readSlot()
+          const afterRaw = this.readSlotFresh()
           if (afterRaw && afterRaw !== stored.raw && !isProtectedNonConsumerCredential(afterRaw, stored.raw) && sameCredentialGrant(afterRaw, stored.raw) && this.slotEmailMatches(stored.email)) {
             writePrimaryCredentialAt({ raw: afterRaw, email: stored.email, savedAt: Date.now() }, this.baseDir)
           }
@@ -252,20 +250,21 @@ class SlotAcquire {
     if (this.signal?.aborted) return null
     const state = currentInstalledIdentity()
     if (state === null || state.fingerprint !== this.requestedFingerprint) return null
-    // Refuse to extend an installed identity while ANOTHER identity waits to
-    // switch in — that guard is what keeps the switcher from starving.
     for (const key of pendingSwitchKeys()) {
       if (key !== this.switchKey) return null
     }
-    // Prove the slot still carries this grant: never join an identity the
-    // machine no longer holds (another host may have replaced it).
-    const live = this.io.readSlot()
+    const live = this.readSlotFresh()
     if (isProtectedNonConsumerCredential(live, this.requestedRaw) || !sameCredentialGrant(live, this.requestedRaw)) return null
     if (!this.slotEmailMatches(this.account.email)) return null
     state.holders += 1
+    let leaseReleased = false
     return {
       identity: this.account.email,
-      release: (): void => leaveInstalledIdentity(state),
+      release: (): void => {
+        if (leaseReleased) return
+        leaseReleased = true
+        leaveInstalledIdentity(state)
+      },
     }
   }
 
@@ -404,11 +403,11 @@ class SlotAcquire {
         )
       }
 
-      if (this.isPrimarySlot) return this.primaryLease(primary)
+      if (this.isPrimarySlot) return await this.primaryLease(primary)
 
       await this.drainPrimaryFastRuns()
       const checked = this.validateSecondary(primary, accountRaw)
-      return this.secondaryLease(primary, checked.accountRaw, accountFile, checked.fingerprint)
+      return await this.secondaryLease(primary, checked.accountRaw, accountFile, checked.fingerprint)
     } catch (err) {
       this.done()
       throw err
@@ -416,8 +415,10 @@ class SlotAcquire {
   }
 
   /** Primary run: slot repair (or full serialization when parallel is off). */
-  private primaryLease(primary: PrimaryCredential): SlotLease {
-    const live = this.io.readSlot()
+  private async primaryLease(primary: PrimaryCredential): Promise<SlotLease> {
+    await this.acquireFileLock()
+    if (this.signal?.aborted) throw new AbortedWaitError('aborted after acquiring cross-process slot lock')
+    const live = this.readSlotFresh()
     assertPrimarySlotSafeToReassert({
       liveSlotRaw: live, primaryRaw: primary.raw, baseDir: this.baseDir,
       log: this.log, respectExternalSignIn: this.respectExternalSignIn,
@@ -431,11 +432,14 @@ class SlotAcquire {
     // The identity is installed: same-account peers may fast-path again.
     this.releaseClaim()
     slotEvents.emit('installed', 'primary')
+    let leaseReleased = false
     return {
       identity: primary.email,
       release: (): void => {
+        if (leaseReleased) return
+        leaseReleased = true
         try {
-          const afterRaw = this.io.readSlot()
+          const afterRaw = this.readSlotFresh()
           if (isProtectedNonConsumerCredential(afterRaw, primary.raw)) {
             this.log('[agy-link] non-consumer / GCP Antigravity sign-in detected (during primary run) — preserving credential in Windows slot')
           } else if (sameCredentialGrant(afterRaw, primary.raw)) {
@@ -507,19 +511,20 @@ class SlotAcquire {
   }
 
   /** Secondary run: identity SWITCH, then a refcounted installed identity. */
-  private secondaryLease(
+  private async secondaryLease(
     primary: PrimaryCredential,
     accountRaw: string,
     accountFile: string,
     accountFingerprint: string,
-  ): SlotLease {
+  ): Promise<SlotLease> {
+    await this.acquireFileLock()
+    if (this.signal?.aborted) throw new AbortedWaitError('aborted after acquiring cross-process slot lock')
     const label = this.account.alias || this.account.id
     assertPrimarySlotSafeToReassert({
-      liveSlotRaw: this.io.readSlot(), primaryRaw: primary.raw, baseDir: this.baseDir,
+      liveSlotRaw: this.readSlotFresh(), primaryRaw: primary.raw, baseDir: this.baseDir,
       log: this.log, respectExternalSignIn: this.respectExternalSignIn, actionLabel: `switching the slot to ${label}`,
     })
     installSlotTracked(this.io, accountRaw, this.baseDir, this.log, label)
-    // Gate 1 after the write: prove agy will load THIS account (with one fresh-read retry).
     if (!this.slotEmailMatches(this.account.email)) {
       installSlotTracked(this.io, accountRaw, this.baseDir, this.log, label)
       if (!this.slotEmailMatches(this.account.email)) {
@@ -532,24 +537,14 @@ class SlotAcquire {
       }
     }
     this.releaseLockFileNow()
-    // This account's identity is installed and STAYS installed while any
-    // same-identity peer is live: the mutex this lease holds is handed back by
-    // the LAST holder, which also restores the primary. Until then agy may
-    // rotate the access token in place as often as it likes — the grant (and
-    // therefore the identity) is unchanged.
     const state: InstalledIdentity = {
       fingerprint: accountFingerprint,
       holders: 1,
       finish: (): void => {
         try {
-          const afterRaw = this.io.readSlot()
+          const afterRaw = this.readSlotFresh()
           const afterFingerprint = credentialFingerprint(afterRaw)
           if (!isProtectedNonConsumerCredential(afterRaw, accountRaw) && sameCredentialGrant(afterRaw, accountRaw)) {
-            // Slot still carries this account's GRANT — but a grant is not an
-            // identity: another process can refresh the same grant while naming
-            // a different account in the document. Copying that back would put
-            // a foreign login into the account's own file, so the identity agy
-            // recorded must agree before anything is written.
             if (afterRaw && afterRaw !== accountRaw && this.slotEmailMatches(this.account.email)) {
               const diskRaw = normalizeCredentialJsonForDisk(afterRaw)
               if (diskRaw && readTokenFileRaw(accountFile) === accountRaw && writeFileAtomic(accountFile, diskRaw)) {
@@ -557,9 +552,6 @@ class SlotAcquire {
               }
             }
           } else if (afterFingerprint !== null) {
-            // The slot was taken over while this run was live. Writing it back
-            // would copy a FOREIGN credential into this account's file — the
-            // exact bug that destroyed this pool. Leave the file untouched.
             this.log(
               `[agy-link] credential slot was replaced during ${this.account.alias || this.account.id}'s run — ` +
                 'refusing to write a foreign credential into the account file',
@@ -582,13 +574,16 @@ class SlotAcquire {
       },
     }
     setInstalledIdentity(state)
-    // Identity installed: peers on this grant may join now. A queued switcher
-    // keeps its own claim, so this only releases THIS run's guard.
     this.releaseClaim()
     slotEvents.emit('installed', accountFingerprint)
+    let leaseReleased = false
     return {
       identity: this.account.email,
-      release: (): void => leaveInstalledIdentity(state),
+      release: (): void => {
+        if (leaseReleased) return
+        leaseReleased = true
+        leaveInstalledIdentity(state)
+      },
     }
   }
 }

@@ -12,6 +12,7 @@ import {
   argonSharesGoogleGroup,
   baseModelSlug,
   effectiveFamilyCooldown,
+  effectiveFamilyQuota,
   resolveFamilyPinnedId,
   type FamilyQuotaInfo,
   type ManagedAccount,
@@ -155,15 +156,6 @@ export function isAccountEligible(
   return explainIneligibility(acc, family, now, pool, model) === null
 }
 
-function effectiveFamilyQuota(acc: ManagedAccount, family: ModelFamily): FamilyQuotaInfo | undefined {
-  // Argon reads its own quota row when present, and only uses `google` when
-  // `google.description` explicitly names Argon (agy 1.5.15 shared Gemini pool).
-  if (family === 'argon' && argonSharesGoogleGroup(acc)) {
-    return acc.quotas?.google
-  }
-  return acc.quotas?.[family]
-}
-
 /** Reset timestamps within 5m belong to the same reset cohort (avoids 1-60s clock jitter). */
 const RESET_COHORT_TOLERANCE_MS = 5 * 60_000
 
@@ -221,6 +213,7 @@ export function orderByExpiry(
   family: ModelFamily,
   fromId: string | undefined,
   now: number,
+  authStrikes?: ReadonlyMap<string, number>,
 ): ManagedAccount[] {
   return candidates
     .map((acc, index) => {
@@ -229,42 +222,34 @@ export function orderByExpiry(
       const fiveHourMs = q?.resetTime ? Date.parse(q.resetTime) : Number.NaN
       const weeklyRemaining = !Number.isNaN(weeklyMs) ? Math.max(0, weeklyMs - now) : Number.POSITIVE_INFINITY
       const fiveHourRemaining = !Number.isNaN(fiveHourMs) ? Math.max(0, fiveHourMs - now) : Number.POSITIVE_INFINITY
+      const surplus = candidateSurplusScore(q, now)
       return {
         acc,
         index,
-        weeklyRemaining,
-        fiveHourRemaining,
-        weeklyKnown: Number.isFinite(weeklyRemaining),
-        fiveHourKnown: Number.isFinite(fiveHourRemaining),
-        failures: effectiveFamilyCooldown(acc, family)?.consecutiveFailures ?? 0,
-        surplus: candidateSurplusScore(q, now),
+        // Quantized bucket keys guarantee strict weak ordering (transitivity).
+        weeklyBucket: Number.isFinite(weeklyRemaining) ? Math.round(weeklyRemaining / RESET_COHORT_TOLERANCE_MS) : Number.POSITIVE_INFINITY,
+        fiveHourBucket: Number.isFinite(fiveHourRemaining) ? Math.round(fiveHourRemaining / RESET_COHORT_TOLERANCE_MS) : Number.POSITIVE_INFINITY,
+        failures: (effectiveFamilyCooldown(acc, family)?.consecutiveFailures ?? 0) + (authStrikes?.get(acc.id) ?? 0),
+        surplusBucket: surplus !== null ? Math.round(surplus * 20) : null,
       }
     })
     .sort((a, b) => {
-      // Priority 1: Weekly quota reset time (outside cohort jitter tolerance)
-      if (a.weeklyKnown && b.weeklyKnown) {
-        if (Math.abs(a.weeklyRemaining - b.weeklyRemaining) > RESET_COHORT_TOLERANCE_MS) {
-          return a.weeklyRemaining - b.weeklyRemaining
-        }
-      } else if (a.weeklyKnown !== b.weeklyKnown) {
-        return a.weeklyKnown ? -1 : 1
+      // Priority 1: Weekly quota reset cohort (earliest 5m bucket wins)
+      if (a.weeklyBucket !== b.weeklyBucket) {
+        return a.weeklyBucket - b.weeklyBucket
       }
 
-      // Priority 2: 5-hour quota reset time (outside cohort jitter tolerance)
-      if (a.fiveHourKnown && b.fiveHourKnown) {
-        if (Math.abs(a.fiveHourRemaining - b.fiveHourRemaining) > RESET_COHORT_TOLERANCE_MS) {
-          return a.fiveHourRemaining - b.fiveHourRemaining
-        }
-      } else if (a.fiveHourKnown !== b.fiveHourKnown) {
-        return a.fiveHourKnown ? -1 : 1
+      // Priority 2: 5-hour quota reset cohort (earliest 5m bucket wins)
+      if (a.fiveHourBucket !== b.fiveHourBucket) {
+        return a.fiveHourBucket - b.fiveHourBucket
       }
 
       // Priority 3: Same reset cohort -> prefer healthier account & higher burn-rate surplus
       if (a.failures !== b.failures) {
         return a.failures - b.failures
       }
-      if (a.surplus !== null && b.surplus !== null && Math.abs(b.surplus - a.surplus) > 0.05) {
-        return b.surplus - a.surplus
+      if (a.surplusBucket !== null && b.surplusBucket !== null && a.surplusBucket !== b.surplusBucket) {
+        return b.surplusBucket - a.surplusBucket
       }
 
       // Priority 4: Fallback to cyclic distance / pool order

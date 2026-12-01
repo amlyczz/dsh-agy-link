@@ -10,7 +10,7 @@
  * disproved.
  */
 export function isAuthoritativeAuthError(message: string): boolean {
-  return /\b(?:invalid_grant|invalid_client|unauthorized_client|token_revoked|account_disabled|user_disabled|TOS_VIOLATION|revoked)\b|token has been expired or revoked|violation of Terms of Service/i.test(
+  return /\b(?:invalid_grant|invalid_client|unauthorized_client|token_revoked|account_disabled|user_disabled|TOS_VIOLATION|VALIDATION_REQUIRED|revoked)\b|token has been expired or revoked|violation of Terms of Service|verify your account|account verification required/i.test(
     message,
   )
 }

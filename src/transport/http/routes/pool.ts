@@ -259,9 +259,9 @@ function handlePoolMode(services: HostServices, req: unknown, res: unknown): voi
           sendJson(res as RawRes, 405, { error: 'POST only' })
           return
         }
-        const body = await readBody(req)
-        const mode = body.mode === 'round-robin' ? 'round-robin' : 'sequential'
-        pool.setMode(mode)
+        await readBody(req)
+        // Round-robin is permanently disabled per anti-ban risk control policy; always enforce sequential drain.
+        pool.setMode('sequential')
         sendJson(res as RawRes, 200, { ok: true, pool: pool.getPoolData() })
       })
 }

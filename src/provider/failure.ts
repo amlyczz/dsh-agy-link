@@ -7,6 +7,7 @@ import {
   Err,
   ELIGIBILITY_ERROR_HINT,
   HEADLESS_PERMISSION_ERROR_HINT,
+  isTransientBurstRateLimit,
   looksLikeAiCreditsLow,
   looksLikeContextWindowExceeded,
   looksLikeEligibilityFailure,
@@ -75,7 +76,8 @@ function classifyPolicyOrQuota(c: FailureContext): AttemptFailure | null {
   if (c.isRateLimit) {
     const bestMsg = detailText(c, 'Rate limit or quota reached')
     const aiCreditsLow = looksLikeAiCreditsLow(c.rawErrText) || looksLikeAiCreditsLow(bestMsg)
-    const hard = looksLikeHardRateLimit(c.rawErrText) || aiCreditsLow
+    const transientBurst = !aiCreditsLow && isTransientBurstRateLimit(c.rawErrText)
+    const hard = !transientBurst && (looksLikeHardRateLimit(c.rawErrText) || aiCreditsLow)
     return {
       kind: 'error',
       code: hard ? Err.RATE_LIMIT : Err.OVERLOADED,

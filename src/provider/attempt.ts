@@ -88,6 +88,8 @@ export interface AttemptDeps {
   spawnLimiter?: SpawnLimiter
   /** Optional persistent ACP attempt driver injected by host. */
   runAcp?: (deps: AttemptDeps, input: AttemptInput, slot: AttemptSlot) => Promise<RunRecording | null>
+  /** Feed live model ids advertised by ACP session open responses into ModelCatalog. */
+  onAcpModels?: (modelIds: readonly string[], accountId?: string) => void
   /** Cached `agy --version` string (enables lock-free SSH_CONNECTION isolation on Windows agy >= 1.5). */
   agyVersion?: () => string | null
   /** Cross-turn background wake observer (tracks schedule timers & background tasks). */

@@ -44,7 +44,7 @@ export function restorePrimarySlotRespectingExternal(opts: {
   contextLabel: string
 }): boolean {
   const { io, primaryRaw, baseDir, log, respectExternalSignIn, contextLabel } = opts
-  const live = io.readSlot()
+  const live = (io.readSlotFresh ?? io.readSlot)()
   if (isProtectedNonConsumerCredential(live, primaryRaw)) {
     log(`[agy-link] non-consumer / GCP Antigravity sign-in detected (${contextLabel}) — preserving credential in Windows slot`)
     return false

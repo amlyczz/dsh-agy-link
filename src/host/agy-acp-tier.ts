@@ -15,7 +15,7 @@ import { consoleOutputEncoding, makeLineDecoder } from '../runtime/agy/console.t
 import { supportsSshIsolation, withAgyQuietEnv } from '../runtime/agy/env.ts'
 import { killTree } from '../runtime/agy/process.ts'
 import { preemptAgyAutoUpdate } from './auto-updater.ts'
-import { credentialSlotMutex } from './credential-slot.ts'
+import { acquireCrossProcessSlotLock, credentialSlotMutex } from './credential-slot.ts'
 
 export interface ReadAgyAcpPlanTierOptions {
   bin: string
@@ -178,6 +178,7 @@ export interface ProbeCliPlanTierDeps {
   skipUntil: Map<string, number>
   cliSlotHoldsAccount: (account: ManagedAccount) => Promise<boolean>
   prepareCliToken: (account: ManagedAccount, withSlotSync?: boolean) => Promise<boolean>
+  poolDir?: string
   readTier?: typeof readAgyAcpPlanTier
 }
 
@@ -204,6 +205,7 @@ export async function probeCliPlanTierWithGate(deps: ProbeCliPlanTierDeps): Prom
   }
 
   let releaseMutex: (() => void) | null = null
+  let releaseFileLock: (() => void) | null = null
   if (process.platform === 'win32') {
     try {
       releaseMutex = await credentialSlotMutex.acquire({
@@ -211,7 +213,14 @@ export async function probeCliPlanTierWithGate(deps: ProbeCliPlanTierDeps): Prom
         pollMs: 500,
         shouldProceed: () => true,
       })
+      if (deps.poolDir) {
+        releaseFileLock = await acquireCrossProcessSlotLock(deps.poolDir, {
+          timeoutMs: 4_000,
+          holder: 'acp-tier-probe',
+        })
+      }
     } catch {
+      releaseMutex?.()
       return null
     }
   }
@@ -223,6 +232,7 @@ export async function probeCliPlanTierWithGate(deps: ProbeCliPlanTierDeps): Prom
     else skipUntil.delete(account.id)
     return tier
   } finally {
+    try { releaseFileLock?.() } catch { /* ignore */ }
     releaseMutex?.()
   }
 }

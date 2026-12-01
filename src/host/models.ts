@@ -5,6 +5,7 @@ import { writeFileAtomicSync } from '../common/atomic-write.ts'
 import type { FallbackModelDef } from '../common/types.ts'
 import type { ManagedAccount } from '../common/pool-types.ts'
 import { accountHasArgon, isArgonModel } from '../common/pool-types.ts'
+import { isAccountCriticalAuth } from '../common/quota-bench.ts'
 import { staggerJitterMs } from '../domain/quota/identity.ts'
 import type { AccountPoolManager } from './pool.ts'
 import {
@@ -210,7 +211,9 @@ export class ModelCatalog {
       return accountCat.models
     }
 
-    const hasArgon = accountHasArgon(acc, pool, this.current)
+    // Never pass shared `this.current` to `accountHasArgon` here — a Free
+    // account must not inherit Pro/Ultra's shared catalog Argon access.
+    const hasArgon = accountHasArgon(acc, pool, this.getAccountCatalog(acc.id))
     if (this.current.source === 'discovered' && this.current.models.length > 0) {
       const filtered = this.current.models.filter((m) => !(isArgonModel(m.id) && !hasArgon))
       if (hasArgon && !filtered.some((m) => isArgonModel(m.id))) {
@@ -264,6 +267,59 @@ export class ModelCatalog {
     return [...out]
   }
 
+  /** Feed live model ids advertised by ACP `session/new` / `session/resume` into the catalog. */
+  ingestAcpModels(modelIds: readonly string[], accountId?: string): void {
+    const clean = modelIds.map((id) => (typeof id === 'string' ? id.trim() : '')).filter(Boolean)
+    if (clean.length === 0) return
+    const folded = foldEfforts(clean.map((slug) => ({ slug, label: slug })))
+    if (folded.length === 0) return
+    const target = accountId ? this.accountCatalogs.get(accountId) : this.current
+    const existing = target?.source === 'discovered' ? target.models : []
+    const byId = new Map(existing.map((e) => [e.id, e]))
+    let changed = false
+    const nextModels = [...existing]
+    for (const entry of folded) {
+      const prev = byId.get(entry.id)
+      if (!prev) {
+        byId.set(entry.id, entry)
+        nextModels.push(entry)
+        changed = true
+      } else if (entry.efforts && entry.efforts.length > 0) {
+        const union = [...new Set([...(prev.efforts ?? []), ...entry.efforts])]
+        if (!prev.efforts || union.length > prev.efforts.length) {
+          const idx = nextModels.findIndex((m) => m.id === entry.id)
+          const merged: CatalogEntry = { ...prev, efforts: union }
+          byId.set(entry.id, merged)
+          if (idx >= 0) nextModels[idx] = merged
+          changed = true
+        }
+      }
+    }
+    if (!changed) return
+    const nextCat: Catalog = { source: 'discovered', models: nextModels, discoveredAt: Date.now() }
+    if (accountId) {
+      this.accountCatalogs.set(accountId, nextCat)
+      if (this.current.source !== 'discovered') this.current = nextCat
+    } else {
+      this.current = nextCat
+    }
+    this.persistToDisk()
+    this.onUpdate?.()
+  }
+
+  private runSingleFlightRefresh(accountId?: string, announce = true): Promise<void> {
+    const key = accountId ?? '__default__'
+    const inFlight = this.refreshingByKey.get(key)
+    if (inFlight) return inFlight
+    const job = this.refresh(accountId, announce).finally(() => {
+      if (this.refreshingByKey.get(key) === job) {
+        this.refreshingByKey.delete(key)
+      }
+    })
+    this.refreshingByKey.set(key, job)
+    return job
+  }
+
   async refreshIfNeeded(accountId?: string): Promise<void> {
     const key = accountId ?? '__default__'
     const inFlight = this.refreshingByKey.get(key)
@@ -284,13 +340,7 @@ export class ModelCatalog {
       this.accountAttemptAt.set(accountId, now)
     }
     if (!accountId) this.lastAttemptAt = now
-    const job = this.refresh(accountId).finally(() => {
-      if (this.refreshingByKey.get(key) === job) {
-        this.refreshingByKey.delete(key)
-      }
-    })
-    this.refreshingByKey.set(key, job)
-    return job
+    return this.runSingleFlightRefresh(accountId, true)
   }
 
   async ensureAccountCatalog(accountId: string): Promise<Catalog> {
@@ -300,13 +350,13 @@ export class ModelCatalog {
   }
 
   async forceRefresh(accountId?: string): Promise<Catalog> {
-    await this.refresh(accountId)
+    await this.runSingleFlightRefresh(accountId, true)
     return this.get(accountId)
   }
 
   async forceRefreshAndNotify(accountId?: string): Promise<Catalog> {
     const hadCatalog = accountId ? this.hasAccountCatalog(accountId) : true
-    await this.refresh(accountId, false)
+    await this.runSingleFlightRefresh(accountId, false)
     const hasCatalog = accountId ? this.hasAccountCatalog(accountId) : true
     if (hadCatalog || hasCatalog) this.onUpdate?.()
     return this.get(accountId)
@@ -315,12 +365,12 @@ export class ModelCatalog {
   async warmAccounts(accounts: readonly ManagedAccount[]): Promise<void> {
     const now = Date.now()
     const due = accounts.filter((acc) => {
-      if (!acc.enabled || acc.authRequired) return false
+      if (!acc.enabled || isAccountCriticalAuth(acc)) return false
       const cached = this.accountCatalogs.get(acc.id)
       return !(cached && cached.source === 'discovered' && now - cached.discoveredAt < this.ttlMs)
     })
     for (let i = 0; i < due.length; i++) {
-      await this.refresh(due[i]!.id, false).catch(() => undefined)
+      await this.runSingleFlightRefresh(due[i]!.id, false).catch(() => undefined)
       if (i < due.length - 1) {
         const delay = this.options.staggerMs?.() ?? (process.env.NODE_TEST_CONTEXT !== undefined ? 0 : staggerJitterMs())
         if (delay > 0) await new Promise((r) => setTimeout(r, delay))

@@ -343,9 +343,6 @@ export async function fetchAvailableModels(
       }, proxyUrl, deps.accountScope)
       if (res.ok) {
         deps.endpointHealth?.noteSuccess(healthKey)
-        if (AGY_ENDPOINTS.indexOf(endpoint) === 0) {
-          deps.setPreferredEndpointIndex(0)
-        }
         return (await res.json()) as DiscoveredModelsResponse
       }
       // A 401/403 is the ACCOUNT being refused, not a dead endpoint.

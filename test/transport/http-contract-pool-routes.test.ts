@@ -234,7 +234,7 @@ test('/pool mutation routes forward ids/params and always answer 200', async () 
 
   const mode = await invoke(s.route('/plugins/agy-link/pool/mode'), fakeReq('POST', '/', { mode: 'round-robin' }))
   assert.equal(mode.status(), 200)
-  assert.deepEqual(pool.callsTo('setMode'), [['round-robin']])
+  assert.deepEqual(pool.callsTo('setMode'), [['sequential']])
   // Anything else collapses to sequential.
   const modeBad = await invoke(s.route('/plugins/agy-link/pool/mode'), fakeReq('POST', '/', { mode: 'nonsense' }))
   assert.equal(modeBad.status(), 200)

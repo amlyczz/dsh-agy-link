@@ -29,6 +29,7 @@ export interface CredentialDocLike {
   accessToken?: string
   refreshToken?: string
   expiryMs?: number
+  email?: string
 }
 
 /** A refreshed access token, as handed to persistRefreshedToken. */
@@ -348,6 +349,7 @@ export function persistRefreshedToken(
       ) {
         const refreshToken = tokens.refresh_token ?? expectedRefreshToken ?? deps.parseCredentialDoc(stored?.raw)?.refreshToken
         if (refreshToken) {
+          const email = stored?.email ?? deps.parseCredentialDoc(stored?.raw)?.email ?? account.email
           const doc = {
             token: {
               access_token: tokens.access_token,
@@ -356,8 +358,9 @@ export function persistRefreshedToken(
               ...(tokens.expiryMs ? { expiry: formatLocalIso(tokens.expiryMs) } : {}),
             },
             auth_method: 'consumer',
+            ...(email ? { id_token_email: email } : {}),
           }
-          deps.writePrimaryCredential({ raw: JSON.stringify(doc), email: stored?.email, savedAt: Date.now() }, deps.pool.dir)
+          deps.writePrimaryCredential({ raw: JSON.stringify(doc), email, savedAt: Date.now() }, deps.pool.dir)
         }
         return
       }
@@ -395,14 +398,19 @@ export function persistRefreshedToken(
       (typeof source.refreshToken === 'string' ? source.refreshToken : undefined) ??
       (!grantMatchesDisk ? expectedRefreshToken : undefined)
     const expiryIso = tokens.expiryMs ? formatLocalIso(tokens.expiryMs) : undefined
+    const idTokenEmail =
+      (typeof existing.id_token_email === 'string' && existing.id_token_email.trim() !== '' ? existing.id_token_email.trim() : undefined) ??
+      (typeof source.id_token_email === 'string' && source.id_token_email.trim() !== '' ? source.id_token_email.trim() : undefined) ??
+      (account.email?.trim() ? account.email.trim() : undefined)
     const doc = {
       token: {
         access_token: tokens.access_token,
         token_type: typeof source.token_type === 'string' ? source.token_type : 'Bearer',
         ...(refreshToken ? { refresh_token: refreshToken } : {}),
-        ...(expiryIso ? { expiry: expiryIso } : { expiry: source.expiry }),
+        ...(expiryIso ? { expiry: expiryIso } : source.expiry !== undefined ? { expiry: source.expiry } : {}),
       },
       auth_method: typeof existing.auth_method === 'string' ? existing.auth_method : 'consumer',
+      ...(idTokenEmail ? { id_token_email: idTokenEmail } : {}),
     }
     const raw = JSON.stringify(doc)
     writeFileAtomicSync(file, raw, 0o600)
@@ -471,12 +479,16 @@ export async function getValidAccessToken(
   tokenRefreshInFlight: Map<string, Promise<string | null>>,
   minValidityMs?: number,
 ): Promise<string | null> {
-  const existing = tokenRefreshInFlight.get(account.id)
+  // Key by validity tier so a 5-min CLI safety-window refresh never rides on
+  // a concurrent 60s REST refresh that might hand back a nearly-expiring token.
+  const tier = (minValidityMs ?? 60_000) > 60_000 ? `cli:${Math.round((minValidityMs ?? 60_000) / 1000)}` : 'std'
+  const key = `${account.id}::${tier}`
+  const existing = tokenRefreshInFlight.get(key)
   if (existing !== undefined) return existing
   const attempt = getValidAccessTokenUncached(deps, account, minValidityMs).finally(() => {
-    tokenRefreshInFlight.delete(account.id)
+    tokenRefreshInFlight.delete(key)
   })
-  tokenRefreshInFlight.set(account.id, attempt)
+  tokenRefreshInFlight.set(key, attempt)
   return attempt
 }
 
@@ -554,7 +566,7 @@ async function getValidAccessTokenUncached(
     }
   }
 
-  if (tok.refreshToken && typeof tok.expiryMs === 'number' && tok.expiryMs <= Date.now()) {
+  if (typeof tok.expiryMs === 'number' && tok.expiryMs <= Date.now()) {
     return null
   }
   return tok.accessToken || null

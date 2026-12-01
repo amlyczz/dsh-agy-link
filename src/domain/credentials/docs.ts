@@ -101,7 +101,7 @@ export function isNonConsumerCredential(raw: string | null | undefined): boolean
   const doc = parseCredentialDoc(raw)
   if (!doc) return false
   const method = doc.authMethod?.trim().toLowerCase()
-  if (method !== undefined && method !== '' && method !== 'consumer') return true
+  if (method !== undefined && method !== '' && method !== 'consumer' && method !== 'oauth-personal') return true
   if (doc.projectId && doc.projectId.trim() !== '') return true
   if (doc.wifProvider && doc.wifProvider.trim() !== '') return true
   return false

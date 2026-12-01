@@ -20,7 +20,14 @@ import {
   type ModelFamily,
 } from '../common/pool-types.ts'
 import type { AccountPoolManager } from './pool.ts'
-import { readPrimaryCredential, parseCredentialDoc, credentialFingerprint, writePrimaryCredential, credentialSlotMutex } from './credential-slot.ts'
+import {
+  acquireCrossProcessSlotLock,
+  credentialFingerprint,
+  credentialSlotMutex,
+  parseCredentialDoc,
+  readPrimaryCredential,
+  writePrimaryCredential,
+} from './credential-slot.ts'
 import { readAgyUsage, usageGroupsToFamilies, type AgyUsageGroup } from './agy-usage.ts'
 import { probeCliPlanTierWithGate } from './agy-acp-tier.ts'
 import { supportsSshIsolation } from '../runtime/agy/env.ts'
@@ -280,35 +287,22 @@ export class QuotaService {
     }
 
     let releaseMutex: (() => void) | null = null
+    let releaseFileLock: (() => void) | null = null
     if (process.platform === 'win32') {
       try {
-        releaseMutex = await credentialSlotMutex.acquire({
-          timeoutMs: 4_000,
-          pollMs: 500,
-          shouldProceed: () => true,
-        })
+        releaseMutex = await credentialSlotMutex.acquire({ timeoutMs: 4_000, pollMs: 500, shouldProceed: () => true })
+        releaseFileLock = await acquireCrossProcessSlotLock(this.pool.dir, { timeoutMs: 4_000, holder: 'quota-cli' })
       } catch {
+        releaseMutex?.()
         return null
       }
     }
 
     try {
-      if (!(await this.cliSlotHoldsAccount(account))) {
-        return null
-      }
-      if (!(await this.prepareCliToken(account))) {
-        return null
-      }
-      const env = buildAgyEnvWithProxy({
-        account,
-        proxy: pickProxy(account.proxyUrl, this.globalProxy()),
-      })
-      const groups = await readAgyUsage({
-        bin,
-        env,
-        timeoutMs: 20_000,
-        preemptAutoUpdate: this.cliDeps.preemptAutoUpdate?.(),
-      })
+      if (!(await this.cliSlotHoldsAccount(account))) return null
+      if (!(await this.prepareCliToken(account))) return null
+      const env = buildAgyEnvWithProxy({ account, proxy: pickProxy(account.proxyUrl, this.globalProxy()) })
+      const groups = await readAgyUsage({ bin, env, timeoutMs: 20_000, preemptAutoUpdate: this.cliDeps.preemptAutoUpdate?.() })
       if (groups === null) {
         this.cliUsageSkipUntil.set(account.id, Date.now() + CLI_USAGE_TIMEOUT_RETRY_MS)
         return null
@@ -317,6 +311,7 @@ export class QuotaService {
       this.lastCliUsageGroups.set(account.id, groups)
       return usageGroupsToFamilies(groups)
     } finally {
+      try { releaseFileLock?.() } catch { /* ignore */ }
       releaseMutex?.()
     }
   }
@@ -330,6 +325,7 @@ export class QuotaService {
       env: buildAgyEnvWithProxy({ account, proxy: pickProxy(account.proxyUrl, this.globalProxy()) }),
       preemptAutoUpdate: this.cliDeps.preemptAutoUpdate?.() !== false,
       skipUntil: this.acpTierSkipUntil,
+      poolDir: this.pool.dir,
       cliSlotHoldsAccount: (a) => this.cliSlotHoldsAccount(a),
       prepareCliToken: (a, sync) => this.prepareCliToken(a, sync),
     })

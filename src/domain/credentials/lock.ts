@@ -2,7 +2,8 @@
 //
 // MOVED VERBATIM from src/host/credential-slot.ts (Phase 5g). File path,
 // stale window, poll interval, lock payload and error types are unchanged.
-import { existsSync, mkdirSync, readFileSync, unlinkSync, writeFileSync } from 'node:fs'
+import { randomBytes } from 'node:crypto'
+import { existsSync, mkdirSync, readFileSync, renameSync, unlinkSync, writeFileSync } from 'node:fs'
 import { join } from 'node:path'
 import { AbortedWaitError, WaitTimeoutError } from './errors.ts'
 
@@ -35,6 +36,7 @@ export interface SlotLockData {
   pid: number
   acquiredAt: number
   holder?: string
+  nonce?: string
 }
 
 /**
@@ -72,9 +74,11 @@ export async function acquireCrossProcessSlotLock(
 
     if (existsSync(lockFile)) {
       let isStale = false
+      let staleSnapshot = ''
       let holderPid: number | undefined
       try {
         const content = readFileSync(lockFile, 'utf8')
+        staleSnapshot = content
         const parsed = JSON.parse(content) as SlotLockData
         holderPid = parsed.pid
         if (typeof holderPid === 'number') {
@@ -93,10 +97,20 @@ export async function acquireCrossProcessSlotLock(
       }
 
       if (isStale) {
+        // Guard against stale-lock reclaim TOCTOU: move aside first, verify we did
+        // not race a fresh acquirer, and restore if a different live lock appeared.
+        const staleTmp = `${lockFile}.stale.${process.pid}.${randomBytes(4).toString('hex')}`
         try {
-          unlinkSync(lockFile)
+          renameSync(lockFile, staleTmp)
+          let movedContent = ''
+          try { movedContent = readFileSync(staleTmp, 'utf8') } catch { /* ignore */ }
+          if (staleSnapshot !== '' && movedContent !== '' && movedContent !== staleSnapshot) {
+            try { renameSync(staleTmp, lockFile) } catch { /* another lock exists */ }
+          } else {
+            try { unlinkSync(staleTmp) } catch { /* ignore */ }
+          }
         } catch {
-          // ignore
+          // Another waiter already reclaimed or lock disappeared.
         }
       } else {
         if (deadline > 0 && Date.now() >= deadline) {
@@ -109,10 +123,12 @@ export async function acquireCrossProcessSlotLock(
 
     // Atomic exclusive creation (`O_CREAT | O_EXCL` via `wx`): never overwrite
     // an active lock via Windows MoveFileExW/renameSync.
+    const nonce = randomBytes(8).toString('hex')
     const payload: SlotLockData = {
       pid: process.pid,
       acquiredAt: Date.now(),
       holder: options.holder,
+      nonce,
     }
     try {
       writeFileSync(lockFile, JSON.stringify(payload), { flag: 'wx', encoding: 'utf8' })
@@ -124,7 +140,7 @@ export async function acquireCrossProcessSlotLock(
           if (existsSync(lockFile)) {
             const raw = readFileSync(lockFile, 'utf8')
             const parsed = JSON.parse(raw) as SlotLockData
-            if (parsed.pid === process.pid) {
+            if (parsed.pid === process.pid && (parsed.nonce === undefined || parsed.nonce === nonce)) {
               unlinkSync(lockFile)
             }
           }

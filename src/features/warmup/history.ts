@@ -58,6 +58,8 @@ export class WarmupHistoryStore {
   }
 
   record(key: string, now = Date.now()): void {
+    // Re-read disk first so concurrent web + headless hosts never clobber each other's warmup timestamps.
+    this.load()
     this.history.set(key, now)
     this.save()
   }

@@ -173,6 +173,27 @@ export async function refreshAccountQuotaPipeline(
   if (deps.shouldUseCli()) {
     const cliFamilies = await deps.readCliUsageFamilies(account)
     if (cliFamilies !== null && Object.keys(cliFamilies).length > 0) {
+      // Check email/sibling collision before committing CLI-first results too.
+      if (email && email.toLowerCase() !== (account.email ?? '').toLowerCase()) {
+        const collisionsWithSibling =
+          Boolean(account.dir) &&
+          !account.systemHome &&
+          deps.pool.getAccounts().some(
+            (other) =>
+              other.id !== account.id &&
+              other.email !== undefined &&
+              other.email.toLowerCase() === email!.toLowerCase() &&
+              other.dir !== account.dir,
+          )
+        if (collisionsWithSibling) {
+          deps.pool.markAuthRequired(
+            account.id,
+            `stored credential belongs to ${email} (another account's login) — sign in again`,
+          )
+          return null
+        }
+        if (account.email) deps.pool.resetAccountIdentity(account.id, email)
+      }
       if (account.authRequired) {
         deps.pool.clearAuthRequired(account.id)
       }
@@ -334,8 +355,11 @@ export async function refreshAccountQuotaPipeline(
       // plan: an account that already reported a 5-hour window is a paid account
       // being refused transiently. Freezing it for a week left its Gemini row on
       // a multi-day-old snapshot while Argon kept advancing (2026-11-23).
+      // Exclude unmetered 100% placeholders without a resetTime from 5h evidence.
       const has5hEvidence = Object.values(account.quotas ?? {}).some(
-        (q) => typeof q?.remainingFraction === 'number',
+        (q) =>
+          typeof q?.remainingFraction === 'number' &&
+          (q.remainingFraction < 0.999 || (typeof q.resetTime === 'string' && q.resetTime.trim() !== '')),
       )
       const retryMs = reason === 'no_summary_access'
         ? (has5hEvidence ? QUOTA_SUMMARY_REFUSED_RETRY_MS : QUOTA_FREE_TIER_RETRY_MS)

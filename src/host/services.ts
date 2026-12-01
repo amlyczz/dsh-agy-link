@@ -162,11 +162,13 @@ export function createHostServices(ctx: Context, entryConfig: Record<string, unk
   }
 
   const effortStore = createEffortUnsupportedStore({ stateDir, notifyPicker, log })
+  let adapterRef: AgyAdapter | null = null
+  let catalogRef: ModelCatalog | null = null
+  const rememberEffortGuarded = (model: string): void => {
+    if (catalogRef && catalogRef.advertisedEfforts(model).length > 0) return
+    effortStore.remember(model)
+  }
 
-  // Constructed after `effortStore` so the probe can honour (and extend) the
-  // learned `--effort` refusal list: agy rejects the whole invocation when the
-  // flag is not valid for a model, and a warmup that never learns will fail for
-  // that family forever (observed on claude-sonnet-5-5, 2026-11-23).
   const warmup = new WarmupService(
     pool,
     quota,
@@ -178,9 +180,11 @@ export function createHostServices(ctx: Context, entryConfig: Record<string, unk
     {
       bin: () => bin(),
       effortUnsupported: () => effortStore.read(),
-      onEffortUnsupported: (model) => effortStore.remember(model),
+      onEffortUnsupported: rememberEffortGuarded,
+      isBusy: () => (adapterRef?.activeRunCount() ?? 0) > 0,
     },
   )
+  pool.onQuotaUpdated = (acc) => { warmup.observeAccountQuotas(acc) }
 
   const sessionWorkspace = (sessionId: string): string | undefined => {
     const sessions = ctx.get('sessions') as { get(id: unknown): { header?: { cwd?: string } } | undefined } | undefined
@@ -462,7 +466,7 @@ export function createHostServices(ctx: Context, entryConfig: Record<string, unk
       await catalog.warmAccounts(pool.getAccounts()).catch(() => undefined)
     },
     effortUnsupported: () => effortStore.read(),
-    onEffortUnsupported: (model) => effortStore.remember(model),
+    onEffortUnsupported: rememberEffortGuarded,
     sessionCwd: (sessionId) => sessionWorkspace(sessionId),
     sessionGoal: (sessionId) => resolveSessionGoal(ctx, sessionId),
     sessionPlanMode: (sessionId) => resolveSessionPlanMode(ctx, sessionId),
@@ -472,7 +476,8 @@ export function createHostServices(ctx: Context, entryConfig: Record<string, unk
     onRun: (info) => { lastRun = info },
     onParser: (p) => { lastParser = p },
     readImage: (ref) => readSessionImage(ctx, dshHome(), ref),
-    runAcp: (attemptDeps, attemptInput, slot) => runAcpAttempt(acpPool, attemptDeps, attemptInput, slot),
+    runAcp: (attemptDeps, attemptInput, slot) =>
+      runAcpAttempt(acpPool, { ...attemptDeps, onAcpModels: (ids, accId) => catalog.ingestAcpModels(ids, accId) }, attemptInput, slot),
     agyVersion: version,
     backgroundObserver: backgroundWakeup,
     appendAcpNotice,
@@ -489,6 +494,8 @@ export function createHostServices(ctx: Context, entryConfig: Record<string, unk
       return ok
     },
   })
+  adapterRef = adapter
+  catalogRef = catalog
 
   const translationWorkers = new TranslationWorkerPool({
     cfg: getConfig,
@@ -496,12 +503,7 @@ export function createHostServices(ctx: Context, entryConfig: Record<string, unk
     pool,
     log,
     isEffortUnsupported: (model) => effortStore.read().includes(model),
-    rememberEffortUnsupported: (model) => {
-      if (catalog.advertisedEfforts(model).length === 0) {
-        effortStore.remember(model)
-        notifyPicker()
-      }
-    },
+    rememberEffortUnsupported: rememberEffortGuarded,
   })
 
   const quotaHooks = createPoolQuotaHooks(pool)
@@ -573,17 +575,13 @@ export function createHostServices(ctx: Context, entryConfig: Record<string, unk
 
   const btw = createBtwServiceForHost({
     cfg: getConfig, bin, pool, catalog, semaphore, log, agyVersion: version,
-    effortUnsupported: () => effortStore.read(),
-    onEffortUnsupported: (model) => effortStore.remember(model),
-    sessions: sessionsSvc,
-    activeRun: (id) => adapter.activeRun(id),
+    effortUnsupported: () => effortStore.read(), onEffortUnsupported: rememberEffortGuarded,
+    sessions: sessionsSvc, activeRun: (id) => adapter.activeRun(id),
   })
-
   return {
     getConfig, log, notifyPicker, bin, version, resolveVersion, status, store, pool, quota, quotaRefresher, warmup, semaphore,
     catalog, auth, poolAuth, runs, adapter, acpPool, backgroundWakeup, ecosystem, imageService, translation, translationWorkers, btw, setOverride, armForcedPlan: forcedPlan.arm,
-    readEffortUnsupported: effortStore.read,
-    rememberEffortUnsupported: effortStore.remember,
+    readEffortUnsupported: effortStore.read, rememberEffortUnsupported: rememberEffortGuarded,
     sessionsSvc, sessionAuto,
     get lastRun() { return lastRun },
     get lastParser() { return lastParser },

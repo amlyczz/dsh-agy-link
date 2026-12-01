@@ -148,9 +148,12 @@ function reconcileModelCooldowns(
     const matched = newQuota.models.filter((m) => baseModelSlug(m.modelId) === slug)
     if (matched.length === 0) continue
     const prevMatched = prevQuota?.models?.find((m) => baseModelSlug(m.modelId) === slug)
-    const minRemaining = Math.min(
-      ...matched.map((m) => (typeof m.remainingFraction === 'number' ? m.remainingFraction : 1)),
-    )
+    const numericFractions = matched
+      .map((m) => m.remainingFraction)
+      .filter((v): v is number => typeof v === 'number' && Number.isFinite(v))
+    // Never default an unknown remainingFraction to 1 (100% full) and falsely clear cooldown.
+    if (numericFractions.length === 0) continue
+    const minRemaining = Math.min(...numericFractions)
     const repReset = matched.find((m) => typeof m.resetTime === 'string' && m.resetTime !== '')?.resetTime
     const syntheticNew: FamilyQuotaInfo = {
       remainingFraction: minRemaining,

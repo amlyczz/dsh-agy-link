@@ -26,6 +26,7 @@ import { join, resolve } from 'node:path'
 import { writeFileAtomicSync } from '../common/atomic-write.ts'
 import type { PluginConfig } from '../common/types.ts'
 import { modelFamilyOf, type ManagedAccount, type ModelFamily } from '../common/pool-types.ts'
+import { isAccountCriticalAuth } from '../common/quota-bench.ts'
 import type { AccountPoolManager } from './pool.ts'
 import {
   AbortedWaitError,
@@ -229,7 +230,7 @@ export class ExternalLeaseRegistry {
         ? pool.getAccount(pinId)
         : pool.getAccounts().find((a) => samePath(leaseHome(a), pinDir!))
       if (!account) return fail(404, 'account_not_found', 'no pool account matches ' + (pinId ? 'accountId' : 'accountDir'))
-      if (!account.enabled || account.authRequired) {
+      if (!account.enabled || isAccountCriticalAuth(account)) {
         return fail(409, 'account_unavailable', 'account ' + account.id + ' is ' + (account.enabled ? 'waiting for re-login' : 'disabled'))
       }
       const taken = await this.take(account, opts)
@@ -247,7 +248,7 @@ export class ExternalLeaseRegistry {
       if (taken.kind === 'done') return taken.result
       lastError = taken.error
     }
-    const retryAfterMs = pool.getEarliestResetCountdown(family)
+    const retryAfterMs = pool.getEarliestAvailableCountdown?.(family) ?? pool.getEarliestResetCountdown(family)
     return {
       ...fail(503, 'no_account', lastError || 'no Antigravity account is currently selectable for ' + family),
       ...(retryAfterMs !== null && retryAfterMs > 0 ? { retryAfterMs } : {}),

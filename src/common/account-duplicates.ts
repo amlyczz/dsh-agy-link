@@ -59,6 +59,8 @@ export function siblingAliases(acc: ManagedAccount, accounts: readonly ManagedAc
   const self = acc.alias !== undefined && acc.alias !== '' ? acc.alias : acc.id
   return accounts
     .filter((other) => other.id !== acc.id && normalizeAccountEmail(other.email) === email)
-    .map((other) => (other.alias !== undefined && other.alias !== '' ? other.alias : other.id))
-    .filter((alias) => alias !== self)
+    .map((other) => {
+      const label = other.alias !== undefined && other.alias !== '' ? other.alias : other.id
+      return label === self ? `${label} (${other.id})` : label
+    })
 }

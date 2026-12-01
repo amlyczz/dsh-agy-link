@@ -179,6 +179,7 @@ export class SessionStore {
    * Prevents deleted account ids from lingering in sessions.json.
    */
   cleanupStaleAccounts(validAccountIds: Set<string>): void {
+    this.reloadIfChanged()
     let changed = false;
     for (const key of Object.keys(this.data)) {
       // Session ids may themselves contain ':' (composite keys produced by
@@ -248,8 +249,12 @@ export class SessionStore {
       this.data = merged;
       this.dirty.clear();
       this.removed.clear();
-    } catch {
-      // best-effort persistence; memory copy still serves this process
+    } catch (err) {
+      try {
+        console.error('[dsh-agy-link] sessions persist failed: ' + String(err))
+      } catch {
+        // ignore
+      }
     }
   }
 }

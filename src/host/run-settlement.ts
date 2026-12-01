@@ -23,7 +23,7 @@ import type { SlotUnavailableError } from './credential-slot.ts'
 export type SettlementPool = Pick<
   AccountPoolManager,
   'markAuthRequired' | 'recordFailure' | 'advanceAccount' | 'noteAuthFailure'
-> & Partial<Pick<AccountPoolManager, 'markModelUnsupported'>>
+> & Partial<Pick<AccountPoolManager, 'markModelUnsupported' | 'recordModelFailure'>>
 
 export interface RunFailureFacts {
   /** Every error signal of the run joined: envelope error, last result error, stderr tail, failed response. */
@@ -84,9 +84,15 @@ export function settleRunFailure(
     const resetMs = parseResetDurationMs(rawErr)
     const resetIso = resetMs && resetMs > 0 ? new Date(Date.now() + resetMs).toISOString() : undefined
     if (pool && account) {
-      if (modelScopedQuota) pool.advanceAccount(account.id, targetFam, model)
-      else pool.recordFailure(account.id, targetFam, rawErr || 'quota exhausted', resetIso)
-      if (targetFam !== family) pool.advanceAccount(account.id, family, model)
+      if (modelScopedQuota) {
+        const bucketModel = errModel || model
+        if (bucketModel && typeof pool.recordModelFailure === 'function') {
+          pool.recordModelFailure(account.id, bucketModel, rawErr || 'model quota exhausted', resetIso)
+        }
+      } else {
+        pool.recordFailure(account.id, targetFam, rawErr || 'quota exhausted', resetIso)
+        if (targetFam !== family) pool.advanceAccount(account.id, family, model)
+      }
     }
     return { kind: 'quota', error: rawErr || 'Antigravity quota / rate limit reached' }
   }

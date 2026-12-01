@@ -3,8 +3,8 @@
 // self-contained and keep AccountPoolManager well within the file budget.
 import { existsSync, readdirSync, rmSync, statSync } from 'node:fs'
 import { join } from 'node:path'
-import { argonSharesGoogleGroup, effectiveFamilyCooldown, type ManagedAccount, type ModelFamily } from '../../common/pool-types.ts'
-import { effectiveQuotaGateClearedAt } from '../../common/quota-bench.ts'
+import { effectiveFamilyCooldown, effectiveFamilyQuota, type ManagedAccount, type ModelFamily } from '../../common/pool-types.ts'
+import { effectiveQuotaGateClearedAt, isAccountCriticalAuth } from '../../common/quota-bench.ts'
 import { LOW_QUOTA_5H, LOW_QUOTA_WEEKLY, nextQuotaResetAt } from './selection.ts'
 
 /** Get countdown in milliseconds until the earliest account in cooldown resets. */
@@ -39,11 +39,10 @@ export function earliestAvailableCountdown(
     if (earliest === null || at < earliest) earliest = at
   }
   for (const acc of accounts) {
-    if (!acc.enabled || acc.authRequired) continue
+    if (!acc.enabled || isAccountCriticalAuth(acc)) continue
     const cd = effectiveFamilyCooldown(acc, family)
     if (cd && cd.cooldownUntil > now) bump(cd.cooldownUntil)
-    const sharedArgon = family === 'argon' && argonSharesGoogleGroup(acc)
-    const quota = acc.quotas?.[family] ?? (sharedArgon ? acc.quotas?.google : undefined)
+    const quota = effectiveFamilyQuota(acc, family)
     if (quota === undefined) continue
     const clearedAt = effectiveQuotaGateClearedAt(acc, family)
     if (clearedAt !== undefined && (quota.updatedAt ?? 0) <= clearedAt) continue

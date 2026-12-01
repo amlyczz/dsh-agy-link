@@ -2,7 +2,7 @@
 //
 // Extracted from AccountPoolManager so one cohesive module owns the rule and the
 // pool keeps a thin delegate (budget: pool.ts sits on the 600-line ceiling).
-import { accountSupportsModel, baseModelSlug, modelFamilyOf, modelMatches, type ManagedAccount } from '../common/pool-types.ts'
+import { accountHasArgon, accountSupportsModel, baseModelSlug, effectiveFamilyQuota, modelFamilyOf, modelMatches, type ManagedAccount } from '../common/pool-types.ts'
 
 /**
  * The minimal catalog shape this rule needs. Deliberately structural rather
@@ -26,8 +26,15 @@ export interface ModelSupportContext {
 export const LISTED_REFUSAL_RETRY_MS = 2 * 60_000
 
 function refusalHealed(acc: ManagedAccount, model: string, learnedAt: number): boolean {
-  const quota = acc.quotas?.[modelFamilyOf(model)]
-  if (!(quota?.models ?? []).some((m) => modelMatches(model, m.modelId))) return false
+  const fam = modelFamilyOf(model)
+  const quota = effectiveFamilyQuota(acc, fam)
+  const lower = model.trim().toLowerCase()
+  const listedDirect = (quota?.models ?? []).some((m) => modelMatches(model, m.modelId))
+  const listedVirtual =
+    (lower === 'gemini-pro-orchestrator-neon' && (quota?.models ?? []).some((m) => modelMatches('gemini-4-neon', m.modelId))) ||
+    ((lower === 'gemini-pro-orchestrator' || lower === 'gemini-pro-orchestrator-carbon') && (quota?.models ?? []).some((m) => modelMatches('gemini-4-carbon', m.modelId))) ||
+    ((lower === 'gemini-pro-orchestrator-g1-pro' || lower === 'gemini-pro-orchestrator-argon') && accountHasArgon(acc))
+  if (!listedDirect && !listedVirtual) return false
   return (quota?.updatedAt ?? 0) > learnedAt || Date.now() - learnedAt >= LISTED_REFUSAL_RETRY_MS
 }
 
