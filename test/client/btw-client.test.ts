@@ -45,7 +45,10 @@ function findElements(node: unknown, pred: (el: ElementLike) => boolean, out: El
   return out
 }
 
-function loadClientForBtw(fetchImpl?: (url: string, init?: unknown) => Promise<unknown>) {
+function loadClientForBtw(
+  fetchImpl?: (url: string, init?: unknown) => Promise<unknown>,
+  opts?: { EventSource?: unknown },
+) {
   let loaded: { factory: (require: (id: string) => unknown) => unknown } | undefined
   const bodyChildren: Array<{ id?: string; textContent?: string; remove(): void }> = []
   const keyListeners = new Map<string, Set<(ev: unknown) => void>>()
@@ -99,6 +102,7 @@ function loadClientForBtw(fetchImpl?: (url: string, init?: unknown) => Promise<u
       document: fakeDocument,
       ...(fetchImpl === undefined ? {} : { fetch: fetchImpl }),
       MutationObserver: class { observe(): void {} disconnect(): void {} takeRecords(): unknown[] { return [] } },
+      ...(opts?.EventSource === undefined ? {} : { EventSource: opts.EventSource }),
       setInterval: () => 0,
       clearInterval: () => {},
       setTimeout: () => 0,
@@ -157,7 +161,15 @@ function loadClientForBtw(fetchImpl?: (url: string, init?: unknown) => Promise<u
     }
   }
 
-  return { plugin, fakeDocument, bodyChildren, keyListeners, effects, renderTree }
+  return {
+    plugin,
+    fakeDocument,
+    bodyChildren,
+    keyListeners,
+    effects,
+    flushEffects: () => effects.splice(0).map((cb) => cb()),
+    renderTree,
+  }
 }
 
 test('BtwDock renders streaming tools/markdown, suppresses chat command noise, handles Esc, and cleans up styles', async () => {
@@ -303,5 +315,219 @@ const src = fs.readFileSync(join(REPO_ROOT, rel), 'utf8')
     if (!/'btw\./.test(line)) continue
     assert.equal(/[\u4e00-\u9fff]/.test(line), false, `en.ts btw key must be ASCII: ${line}`)
   }
+})
+
+test('BtwDock recovers across server epoch reload, dismisses optimistically on failure, degrades Stop on error, and prevents dismiss flash', async () => {
+  const sources: Array<{
+    url: string
+    readyState: number
+    closed: boolean
+    emitState: (state: unknown) => void
+  }> = []
+
+  class FakeEventSource {
+    url: string
+    readyState = 1
+    closed = false
+    onerror: (() => void) | null = null
+    private listeners = new Map<string, Set<(ev: { data?: string }) => void>>()
+    constructor(url: string) {
+      this.url = url
+      sources.push(this)
+    }
+    addEventListener(type: string, cb: (ev: { data?: string }) => void): void {
+      let set = this.listeners.get(type)
+      if (!set) { set = new Set(); this.listeners.set(type, set) }
+      set.add(cb)
+    }
+    emitState(state: unknown): void {
+      const ev = { data: JSON.stringify(state) }
+      for (const fn of this.listeners.get('state') ?? []) fn(ev)
+    }
+    close(): void {
+      this.closed = true
+      this.readyState = 2
+    }
+  }
+
+  const epoch1View = {
+    sessionId: 'sess-reload',
+    epoch: 'epoch-1',
+    open: true,
+    activeIndex: 1,
+    revision: 250,
+    entries: [
+      {
+        id: 'btw-old-1',
+        question: 'What is it doing now?',
+        answer: 'Step 1',
+        thinking: '',
+        tools: [],
+        status: 'done' as const,
+        model: 'gemini-4-hydrogen',
+        effort: 'medium',
+        conversationId: 'c-old',
+        startedAt: 1000,
+        finishedAt: 2000,
+        durationMs: 1000,
+      },
+      {
+        id: 'btw-old-2',
+        question: 'How much progress?',
+        answer: '90%+ complete',
+        thinking: '',
+        tools: [],
+        status: 'done' as const,
+        model: 'gemini-4-hydrogen',
+        effort: 'medium',
+        conversationId: 'c-old',
+        startedAt: 3000,
+        finishedAt: 4000,
+        durationMs: 1000,
+      },
+    ],
+  }
+
+  const epoch2Running = {
+    sessionId: 'sess-reload',
+    epoch: 'epoch-2',
+    open: true,
+    activeIndex: 0,
+    revision: 1,
+    entries: [
+      {
+        id: 'btw-new-1',
+        question: 'Not done yet?',
+        answer: '',
+        thinking: 'Checking render queue',
+        tools: [],
+        status: 'running' as const,
+        model: 'gemini-4-hydrogen',
+        effort: 'medium',
+        conversationId: 'c-new',
+        startedAt: 5000,
+        durationMs: 0,
+      },
+    ],
+  }
+
+  const epoch2Done = {
+    ...epoch2Running,
+    revision: 5,
+    entries: [{ ...epoch2Running.entries[0]!, status: 'done' as const, answer: 'Almost finished.', finishedAt: 6000, durationMs: 1000 }],
+  }
+
+  let serverState: Record<string, unknown> = epoch1View
+  let dismissFails = false
+  let cancelFails = false
+
+  const { plugin, flushEffects, renderTree } = loadClientForBtw(async (url, init) => {
+    const method = (init as { method?: string } | undefined)?.method ?? 'GET'
+    if (method === 'POST' && url.endsWith('/dismiss')) {
+      if (dismissFails) return { ok: false, status: 500, async json() { return { ok: false, error: 'offline' } } }
+      const body = JSON.parse(((init as { body?: string } | undefined)?.body) ?? '{}') as { open?: boolean }
+      serverState = { ...serverState, open: Boolean(body.open), revision: Number(serverState.revision) + 1 }
+      return { ok: true, status: 200, async json() { return { ok: true, state: serverState } } }
+    }
+    if (method === 'POST' && url.endsWith('/cancel')) {
+      if (cancelFails) throw new Error('network down')
+      return { ok: true, status: 200, async json() { return { ok: true, state: serverState } } }
+    }
+    return { ok: true, status: 200, async json() { return { ok: true, state: serverState } } }
+  }, { EventSource: FakeEventSource })
+
+  const slots: Array<{ opts: Record<string, unknown>; comp: (p?: unknown) => unknown }> = []
+  const listeners = new Map<string, (sid: unknown, name: unknown) => void>()
+  const disposers: Array<() => void> = []
+
+  plugin.apply({
+    locale: { addLanguage: () => () => {}, register: () => () => {}, bind: () => (k: string) => k, subscribe: () => () => {} },
+    effect: (cb: () => void | (() => void)) => { const off = cb(); if (typeof off === 'function') disposers.push(off) },
+    on: (ev: string, fn: (sid: unknown, name: unknown) => void) => { listeners.set(ev, fn); return () => {} },
+    slots: {
+      inject: (_name: string, cb: () => () => void) => { const off = cb(); if (typeof off === 'function') disposers.push(off) },
+      register: (opts: Record<string, unknown>, comp: (p?: unknown) => unknown) => { slots.push({ opts, comp }); return () => {} },
+    },
+  })
+
+  const dockSlot = slots.find((s) => s.opts.name === 'conversation.input.dock' && s.opts.id === 'agy-btw')!
+  // Initial mount in epoch-1 (revision 250, 2/2)
+  renderTree({ type: dockSlot.comp, props: { sessionId: 'sess-reload' }, children: [] })
+  flushEffects()
+  await new Promise((r) => setTimeout(r, 15))
+
+  const tree1 = renderTree({ type: dockSlot.comp, props: { sessionId: 'sess-reload' }, children: [] })
+  flushEffects()
+  const text1 = collectText(tree1).join(' ')
+  assert.match(text1, /2\/2/)
+  assert.match(text1, /How much progress\?/)
+  assert.equal(sources.length, 1)
+  assert.equal(sources[0]!.closed, false)
+
+  // Host reloads to epoch-2 with revision=1 and a brand new /atw question
+  serverState = epoch2Running
+  listeners.get('command/executed')?.('sess-reload', 'atw')
+  await new Promise((r) => setTimeout(r, 15))
+
+  assert.equal(sources[0]!.closed, true)
+  assert.equal(sources.length, 2)
+  assert.equal(sources[1]!.closed, false)
+  const tree2 = renderTree({ type: dockSlot.comp, props: { sessionId: 'sess-reload' }, children: [] })
+  const text2 = collectText(tree2).join(' ')
+  assert.match(text2, /Not done yet\?/)
+  assert.doesNotMatch(text2, /How much progress\?/)
+
+  // Late retired epoch-1 frame with higher revision (251) must be ignored
+  sources[0]!.emitState({ ...epoch1View, revision: 251 })
+  const treeAfterStale = renderTree({ type: dockSlot.comp, props: { sessionId: 'sess-reload' }, children: [] })
+  assert.match(collectText(treeAfterStale).join(' '), /Not done yet\?/)
+  assert.doesNotMatch(collectText(treeAfterStale).join(' '), /How much progress\?/)
+
+  // Self-heal EventSource when readyState === 2 during active stream update
+  sources[1]!.readyState = 2
+  serverState = epoch2Done
+  sources[1]!.emitState(epoch2Done)
+  assert.equal(sources[1]!.closed, true)
+  assert.equal(sources.length, 3)
+
+  // Optimistic dismiss closes immediately even if POST /dismiss fails AND stale equal-rev GET returns open:true
+  const tree3 = renderTree({ type: dockSlot.comp, props: { sessionId: 'sess-reload' }, children: [] })
+  const closeBtn = findElements(tree3, (el) => el.type === 'button' && collectText(el).join('') === '×')[0]
+  assert.ok(closeBtn)
+  dismissFails = true
+  ;(closeBtn.props?.onClick as () => void)()
+
+  // Immediately closed synchronously before awaiting network, and SSE transport closed
+  assert.equal(renderTree({ type: dockSlot.comp, props: { sessionId: 'sess-reload' }, children: [] }), null)
+  assert.equal(sources[2]!.closed, true)
+  await new Promise((r) => setTimeout(r, 15))
+  // Stale equal-revision snapshot (open: true, revision: 5) must NOT re-open the card
+  sources[2]!.emitState({ ...epoch2Done, open: true })
+  assert.equal(renderTree({ type: dockSlot.comp, props: { sessionId: 'sess-reload' }, children: [] }), null)
+  // Running /atw dismiss (open: false) must not flash/open the card or attach a new EventSource
+  const countBeforeDismissCmd = sources.length
+  serverState = { ...epoch2Done, open: false, revision: 6 }
+  listeners.get('command/executed')?.('sess-reload', 'atw')
+  await new Promise((r) => setTimeout(r, 15))
+  assert.equal(renderTree({ type: dockSlot.comp, props: { sessionId: 'sess-reload' }, children: [] }), null)
+  assert.equal(sources.length, countBeforeDismissCmd)
+
+  // Stop fallback: when POST /cancel fails on a running entry, card transitions locally to aborted with ×
+  serverState = { ...epoch2Running, revision: 7 }
+  listeners.get('command/executed')?.('sess-reload', 'atw')
+  await new Promise((r) => setTimeout(r, 15))
+  const treeRunning = renderTree({ type: dockSlot.comp, props: { sessionId: 'sess-reload' }, children: [] })
+  const stopBtn = findElements(treeRunning, (el) => el.type === 'button' && typeof el.props?.className === 'string' && el.props.className.includes('agy-btw-btn-danger'))[0]
+  assert.ok(stopBtn)
+  cancelFails = true
+  ;(stopBtn.props?.onClick as () => void)()
+  await new Promise((r) => setTimeout(r, 15))
+  const treeAborted = renderTree({ type: dockSlot.comp, props: { sessionId: 'sess-reload' }, children: [] })
+  const closeAfterAbort = findElements(treeAborted, (el) => el.type === 'button' && collectText(el).join('') === '×')[0]
+  assert.ok(closeAfterAbort)
+  ;(closeAfterAbort.props?.onClick as () => void)()
+  assert.equal(renderTree({ type: dockSlot.comp, props: { sessionId: 'sess-reload' }, children: [] }), null)
+
+  for (const d of disposers) d()
 })
 

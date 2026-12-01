@@ -55,11 +55,12 @@ export function registerRoutes(webServer: WebServerLike, services: HostServices)
   registerMedia(reg, services)
   registerEmbed(reg, services)
   registerEcosystem(reg, services)
-  registerBtw(reg, services)
+  const disposeBtwStreams = registerBtw(reg, services)
   registerOrchestration(reg, services)
   registerToolSeats(reg, services)
   const disposeLease = registerLease(reg, services, webServer.port)
   return () => {
+    disposeBtwStreams()
     disposeLease()
     for (const d of disposers) {
       try {

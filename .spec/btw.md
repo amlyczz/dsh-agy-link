@@ -33,8 +33,9 @@
 `BtwService` 按 `sessionId` 维护会话隔离状态（最多保留 `MAX_BTW_SESSIONS = 100` 个会话、每会话最多 `MAX_ENTRIES_PER_SESSION = 20` 条记录）：
 
 - **`BtwEntry`**：`id`、`question`、`answer`、`tools`（`stepKey` / `name` / `target` / `state: 'running' | 'done' | 'error'` / `error`）、`status`（`'running' | 'done' | 'error' | 'aborted'`）、`error`、`model`、`effort`、`accountId`、`conversationId`、`startedAt`、`finishedAt`、`durationMs`。
-- **`BtwSessionView`**：`sessionId`、`open`、`activeIndex`、`entries`、`revision`（单调递增，供 SSE / 条件更新）。
-- **并发与取消**：同会话同一时刻最多一个运行中的 `/atw`；发起新提问时若上一条仍在运行，自动中止上一条的 `AbortController` 后启动新提问；用户按 `Esc`（仅在卡片打开且无弹窗/斜杠菜单劫持时）或点「停止」立即中止当前提问；已结算状态下按 `Esc` 或点「关闭」将卡片收起（`open: false`，历史仍在，可再次 `/atw` 唤回）。
+- **`BtwSessionView`**：`sessionId`、`epoch`（单调标识当前 `BtwService` 实例，供客户端检测宿主/插件热重载）、`open`、`activeIndex`、`entries`、`revision`（服务级单调递增序号，含桶驱逐计数，供 SSE / 条件更新）。
+- **并发与取消**：同会话同一时刻最多一个运行中的 `/atw`；发起新提问时若上一条仍在运行，自动中止上一条的 `AbortController` 后启动新提问；用户按 `Esc`（仅在卡片打开且无弹窗/斜杠菜单劫持时）或点「停止」立即中止当前提问（若 `POST /cancel` 失败则本地优雅降级为 `aborted`，确保用户可随即关闭卡片）；已结算状态下按 `Esc` 或点「关闭」先乐观本地收起卡片（`open: false`，同时记录当前 `(epoch, revision)` 防止同版本旧快照回弹重开）再同步宿主（历史仍在，可再次 `/atw` 唤回）。
+- **热重载与 SSE 生命周期**：`BtwService.dispose()` 与路由注销时主动结束全部活跃 SSE 流并清理心跳定时器；客户端收到新 `epoch` 时退役旧 `epoch`、清除旧关闭屏障并重连 SSE；`wakeBtwSession` 通过刷新权威状态同步开关态，避免 `/atw dismiss` / `/atw clear` 闪烁误开；`syncConnection` 在 `EventSource.readyState === 2` 时自愈重连。
 - **追问与翻页**：卡片底部提供紧凑单行追问输入（`followUp: true`，沿用当前条目所属的 `conversationId`）；多条记录时头部提供 `< 1 / N >` 历史切换，以及 `+ 新问题`、复制、工具列表折叠/展开、正文折叠/展开。
 - **高度钳制**：展开后的正文区域限制在 `max-height: min(38vh, 320px)` 内局部滚动，确保长回答绝不把 DSH 主输入框或底部提示顶出视口。
 
@@ -49,6 +50,6 @@
 
 ## 5. 测试锚点
 
-- `test/features/btw/btw.test.ts`：`BtwService` 生命周期（流式文本拼接、工具步骤追踪、追问复用 `conversationId`、新线程重置 `conversationId`、中止取消、历史翻页/上限裁剪、账号重试清状态）、`/atw` 顶级命令解析与 GUI 非阻塞 / `--wait` 同步双路径、`/plugins/agy-link/btw/*` HTTP 路由契约（含 SSE 流与 400/405/404 校验）。
-- `test/client/btw-client.test.ts`：`BtwDock` 组件渲染（流式状态、工具折叠/计数、长文滚动容器、历史翻页、追问提交、停止/关闭/复制、Locale 翻译键与英文兜底）、`conversation.chat.commandview` 的 `atw` 抑制、`installBtwUi` 注册与卸载清理。
+- `test/features/btw/btw.test.ts`：`BtwService` 生命周期（流式文本拼接、工具步骤追踪、追问复用 `conversationId`、新线程重置 `conversationId`、中止取消、历史翻页/上限裁剪、账号重试清状态、`epoch` 隔离、LRU 驱逐后 `revision` 严格单调）、`/atw` 顶级命令解析与 GUI 非阻塞 / `--wait` 同步双路径、`/plugins/agy-link/btw/*` HTTP 路由契约（含 SSE 流、400/405/404 校验与 `dispose()` / 路由注销主动关闭活跃 SSE 流）。
+- `test/client/btw-client.test.ts`：`BtwDock` 组件渲染（流式状态、工具折叠/计数、长文滚动容器、历史翻页、追问提交、停止/关闭/复制、Locale 翻译键与英文兜底）、`epoch` 切换退役旧流并重连 SSE、乐观关闭防回弹、`/cancel` 失败降级及 `/atw dismiss` 不闪开、`conversation.chat.commandview` 的 `atw` 抑制、`installBtwUi` 注册与卸载清理。
 - `test/client/client-i18n.test.ts`：四语言（`zh`/`en`/`es`/`ptBR`）新增 `btw.*` 键对齐。

@@ -231,9 +231,24 @@ function cloneEntry(e: BtwEntry): BtwEntry {
 }
 
 export class BtwService {
+  readonly epoch = randomUUID().slice(0, 12)
   private readonly buckets = new Map<string, SessionBucket>()
+  private revisionSeq = 0
+  private disposed = false
+  private readonly disposeListeners = new Set<() => void>()
 
   constructor(private readonly deps: BtwServiceDeps) {}
+
+  onDispose(listener: () => void): () => void {
+    if (this.disposed) {
+      try { listener() } catch { /* contained */ }
+      return () => {}
+    }
+    this.disposeListeners.add(listener)
+    return () => {
+      this.disposeListeners.delete(listener)
+    }
+  }
 
   private now(): number {
     return this.deps.now?.() ?? Date.now()
@@ -251,7 +266,7 @@ export class BtwService {
       open: false,
       activeIndex: 0,
       entries: [],
-      revision: 0,
+      revision: this.revisionSeq,
       activeAbort: null,
       activeEntryId: null,
       listeners: new Set(),
@@ -272,17 +287,19 @@ export class BtwService {
       }
       if (victim === undefined) break
       this.buckets.delete(victim)
+      this.revisionSeq += 1
     }
   }
 
   private snapshot(sessionId: string, bucket: SessionBucket | undefined): BtwSessionView {
     if (!bucket) {
-      return { sessionId, open: false, activeIndex: 0, entries: [], revision: 0 }
+      return { sessionId, epoch: this.epoch, open: false, activeIndex: 0, entries: [], revision: this.revisionSeq }
     }
     const maxIdx = Math.max(0, bucket.entries.length - 1)
     const clampedIdx = Math.max(0, Math.min(bucket.activeIndex, maxIdx))
     return {
       sessionId,
+      epoch: this.epoch,
       open: bucket.open,
       activeIndex: clampedIdx,
       entries: bucket.entries.map(cloneEntry),
@@ -291,7 +308,7 @@ export class BtwService {
   }
 
   private notify(sessionId: string, bucket: SessionBucket): void {
-    bucket.revision += 1
+    bucket.revision = ++this.revisionSeq
     if (bucket.listeners.size === 0) return
     const view = this.snapshot(sessionId, bucket)
     for (const listener of [...bucket.listeners]) {
@@ -344,7 +361,7 @@ export class BtwService {
 
   clear(sessionId: string): BtwSessionView {
     const bucket = this.buckets.get(sessionId)
-    if (!bucket) return { sessionId, open: false, activeIndex: 0, entries: [], revision: 0 }
+    if (!bucket) return this.snapshot(sessionId, undefined)
     if (bucket.activeAbort) {
       const ac = bucket.activeAbort
       bucket.activeAbort = null
@@ -545,6 +562,7 @@ export class BtwService {
   }
 
   dispose(): void {
+    this.disposed = true
     for (const [sid, bucket] of this.buckets) {
       if (bucket.activeAbort) {
         const ac = bucket.activeAbort
@@ -556,5 +574,9 @@ export class BtwService {
       void sid
     }
     this.buckets.clear()
+    for (const listener of [...this.disposeListeners]) {
+      try { listener() } catch { /* contained */ }
+    }
+    this.disposeListeners.clear()
   }
 }

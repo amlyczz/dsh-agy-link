@@ -23,7 +23,12 @@ function handleState(services: HostServices, req: unknown, res: unknown): void {
   sendJson(res as RawRes, 200, { ok: true, state: services.btw.view(session) })
 }
 
-function handleStream(services: HostServices, req: unknown, res: unknown): void {
+function handleStream(
+  services: HostServices,
+  req: unknown,
+  res: unknown,
+  activeStreams: Set<() => void>,
+): void {
   if (methodOf(req) !== 'GET') {
     sendJson(res as RawRes, 405, { ok: false, error: 'GET only' })
     return
@@ -50,16 +55,29 @@ function handleStream(services: HostServices, req: unknown, res: unknown): void 
 
   let closed = false
   let unsub: (() => void) | null = null
+  let unsubDispose: (() => void) | null = null
   let keepalive: ReturnType<typeof setInterval> | null = null
+  let endStream: () => void = () => {}
   const cleanup = (): void => {
     if (closed) return
     closed = true
+    activeStreams.delete(endStream)
     if (keepalive !== null) {
       clearInterval(keepalive)
       keepalive = null
     }
     unsub?.()
     unsub = null
+    unsubDispose?.()
+    unsubDispose = null
+  }
+  endStream = (): void => {
+    cleanup()
+    try {
+      raw.end?.()
+    } catch {
+      // socket already closed
+    }
   }
   const sendState = (state: unknown): void => {
     if (closed) return
@@ -70,8 +88,12 @@ function handleStream(services: HostServices, req: unknown, res: unknown): void 
     }
   }
 
+  activeStreams.add(endStream)
+  unsubDispose = services.btw.onDispose?.(endStream) ?? null
+  if (closed) return
   unsub = services.btw.subscribe(session, (state) => sendState(state))
   sendState(services.btw.view(session))
+  if (closed) return
 
   keepalive = setInterval(() => {
     if (closed) return
@@ -184,11 +206,16 @@ function handleClear(services: HostServices, req: unknown, res: unknown): void {
   })
 }
 
-export function register(reg: RouteRegistrar, services: HostServices): void {
+export function register(reg: RouteRegistrar, services: HostServices): () => void {
+  const activeStreams = new Set<() => void>()
   reg({ kind: 'exact', path: '/plugins/agy-link/btw/state', handler: (req, res) => handleState(services, req, res) })
-  reg({ kind: 'exact', path: '/plugins/agy-link/btw/stream', handler: (req, res) => handleStream(services, req, res) })
+  reg({ kind: 'exact', path: '/plugins/agy-link/btw/stream', handler: (req, res) => handleStream(services, req, res, activeStreams) })
   reg({ kind: 'exact', path: '/plugins/agy-link/btw/ask', handler: (req, res) => handleAsk(services, req, res) })
   reg({ kind: 'exact', path: '/plugins/agy-link/btw/cancel', handler: (req, res) => handleCancel(services, req, res) })
   reg({ kind: 'exact', path: '/plugins/agy-link/btw/dismiss', handler: (req, res) => handleDismiss(services, req, res) })
   reg({ kind: 'exact', path: '/plugins/agy-link/btw/clear', handler: (req, res) => handleClear(services, req, res) })
+  return () => {
+    for (const end of [...activeStreams]) end()
+    activeStreams.clear()
+  }
 }

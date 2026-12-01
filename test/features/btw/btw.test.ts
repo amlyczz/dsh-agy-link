@@ -5,7 +5,7 @@ import { Context } from '@deepseek-ai/cordis'
 import { CommandRuntime, parseCommand, type CommandInvocation } from '@deepseek-ai/dsh-commands'
 import { resolveConfig } from '../../../src/common/config.ts'
 import { defaultConfig, type AgyEvent } from '../../../src/common/types.ts'
-import { BtwService, buildBtwAgySettings } from '../../../src/features/btw/service.ts'
+import { BtwService, MAX_BTW_SESSIONS, buildBtwAgySettings } from '../../../src/features/btw/service.ts'
 import { btwCommandDefinition, parseBtwArgs } from '../../../src/host/btw-command.ts'
 import { registerRoutes } from '../../../src/transport/http/router.ts'
 import type { HostServices } from '../../../src/host/services.ts'
@@ -437,4 +437,103 @@ test('buildBtwAgySettings preserves safe keys and enforces read-only permissions
   assert.ok(merged.permissions.deny.includes('run_command(*)'))
   assert.ok(merged.permissions.deny.includes('write_file(*)'))
   assert.ok(merged.permissions.deny.includes('custom_deny(*)'))
+})
+
+test('BtwService assigns distinct epochs per instance and keeps revision strictly monotonic across LRU eviction', async () => {
+  const deps = () => ({
+    cfg: () => defaultConfig(),
+    catalog: () => undefined,
+    resolveContext: () => ({ workspaceRoot: '/tmp', historyText: '', liveProgress: '' }),
+    runOnce: async () => ({ ok: true, text: 'ok', conversationId: 'c1', durationMs: 5 }),
+  })
+  const svc1 = new BtwService(deps())
+  const svc2 = new BtwService(deps())
+  assert.ok(typeof svc1.epoch === 'string' && svc1.epoch.length > 0)
+  assert.ok(typeof svc2.epoch === 'string' && svc2.epoch.length > 0)
+  assert.notEqual(svc1.epoch, svc2.epoch)
+
+  await svc1.ask({ sessionId: 's-oldest', question: 'first' })
+  const oldRev = svc1.view('s-oldest').revision
+  assert.ok(oldRev > 0)
+
+  for (let i = 0; i < MAX_BTW_SESSIONS; i++) {
+    await svc1.ask({ sessionId: `s-fill-${i}`, question: `q-${i}` })
+  }
+
+  const evictedView = svc1.view('s-oldest')
+  assert.equal(evictedView.entries.length, 0)
+  assert.equal(evictedView.epoch, svc1.epoch)
+  assert.ok(evictedView.revision > oldRev, `expected ${evictedView.revision} > ${oldRev}`)
+
+  // Subscribing before start must not reset the session revision below evictedView.revision
+  const unsub = svc1.subscribe('s-oldest', () => {})
+  assert.equal(svc1.view('s-oldest').revision, evictedView.revision)
+  const restarted = svc1.start({ sessionId: 's-oldest', question: 're-ask' })
+  assert.ok(restarted.view.revision > evictedView.revision)
+  await restarted.promise
+
+  unsub()
+  svc1.dispose()
+  svc2.dispose()
+})
+
+test('Btw SSE streams end cleanly on BtwService.dispose() and registerRoutes teardown', () => {
+  const makeFakeServices = (btw: BtwService) => ({
+    btw,
+    getConfig: () => defaultConfig(),
+    bin: () => null,
+    version: () => null,
+    status: { dormantReason: null, version: null },
+    auth: { snapshot: () => ({}) },
+    pool: { getPoolData: () => ({ accounts: [] }), getAccounts: () => [], getActiveAccountId: () => null },
+    quota: { refreshingAccounts: () => [] },
+    warmup: { snapshot: () => null },
+    poolAuth: { snapshot: () => ({}) },
+    catalog: { get: () => ({ source: 'fallback', models: [], updatedAt: 0, lastError: null }) },
+    store: { count: () => 0 },
+    acpPool: { status: () => ({ activeProcesses: 0, sessions: 0, keys: [] }) },
+    backgroundWakeup: { status: () => ({ enabled: false }) },
+    lastRun: null,
+    ecosystem: { list: async () => ({}) },
+    translation: { pendingFor: () => [], stats: () => ({}) },
+    adapter: {},
+    setOverride: () => {},
+    notifyPicker: () => {},
+    mediaDir: () => '/tmp',
+    hostDir: '/tmp',
+    sessionsSvc: () => undefined,
+  } as unknown as HostServices)
+
+  const makeBtw = () => new BtwService({
+    cfg: () => defaultConfig(),
+    catalog: () => undefined,
+    resolveContext: () => ({ workspaceRoot: '/tmp', historyText: '', liveProgress: '' }),
+    runOnce: async () => ({ ok: true, text: 'ok', conversationId: 'c', durationMs: 1 }),
+  })
+
+  // 1) BtwService.dispose() ends open SSE streams
+  const btw1 = makeBtw()
+  const routes1 = new Map<string, (req: unknown, res: unknown) => void>()
+  const disposeRoutes1 = registerRoutes({ register: (r) => { routes1.set(r.path, r.handler); return () => {} } }, makeFakeServices(btw1))
+  let ended1 = false
+  const req1 = Object.assign(new EventEmitter(), { method: 'GET', url: '/plugins/agy-link/btw/stream?session=s-1', headers: {} })
+  const res1 = Object.assign(new EventEmitter(), { writeHead() {}, write() { return true }, end() { ended1 = true } })
+  routes1.get('/plugins/agy-link/btw/stream')!(req1, res1)
+  assert.equal(ended1, false)
+  btw1.dispose()
+  assert.equal(ended1, true)
+  disposeRoutes1()
+
+  // 2) registerRoutes() teardown ends open SSE streams even before btw.dispose()
+  const btw2 = makeBtw()
+  const routes2 = new Map<string, (req: unknown, res: unknown) => void>()
+  const disposeRoutes2 = registerRoutes({ register: (r) => { routes2.set(r.path, r.handler); return () => {} } }, makeFakeServices(btw2))
+  let ended2 = false
+  const req2 = Object.assign(new EventEmitter(), { method: 'GET', url: '/plugins/agy-link/btw/stream?session=s-2', headers: {} })
+  const res2 = Object.assign(new EventEmitter(), { writeHead() {}, write() { return true }, end() { ended2 = true } })
+  routes2.get('/plugins/agy-link/btw/stream')!(req2, res2)
+  assert.equal(ended2, false)
+  disposeRoutes2()
+  assert.equal(ended2, true)
+  btw2.dispose()
 })

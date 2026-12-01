@@ -29,6 +29,7 @@ export interface BtwEntry {
 
 export interface BtwSessionView {
   sessionId: string
+  epoch?: string
   open: boolean
   activeIndex: number
   entries: BtwEntry[]
