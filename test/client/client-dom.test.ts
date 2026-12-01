@@ -594,9 +594,19 @@ test('decisions: p>strong headings, option parsing and empty lists', () => {
 	container.appendChild(ol);
 	document.body.appendChild(container);
 	scanAndEnhanceDecisions();
-	// A `p > strong` heading has no element sibling to attach a list to, so the
-	// scanner correctly leaves it alone (covers the !targetList branch).
-	assert.equal(container.querySelector('.agy-decision-container'), null);
+	// A `p > strong` heading attaches to the `<ol>` sibling of its `<p>` parent.
+	assert.notEqual(container.querySelector('.agy-decision-container'), null);
+
+	const noList = document.createElement('div');
+	noList.className = '_markdown_dec';
+	const pOnly = document.createElement('p');
+	const strongOnly = document.createElement('strong');
+	strongOnly.textContent = '请选择下一步';
+	pOnly.appendChild(strongOnly);
+	noList.appendChild(pOnly);
+	document.body.appendChild(noList);
+	scanAndEnhanceDecisions();
+	assert.equal(noList.querySelector('.agy-decision-container'), null, 'heading without list sibling skipped');
 
 	const empty = document.createElement('div');
 	empty.className = '_markdown_dec';

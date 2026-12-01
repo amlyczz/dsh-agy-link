@@ -765,7 +765,7 @@ test('AccountsPanel shows collapsed cooling hint, host-synced spinners, explicit
         skipped: 1,
         failed: 0,
         accounts: [
-          { accountId: 'acc_inh', alias: 'inh', probed: 0, succeeded: 0, skipped: 1, failed: 0 },
+          { accountId: 'acc_inh', alias: 'inh', probed: 0, succeeded: 0, skipped: 1, failed: 0, skipReason: 'All weekly quota windows in cooldown or not yet due for reset' },
           { accountId: 'acc_exp', alias: 'exp', probed: 1, succeeded: 1, skipped: 0, failed: 0 },
         ],
       },
@@ -773,6 +773,7 @@ test('AccountsPanel shows collapsed cooling hint, host-synced spinners, explicit
     accounts: [accInheritedProxy, accExplicitProxy] as never,
   }))
   assert.ok(finishedBar.includes('warmup.lastRun'), 'WarmupStatusBar displays lastRun summary once idle')
+  assert.ok(finishedBar.includes('All weekly quota windows in cooldown or not yet due for reset'), 'WarmupStatusBar tooltip surfaces skipReason for skipped accounts')
 })
 
 

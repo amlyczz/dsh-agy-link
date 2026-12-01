@@ -7,7 +7,7 @@
 // `startAgyProcess` is organised into small helpers that share one RunState.
 import { spawn, type ChildProcess } from 'node:child_process'
 import { WATCHDOG_GRACE_MS, IDLE_BACKGROUND_GRACE_MS } from '../../common/timeouts.ts'
-import { preemptAgyAutoUpdate } from '../../host/auto-updater.ts'
+import { preemptAgyAutoUpdate } from './auto-updater.ts'
 import { isCmdShim, windowsQuote } from './bin.ts'
 import { backgroundTasksFrom } from './idle-line.ts'
 import { makeLineDecoder, consoleOutputEncoding } from './console.ts'

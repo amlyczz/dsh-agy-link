@@ -5,9 +5,8 @@
 // adapter, quota, oneshot, discovery, pool-auth, cli. They drifted.
 import { homedir } from 'node:os'
 import type { PluginConfig } from '../../common/types.ts'
-import { isolatedHomeEnv, proxyEnvFor } from '../../host/runner.ts'
-import { ensureLoopbackNoProxy, foldProxyEnvCase } from '../agy/env.ts'
-import { detectSystemProxy } from '../../host/wincred.ts'
+import { ensureLoopbackNoProxy, foldProxyEnvCase, isolatedHomeEnv, proxyEnvFor } from '../agy/env.ts'
+import { detectSystemProxy } from './system-proxy.ts'
 
 export interface AccountEnvRef {
   id?: string

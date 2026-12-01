@@ -34,6 +34,7 @@ type El = {
 	style: Record<string, string>
 	children: El[]
 	parentNode: El | null
+	readonly parentElement: El | null
 	readonly nextElementSibling: El | null
 	appendChild(n: El): El
 	insertBefore(n: El, ref: El | null): El
@@ -42,7 +43,7 @@ type El = {
 }
 
 const KNOWN_SELECTORS = [
-	'div[class*="_markdown_"]:not([data-agy-decisions-scanned="true"]), [data-markdown-variant]:not([data-agy-decisions-scanned="true"])',
+	'div[class*="_markdown_"], [data-markdown-variant]',
 	'h2, h3, h4, p > strong',
 	'li',
 	'.agy-decision-container',
@@ -58,6 +59,9 @@ function makeEl(tagName: string, className = ''): El {
 		style: {},
 		children: [],
 		parentNode: null,
+		get parentElement(): El | null {
+			return el.parentNode
+		},
 		get nextElementSibling(): El | null {
 			const p = el.parentNode
 			if (!p) return null
@@ -105,8 +109,8 @@ function makeEl(tagName: string, className = ''): El {
 
 function selects(el: El, sel: string): boolean {
 	switch (sel) {
-		case 'div[class*="_markdown_"]:not([data-agy-decisions-scanned="true"]), [data-markdown-variant]:not([data-agy-decisions-scanned="true"])':
-			return el.dataset.agyDecisionsScanned !== 'true' && (el.className.includes('_markdown_') || el.dataset.markdownVariant !== undefined)
+		case 'div[class*="_markdown_"], [data-markdown-variant]':
+			return el.className.includes('_markdown_') || el.dataset.markdownVariant !== undefined
 		case 'h2, h3, h4, p > strong':
 			return ['H2', 'H3', 'H4', 'STRONG'].includes(el.tagName)
 		case 'li':
@@ -251,6 +255,7 @@ test('an already-enhanced item is not re-scanned at all (guard short-circuits)',
 
 	const md = remount(false)
 	md.dataset.agyDecisionsScanned = 'true' // pre-marked, as if a previous pass ran
+	md.dataset.agyDecisionsFp = String((md.textContent ?? '').length)
 	scanAndEnhanceDecisions()
-	assert.equal(countCards(root), 0, 'a marked container must be skipped entirely')
+	assert.equal(countCards(root), 0, 'a marked container with unchanged length must be skipped entirely')
 })

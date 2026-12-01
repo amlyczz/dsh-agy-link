@@ -8,6 +8,7 @@ export interface WarmupAccountSummary {
   skipped: number
   failed: number
   lastError?: string
+  skipReason?: string
 }
 
 export interface WarmupLastRunSnapshot {

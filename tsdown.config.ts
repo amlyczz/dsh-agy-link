@@ -19,8 +19,9 @@ export default defineConfig([
     target: "es2024",
     dts: true,
     clean: true,
+    minify: true,
     fixedExtension: false,
-    external: hostExternals,
+    deps: { neverBundle: hostExternals, onlyBundle: false },
   },
   {
     // Standalone zero-dep stdio MCP server shipped as a plain asset; agy
@@ -33,7 +34,7 @@ export default defineConfig([
     dts: false,
     clean: false,
     fixedExtension: false,
-    external: [/^node:/],
+    deps: { neverBundle: [/^node:/] },
     outputOptions: { entryFileNames: "bridge.mjs" },
     onSuccess: () => {
       cpSync(join(import.meta.dirname, "src/host/bridge.mjs"), join(import.meta.dirname, "dist/bridge.mjs"));
@@ -50,8 +51,9 @@ export default defineConfig([
     target: "es2024",
     dts: false,
     clean: false,
+    minify: true,
     fixedExtension: false,
-    external: [/^node:/],
+    deps: { neverBundle: [/^node:/] },
     outputOptions: { entryFileNames: "mcp-sanitize.mjs" },
   },
   {
@@ -67,8 +69,9 @@ export default defineConfig([
     target: "es2024",
     dts: false,
     clean: false,
+    minify: true,
     fixedExtension: false,
-    external: [/^node:/],
+    deps: { neverBundle: [/^node:/], onlyBundle: false },
     outputOptions: {
       entryFileNames: "cli-image.mjs",
       banner: "#!/usr/bin/env node",
@@ -86,7 +89,7 @@ export default defineConfig([
     dts: false,
     clean: false,
     fixedExtension: false,
-    external: [/^@deepseek-ai\//, "react", "react-dom", "react/jsx-runtime"],
+    deps: { neverBundle: [/^@deepseek-ai\//, "react", "react-dom", "react/jsx-runtime"] },
     outputOptions: {
       entryFileNames: "client.js",
       banner: `window.__ModuleLoader__.load({ id: "dsh-agy-link", factory: (require) => {`,

@@ -64,6 +64,31 @@ export class WarmupHistoryStore {
     this.save()
   }
 
+  hasPrefix(prefix: string): boolean {
+    this.load()
+    for (const key of this.history.keys()) {
+      if (key.startsWith(prefix)) return true
+    }
+    return false
+  }
+
+  delete(key: string): void {
+    this.load()
+    if (this.history.delete(key)) this.save()
+  }
+
+  deleteByPrefix(prefix: string): void {
+    this.load()
+    let changed = false
+    for (const key of [...this.history.keys()]) {
+      if (key === prefix || key.startsWith(`${prefix}:`)) {
+        this.history.delete(key)
+        changed = true
+      }
+    }
+    if (changed) this.save()
+  }
+
   pruneOldEntries(now = Date.now()): void {
     const cutoff = now - THIRTY_DAYS_MS
     for (const [k, ts] of this.history.entries()) {

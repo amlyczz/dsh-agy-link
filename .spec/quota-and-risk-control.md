@@ -59,7 +59,7 @@ Google Cloud Code / Antigravity 风控网关会联合校验 TLS 指纹（Go `cry
    - **自动预热（`autoWarmup`，默认关闭）只在配额窗口「可激活」时触发**：调度器每 5 分钟 tick 一次，是否真探由按族判定决定（周窗口 6 天冷却 / 5h 窗口 4 小时冷却 / 失败 30 分钟退避 / 冷却中的族跳过），所以开启后每周每族最多 1 次，5h 模式约每 4 小时 1 次。
    - **调度与手动互斥**：`runScheduledWarmup()` 在 `isRunning()` 为真时直接返回（账号间隔 30–120s 意味着一次全池 run 会持续数分钟），否则一次手动预热会被下一个 tick 叠上第二轮全池扫描。
    - **日锚点带确定性抖动**：`warmupDailyTime` 采用分钟级锚点 + `dailyJitterMinutes(dayKey)`（0–20 分钟，同日稳定、跨日不可预测），避免每天同一分钟准点开跑；锚点钳到 23:59，深夜锚点不会跨日丢失。
-   - **上游下架立即停车**：CLI 报 `retired / no longer available / unknown model` 时写入 `${identity}:${family}:parked`，该族停车 24 小时再试，而不是按 30 分钟退避无限重试（否则一天 48 次无效探针）；手动 force 仍可越过停车。
+   - **上游下架立即停车**：CLI 报 `retired / no longer available / unknown model` 时同时写入 `${identity}:${family}:parked` 与按模型键 `${identity}:${family}:parked:${model}`，该模型在自动调度下停车 24 小时再试，而不是按 30 分钟退避无限重试（否则一天 48 次无效探针）；若配置或映射切换到其它模型则立即解停。手动 `force` 或按钮手动触发（`ignoreFailureBackoff`）可越过停车；探活一旦成功立即清除该族停车与失败退避记录。
    - **调度锚点必须持久化**：日锚点与间隔锚点写入 `warmup-history.json`（`schedule:daily:<dayKey>` / `schedule:interval`），不再只存在内存里。否则插件重载会让间隔模式立刻"到期"、日锚点当天再判一次——按族冷却只是把探针挡住，白跑一轮全池扫描。多宿主共享 state 目录时也靠它去重。
    - **间隔下限 3 小时**（`MIN_WARMUP_INTERVAL_HOURS`，`0` = 关闭）：一次全池 run 按 30–120s 账号间隔要跑几分钟，1–2 小时的间隔会在上一轮没跑完时重新武装。`common/config.ts` 的 `clampWarmupIntervalHours()` 与配置路由校验共用同一常量。
 

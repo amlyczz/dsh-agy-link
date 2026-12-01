@@ -68,14 +68,19 @@ function summarizeWarmupRun(
     if (r.skipped) {
       entry.skipped += 1
       skipped += 1
+      if (entry.probed === 0 && !entry.skipReason && r.skipReason) {
+        entry.skipReason = r.skipReason
+      }
     } else if (r.success) {
       entry.probed += 1
       entry.succeeded += 1
       succeeded += 1
+      delete entry.skipReason
     } else {
       entry.probed += 1
       entry.failed += 1
       failed += 1
+      delete entry.skipReason
       if (r.error) entry.lastError = r.error
     }
   }
@@ -255,15 +260,19 @@ export class WarmupService {
           this.slidingIdleKeys.delete(extra)
         }
         this.history.record(`${identity}:${target.model}:100`, now)
+        this.history.delete(target.failureKey)
+        this.history.deleteByPrefix(`${identity}:${target.family}:parked`)
         this.pool.recordSuccess?.(account.id, target.family)
         this.pool.recordModelSuccess?.(account.id, target.model)
       } else {
-        this.history.record(target.failureKey, now)
         if (isModelUnavailableError(res.error ?? '')) {
-          // Retrying a retired model every 30 minutes is pure footprint: park the
-          // family for a day and let the model catalog catch up.
+          // Retrying a retired model every 30 minutes is pure footprint: park it
+          // for a day while recording the model slug so switching models unblocks immediately.
           this.history.record(`${identity}:${target.family}:parked`, now)
+          this.history.record(`${identity}:${target.family}:parked:${target.model}`, now)
           this.log(`[Warmup] ${target.model} is unavailable upstream — parking ${target.family} for 24h`)
+        } else {
+          this.history.record(target.failureKey, now)
         }
       }
       this.pushAudit({
@@ -400,6 +409,7 @@ export class WarmupService {
         slidingIdleKeys: this.slidingIdleKeys,
         now,
         isCoolingDown: (key, cooldownMs) => this.history.checkCooldown(key, cooldownMs, now),
+        hasModelSpecificPark: (id, fam) => this.history.hasPrefix(`${id}:${fam}:parked:`),
       })
       if (plan.kind === 'skip') {
         results = [skippedWarmupResult(account, plan.model, plan.reason, true)]

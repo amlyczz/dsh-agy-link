@@ -64,7 +64,14 @@ export function WarmupStatusBar(props: {
 	const last = warmupState.lastRun;
 	if (!last) return null;
 	const detail = last.accounts
-		.map((a) => `${a.alias}: ok=${a.succeeded}, skip=${a.skipped}, fail=${a.failed}${a.lastError ? ` (${a.lastError.slice(0, 120)})` : ''}`)
+		.map((a) => {
+			const extra = a.lastError
+				? ` (${a.lastError.slice(0, 120)})`
+				: a.probed === 0 && a.skipReason
+					? ` (${a.skipReason.slice(0, 120)})`
+					: '';
+			return `${a.alias}: ok=${a.succeeded}, skip=${a.skipped}, fail=${a.failed}${extra}`;
+		})
 		.join('\n');
 	return h('span', {
 		key: 'warmup-last-run',

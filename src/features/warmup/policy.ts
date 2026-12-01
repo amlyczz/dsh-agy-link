@@ -275,8 +275,9 @@ export function planWarmupTargets(params: {
   slidingIdleKeys?: ReadonlySet<string>
   now: number
   isCoolingDown(key: string, cooldownMs: number): boolean
+  hasModelSpecificPark?: (identity: string, family: ModelFamily) => boolean
 }): WarmupPlan {
-  const { account, force, ignoreFailureBackoff, configuredModels, windows = 'weekly', slidingIdleKeys, now, isCoolingDown } = params
+  const { account, force, ignoreFailureBackoff, configuredModels, windows = 'weekly', slidingIdleKeys, now, isCoolingDown, hasModelSpecificPark } = params
   const identity = account.email || account.id
 
   if (configuredModels !== undefined && configuredModels.length === 0) {
@@ -296,9 +297,16 @@ export function planWarmupTargets(params: {
     const q: FamilyQuotaInfo | undefined = quotas[fam]
     if (!q) continue
     if (!force && isFamilyCooling(account, fam, now)) continue
-    // Parked: the model itself is gone upstream (see MODEL_UNAVAILABLE_PARK_MS).
-    if (!force && isCoolingDown(`${identity}:${fam}:parked`, MODEL_UNAVAILABLE_PARK_MS)) continue
     const model = pickWarmupModelForFamily(fam, monitored, account)
+    // Parked: the specific model is gone upstream (see MODEL_UNAVAILABLE_PARK_MS).
+    // Switching to another model or clicking manual warmup unblocks immediately;
+    // legacy family-only `:parked` entries apply only when no per-model park exists.
+    const modelParkKey = `${identity}:${fam}:parked:${model}`
+    const familyParkKey = `${identity}:${fam}:parked`
+    const isParked = hasModelSpecificPark?.(identity, fam)
+      ? isCoolingDown(modelParkKey, MODEL_UNAVAILABLE_PARK_MS)
+      : (isCoolingDown(modelParkKey, MODEL_UNAVAILABLE_PARK_MS) || isCoolingDown(familyParkKey, MODEL_UNAVAILABLE_PARK_MS))
+    if (!force && !ignoreFailureBackoff && isParked) continue
 
     if (checkWeekly) {
       const weeklyFrac = q.weeklyFraction

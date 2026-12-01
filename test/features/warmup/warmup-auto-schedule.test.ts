@@ -234,3 +234,69 @@ test('warmupIntervalHours has a floor: 0 disables, positive values cannot go bel
   assert.equal(clampWarmupIntervalHours(72), 72)
   assert.equal(clampWarmupIntervalHours(9_999), 168)
 })
+
+test('switching warmupModels or clicking manual warmup unblocks a parked family and clears park on success', async () => {
+  const dir = mkdtempSync(join(tmpdir(), 'warmup-park-unblock-'))
+  const now = Date.now()
+  const account = makeAccount('u', now, 'google')
+  let activeModel = 'gemini-4-carbon'
+  let shouldRetire = true
+  const probed: string[] = []
+  try {
+    const service = new WarmupService(
+      {
+        dir,
+        getAccounts: () => [account],
+        getAccount: (id: string) => (id === account.id ? account : undefined),
+        markAuthRequired: () => undefined,
+      } as unknown as AccountPoolManager,
+      {} as QuotaService,
+      () => '',
+      () => '1.5.20',
+      () => ({ ...defaultConfig(), autoWarmup: true, warmupModels: [activeModel] }) as PluginConfig,
+      () => undefined,
+      new WarmupHistoryStore(join(dir, 'history.json')),
+      {
+        runCliProbe: async (_acc, model) => {
+          probed.push(model)
+          if (shouldRetire) {
+            return { code: 1, stdout: '', stderr: `Model is retired upstream: ${model}`, durationMs: 5 }
+          }
+          return OK_PROBE
+        },
+      },
+    )
+
+    // 1. Initial scheduled probe hits upstream retirement -> parks both family and model.
+    const r1 = await service.warmupAccount(account, { force: false, now })
+    assert.equal(r1[0]?.success, false)
+    assert.equal(service.history.checkCooldown('u@example.com:google:parked', MODEL_UNAVAILABLE_PARK_MS, now + 60_000), true)
+    assert.equal(service.history.checkCooldown('u@example.com:google:parked:gemini-4-carbon', MODEL_UNAVAILABLE_PARK_MS, now + 60_000), true)
+
+    // 2. Scheduled tick with the SAME retired model stays skipped and records skipReason in lastRun.
+    const r2 = await service.warmupAccount(account, { force: false, now: now + 60_000 })
+    assert.equal(r2[0]?.skipped, true)
+    assert.equal(probed.length, 1)
+    assert.ok(service.status().lastRun?.accounts[0]?.skipReason)
+
+    // 3. Switching warmupModels to a different model unblocks immediately without waiting 24h.
+    activeModel = 'gemini-4-hydrogen'
+    shouldRetire = false
+    const r3 = await service.warmupAccount(account, { force: false, now: now + 120_000 })
+    assert.equal(r3[0]?.success, true)
+    assert.equal(r3[0]?.model, 'gemini-4-hydrogen')
+    assert.equal(service.history.checkCooldown('u@example.com:google:parked', MODEL_UNAVAILABLE_PARK_MS, now + 180_000), false)
+    assert.equal(service.history.checkCooldown('u@example.com:google:parked:gemini-4-carbon', MODEL_UNAVAILABLE_PARK_MS, now + 180_000), false)
+
+    // 4. Re-park gemini-4-hydrogen, then verify UI manual click (`ignoreFailureBackoff: true, force: false`) bypasses park.
+    shouldRetire = true
+    await service.warmupAccount(account, { force: true, now: now + 240_000 })
+    assert.equal(service.history.checkCooldown('u@example.com:google:parked:gemini-4-hydrogen', MODEL_UNAVAILABLE_PARK_MS, now + 300_000), true)
+    shouldRetire = false
+    const manual = await service.warmupAccount(account, { force: false, ignoreFailureBackoff: true, now: now + 300_000 })
+    assert.equal(manual[0]?.success, true)
+    assert.equal(service.history.checkCooldown('u@example.com:google:parked', MODEL_UNAVAILABLE_PARK_MS, now + 360_000), false)
+  } finally {
+    rmSync(dir, { recursive: true, force: true })
+  }
+})

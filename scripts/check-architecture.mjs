@@ -66,6 +66,12 @@ for (const [from, deps] of graph) {
     if (f.startsWith('src/common/') && (t.startsWith('src/host/') || t.startsWith('src/client/') || t.startsWith('src/provider/') || t.startsWith('src/transport/') || t.startsWith('src/cli/') || t === 'src/index.ts')) {
       violations.push(`${f} -> ${t} (common must stay a leaf)`)
     }
+    if (f.startsWith('src/domain/') && !t.startsWith('src/common/') && !t.startsWith('src/domain/')) {
+      violations.push(`${f} -> ${t} (domain may only import common/*)`)
+    }
+    if (f.startsWith('src/runtime/') && !t.startsWith('src/common/') && !t.startsWith('src/domain/') && !t.startsWith('src/runtime/')) {
+      violations.push(`${f} -> ${t} (runtime may only import common/* and domain/*)`)
+    }
     if (f.startsWith('src/host/') && t === 'src/index.ts') {
       violations.push(`${f} -> ${t} (host must not import the composition root)`)
     }

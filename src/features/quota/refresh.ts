@@ -13,7 +13,7 @@ import type {
   QuotaUnavailableReason,
   QuotaUnavailableState,
 } from '../../common/pool-types.ts'
-import { quotaSummarySuppressed } from '../../common/pool-types.ts'
+import { isValidationRequiredAuthError, quotaSummarySuppressed } from '../../common/pool-types.ts'
 import { QUOTA_FREE_TIER_RETRY_MS, QUOTA_LICENSE_RETRY_MS, QUOTA_SUMMARY_REFUSED_RETRY_MS } from '../../common/timeouts.ts'
 import { shouldReleaseOrphanedCooldown, summaryHasArgonGroup } from '../../domain/quota/buckets.ts'
 import { inferAccountPlanTier, type PlanTierGroupLike } from '../../domain/quota/tier.ts'
@@ -38,7 +38,7 @@ export interface QuotaRefreshPool {
   readonly dir: string
   getAccounts(): readonly ManagedAccount[]
   markAuthRequired(id: string, reason?: string): void
-  clearAuthRequired(id: string): void
+  clearAuthRequired(id: string, force?: boolean): void
   noteDedicatedGroup(id: string, family: ModelFamily): void
   forgetDedicatedGroup(id: string, family: ModelFamily): void
   clearQuotaFamily(id: string, family: ModelFamily): void
@@ -339,8 +339,9 @@ export async function refreshAccountQuotaPipeline(
   // never overwrite good data), so without this marker an account whose
   // summary is refused shows yesterday's percentages forever with no error.
   let currentUnavailReason = account.quotaUnavailable?.reason
+  let summaryAuthoritative = false
   if (!suppressSummary) {
-    const summaryAuthoritative = (summary?.groups?.length ?? 0) > 0 || (summary?.buckets?.length ?? 0) > 0
+    summaryAuthoritative = (summary?.groups?.length ?? 0) > 0 || (summary?.buckets?.length ?? 0) > 0
     if (summaryAuthoritative) {
       deps.pool.clearQuotaUnavailable(account.id)
       currentUnavailReason = undefined
@@ -388,7 +389,7 @@ export async function refreshAccountQuotaPipeline(
   // disproven — unless the summary call JUST revealed VALIDATION_REQUIRED or
   // TOS_VIOLATION, which requires user intervention before the account can run.
   if (account.authRequired && currentUnavailReason !== 'validation_required' && currentUnavailReason !== 'tos_violation') {
-    deps.pool.clearAuthRequired(account.id)
+    deps.pool.clearAuthRequired(account.id, summaryAuthoritative && isValidationRequiredAuthError(account.authError))
   }
 
   const { familyQuotas, summaryGroups } = buildFamilyQuotas({
