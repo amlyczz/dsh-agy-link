@@ -1,5 +1,15 @@
 # Changelog
 
+## 0.6.120 (2026-12-01)
+
+### English
+
+- **Fix(models): follow Antigravity's 2026-11-30 retirement of Gemini 3.8 Flash (merges PR #248 by @elexstra).** Every default that still reached for `gemini-3.8-flash` — translation (`/tsl`), warmup probes, side questions, image-model auto-selection and the cross-account auxiliary fallback — now prefers `gemini-4-hydrogen`, which `agy models` on 1.5.20 still lists on every plan. Defaults alone are not enough: persisted `runtime-overrides.json` values outrank the default layer, so `resolveModelSlug()` and `toCliWarmupModel()` rewrite the old ids (`gemini-3.8-flash`, `-tiered`, `gemini-3-flash`) onto Hydrogen for existing users. `PREFERRED_GEMINI_FLASH` stays only as a migration source and as a conditional choice when an older catalog still offers it. `DEFAULT_FALLBACK_MODELS` is deliberately unchanged: it is read only after discovery has failed, and one account's catalog cannot distinguish a Pro-tier lineup from the full reachable set. README, configuration docs, locale placeholders and the `/tsl` help text follow the new default.
+
+### 中文
+
+- **修复(模型)：跟进 Antigravity 于 2026-11-30 下线 Gemini 3.8 Flash（合并 PR #248，作者 @elexstra）。** 所有仍指向 `gemini-3.8-flash` 的默认路径——翻译（`/tsl`）、预热探针、旁路问答、生图自动选型与跨号辅助兜底——现在优先使用 `gemini-4-hydrogen`（`agy 1.5.20` 的 `agy models` 在每个档位仍列出它）。只改默认值不够：持久化的 `runtime-overrides.json` 会压过默认层，因此 `resolveModelSlug()` 与 `toCliWarmupModel()` 会把旧 id（`gemini-3.8-flash`、`-tiered`、`gemini-3-flash`）重写到 Hydrogen，老用户不会被钉在死 id 上。`PREFERRED_GEMINI_FLASH` 仅作为迁移源保留，并在旧目录仍提供该模型时作为条件选择。`DEFAULT_FALLBACK_MODELS` 刻意未动：它只在发现失败后读取，单个账号的目录无法区分 Pro 档阵容与全部可达模型。README、配置文档、四份 locale 占位串与 `/tsl` 帮助文案同步更新。
+
 ## 0.6.119 (2026-11-30)
 
 ### English
