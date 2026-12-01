@@ -116,7 +116,7 @@ agy 1.5.4 把生成图写到：
 | 键 | 默认 | env |
 | --- | --- | --- |
 | `imageTool` | `true`（注册 `agy_image` 对话工具） | `DSH_AGY_IMAGE_TOOL` |
-| `imageModel` | `''`（→ defaultModel → 已发现 `gemini-4-hydrogen` 时优先选它，否则回退 `gemini-3.8-flash`） | `DSH_AGY_IMAGE_MODEL` |
+| `imageModel` | `''`（→ defaultModel → `gemini-4-hydrogen`；只有「已发现但更旧的目录里没有 Hydrogen」才回退已下架的 `gemini-3.8-flash`） | `DSH_AGY_IMAGE_MODEL` |
 | `imageEffort` | `medium` | `DSH_AGY_IMAGE_EFFORT` |
 | `imageTimeoutMs` | `240000` | `DSH_AGY_IMAGE_TIMEOUT_MS` |
 | `imageMaxBytes` | `20971520` | `DSH_AGY_IMAGE_MAX_BYTES` |

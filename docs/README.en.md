@@ -116,7 +116,7 @@ Add more accounts from the **AGY (n)** badge in the header (browser login or tok
 
 ## 🎨 Image generation (`agy_image` + `/agy image` + `dsh-agy-image`)
 
-agy ships built-in image generation (`generate_image` / `image-generator`). The plugin exposes it across three entry points — the **`agy_image`** DSH tool (enabled by default via `imageTool: true` so any model can invoke it), the **`/agy image`** (`/agy img`) slash command, and the **`dsh-agy-image`** CLI — all reusing `ImageService` and the real `AgyAdapter` (`purpose:'image'`). When discovered in the catalog, `gemini-4-hydrogen` is preferred automatically (falling back to `gemini-3.8-flash`), with balanced `imageEffort: 'medium'` by default. There is **no HTTP endpoint**.
+agy ships built-in image generation (`generate_image` / `image-generator`). The plugin exposes it across three entry points — the **`agy_image`** DSH tool (enabled by default via `imageTool: true` so any model can invoke it), the **`/agy image`** (`/agy img`) slash command, and the **`dsh-agy-image`** CLI — all reusing `ImageService` and the real `AgyAdapter` (`purpose:'image'`). Unconfigured, the auto target is `gemini-4-hydrogen` (the retired `gemini-3.8-flash` is reached only through a discovered catalog from an agy build older than 2026-11-30), with balanced `imageEffort: 'medium'` by default. There is **no HTTP endpoint**.
 
 ```bash
 # In-chat slash command

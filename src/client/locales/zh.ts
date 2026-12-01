@@ -182,7 +182,7 @@ export const zh = {
   'config.warmupWindowBoth': '两者',
   'config.warmupModelsLabel': '预热模型',
   'config.warmupModelsDesc': '族内优先探哪条模型（逗号分隔）。留空 = 关闭预热。预热按模型族进行：每个有配额的族各探一条，与这里的条数无关',
-  'config.warmupModelsPlaceholder': '如 gemini-3.8-flash, claude-sonnet-5-5',
+  'config.warmupModelsPlaceholder': '如 gemini-4-hydrogen, claude-sonnet-5-5',
   'config.warmupMaxProbes': '单轮探针上限',
   'config.warmupMaxProbesDesc': '一次预热最多发多少条 CLI 探针（0 = 不限）；超出上限的账号本轮跳过、下次再来',
   'config.autoWarmup': '7天周配额自动预热',

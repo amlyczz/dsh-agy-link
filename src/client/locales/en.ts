@@ -182,7 +182,7 @@ export const en: AgyDictionary = {
   'config.warmupWindowBoth': 'Both',
   'config.warmupModelsLabel': 'Warmup models',
   'config.warmupModelsDesc': 'Preferred model per family (comma separated). Empty disables warmup. Probing is per family: every family with a quota window is probed once, regardless of how many models are listed here',
-  'config.warmupModelsPlaceholder': 'e.g. gemini-3.8-flash, claude-sonnet-5-5',
+  'config.warmupModelsPlaceholder': 'e.g. gemini-4-hydrogen, claude-sonnet-5-5',
   'config.warmupMaxProbes': 'Probes per run',
   'config.warmupMaxProbesDesc': 'Hard cap on CLI probes per warmup run (0 = unlimited); accounts past the cap are skipped this round and picked up next time',
   'config.autoWarmup': '7-Day Quota Auto-Warmup',

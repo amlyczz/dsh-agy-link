@@ -253,7 +253,7 @@ test('WarmupService clears family and model cooldown when a probe succeeds', asy
       },
     })
     pool.recordFailure(acc.id, 'google', '429 Rate Limit')
-    pool.recordModelFailure(acc.id, 'gemini-3.8-flash', '429')
+    pool.recordModelFailure(acc.id, 'gemini-4-hydrogen', '429')
     assert.equal(isFamilyCooling(pool.getAccount(acc.id)!, 'google', now), true)
 
     const svc = new WarmupService(
@@ -261,7 +261,7 @@ test('WarmupService clears family and model cooldown when a probe succeeds', asy
       undefined,
       () => '',
       () => '1.5.15',
-      () => ({ ...defaultConfig(), warmupModels: ['gemini-3.8-flash'] }) as PluginConfig,
+      () => ({ ...defaultConfig(), warmupModels: ['gemini-4-hydrogen'] }) as PluginConfig,
       () => undefined,
       new WarmupHistoryStore(join(dir, 'warmup-history.json')),
       {
@@ -278,7 +278,7 @@ test('WarmupService clears family and model cooldown when a probe succeeds', asy
     const res = await svc.warmupAccount(pool.getAccount(acc.id)!, { force: true })
     assert.equal(res[0]?.success, true)
     assert.equal(pool.getAccount(acc.id)!.cooldowns.google, undefined)
-    assert.equal(pool.getAccount(acc.id)!.modelCooldowns?.['gemini-3-8-flash'], undefined)
+    assert.equal(pool.getAccount(acc.id)!.modelCooldowns?.['gemini-4-hydrogen'], undefined)
     assert.equal(isFamilyCooling(pool.getAccount(acc.id)!, 'google', Date.now()), false)
   } finally {
     rmSync(dir, { recursive: true, force: true })

@@ -49,13 +49,13 @@ function resolveSideModel(deps: CommandDeps): string {
   if (explicit !== '') return explicit
   const cat = deps.catalog?.()?.get?.()
   if (cat?.source === 'discovered' && cat.models.length > 0) {
-    if (cat.models.some((m) => m.id === PREFERRED_GEMINI_FLASH)) return PREFERRED_GEMINI_FLASH
     if (cat.models.some((m) => m.id === PREFERRED_GEMINI_HYDROGEN)) return PREFERRED_GEMINI_HYDROGEN
+    if (cat.models.some((m) => m.id === PREFERRED_GEMINI_FLASH)) return PREFERRED_GEMINI_FLASH
     const gemini = cat.models.find((m) => isGeminiFamilyModel(m.id))
     if (gemini) return gemini.id
     return cat.models[0]!.id
   }
-  return PREFERRED_GEMINI_FLASH
+  return PREFERRED_GEMINI_HYDROGEN
 }
 
 function resolveBtwModel(deps: CommandDeps): string {

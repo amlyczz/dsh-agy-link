@@ -38,6 +38,14 @@
 //
 // The Claude 4.6 line is retired upstream.
 //
+// 2026-11-30: Antigravity retired `gemini-3.8-flash`, `gemini-4-argon`,
+// `gpt-oss-120b` and the Claude 4.6 line, and the catalog probed on the
+// reporting machine now lists `gemini-4-hydrogen` alone. `DEFAULT_FALLBACK_MODELS`
+// is deliberately NOT pruned to that single id: it is read only after discovery
+// has already failed, and one observation cannot tell a Pro-tier catalog from
+// the whole reachable lineup (Carbon / Neon may appear on higher tiers). What
+// did move is the PREFERRED side — see `PREFERRED_GEMINI_FLASH` below.
+//
 // The `gemini-pro-orchestrator*` entries are ROLE models: picking one makes
 // the session run on Antigravity's orchestrator. Since agy 1.5.14, `--settings`
 // (`orchestrator.planner` / `orchestrator.executor` with `<model>-<effort>`
@@ -54,10 +62,17 @@ export interface FallbackModelDef {
   efforts?: readonly string[]
 }
 
-/** Gemini Flash — the cheap, always-available workhorse. */
+/**
+ * Gemini 3.8 Flash — retired from Antigravity on 2026-11-30.
+ *
+ * Kept as a VALUE, not as a choice: persisted `runtime-overrides.json` layers
+ * and old transcripts still name it, and both `resolveModelSlug` and
+ * `toCliWarmupModel` rewrite those ids onto `PREFERRED_GEMINI_HYDROGEN`.
+ * No default reaches for it any more.
+ */
 export const PREFERRED_GEMINI_FLASH = 'gemini-3.8-flash'
 
-/** Gemini 4 Hydrogen — fast, balanced Gemini 4 workhorse (Pro & Ultra plans). */
+/** Gemini 4 Hydrogen — the current workhorse (every plan, all tiers). */
 export const PREFERRED_GEMINI_HYDROGEN = 'gemini-4-hydrogen'
 
 /** Gemini Pro tier / Argon (Pro & Ultra plans only). */
