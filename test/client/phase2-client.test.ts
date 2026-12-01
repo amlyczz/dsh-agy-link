@@ -861,3 +861,87 @@ test('AccountsPanel renames by clicking the label itself and always offers re-lo
   alias.props!.onClick!()
   assert.deepEqual(edited, ['acc_healthy'], 'clicking the label opens that account\'s alias editor')
 })
+
+test('AccountsPanel hides Claude/GPT-OSS expand button and bars when account has no access', () => {
+  const now = Date.now()
+  const t = ((k: string) => k) as never
+  const baseHandlers = {
+    moveAccount: async () => {},
+    setActiveAccount: async () => {},
+    beginReauth: async () => {},
+    removeAccount: async () => {},
+    toggleAccountEnabled: async () => {},
+    refreshQuota: async () => {},
+    warmupAccount: async () => {},
+    saveProxy: async () => {},
+    saveAlias: async () => {},
+    clearCooldown: async () => {},
+  }
+  const render = (acc: Record<string, unknown>, expanded: boolean, models?: Array<{ id: string; name: string }>) =>
+    JSON.stringify(AccountsPanel({
+      t,
+      pool: { mode: 'sequential', accounts: [acc], primaryAccountId: acc.id } as never,
+      accounts: [acc] as never,
+      accountModels: models ? { [String(acc.id)]: models as never } : undefined,
+      loadingAction: null,
+      proxyInputs: {},
+      setProxyInputs: () => {},
+      editingProxyId: null,
+      setEditingProxyId: () => {},
+      aliasInputs: {},
+      setAliasInputs: () => {},
+      editingAliasId: null,
+      setEditingAliasId: () => {},
+      expandedModels: expanded ? { [String(acc.id)]: true } : {},
+      toggleExpand: () => {},
+      optimisticActiveId: null,
+      handlers: baseHandlers,
+    }))
+
+  // Gemini-only account: no Claude/GPT-OSS quota, cooldown, or catalog models.
+  const geminiOnly = {
+    id: 'acc_gemini_only',
+    alias: 'Gemini Only',
+    dir: '/tmp/g',
+    enabled: true,
+    createdAt: 1,
+    cooldowns: {},
+    quotas: {
+      google: { remainingFraction: 0.9, resetTime: new Date(now + 3_600_000).toISOString(), updatedAt: now },
+    },
+  }
+  const collapsedTree = render(geminiOnly, false, [{ id: 'gemini-4-neon', name: 'Gemini 4 Neon' }])
+  assert.equal(collapsedTree.includes('account.expandOthers'), false, 'must hide expand button when account has neither Claude nor GPT-OSS')
+  const expandedTree = render(geminiOnly, true, [{ id: 'gemini-4-neon', name: 'Gemini 4 Neon' }])
+  assert.equal(expandedTree.includes('account.collapseOthers'), false, 'must hide collapse button even if expandedModels is set')
+  assert.equal(expandedTree.includes('"data-family":"anthropic"'), false, 'must not render Claude quota bar without access')
+  assert.equal(expandedTree.includes('"data-family":"openai"'), false, 'must not render GPT-OSS quota bar without access')
+
+  // Claude-only account: shows expand button and renders only Claude bar when expanded.
+  const claudeOnly = {
+    ...geminiOnly,
+    id: 'acc_claude_only',
+    quotas: {
+      google: { remainingFraction: 0.9, updatedAt: now },
+      anthropic: { remainingFraction: 0.75, updatedAt: now },
+    },
+  }
+  assert.ok(render(claudeOnly, false).includes('account.expandOthers'), 'must show expand button when Claude is available')
+  const claudeExpanded = render(claudeOnly, true)
+  assert.ok(claudeExpanded.includes('"data-family":"anthropic"'), 'must render Claude quota bar')
+  assert.equal(claudeExpanded.includes('"data-family":"openai"'), false, 'must not render GPT-OSS bar when only Claude is available')
+
+  // Both Claude and GPT-OSS available: renders both bars when expanded.
+  const both = {
+    ...geminiOnly,
+    id: 'acc_both',
+    quotas: {
+      google: { remainingFraction: 0.9, updatedAt: now },
+      anthropic: { remainingFraction: 0.75, updatedAt: now },
+      openai: { remainingFraction: 0.5, updatedAt: now },
+    },
+  }
+  const bothExpanded = render(both, true)
+  assert.ok(bothExpanded.includes('"data-family":"anthropic"'), 'must render Claude quota bar')
+  assert.ok(bothExpanded.includes('"data-family":"openai"'), 'must render GPT-OSS quota bar')
+})

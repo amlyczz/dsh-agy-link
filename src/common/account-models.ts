@@ -227,3 +227,23 @@ export function buildAccountModelRows(
   }
   return projectFromQuotaFallback(acc)
 }
+
+/**
+ * Whether an account has access to a given secondary quota family
+ * (`anthropic` / `openai`), based on its cached quota bucket, an active
+ * cooldown, or its discovered per-account model catalog.
+ */
+export function accountHasFamilyAccess(
+  acc: ManagedAccount,
+  family: 'anthropic' | 'openai',
+  catalogModels?: readonly Pick<AccountModelCatalogItem, 'id'>[],
+  now = Date.now(),
+): boolean {
+  if (acc.quotas?.[family] !== undefined) return true
+  const cd = acc.cooldowns?.[family]
+  if (cd && cd.cooldownUntil > now) return true
+  if (Array.isArray(catalogModels) && catalogModels.some((m) => modelFamilyOf(m.id) === family)) {
+    return true
+  }
+  return false
+}

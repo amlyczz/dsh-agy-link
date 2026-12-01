@@ -5,7 +5,7 @@
 // Rendering lives here; async actions come in as handlers from useAccounts so
 // busy scoping and host-derived progress survive modal close/reopen.
 
-import { buildAccountModelRows, type AccountModelDisplayItem } from '../../common/account-models.ts';
+import { accountHasFamilyAccess, buildAccountModelRows, type AccountModelDisplayItem } from '../../common/account-models.ts';
 import { argonSharesGoogleGroup, type AccountPlanTier, type AccountPoolData, type ManagedAccount } from '../../common/pool-types.ts';
 import { renderDuplicateBadge } from './duplicate-badge.ts';
 import { resolveFamilyActiveIds, resolveFamilyPinnedIds } from './active-account-ids.ts';
@@ -122,7 +122,9 @@ export function AccountsPanel(props: AccountsPanelProps): unknown {
 		};
 		const displayAlias = accountDisplayAlias(acc, accIndex, t);
 
-		const childModels = isExpanded ? buildAccountModelRows(acc, accountModels?.[acc.id]) : [];
+		const hasClaude = accountHasFamilyAccess(acc, 'anthropic', accountModels?.[acc.id], now);
+		const hasOpenAi = accountHasFamilyAccess(acc, 'openai', accountModels?.[acc.id], now);
+		const childModels = (hasClaude || hasOpenAi) && isExpanded ? buildAccountModelRows(acc, accountModels?.[acc.id]) : [];
 		const renderQuotaBar = (label: string, familyKey: QuotaFamily): unknown => {
 			const cooling = isFamilyCooling(acc, familyKey, now);
 			const isFamActive = Boolean(acc.enabled && !isAuthRequired && !cooling && activeIds[familyKey] === acc.id);
@@ -159,14 +161,11 @@ export function AccountsPanel(props: AccountsPanelProps): unknown {
 				renderQuotaBar('Gemini', 'google'),
 				// Merged group: an extra argon row is not a second ledger (2026-11-25).
 				(!argonSharesGoogleGroup(acc) && (acc.quotas.argon !== undefined || isFamilyInCooldown(acc, 'argon', now))) ? renderQuotaBar('Argon', 'argon') : null,
-				h(Button, {
+				(hasClaude || hasOpenAi) ? h(Button, {
 					variant: 'dashed',
 					style: {
 						color: isExpanded ? 'var(--dsw-alias-state-business-primary, #3b82f6)' : 'var(--agy-text-secondary)',
-						padding: '3px 8px',
-						fontSize: '11px',
-						margin: '4px 0 2px 0',
-						gap: '4px',
+						padding: '3px 8px', fontSize: '11px', margin: '4px 0 2px 0', gap: '4px',
 					},
 					onClick: () => toggleExpand(acc.id),
 				},
@@ -175,10 +174,10 @@ export function AccountsPanel(props: AccountsPanelProps): unknown {
 					!isExpanded && collapsedCoolingNames.length > 0
 						? h('span', { style: { color: '#f59e0b', fontWeight: 700 } }, t('account.collapsedCoolingHint', { families: collapsedCoolingNames.join(', ') }))
 						: null,
-				),
-				isExpanded ? h('div', { key: 'expanded-details' },
-					renderQuotaBar('Claude', 'anthropic'),
-					renderQuotaBar('GPT-OSS', 'openai'),
+				) : null,
+				(hasClaude || hasOpenAi) && isExpanded ? h('div', { key: 'expanded-details' },
+					hasClaude ? renderQuotaBar('Claude', 'anthropic') : null,
+					hasOpenAi ? renderQuotaBar('GPT-OSS', 'openai') : null,
 					childModels.length > 0 ? renderChildModels(t, childModels) : null,
 				) : null,
 			),
