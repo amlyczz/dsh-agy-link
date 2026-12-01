@@ -898,7 +898,7 @@ test('AccountsPanel hides Claude/GPT-OSS expand button and bars when account has
       handlers: baseHandlers,
     }))
 
-  // Gemini-only account: no Claude/GPT-OSS quota, cooldown, or catalog models.
+  // Gemini-only account with no child models: hides the expand button entirely.
   const geminiOnly = {
     id: 'acc_gemini_only',
     alias: 'Gemini Only',
@@ -910,12 +910,23 @@ test('AccountsPanel hides Claude/GPT-OSS expand button and bars when account has
       google: { remainingFraction: 0.9, resetTime: new Date(now + 3_600_000).toISOString(), updatedAt: now },
     },
   }
-  const collapsedTree = render(geminiOnly, false, [{ id: 'gemini-4-neon', name: 'Gemini 4 Neon' }])
-  assert.equal(collapsedTree.includes('account.expandOthers'), false, 'must hide expand button when account has neither Claude nor GPT-OSS')
-  const expandedTree = render(geminiOnly, true, [{ id: 'gemini-4-neon', name: 'Gemini 4 Neon' }])
-  assert.equal(expandedTree.includes('account.collapseOthers'), false, 'must hide collapse button even if expandedModels is set')
-  assert.equal(expandedTree.includes('"data-family":"anthropic"'), false, 'must not render Claude quota bar without access')
-  assert.equal(expandedTree.includes('"data-family":"openai"'), false, 'must not render GPT-OSS quota bar without access')
+  const emptyCollapsedTree = render(geminiOnly, false)
+  assert.equal(emptyCollapsedTree.includes('account.expandOthers'), false, 'must hide Claude/GPT-OSS label without access')
+  assert.equal(emptyCollapsedTree.includes('account.expandModels'), false, 'must hide expand button when neither secondary families nor child models exist')
+  const emptyExpandedTree = render(geminiOnly, true)
+  assert.equal(emptyExpandedTree.includes('"data-family":"anthropic"'), false, 'must not render Claude quota bar without access')
+  assert.equal(emptyExpandedTree.includes('"data-family":"openai"'), false, 'must not render GPT-OSS quota bar without access')
+
+  // Gemini-only account WITH discovered model details: keeps expand button with
+  // model-details label and renders per-model details without Claude/GPT-OSS bars.
+  const geminiCatalogCollapsed = render(geminiOnly, false, [{ id: 'gemini-4-neon', name: 'Gemini 4 Neon' }])
+  assert.equal(geminiCatalogCollapsed.includes('account.expandOthers'), false, 'must not mention Claude/GPT-OSS when account only has Gemini')
+  assert.ok(geminiCatalogCollapsed.includes('account.expandModels'), 'must keep expand button for model details')
+  const geminiCatalogExpanded = render(geminiOnly, true, [{ id: 'gemini-4-neon', name: 'Gemini 4 Neon' }])
+  assert.ok(geminiCatalogExpanded.includes('account.collapseModels'), 'must show collapse model details label when expanded')
+  assert.ok(geminiCatalogExpanded.includes('Gemini 4 Neon'), 'must still render per-model details when expanded')
+  assert.equal(geminiCatalogExpanded.includes('"data-family":"anthropic"'), false, 'must not render Claude quota bar without access')
+  assert.equal(geminiCatalogExpanded.includes('"data-family":"openai"'), false, 'must not render GPT-OSS quota bar without access')
 
   // Claude-only account: shows expand button and renders only Claude bar when expanded.
   const claudeOnly = {
@@ -945,8 +956,9 @@ test('AccountsPanel hides Claude/GPT-OSS expand button and bars when account has
   assert.ok(bothExpanded.includes('"data-family":"anthropic"'), 'must render Claude quota bar')
   assert.ok(bothExpanded.includes('"data-family":"openai"'), 'must render GPT-OSS quota bar')
 
-  // Stale third-party quotas & cooldowns must be hidden when authoritative
-  // accountModels only contains Gemini.
+  // Stale third-party quotas & cooldowns must not show Claude/GPT-OSS bars when
+  // authoritative accountModels only contains Gemini, while still allowing
+  // expansion to inspect Gemini model details.
   const staleRevoked = {
     ...both,
     id: 'acc_stale_revoked',
@@ -954,11 +966,15 @@ test('AccountsPanel hides Claude/GPT-OSS expand button and bars when account has
       anthropic: { cooldownUntil: now + 3_600_000, reason: '429', consecutiveFailures: 1 },
     },
   }
-  const revokedTree = render(staleRevoked, true, [{ id: 'gemini-4-hydrogen', name: 'Gemini 4 Hydrogen' }])
-  assert.equal(revokedTree.includes('account.expandOthers'), false, 'must hide expand button when catalog only has Gemini')
-  assert.equal(revokedTree.includes('account.collapseOthers'), false, 'must hide collapse button when catalog only has Gemini')
-  assert.equal(revokedTree.includes('"data-family":"anthropic"'), false, 'must not render stale Claude quota bar')
-  assert.equal(revokedTree.includes('"data-family":"openai"'), false, 'must not render stale GPT-OSS quota bar')
+  const revokedCollapsed = render(staleRevoked, false, [{ id: 'gemini-4-hydrogen', name: 'Gemini 4 Hydrogen' }])
+  assert.equal(revokedCollapsed.includes('account.expandOthers'), false, 'must not show Claude/GPT-OSS expand label when catalog only has Gemini')
+  assert.ok(revokedCollapsed.includes('account.expandModels'), 'must still offer model-details expand button')
+  assert.equal(revokedCollapsed.includes('account.collapsedCoolingHint'), false, 'must not show stale Claude cooling hint')
+  const revokedExpanded = render(staleRevoked, true, [{ id: 'gemini-4-hydrogen', name: 'Gemini 4 Hydrogen' }])
+  assert.ok(revokedExpanded.includes('account.collapseModels'), 'must show collapse model details label')
+  assert.ok(revokedExpanded.includes('Gemini 4 Hydrogen'), 'must render Gemini model details')
+  assert.equal(revokedExpanded.includes('"data-family":"anthropic"'), false, 'must not render stale Claude quota bar')
+  assert.equal(revokedExpanded.includes('"data-family":"openai"'), false, 'must not render stale GPT-OSS quota bar')
 
   // Claude-only catalog with mirrored openai quota: renders Claude only.
   const claudeOnlyCatalogExpanded = render(both, true, [

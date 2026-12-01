@@ -124,7 +124,8 @@ export function AccountsPanel(props: AccountsPanelProps): unknown {
 
 		const hasClaude = accountHasFamilyAccess(acc, 'anthropic', accountModels?.[acc.id], now);
 		const hasOpenAi = accountHasFamilyAccess(acc, 'openai', accountModels?.[acc.id], now);
-		const childModels = (hasClaude || hasOpenAi) && isExpanded ? buildAccountModelRows(acc, accountModels?.[acc.id]) : [];
+		const childModels = buildAccountModelRows(acc, accountModels?.[acc.id]);
+		const canExpand = hasClaude || hasOpenAi || childModels.length > 0;
 		const renderQuotaBar = (label: string, familyKey: QuotaFamily): unknown => {
 			const cooling = isFamilyCooling(acc, familyKey, now);
 			const isFamActive = Boolean(acc.enabled && !isAuthRequired && !cooling && activeIds[familyKey] === acc.id);
@@ -161,7 +162,7 @@ export function AccountsPanel(props: AccountsPanelProps): unknown {
 				renderQuotaBar('Gemini', 'google'),
 				// Merged group: an extra argon row is not a second ledger (2026-11-25).
 				(!argonSharesGoogleGroup(acc) && (acc.quotas.argon !== undefined || isFamilyInCooldown(acc, 'argon', now))) ? renderQuotaBar('Argon', 'argon') : null,
-				(hasClaude || hasOpenAi) ? h(Button, {
+				canExpand ? h(Button, {
 					variant: 'dashed',
 					style: {
 						color: isExpanded ? 'var(--dsw-alias-state-business-primary, #3b82f6)' : 'var(--agy-text-secondary)',
@@ -170,12 +171,12 @@ export function AccountsPanel(props: AccountsPanelProps): unknown {
 					onClick: () => toggleExpand(acc.id),
 				},
 					uiIcon(isExpanded ? 'chevronUp' : 'chevronDown', 10),
-					h('span', null, isExpanded ? t('account.collapseOthers') : t('account.expandOthers')),
+					h('span', null, t((hasClaude || hasOpenAi) ? (isExpanded ? 'account.collapseOthers' : 'account.expandOthers') : (isExpanded ? 'account.collapseModels' : 'account.expandModels'))),
 					!isExpanded && collapsedCoolingNames.length > 0
 						? h('span', { style: { color: '#f59e0b', fontWeight: 700 } }, t('account.collapsedCoolingHint', { families: collapsedCoolingNames.join(', ') }))
 						: null,
 				) : null,
-				(hasClaude || hasOpenAi) && isExpanded ? h('div', { key: 'expanded-details' },
+				canExpand && isExpanded ? h('div', { key: 'expanded-details' },
 					hasClaude ? renderQuotaBar('Claude', 'anthropic') : null,
 					hasOpenAi ? renderQuotaBar('GPT-OSS', 'openai') : null,
 					childModels.length > 0 ? renderChildModels(t, childModels) : null,

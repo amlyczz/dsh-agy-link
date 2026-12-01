@@ -85,6 +85,7 @@ export const en: AgyDictionary = {
   'aria.aliasInput': 'Account alias', 'aria.proxyInput': 'Dedicated proxy URL', 'aria.authCodeInput': 'Authorization code or callback URL', 'aria.closeToast': 'Dismiss notification',
   'account.details': 'Details', 'account.collapse': 'Collapse',
   'account.expandOthers': 'Expand Claude & GPT-OSS quotas', 'account.collapseOthers': 'Collapse Claude & GPT-OSS quotas', 'account.otherModels': 'Claude / GPT quotas',
+  'account.expandModels': 'Expand model details', 'account.collapseModels': 'Collapse model details',
   'account.sync': 'Sync', 'account.syncing': 'Syncing...', 'account.syncTitle': 'Refresh this account (sync email, quota, and models after switching accounts)',
   'account.models': 'Per-model details:', 'account.clearCooldown': 'Clear cooldown', 'account.clearCooldownDone': 'Cooldown cleared',
   'account.collapsedCoolingHint': ' ({families} cooling down)', 'account.poolHeading': 'Account Pool ({count})',
