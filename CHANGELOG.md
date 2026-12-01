@@ -1,5 +1,19 @@
 # Changelog
 
+## 0.6.121 (2026-12-02)
+
+### English
+
+- **Fix(accounts): the "Expand Claude & GPT-OSS quotas" section appears only for accounts that can use those families (merges PR #249 by @Ronnoc).** A Gemini-only account no longer shows an expand toggle that leads to two empty quota bars. Access is read from the account's cached quota bucket, an active cooldown, or its discovered per-account catalog — the same evidence the panel already lists — and each bar renders only for a family the account actually has.
+- **Fix(accounts): an account nobody has asked about yet keeps its expand entry.** As merged, the check answered "no access" whenever it found none of that evidence — which is the normal state of a freshly added account until its first quota poll and model discovery have run. The control would have vanished for exactly the user who had just added an account, then come back on its own. "No access" now needs evidence that the account was ever asked (a stored quota bucket, a cooldown it once served, or an answer from discovery); once any of them lands the behaviour is the PR's.
+- **Docs: the agy 1.5.21 model lineup drift is recorded, not applied.** `agy models` on 1.5.21 stops listing the whole Argon family, every 3.x Flash, 3.1 Pro and both Claude families, and adds `gemini-4-hydrogen-xhigh` plus two Orchestrator tiers, while v0.6.120 only followed the 3.8 Flash retirement. The evidence points at account-scoped visibility rather than a global retirement — 1.5.21 shipped without release notes, model visibility has always depended on sign-in and account type, the same machine's 1.5.20 discovery still lists Claude, and four families leaving at once appears in no changelog — so the offline fallback lineup is left as it is rather than removing models users may still be able to run. The backlog records both outcomes and how to tell them apart.
+
+### 中文
+
+- **修复(账号)：只有能使用 Claude / GPT-OSS 的账号才显示“展开 Claude 与 GPT-OSS 配额”（合并 PR #249，作者 @Ronnoc）。** 纯 Gemini 账号不再出现一个点开后只有两条空配额条的开关。权限依据与面板已有的信息同源——账号缓存的配额桶、生效中的冷却、或其按账号发现的模型清单——并且每个家族的配额条只在账号确实拥有该家族时渲染。
+- **修复(账号)：尚未被询问过的账号保留展开入口。** 按合并时的写法，只要找不到上述任何依据就判为“无权限”——而这对刚添加的账号是常态，要到首次配额轮询和模型发现跑过为止。于是这个控件恰好在用户刚添加账号后消失，之后又自己回来。现在“无权限”需要账号**曾被询问过**的证据（已存的配额桶、曾服务过的冷却、或发现给出的答案）；其中任一落地后，行为与 PR 完全一致。
+- **文档：记录 agy 1.5.21 的型号清单漂移，但不照单应用。** 1.5.21 的 `agy models` 不再列出整个 Argon 家族、所有 3.x Flash、3.1 Pro 与两个 Claude 家族，新增 `gemini-4-hydrogen-xhigh` 与两个 Orchestrator 档位；而 v0.6.120 只跟随了 3.8 Flash 的退役。证据指向**账号可见范围**而非全局退役——1.5.21 没有发布说明、模型可见性一直取决于登录身份与账号类型、同一台机器上 1.5.20 的发现结果仍含 Claude、四大家族同时消失不见于任何版本说明——因此离线兜底清单保持原样，不去删除用户可能仍能运行的模型。待办里记录了两种结论及区分方法。
+
 ## 0.6.120 (2026-12-01)
 
 ### English
