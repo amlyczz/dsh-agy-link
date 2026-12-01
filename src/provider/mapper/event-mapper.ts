@@ -15,7 +15,7 @@
 // as before; thinking-only turns stay token-annotated because agy print
 // mode never streams the thoughts themselves.
 import type { LlmFailure, StreamChunk } from '@deepseek-ai/dsh-llm'
-import { isAgyQuotaBannerLine, isNonConsumableResultError, type AgyEvent, type RawUsage } from '../../common/types.ts'
+import { isAgyFailureBanner, isAgyQuotaBannerLine, isNonConsumableResultError, type AgyEvent, type RawUsage } from '../../common/types.ts'
 import { type CompactionNotice, renderCompactionMarker } from '../../common/compaction.ts'
 import { buildGoalCompleteToolCallBlock, buildPlanExitToolCallBlock, type GoalContext, type HostToolSupport } from '../../host/dsh-goal.ts'
 import { askSynthesisChunks, isAcpAskStep, type AskStepLike } from '../../host/dsh-ask.ts'
@@ -144,7 +144,7 @@ export class EventMapper {
     if (this.pendingWarnFrag === '') return
     const raw = this.pendingWarnFrag
     this.pendingWarnFrag = ''
-    if (dropQuotaBanner && isAgyQuotaBannerLine(raw)) return
+    if (dropQuotaBanner && (isAgyQuotaBannerLine(raw) || isAgyFailureBanner(raw))) return
     this.sawTextStep = true
     yield* this.ensureBlock('text')
     const d = this.appendDelta(formatAssistantText(raw, this.opts.mediaBaseUrl))

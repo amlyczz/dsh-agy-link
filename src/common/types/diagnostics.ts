@@ -266,14 +266,116 @@ export function isHardQuotaResultError(ok: boolean, error?: string, response?: s
   return Boolean(response && looksLikeHardRateLimit(response) && !isTransientBurstRateLimit(response))
 }
 
+const AGY_INFRA_BANNER =
+  /(failed to construct (?:the )?executor|plan model not specified|failed to fetch user info|proxyconnect)/i
+const AGY_TRANSIENT_INFRA_BANNER = /(failed to fetch user info|proxyconnect)/i
+const AGY_TRANSIENT_BANNER =
+  /^⚠\uFE0F?\s*(?:(?:UNAUTHENTICATED\s*\(code 401\)|INTERNAL\s*\(code 500\)|UNAVAILABLE\s*\(code 503\)|DEADLINE_EXCEEDED\s*\(code 504\)|NOT_FOUND\s*\(code 404\))|There was a network issue connecting to the server|Our servers are experiencing high traffic|Model produced invalid output)/i
+const AGY_POLICY_BANNER =
+  /^⚠\uFE0F?\s*(?:You do not have a valid license of this product)/i
+
+const AGY_BANNER_CONTINUATION_RE =
+  /(?:try again|unavailable|timeout|timed out|proxyconnect|invalid|error|credentials|administrator|license|code \d+|#\d+)/i
+
+function isAgyBannerTwoLineContinuation(firstLine: string, secondLine: string): boolean {
+  return !/[.!?。]$/.test(firstLine.trim()) || AGY_BANNER_CONTINUATION_RE.test(secondLine)
+}
+
+/** Recognise agy's own 1-2 line infrastructure, policy, or transient upstream banners sent as end_turn text. */
+export function isAgyFailureBanner(text: string): boolean {
+  const body = text.trim()
+  if (body === '') return false
+  const lines = body.split(/\r?\n/).map((l) => l.trim()).filter(Boolean)
+  if (lines.length === 0 || lines.length > 2) return false
+  if (lines.length === 2 && !isAgyBannerTwoLineContinuation(lines[0]!, lines[1]!)) return false
+  return AGY_INFRA_BANNER.test(body) || AGY_TRANSIENT_BANNER.test(body) || AGY_POLICY_BANNER.test(body)
+}
+
+/**
+ * True when text (or its trailing standalone `⚠` banner) is a transient
+ * upstream / transport / model-glitch banner where a bounded retry can succeed.
+ */
+export function isTransientUpstreamBanner(text?: string): boolean {
+  const banner = extractAgyFailureBanner(text)
+  if (banner === undefined) return false
+  return AGY_TRANSIENT_BANNER.test(banner) || AGY_TRANSIENT_INFRA_BANNER.test(banner)
+}
+
+/**
+ * Extract a trailing standalone agy failure banner from assistant text or
+ * result envelope text without false-positives on multi-line prose.
+ */
+export function extractAgyFailureBanner(text?: string): string | undefined {
+  if (!text) return undefined
+  const lines = text.split(/\r?\n/).map((l) => l.trim()).filter(Boolean)
+  if (lines.length === 0) return undefined
+  if (lines.length <= 2) {
+    const joined = lines.join('\n')
+    if (isAgyFailureBanner(joined)) return joined
+  }
+  const last = lines[lines.length - 1]!
+  if (/^⚠\uFE0F?\s+/.test(last) && isAgyFailureBanner(last)) return last
+  if (lines.length >= 2) {
+    const prev = lines[lines.length - 2]!
+    if (/^⚠\uFE0F?\s+/.test(prev) && isAgyFailureBanner(`${prev}\n${last}`)) {
+      return `${prev}\n${last}`
+    }
+  }
+  return undefined
+}
+
+/**
+ * The trailing banner after one more text chunk, or null when the chunk is not
+ * banner text. A chunk starts a banner when it is one by itself; it CONTINUES a
+ * pending one when the two together are still a single banner — at most two
+ * lines, status glyph first — so a banner agy streams in pieces never has its
+ * tail mistaken for a reply.
+ */
+export function failureBannerAfter(previous: string | null, chunk: string): string | null {
+  const text = chunk.trim()
+  if (isAgyFailureBanner(text)) return text
+  if (previous !== null && isAgyFailureBanner(`${previous}\n${text}`)) return `${previous}\n${text}`
+  return null
+}
+
+/**
+ * Whether the stream currently ENDS on a failure banner. Any event that is not
+ * banner text clears it, so only a banner left dangling at the very end counts:
+ * a real reply that merely quotes one earlier in the turn is untouched.
+ */
+export class TrailingBannerTracker {
+  private banner: string | null = null
+  /** Record one event; true when it is (a continuation of) the trailing banner. */
+  note(ev: { kind: string; stepKind?: string; text?: string }): boolean {
+    if (ev.kind === 'step' && ev.stepKind === 'text') {
+      const next = failureBannerAfter(this.banner, ev.text ?? '')
+      if (next !== null) {
+        this.banner = next
+        return true
+      }
+    }
+    if (ev.kind !== 'init') this.banner = null
+    return false
+  }
+  /** The banner the stream ends on, or null. */
+  get current(): string | null {
+    return this.banner
+  }
+  reset(): void {
+    this.banner = null
+  }
+}
+
 /**
  * True when a result envelope represents a non-consumable account/policy
  * failure even when partial response text was already buffered or agy closed
- * the turn normally after emitting a `⚠` quota banner.
+ * the turn normally after emitting a `⚠` quota or upstream failure banner.
  */
 export function isNonConsumableResultError(ok: boolean, error?: string, response?: string): boolean {
   if (isHardQuotaResultError(ok, error, response)) return true
+  if (extractAgyFailureBanner(response) !== undefined) return true
   if (ok) return false
+  if (error && isAgyFailureBanner(error)) return true
   if (looksLikeTosViolation(error) || looksLikeTosViolation(response)) return true
   if (looksLikeValidationRequired(error) || looksLikeValidationRequired(response)) return true
   if (error && (looksLikeEligibilityFailure(error) || looksLikeAuthFailure(error))) return true

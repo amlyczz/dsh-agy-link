@@ -3,10 +3,12 @@
 // (src/host/external-lease.ts), so a run reported by an external process moves
 // the pool exactly the way the same failure inside this plugin would.
 import {
+  extractAgyFailureBanner,
   extractQuotaErrorModel,
   isHardQuotaResultError,
   isNonConsumableResultError,
   isTransientBurstRateLimit,
+  isTransientUpstreamBanner,
   looksLikeAuthFailure,
   looksLikeEligibilityFailure,
   looksLikeHardRateLimit,
@@ -47,6 +49,7 @@ export type RunFailure =
   | { kind: 'model_unsupported'; error: string }
   | { kind: 'eligibility'; error: string }
   | { kind: 'auth'; error: string }
+  | { kind: 'transient'; error: string }
   | { kind: 'non_consumable'; error: string }
 
 export const NOT_SIGNED_IN_ERROR = 'agy is not signed in — run /agy auth'
@@ -106,7 +109,8 @@ export function settleRunFailure(
     }
   }
 
-  const nonConsumable = resultOk === false && isNonConsumableResultError(false, resultError, resultText)
+  const trailingBanner = extractAgyFailureBanner(resultText) ?? extractAgyFailureBanner(text)
+  const nonConsumable = isNonConsumableResultError(resultOk !== false, resultError, resultText) || trailingBanner !== undefined
   if (nonConsumable || text === '') {
     if (looksLikeEligibilityFailure(rawErr)) {
       if (pool && account) pool.advanceAccount(account.id, family, model)
@@ -119,7 +123,12 @@ export function settleRunFailure(
       }
       return { kind: 'auth', error: NOT_SIGNED_IN_ERROR }
     }
-    if (nonConsumable) return { kind: 'non_consumable', error: rawErr || resultText }
+    if (nonConsumable) {
+      const msg = trailingBanner ?? (rawErr || resultText)
+      return isTransientUpstreamBanner(msg)
+        ? { kind: 'transient', error: msg }
+        : { kind: 'non_consumable', error: msg }
+    }
   }
   return null
 }

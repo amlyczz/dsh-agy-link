@@ -36,13 +36,13 @@ import { buildPromptFailure } from './prompt-failure.ts'
 import { acpPromptResultToAgyEvent, acpUpdateToAgyEvents, createAcpStreamState } from './protocol.ts'
 import { rebuildAcpSession } from './rebuild.ts'
 import {
+  buildAcpPromptOutcome,
   finishAcpAttempt,
   identityFailureKind,
   isAgyFailureBanner,
-  buildAcpPromptOutcome,
+  recoverAcpPromptResult,
   settleEarlyAbort,
   settleIdentityFailure,
-  shouldSelfHealAcpResult,
   type AcpPromptOutcome,
   TrailingBannerTracker,
 } from './settle.ts'
@@ -234,28 +234,26 @@ async function runAcpPrompt(opts: {
       throw new Error(liveQf.rawErrorText)
     }
     const isCancelled = () => recorder.rec.isAbortRequested || result.stopReason === 'cancelled' || result.stopReason === 'canceled'
-    let selfHealed = false
-    let resEv = acpPromptResultToAgyEvent(sid, result, streamState.accumulatedText, streamState.lastContextUsed)
-    if (
-      !input.isAux &&
-      !input.signal?.aborted &&
-      !quotaCancelled &&
-      !isCancelled() &&
-      shouldSelfHealAcpResult(resEv, { sawText, sawThinking, sawTools })
-    ) {
-      selfHealed = true
-      deps.log?.(`acp self-heal: retrying empty/invalid model output on same session ${sid}`)
-      streamState.accumulatedText = ''
-      banners.reset()
-      result = await runOnePrompt('Continue and provide your response.', false)
-      subTracker?.flush()
-      flushTranscriptUsage()
-      liveQf = quotaCtrl.failoverState()
-      if (liveQf !== null) {
-        throw new Error(liveQf.rawErrorText)
-      }
-      resEv = acpPromptResultToAgyEvent(sid, result, streamState.accumulatedText, streamState.lastContextUsed)
-    }
+    const canRetryTurn = () => !input.isAux && !input.signal?.aborted && !quotaCancelled && !isCancelled()
+    const { resEv, selfHealed, danglingBanner } = await recoverAcpPromptResult({
+      deps,
+      input,
+      sid,
+      initialResEv: acpPromptResultToAgyEvent(sid, result, streamState.accumulatedText, streamState.lastContextUsed),
+      banners,
+      flags: { sawText, sawThinking, sawTools, sawRealOutput },
+      canRetryTurn,
+      nudgeAndRefresh: async () => {
+        streamState.accumulatedText = ''
+        banners.reset()
+        result = await runOnePrompt('Continue and provide your response.', false)
+        subTracker?.flush()
+        flushTranscriptUsage()
+        liveQf = quotaCtrl.failoverState()
+        if (liveQf !== null) throw new Error(liveQf.rawErrorText)
+        return acpPromptResultToAgyEvent(sid, result, streamState.accumulatedText, streamState.lastContextUsed)
+      },
+    })
     if (!input.isAux) {
       reportAcpCacheTurn({
         deps,
@@ -278,7 +276,6 @@ async function runAcpPrompt(opts: {
     if (resEv.kind === 'result' && !resEv.ok && (resEv.response === '' || isNonConsumableResultError(resEv.ok, resEv.error, resEv.response))) {
       throw new Error(resEv.error ?? 'ACP prompt returned error without response')
     }
-    const danglingBanner = banners.current
     if (sawRealOutput && danglingBanner !== null) {
       throw new Error(`ACP prompt ended with upstream error banner: ${firstLine(danglingBanner)}`)
     }

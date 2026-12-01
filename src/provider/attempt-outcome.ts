@@ -9,7 +9,9 @@ import { LlmError, type StreamChunk } from '@deepseek-ai/dsh-llm'
 import { withRunLogTail } from './failure-log-tail.ts'
 import {
   Err,
+  extractAgyFailureBanner,
   extractAgyQuotaBanner,
+  isAgyFailureBanner,
   isHardQuotaResultError,
   isTransportFailure,
   looksLikeAuthFailure,
@@ -17,6 +19,7 @@ import {
   looksLikeRateLimit,
   looksLikeTosViolation,
   networkRetryDelayMs,
+  TrailingBannerTracker,
   type AgyEvent,
   type PluginConfig,
 } from '../common/types.ts'
@@ -281,6 +284,15 @@ export async function* dispatchCredentialSlot(
   return createAttemptSlot(release, slotLease, deps.log)
 }
 
+function trailingAgyFailureBanner(rec: RunRecording): string | null {
+  const tracker = new TrailingBannerTracker()
+  for (let i = 0; i < rec.length; i++) {
+    const ev = rec.eventAt(i)
+    if (ev && ev.kind !== 'result') tracker.note(ev)
+  }
+  return tracker.current
+}
+
 /** Evidence + failure for one settled run (pure classification inputs). */
 function classifyRun(input: {
   cfg: PluginConfig
@@ -304,9 +316,13 @@ function classifyRun(input: {
     && looksLikeTosViolation(r.response)
   const errorResponseTos = r !== null && !r.ok && looksLikeTosViolation(r.response)
   const errorResponseHardQuota = r !== null && isHardQuotaResultError(r.ok, r.error, r.response)
+  const errorResponseFailureBanner = r !== null
+    ? (extractAgyFailureBanner(r.response) ?? (!r.ok && r.error && isAgyFailureBanner(r.error) ? r.error : undefined))
+    : undefined
+  const failureBanner = errorResponseFailureBanner ?? trailingAgyFailureBanner(rec) ?? undefined
   const liveQuota = quotaFailover !== null
   const consumable =
-    !liveQuota && r !== null && (r.ok || r.response !== '') && !zeroUsageTos && !errorResponseTos && !errorResponseHardQuota
+    !liveQuota && r !== null && (r.ok || r.response !== '') && !zeroUsageTos && !errorResponseTos && !errorResponseHardQuota && failureBanner === undefined
   const runLogText = readAgyRunLogText(runLogHome, runLogsBefore)
   const logQuotaHint =
     !consumable && !liveQuota
@@ -324,6 +340,7 @@ function classifyRun(input: {
     !consumable && r && (!r.ok || zeroUsageTos || errorResponseHardQuota)
       ? (r.error ?? (errorResponseHardQuota ? (extractAgyQuotaBanner(r.response) ?? r.response) : r.response))
       : '',
+    failureBanner,
     liveQuota ? quotaFailover.rawErrorText : '',
     logQuotaHint,
   ]
@@ -351,6 +368,7 @@ function classifyRun(input: {
     rawErrText,
     isRateLimit,
     silentTimeout,
+    ...(failureBanner !== undefined ? { failureBanner } : {}),
   })
   if (failure && liveQuota && failure.code === Err.RATE_LIMIT && parser.stats.lastResultError === undefined && outcome.stderrTail === '') {
     failure.message = 'Google Antigravity quota / rate limit reached (subagent/tool): ' + quotaFailover.errorText

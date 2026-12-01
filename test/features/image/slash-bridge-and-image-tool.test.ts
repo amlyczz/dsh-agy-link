@@ -505,6 +505,22 @@ test('runAgyOnce handles headless deny on empty exit-0, structured_output, effor
       '  console.log(JSON.stringify({ event: "result", result: { conversation_id: "c-m2", status: "OK", response: "served by account 2" } }))',
       '  process.exit(0)',
       '}',
+      'if (mode === "transient-banner") {',
+      '  const calls = logFile ? readFileSync(logFile, "utf8").trim().split("\\n").filter(Boolean).length : 1',
+      '  if (calls === 1) {',
+      '    const msg = "⚠ There was a network issue connecting to the server, please try again."',
+      '    console.log(JSON.stringify({ event: "step_update", step_update: { step_index: 0, step_type: "agent_response", text_delta: msg } }))',
+      '    console.log(JSON.stringify({ event: "result", result: { conversation_id: "c-tr-1", status: "DONE", response: msg } }))',
+      '    process.exit(0)',
+      '  }',
+      '  console.log(JSON.stringify({ event: "result", result: { conversation_id: "c-tr-2", status: "OK", response: "recovered after transient banner" } }))',
+      '  process.exit(0)',
+      '}',
+      'if (mode === "license-banner") {',
+      '  const msg = "⚠ You do not have a valid license of this product. (#3501)"',
+      '  console.log(JSON.stringify({ event: "result", result: { conversation_id: "c-lic", status: "DONE", response: msg } }))',
+      '  process.exit(0)',
+      '}',
     ].join('\n'),
   )
 
@@ -570,4 +586,24 @@ test('runAgyOnce handles headless deny on empty exit-0, structured_output, effor
   const mnrLogs = readFileSync(logFile, 'utf8').trim().split('\n').filter(Boolean)
   assert.equal(mnrLogs.length, 2)
   assert.equal(pool.isModelSupported(firstAcc, 'gemini-4-hydrogen'), false)
+
+  // Case 5: transient upstream banner with ok=true retries on the same single account and succeeds
+  writeFileSync(logFile, '')
+  process.env.FAKE_ONESHOT_MODE = 'transient-banner'
+  const singlePool = new AccountPoolManager(join(dir, 'pool-single'))
+  const trRes = await runAgyOnce(
+    { ...baseOneShotDeps, pool: () => singlePool },
+    { prompt: 'hi', model: 'gemini-4-hydrogen' },
+  )
+  assert.equal(trRes.ok, true, trRes.error)
+  assert.equal(trRes.text, 'recovered after transient banner')
+  assert.equal(readFileSync(logFile, 'utf8').trim().split('\n').filter(Boolean).length, 2)
+
+  // Case 6: deterministic policy banner (#3501) fails cleanly without retrying or treating as ok=true
+  writeFileSync(logFile, '')
+  process.env.FAKE_ONESHOT_MODE = 'license-banner'
+  const licRes = await runAgyOnce(baseOneShotDeps, { prompt: 'hi' })
+  assert.equal(licRes.ok, false)
+  assert.match(licRes.error ?? '', /#3501/)
+  assert.equal(readFileSync(logFile, 'utf8').trim().split('\n').filter(Boolean).length, 1)
 })

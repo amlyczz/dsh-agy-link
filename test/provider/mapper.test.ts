@@ -5,6 +5,7 @@ import { EventMapper, normalizeFileLinks, rewriteImageMarkdown, suffixDelta, usa
 import { mirrorCallId, parseMirrorCallId } from '../../src/host/recording.ts'
 import { parseMirrorInvocation } from '../../src/host/mirror-tool.ts'
 import { classifyEvent } from '../../src/host/parser.ts'
+import { Err } from '../../src/common/types.ts'
 
 type FinishChunk = Extract<StreamChunk, { type: 'finish' }>
 type UsageChunk = Extract<StreamChunk, { type: 'usage' }>
@@ -865,6 +866,23 @@ test('classifyEvent and EventMapper treat CANCELED tool steps as completed error
   const chunks = Array.from(mapper.map(ev, 4))
   assert.ok(chunks.some((c) => c.type === 'block-start' && c.blockType === 'tool-call'))
   assert.equal(mapper.isFinished, true)
+})
+
+test('EventMapper suppresses transient upstream failure banners across fragments and snapshots', () => {
+  const fragMapper = new EventMapper({ runId: 'run-transient-frag', cutOnTool: false })
+  const f1 = [...fragMapper.map({ kind: 'step', stepKey: 's1', stepKind: 'text', fragment: true, text: '⚠ There was a network issue ' }, 0)]
+  const f2 = [...fragMapper.map({ kind: 'step', stepKey: 's1', stepKind: 'text', fragment: true, text: 'connecting to the server, please try again.' }, 1)]
+  const f3 = [...fragMapper.map({ kind: 'result', conversationId: 'c-tr', ok: true, response: '⚠ There was a network issue connecting to the server, please try again.', usage: {}, raw: {} }, 2)]
+  const f4 = [...fragMapper.emitFailure('error', Err.NETWORK, 'network issue')]
+  const leakedFrag = [...f1, ...f2, ...f3, ...f4].filter((c) => c.type === 'text-delta')
+  assert.equal(leakedFrag.length, 0)
+  assert.equal(fragMapper.isFinished, true)
+
+  const snapMapper = new EventMapper({ runId: 'run-transient-snap', cutOnTool: false })
+  const s1 = [...snapMapper.map({ kind: 'step', stepKey: 's1', stepKind: 'text', text: '⚠ Our servers are experiencing high traffic right now, please try again in a minute.' }, 0)]
+  const s2 = [...snapMapper.map({ kind: 'result', conversationId: 'c-snap', ok: true, response: '⚠ Our servers are experiencing high traffic right now, please try again in a minute.', usage: {}, raw: {} }, 1)]
+  assert.equal([...s1, ...s2].filter((c) => c.type === 'text-delta').length, 0)
+  assert.equal(snapMapper.isFinished, false)
 })
 
 

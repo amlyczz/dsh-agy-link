@@ -6,8 +6,10 @@
 import {
   Err,
   ELIGIBILITY_ERROR_HINT,
+  extractAgyFailureBanner,
   HEADLESS_PERMISSION_ERROR_HINT,
   isTransientBurstRateLimit,
+  isTransientUpstreamBanner,
   looksLikeAiCreditsLow,
   looksLikeContextWindowExceeded,
   looksLikeEligibilityFailure,
@@ -54,6 +56,7 @@ export interface FailureContext {
   rawErrText: string
   isRateLimit: boolean
   silentTimeout: boolean
+  failureBanner?: string
 }
 
 function detailText(c: FailureContext, fallback = ''): string {
@@ -156,6 +159,12 @@ function classifyExitOrFallback(c: FailureContext): AttemptFailure {
   }
   if (c.parser.stats.lastResultError) {
     return { kind: 'error', code: Err.AGY_ERROR, message: 'agy reported an error: ' + c.parser.stats.lastResultError }
+  }
+  const banner = c.failureBanner ?? extractAgyFailureBanner(c.rawErrText)
+  if (banner !== undefined) {
+    return isTransientUpstreamBanner(banner)
+      ? { kind: 'error', code: Err.PROCESS_EXIT, message: 'agy ended with upstream error banner: ' + brief(banner) }
+      : { kind: 'error', code: Err.AGY_ERROR, message: brief(banner) }
   }
   return { kind: 'error', code: Err.INVALID_OUTPUT, message: 'agy produced no result event (' + c.parser.stats.garbage + ' unparseable lines)' }
 }

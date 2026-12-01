@@ -1,5 +1,5 @@
 // Text streaming helpers: suffix-delta accumulation and local-image URL rewrite.
-import { isAgyQuotaBannerLine } from '../../common/types.ts'
+import { isAgyFailureBanner, isAgyQuotaBannerLine } from '../../common/types.ts'
 
 /** Suffix-delta: emit only what grew; fall back to a newline + full text. */
 export function suffixDelta(prev: string, next: string): string {
@@ -150,16 +150,19 @@ export function splitPendingWarn(text: string): { ready: string; pending: string
   return { ready: text, pending: '' }
 }
 
-/** Strip standalone `⚠ <hard quota>` lines emitted by agy inside assistant text. */
+/** Strip standalone `⚠ <hard quota>` or agy failure banner lines emitted inside assistant text. */
 export function stripQuotaBannerLines(text: string): string {
-  if (!text.includes('⚠')) return text
+  if (!text.includes('⚠') && !isAgyFailureBanner(text)) return text
+  if (isAgyFailureBanner(text)) return ''
   const parts = text.split(/(\r?\n)/)
   let out = ''
   for (let i = 0; i < parts.length; i += 2) {
     const line = parts[i] ?? ''
     const sep = parts[i + 1] ?? ''
-    if (isAgyQuotaBannerLine(line)) continue
+    if (isAgyQuotaBannerLine(line) || isAgyFailureBanner(line)) continue
     out += line + sep
   }
   return out
 }
+
+export const stripAgyBannerLines = stripQuotaBannerLines

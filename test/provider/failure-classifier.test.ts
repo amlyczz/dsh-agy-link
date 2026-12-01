@@ -81,3 +81,37 @@ test('headless permission denial (#121) includes actionable permissionMode guida
   assert.equal(f.code, Err.AGY_ERROR)
   assert.match(f.message, /permissionMode|\/agy/i)
 })
+
+test('exit-0 agy failure banners classify as NETWORK, OVERLOADED, PROCESS_EXIT (transient), or AGY_ERROR (policy)', () => {
+  const net = classifyFailure(c({
+    consumable: false,
+    transportFailure: true,
+    rawErrText: '⚠ There was a network issue connecting to the server, please try again.',
+    failureBanner: '⚠ There was a network issue connecting to the server, please try again.',
+  }))!
+  assert.equal(net.code, Err.NETWORK)
+
+  const overloaded = classifyFailure(c({
+    consumable: false,
+    isRateLimit: true,
+    rawErrText: '⚠ Our servers are experiencing high traffic right now, please try again in a minute.',
+    failureBanner: '⚠ Our servers are experiencing high traffic right now, please try again in a minute.',
+  }))!
+  assert.equal(overloaded.code, Err.OVERLOADED)
+
+  const invalidOut = classifyFailure(c({
+    consumable: false,
+    rawErrText: '⚠ Model produced invalid output.',
+    failureBanner: '⚠ Model produced invalid output.',
+  }))!
+  assert.equal(invalidOut.code, Err.PROCESS_EXIT)
+  assert.match(invalidOut.message, /Model produced invalid output/)
+
+  const license = classifyFailure(c({
+    consumable: false,
+    rawErrText: '⚠ You do not have a valid license of this product. (#3501)',
+    failureBanner: '⚠ You do not have a valid license of this product. (#3501)',
+  }))!
+  assert.equal(license.code, Err.AGY_ERROR)
+  assert.match(license.message, /#3501/)
+})

@@ -85,6 +85,22 @@ test('non-consumable failure with partial text, and unclassified output', () => 
   assert.deepEqual(d.calls, [])
   assert.equal(settleRunFailure(d.pool, account, 'google', undefined, facts('boom')), null)
   assert.equal(settleRunFailure(d.pool, account, 'google', undefined, { rawErr: '', resultText: 'ok', resultOk: true, text: 'ok' }), null)
+
+  // ok=true upstream transient banner returns transient without mutating pool
+  const netBanner = '⚠ There was a network issue connecting to the server, please try again.'
+  assert.deepEqual(
+    settleRunFailure(d.pool, account, 'google', undefined, { rawErr: '', resultText: netBanner, resultOk: true, text: netBanner }),
+    { kind: 'transient', error: netBanner },
+  )
+  assert.deepEqual(d.calls, [])
+
+  // ok=true deterministic license banner returns non_consumable without mutating pool
+  const licBanner = '⚠ You do not have a valid license of this product. (#3501)'
+  assert.deepEqual(
+    settleRunFailure(d.pool, account, 'google', undefined, { rawErr: '', resultText: licBanner, resultOk: true, text: licBanner }),
+    { kind: 'non_consumable', error: licBanner },
+  )
+  assert.deepEqual(d.calls, [])
 })
 
 test('settleSlotUnavailable: quarantine, except a primary-reassert failure on a secondary', () => {
