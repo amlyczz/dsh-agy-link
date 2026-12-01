@@ -88,7 +88,7 @@ export interface PluginConfig {
    * kill them on exit). Only processes whose parent is already dead are killed.
    */
   reapOrphanMcp: boolean
-  /** Preserve a newer external standalone AGY sign-in in the Windows credential slot instead of overwriting it (#145). */
+  /** Preserve a newer external standalone AGY sign-in in the Windows credential slot instead of overwriting it (#145, default: true). */
   respectExternalSignIn: boolean
   /**
    * macOS opt-in: use file-based isolated pool credentials exclusively and skip
@@ -435,7 +435,7 @@ export function defaultConfig(): PluginConfig {
      */
     parallelSameAccount: true,
     reapOrphanMcp: true,
-    respectExternalSignIn: false,
+    respectExternalSignIn: true,
     macFileAuthOnly: false,
     /**
      * Cross-session cap on concurrent agy request streams. 0 = UNLIMITED

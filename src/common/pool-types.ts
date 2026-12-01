@@ -555,6 +555,8 @@ export interface AccountPoolData {
   defaultCooldownMs: number
   maxCooldownMs: number
   primaryAccountId?: string
+  /** True after deleting the system-HOME primary while other accounts remain. */
+  primaryDismissed?: boolean
   /** Currently active account id per model family for sticky sequential drain */
   activeAccountIds?: Partial<Record<ModelFamily, string>>
   /**

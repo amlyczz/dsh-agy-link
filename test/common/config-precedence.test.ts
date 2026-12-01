@@ -244,3 +244,11 @@ test('bridge scope honors environment, runtime overrides and entry configuration
   assert.equal(cfg.mcpBridge, false)
   assert.equal(resolveConfig(host, { DSH_AGY_MCP_BRIDGE_SCOPE: 'invalid' }, { mcpBridgeScope: true }).mcpBridgeScope, 'host-only')
 })
+
+test('respectExternalSignIn defaults to true and honours explicit false overrides', () => {
+  assert.equal(defaultConfig().respectExternalSignIn, true)
+  assert.equal(resolveConfig({}, {}, {}).respectExternalSignIn, true)
+  assert.equal(resolveConfig({ respectExternalSignIn: false }, {}, {}).respectExternalSignIn, false)
+  assert.equal(resolveConfig({}, { DSH_AGY_RESPECT_EXTERNAL_SIGN_IN: 'false' }, {}).respectExternalSignIn, false)
+  assert.equal(resolveConfig({}, {}, { respectExternalSignIn: false }).respectExternalSignIn, false)
+})

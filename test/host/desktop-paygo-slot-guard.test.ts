@@ -557,3 +557,40 @@ test('runAgyOnce, runWarmupProbe, and DSH_AGY_RESPECT_EXTERNAL_SIGN_IN honor SSH
     rmSync(dir, { recursive: true, force: true })
   }
 })
+
+test('dismissed primary: resolvePrimaryCredential returns null and recoverPrimaryCredential leaves external q98 slot untouched', async () => {
+  const root = mkdtempSync(join(tmpdir(), 'agy-dismissed-slot-'))
+  const baseDir = join(root, 'pool')
+  const homeDir = join(root, 'home')
+  const q98Dir = join(root, 'acc_q98')
+  mkdirSync(baseDir, { recursive: true })
+  mkdirSync(homeDir, { recursive: true })
+  try {
+    const stalePrimaryRaw = tokenDoc('rt-stale-g98', { email: 'g98@example.com' })
+    const q98Raw = tokenDoc('rt-q98-external', { email: 'q98@example.com' })
+    // Even if a stale .primary-credential.json lingers on disk, a pool with no systemHome/acc_primary must ignore it.
+    writePrimaryCredentialAt({ raw: stalePrimaryRaw, email: 'g98@example.com', savedAt: Date.now() }, baseDir)
+    writeAccountToken(q98Dir, q98Raw)
+
+    const poolOnlyIsolated = {
+      getAccounts: () => [
+        makeAccount('acc_q98', { dir: q98Dir, systemHome: false, email: 'q98@example.com' }),
+      ],
+    }
+
+    const io = memoryIo(q98Raw)
+    const resolved = await resolvePrimaryCredential(poolOnlyIsolated as unknown as AccountPoolManager, {
+      baseDir, homeDir, io, log: () => {},
+    })
+    assert.equal(resolved, null, 'must never return stale .primary-credential.json or adopt accounts[0] when primary was deleted')
+
+    const recovered = await recoverPrimaryCredential(poolOnlyIsolated as unknown as AccountPoolManager, {
+      baseDir, homeDir, io, log: () => {},
+    })
+    assert.deepEqual(recovered, { restored: false, reason: 'unverifiable' })
+    assert.equal(io.current, q98Raw, 'external q98 sign-in in Windows slot must remain untouched')
+    assert.equal(io.writes, 0)
+  } finally {
+    rmSync(root, { recursive: true, force: true })
+  }
+})

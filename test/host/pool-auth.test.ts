@@ -302,3 +302,32 @@ test('beginPrimary completion clears authRequired and cooldowns on primary accou
   assert.equal(installs.length, 1, 'primary login installs the credential into the machine store exactly once')
   assert.ok(installs[0]?.includes('primary_acc'), 'the machine store receives the freshly exchanged token')
 })
+
+test('beginPrimary completion after deleting acc_primary recreates acc_primary without clobbering isolated accounts', async () => {
+  const { pool, quota } = fixture()
+  quota.refreshAccountQuota = async () => null
+  const iso = pool.createAccountSlot('q98')
+  pool.updateAccountQuotas(iso.id, { google: { remainingFraction: 0.9, updatedAt: Date.now() } }, 'q98@example.com')
+  assert.equal(pool.deleteAccount('acc_primary'), true)
+  assert.equal(pool.getPoolData().primaryDismissed, true)
+
+  const flow = new PoolAuthFlow(pool, quota, () => {}, {
+    ...noMachineWrites,
+    openBrowser: async () => true,
+    exchangeCode: async () => ({ access_token: 'recreated_primary_acc', refresh_token: '1//recreated_rt' }),
+    fetchUserEmail: async () => 'newprimary@example.com',
+  })
+  const tempHome = mkdtempSync(join(tmpdir(), 'agy-primary-recreate-'))
+  const started = await flow.beginPrimary()
+  assert.equal(started.ok, true)
+  ;(flow as any).flow.dir = tempHome
+
+  const done = await flow.submitCode('4/1AfRecreatePrimaryCode')
+  assert.equal(done.ok, true)
+  assert.equal(done.code, 'primary_activated')
+  assert.equal(pool.getPoolData().primaryDismissed, undefined)
+  assert.equal(pool.getAccount('acc_primary')?.systemHome, true)
+  assert.equal(pool.getAccount('acc_primary')?.email, 'newprimary@example.com')
+  assert.equal(pool.getAccount(iso.id)?.email, 'q98@example.com')
+  assert.equal(pool.getAccount(iso.id)?.alias, 'q98')
+})

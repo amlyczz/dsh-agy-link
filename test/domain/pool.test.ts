@@ -1178,3 +1178,54 @@ test('shouldPollAccount polls until ALL known quota families are in active coold
     quotas: {},
   }), false)
 })
+
+test('deleting acc_primary sets primaryDismissed, removes stale primary files, and stays deleted across reloads and cross-process persists', () => {
+  const dir = mkdtempSync(join(tmpdir(), 'agy-primary-dismiss-'))
+  const pool = new AccountPoolManager(dir)
+  const iso = pool.createAccountSlot('q98')
+  writeFileSync(join(dir, '.primary-credential.json'), JSON.stringify({ raw: '{"token":{"refresh_token":"1//OLD"}}', email: 'old@gmail.com', savedAt: 1 }))
+  writeFileSync(join(dir, '.last-installed-fingerprint.json'), JSON.stringify({ hash: 'a'.repeat(64), updatedAt: 1 }))
+
+  // Two processes loaded before the deletion: poolStale simulates an older web/CLI process.
+  const poolStale = new AccountPoolManager(dir)
+
+  assert.equal(pool.deleteAccount('acc_primary'), true)
+  assert.deepEqual(pool.getAccounts().map((a) => a.id), [iso.id])
+  assert.equal(pool.getPoolData().primaryAccountId, undefined)
+  assert.equal(pool.getPoolData().primaryDismissed, true)
+  assert.equal(existsSync(join(dir, '.primary-credential.json')), false)
+  assert.equal(existsSync(join(dir, '.last-installed-fingerprint.json')), false)
+
+  // Fresh reload must NOT resurrect acc_primary while primaryDismissed is true.
+  const reloaded = new AccountPoolManager(dir)
+  assert.deepEqual(reloaded.getAccounts().map((a) => a.id), [iso.id])
+  assert.equal(reloaded.getPoolData().primaryDismissed, true)
+  assert.equal(reloaded.getPoolData().primaryAccountId, undefined)
+
+  // Stale concurrent process mutating quota and persisting must NOT resurrect acc_primary.
+  poolStale.updateAccountQuotas(iso.id, { google: { remainingFraction: 0.77, updatedAt: Date.now() } }, 'q98@gmail.com')
+  assert.deepEqual(poolStale.getAccounts().map((a) => a.id), [iso.id])
+  const afterStaleWrite = new AccountPoolManager(dir)
+  assert.deepEqual(afterStaleWrite.getAccounts().map((a) => a.id), [iso.id])
+  assert.equal(afterStaleWrite.getAccount(iso.id)?.quotas.google?.remainingFraction, 0.77)
+  assert.equal(afterStaleWrite.getPoolData().primaryDismissed, true)
+
+  // Explicit ensurePrimaryAccount restores acc_primary, clears primaryDismissed, and syncs across concurrent processes.
+  const poolWhileDismissed = new AccountPoolManager(dir)
+  const ensured = afterStaleWrite.ensurePrimaryAccount()
+  assert.equal(ensured.id, 'acc_primary')
+  assert.equal(ensured.systemHome, true)
+  assert.equal(afterStaleWrite.getPoolData().primaryDismissed, undefined)
+  assert.deepEqual(afterStaleWrite.getAccounts().map((a) => a.id), ['acc_primary', iso.id])
+  poolWhileDismissed.updateAccountQuotas(iso.id, { google: { remainingFraction: 0.85, updatedAt: Date.now() + 1000 } })
+  const afterConcurrentClear = new AccountPoolManager(dir)
+  assert.deepEqual(afterConcurrentClear.getAccounts().map((a) => a.id), ['acc_primary', iso.id])
+  assert.equal(afterConcurrentClear.getPoolData().primaryAccountId, 'acc_primary')
+  assert.equal(afterConcurrentClear.getPoolData().primaryDismissed, undefined)
+
+  // Deleting ALL accounts resets an empty pool back to bootstrapping acc_primary on reload.
+  assert.equal(afterStaleWrite.deleteAccount('acc_primary'), true)
+  assert.equal(afterStaleWrite.deleteAccount(iso.id), true)
+  assert.equal(afterStaleWrite.getPoolData().primaryDismissed, undefined)
+  assert.deepEqual(new AccountPoolManager(dir).getAccounts().map((a) => a.id), ['acc_primary'])
+})

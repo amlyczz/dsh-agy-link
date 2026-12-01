@@ -24,6 +24,43 @@ export interface PoolStoreLoadResult {
   recoveredFromLastGood: boolean
 }
 
+function isPrimarySlotAccount(acc: ManagedAccount): boolean {
+  return Boolean(acc.systemHome || acc.id === 'acc_primary')
+}
+
+function applyPrimaryDismissalMerge(
+  baseMerged: AccountPoolData,
+  combinedAccounts: ManagedAccount[],
+): AccountPoolData {
+  const hasNonPrimary = combinedAccounts.some((a) => !isPrimarySlotAccount(a))
+  const droppedIds = new Set(
+    hasNonPrimary ? combinedAccounts.filter(isPrimarySlotAccount).map((a) => a.id) : [],
+  )
+  const accounts = droppedIds.size > 0
+    ? combinedAccounts.filter((a) => !droppedIds.has(a.id))
+    : combinedAccounts
+  let activeAccountIds = baseMerged.activeAccountIds
+  if (activeAccountIds && droppedIds.size > 0) {
+    const nextActive = { ...activeAccountIds }
+    for (const [fam, accId] of Object.entries(nextActive)) {
+      if (accId && droppedIds.has(accId)) delete nextActive[fam as ModelFamily]
+    }
+    activeAccountIds = nextActive
+  }
+  return {
+    ...baseMerged,
+    accounts,
+    primaryDismissed: true,
+    ...(baseMerged.primaryAccountId && droppedIds.has(baseMerged.primaryAccountId)
+      ? { primaryAccountId: undefined }
+      : {}),
+    ...(baseMerged.lastActiveAccountId && droppedIds.has(baseMerged.lastActiveAccountId)
+      ? { lastActiveAccountId: undefined }
+      : {}),
+    ...(activeAccountIds ? { activeAccountIds } : {}),
+  }
+}
+
 export class PoolStore {
   private readonly baseDir: string
   private readonly file: string
@@ -213,11 +250,31 @@ export class PoolStore {
             }
             return ourAcc
           })
+          const adoptPrimaryDismissed =
+            onDisk.primaryDismissed === true && base?.primaryDismissed !== true && data.primaryDismissed !== true
+          const adoptPrimaryCleared =
+            base?.primaryDismissed === true && data.primaryDismissed === true && onDisk.primaryDismissed !== true
+          const dismissPrimary = (data.primaryDismissed === true && !adoptPrimaryCleared) || adoptPrimaryDismissed
           const ours = new Set(data.accounts.map((a) => a.id))
-          const foreign = onDisk.accounts.filter((a) => a && typeof a === 'object' && a.id !== undefined && !ours.has(a.id) && !this.knownIds.has(a.id))
-          if (foreign.length > 0 || accountMerged) {
-            merged = { ...data, accounts: [...nextAccounts, ...foreign] }
+          const foreign = onDisk.accounts.filter(
+            (a) => a && typeof a === 'object' && a.id !== undefined && !ours.has(a.id) && !this.knownIds.has(a.id)
+              && !(dismissPrimary && isPrimarySlotAccount(a)),
+          )
+          if (foreign.length > 0 || accountMerged || adoptPrimaryDismissed || adoptPrimaryCleared) {
+            const combined = adoptPrimaryCleared
+              ? [
+                  ...foreign.filter(isPrimarySlotAccount),
+                  ...nextAccounts,
+                  ...foreign.filter((a) => !isPrimarySlotAccount(a)),
+                ]
+              : [...nextAccounts, ...foreign]
+            merged = { ...data, accounts: combined }
             for (const acc of foreign) this.knownIds.add(acc.id as string)
+            if (adoptPrimaryCleared) {
+              delete merged.primaryDismissed
+              if (!merged.primaryAccountId) merged.primaryAccountId = foreign.find(isPrimarySlotAccount)?.id
+            }
+            if (adoptPrimaryDismissed) merged = applyPrimaryDismissalMerge(merged, combined)
           }
         }
       }
@@ -267,14 +324,10 @@ export class PoolStore {
    * old lazy timing.
    */
   bootstrapDefaultAccount(data: AccountPoolData, getSysProxy?: () => string | undefined): AccountPoolData {
-    // The primary slot represents whatever account is currently logged into
-    // the REAL system HOME (`agy login` / `agy logout` outside DSH). It must
-    // ALWAYS exist: it used to be created only for an empty pool, so deleting
-    // it while other accounts remained made the system-HOME login invisible
-    // forever — the UI fell back to an isolated account and looked "stale"
-    // after every external re-login. Users who don't want it can disable it.
     const hasSystemHome = data.accounts.some((a) => a.systemHome)
     if (hasSystemHome) return data
+    if (data.primaryDismissed === true && data.accounts.length > 0) return data
+    if (data.primaryDismissed) delete data.primaryDismissed
 
     const sysProxy = getSysProxy?.()
     const primary: ManagedAccount = {
@@ -293,6 +346,24 @@ export class PoolStore {
     data.accounts.unshift(primary)
     data.primaryAccountId = primary.id
     return this.persist(data)
+  }
+
+  /** Clear any dismissal flag and ensure the system-HOME primary account exists. */
+  ensurePrimaryAccount(data: AccountPoolData, getSysProxy?: () => string | undefined): { data: AccountPoolData; primary: ManagedAccount } {
+    const existing = data.accounts.find((a) => a.id === 'acc_primary' || a.systemHome)
+    if (existing) {
+      let next = data
+      if (data.primaryDismissed) {
+        delete data.primaryDismissed
+        next = this.persist(data)
+      }
+      return { data: next, primary: next.accounts.find((a) => a.id === existing.id) ?? existing }
+    }
+    if (data.primaryDismissed) delete data.primaryDismissed
+    const next = this.bootstrapDefaultAccount(data, getSysProxy)
+    const primary = next.accounts.find((a) => a.id === 'acc_primary' || a.systemHome)!
+    this.markKnown(primary.id)
+    return { data: next, primary }
   }
 
   /**

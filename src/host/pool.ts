@@ -590,4 +590,11 @@ export class AccountPoolManager {
   getEarliestAvailableCountdown(family: ModelFamily): number | null {
     return earliestAvailableCountdown(this.data.accounts, family)
   }
+
+  /** Re-create or retrieve the system-HOME primary slot on explicit user login. */
+  ensurePrimaryAccount(proxyUrl?: string): ManagedAccount {
+    const res = this.store.ensurePrimaryAccount(this.data, () => proxyUrl || detectSystemProxy())
+    this.data = res.data
+    return res.primary
+  }
 }

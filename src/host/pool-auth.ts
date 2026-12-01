@@ -456,7 +456,9 @@ export class PoolAuthFlow {
         const primary =
           this.pool.getAccount('acc_primary') ??
           this.pool.getAccounts().find((a) => a.systemHome) ??
-          this.pool.getAccounts()[0]
+          (typeof this.pool.ensurePrimaryAccount === 'function'
+            ? this.pool.ensurePrimaryAccount(flow.proxyUrl)
+            : this.pool.getAccounts()[0])
         if (primary) {
           if (flow.proxyUrl && !primary.proxyUrl) {
             this.pool.setAccountProxy(primary.id, flow.proxyUrl)

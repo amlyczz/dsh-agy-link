@@ -57,12 +57,16 @@ export async function resolvePrimaryCredentialAt(
   const { baseDir, homeDir, proxyUrl, force, platform } = input
   const log = input.log ?? ((): void => {})
 
+  const accounts = pool?.getAccounts() ?? []
+  const primary = accounts.find((a) => a.systemHome) ?? accounts.find((a) => a.id === 'acc_primary')
+  if (pool !== undefined && accounts.length > 0 && !primary) {
+    log('[agy-link] no system-HOME primary account in pool; skipping primary credential resolution')
+    return null
+  }
+
   const stored = readPrimaryCredentialAt(baseDir)
   if (stored && force !== true) return stored
 
-  const accounts = pool?.getAccounts() ?? []
-  const primary =
-    accounts.find((a) => a.systemHome) ?? accounts.find((a) => a.id === 'acc_primary') ?? accounts[0]
   const expectedEmail = primary?.email
 
   const candidates: Array<{ where: string; raw: string | null }> = []

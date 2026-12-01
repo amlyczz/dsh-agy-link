@@ -126,15 +126,17 @@ export function runBootHygiene(services: HostServices): void {
   // the slot is handed back to, and report pool corruption loudly instead of
   // silently reporting the wrong account's quota.
   if (process.platform === 'win32') {
-    void resolvePrimaryCredential(pool, {
-      baseDir: pool.dir,
-      log,
-      proxyUrl: getConfig().proxyUrl || detectSystemProxy(),
-    })
-      .then((cred) => {
-        if (cred) log('primary credential verified' + (cred.email ? ' <' + cred.email + '>' : ''))
+    if (pool.getAccounts().some((a) => a.systemHome || a.id === 'acc_primary')) {
+      void resolvePrimaryCredential(pool, {
+        baseDir: pool.dir,
+        log,
+        proxyUrl: getConfig().proxyUrl || detectSystemProxy(),
       })
-      .catch(() => undefined)
+        .then((cred) => {
+          if (cred) log('primary credential verified' + (cred.email ? ' <' + cred.email + '>' : ''))
+        })
+        .catch(() => undefined)
+    }
     for (const dupe of findDuplicateCredentialIdentities(pool.getAccounts(), homedir())) {
       log(
         'WARNING: accounts share one credential identity (their login was overwritten — sign in again): ' +

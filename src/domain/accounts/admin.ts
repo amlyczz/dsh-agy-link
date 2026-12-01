@@ -191,10 +191,13 @@ export class PoolAdmin {
         }
       }
     }
-    if (data.primaryAccountId === id) {
-      // Never promote an isolated account to "primary": the primary slot is
-      // reserved for the system-HOME login and is re-bootstrapped on load.
-      data.primaryAccountId = undefined
+    if (data.primaryAccountId === id) data.primaryAccountId = undefined
+    if (data.accounts.length === 0) delete data.primaryDismissed
+    else if (removed && (removed.systemHome || removed.id === 'acc_primary')) data.primaryDismissed = true
+    if (removed && (removed.systemHome || removed.id === 'acc_primary')) {
+      for (const f of ['.primary-credential.json', '.last-installed-fingerprint.json']) {
+        try { rmSync(join(this.deps.baseDir, f), { force: true }) } catch {}
+      }
     }
     if (data.lastActiveAccountId === id) {
       data.lastActiveAccountId = undefined
