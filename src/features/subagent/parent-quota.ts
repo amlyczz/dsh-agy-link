@@ -102,6 +102,7 @@ function isAuthoritativeParentQuota(text: string): boolean {
 
 export class ParentQuotaMonitor {
   private cursor: LogCursor | null = null
+  private baselined = false
   private usingFull = false
   private lastStepIndex = -1
   private hardQuotaStreak = 0
@@ -110,6 +111,7 @@ export class ParentQuotaMonitor {
 
   reset(): void {
     this.cursor = null
+    this.baselined = false
     this.usingFull = false
     this.lastStepIndex = -1
     this.hardQuotaStreak = 0
@@ -118,6 +120,7 @@ export class ParentQuotaMonitor {
   }
 
   baseline(brainDir: string): void {
+    this.baselined = true
     const resolved = resolveTranscriptPath(brainDir)
     if (!resolved) {
       this.cursor = null
@@ -135,7 +138,12 @@ export class ParentQuotaMonitor {
     const resolved = resolveTranscriptPath(brainDir)
     if (!resolved) return
     if (!this.cursor || (resolved.isFull && !this.usingFull) || this.cursor.path !== resolved.path) {
-      const startOffset = this.lastStepIndex < 0 ? fileSizeOrZero(resolved.path) : 0
+      // Only skip pre-existing lines when upgrading from compact -> full on a
+      // resumed (baselined) turn before any live step arrived; fresh turns own
+      // every row written since startup, even those already on disk on poll #1.
+      const startOffset = this.baselined && resolved.isFull && !this.usingFull && this.lastStepIndex < 0
+        ? fileSizeOrZero(resolved.path)
+        : 0
       this.usingFull = resolved.isFull
       this.cursor = createLogCursor(resolved.path, startOffset)
     }

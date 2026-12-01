@@ -221,6 +221,12 @@ describe('compaction deadlock & parent 429 loop resilience', () => {
       const resumedHits: unknown[] = []
       resumed.poll(root, (h) => resumedHits.push(h))
       assert.equal(resumedHits.length, 0)
+
+      // Fresh turn without baseline catches pre-existing errors already flushed before poll #1
+      const fresh = new ParentQuotaMonitor()
+      const freshHits: unknown[] = []
+      fresh.poll(root, (h) => freshHits.push(h))
+      assert.equal(freshHits.length, 1)
     } finally {
       rmSync(root, { recursive: true, force: true })
     }
