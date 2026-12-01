@@ -43,7 +43,7 @@ export function parseCimDate(value: unknown): number {
   return Number.isFinite(parsed) && parsed > 0 ? parsed : 0
 }
 
-function parseWinProcessOutput(out: string): ProcessRow[] {
+export function parseWinProcessOutput(out: string): ProcessRow[] {
   const trimmed = out.trim()
   if (trimmed === '') return []
   const parsed = JSON.parse(trimmed) as unknown
@@ -64,7 +64,7 @@ function parseWinProcessOutput(out: string): ProcessRow[] {
   return rows
 }
 
-function parsePosixProcessOutput(out: string): ProcessRow[] {
+export function parsePosixProcessOutput(out: string): ProcessRow[] {
   const rows: ProcessRow[] = []
   for (const line of out.split('\n')) {
     const m = line.trim().match(/^(\d+)\s+(\d+)\s+(.{24})\s(.*)$/)

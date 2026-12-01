@@ -42,13 +42,16 @@
 
 | 模块 | 行 | 分支 | 函数 |
 | --- | --- | --- | --- |
-| `runtime/agy/process-table.ts` | 38.46 | 93.33 | **25.00** |
+| ~~`runtime/agy/process-table.ts`~~ | ~~38.46~~ → **78.11** | 81.03 | ~~25.00~~ → **81.82** |
 | `transport/http/routes/btw.ts` | 38.66 | 34.15 | 76.47 |
 | `transport/http/routes/tool-seats.ts` | 65.00 | 100.00 | **33.33** |
 | `runtime/agy/db/reader.ts` | 84.94 | 63.49 | 100.00 |
 | `runtime/agy/keychain.ts` | 81.55 | 84.00 | 83.33 |
 
-`process-table.ts` 最值得注意：它是进程表读取器，#229 那轮刚改过它的异步路径（孤儿进程扫描），25% 的函数覆盖意味着"按快照杀进程"的边界大多没有测试。**下次体检优先补它的用例**，不建议再动它的实现。
+`process-table.ts` 是进程表读取器，#229 那轮刚改过它的异步路径（孤儿进程扫描），25% 的函数覆盖意味着"按快照杀进程"的边界大多没有测试。
+
+**已补（2026-12-01，`test/runtime/process-table.test.ts`）**：两个平台解析器（ps 行 / ConvertTo-Json 的单个与数组两种形态、坏行与不可信字段的处理）、同步与异步读取器（真实 `ps`，断言含本进程、永不抛错）、`pidAlive` 的非法 pid 拒判，以及**`terminatePid` 的 SIGKILL 升级**（用真实子进程忽略 SIGTERM，验证 agy 那种"忽略 SIGTERM 数分钟"的情况最终会被杀掉）。函数覆盖 25% → 82%，行 38% → 78%。剩余未覆盖的集中在 Windows 专用分支（`winProcessArgs`、`powershell` 调用、`/T /F` 那条），本机无法执行。
+
 
 ## 2026-11-28 扫描（402 模块 / 77,889 行 / 0 环 / 0 方向违规；测试 216 文件 / 57,778 行）
 
