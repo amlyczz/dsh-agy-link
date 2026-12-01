@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict'
 import test from 'node:test'
-import { buildAccountModelRows } from '../../src/common/account-models.ts'
+import { accountHasFamilyAccess, buildAccountModelRows } from '../../src/common/account-models.ts'
 import { accountSupportsModel, baseModelSlug, type ManagedAccount } from '../../src/common/pool-types.ts'
 
 function baseAccount(overrides: Partial<ManagedAccount> = {}): ManagedAccount {
@@ -179,4 +179,44 @@ test('accountSupportsModel recognizes CLI orchestrator models and -xhigh/-tiered
   assert.equal(accountSupportsModel(proAcc, 'gemini-pro-orchestrator-g1-pro', null, staleCat), true)
   assert.equal(accountSupportsModel(freeAcc, 'gemini-pro-orchestrator-neon', null, staleCat), false)
   assert.equal(accountSupportsModel(freeAcc, 'gemini-pro-orchestrator', null, staleCat), false)
+})
+
+test('accountHasFamilyAccess checks quota bucket, active cooldown, and per-account catalog', () => {
+  const now = 1_700_000_000_000
+  const geminiOnly = baseAccount({
+    quotas: { google: { remainingFraction: 0.9 } },
+  })
+  assert.equal(accountHasFamilyAccess(geminiOnly, 'anthropic', undefined, now), false)
+  assert.equal(accountHasFamilyAccess(geminiOnly, 'openai', undefined, now), false)
+  assert.equal(
+    accountHasFamilyAccess(geminiOnly, 'anthropic', [{ id: 'gemini-4-neon' }], now),
+    false,
+  )
+
+  // Quota bucket present
+  const withClaudeQuota = baseAccount({
+    quotas: { google: { remainingFraction: 0.9 }, anthropic: { remainingFraction: 0.5 } },
+  })
+  assert.equal(accountHasFamilyAccess(withClaudeQuota, 'anthropic', undefined, now), true)
+  assert.equal(accountHasFamilyAccess(withClaudeQuota, 'openai', undefined, now), false)
+
+  // Active vs expired cooldown
+  const withActiveCd = baseAccount({
+    cooldowns: { openai: { cooldownUntil: now + 60_000, reason: '429', consecutiveFailures: 1 } },
+  })
+  assert.equal(accountHasFamilyAccess(withActiveCd, 'openai', undefined, now), true)
+  const withExpiredCd = baseAccount({
+    cooldowns: { openai: { cooldownUntil: now - 1, reason: '429', consecutiveFailures: 1 } },
+  })
+  assert.equal(accountHasFamilyAccess(withExpiredCd, 'openai', undefined, now), false)
+
+  // Discovered catalog model
+  assert.equal(
+    accountHasFamilyAccess(geminiOnly, 'anthropic', [{ id: 'claude-sonnet-4-6' }], now),
+    true,
+  )
+  assert.equal(
+    accountHasFamilyAccess(geminiOnly, 'openai', [{ id: 'gpt-oss-120b-medium' }], now),
+    true,
+  )
 })
