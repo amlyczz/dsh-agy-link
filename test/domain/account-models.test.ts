@@ -181,6 +181,25 @@ test('accountSupportsModel recognizes CLI orchestrator models and -xhigh/-tiered
   assert.equal(accountSupportsModel(freeAcc, 'gemini-pro-orchestrator', null, staleCat), false)
 })
 
+test('accountHasFamilyAccess stays open for an account nobody has asked about yet', () => {
+  // There is no "quota refreshed" flag on an account. The two real signals are
+  // whether ANY quota bucket was ever stored and whether model discovery ever
+  // answered for it. With neither, access is simply not known — and hiding the
+  // expand entry would take away the very control a user opens to look.
+  const now = 1_700_000_000_000
+  const fresh = baseAccount()
+  assert.equal(accountHasFamilyAccess(fresh, 'anthropic', undefined, now), true, 'no evidence yet: keep the entry')
+  assert.equal(accountHasFamilyAccess(fresh, 'openai', undefined, now), true)
+  // A refresh that stored buckets is a real answer: an account with only a
+  // Google bucket does not get the Claude / GPT-OSS section.
+  const geminiOnly = baseAccount({ quotas: { google: { remainingFraction: 0.9 } } })
+  assert.equal(accountHasFamilyAccess(geminiOnly, 'anthropic', undefined, now), false)
+  assert.equal(accountHasFamilyAccess(geminiOnly, 'openai', undefined, now), false)
+  // An empty discovery result is a real answer too, even with no quota yet.
+  assert.equal(accountHasFamilyAccess(fresh, 'anthropic', [], now), false)
+  assert.equal(accountHasFamilyAccess(fresh, 'openai', [], now), false)
+})
+
 test('accountHasFamilyAccess checks quota bucket, active cooldown, and per-account catalog', () => {
   const now = 1_700_000_000_000
   const geminiOnly = baseAccount({

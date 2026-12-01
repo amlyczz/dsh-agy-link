@@ -245,5 +245,14 @@ export function accountHasFamilyAccess(
   if (Array.isArray(catalogModels) && catalogModels.some((m) => modelFamilyOf(m.id) === family)) {
     return true
   }
-  return false
+  // "No access" needs evidence that this account was ever asked: a quota refresh
+  // that stored buckets, a cooldown it once served, or an answer from model
+  // discovery. A freshly added account has none of these — the poll has not run
+  // yet — and hiding the expand entry there would remove the very control a user
+  // opens to look (it comes back on its own once any of them lands).
+  const everAsked =
+    (acc.quotas !== undefined && Object.keys(acc.quotas).length > 0) ||
+    (acc.cooldowns !== undefined && Object.keys(acc.cooldowns).length > 0) ||
+    Array.isArray(catalogModels)
+  return !everAsked
 }
