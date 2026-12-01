@@ -85,6 +85,7 @@ export const ptBR: AgyDictionary = {
   'aria.aliasInput': 'Apelido da conta', 'aria.proxyInput': 'URL do proxy exclusivo', 'aria.authCodeInput': 'Código de autorização ou URL de retorno', 'aria.closeToast': 'Fechar notificação',
   'account.details': 'Detalhes', 'account.collapse': 'Recolher',
   'account.expandOthers': 'Expandir cotas Claude e GPT-OSS', 'account.collapseOthers': 'Recolher cotas Claude e GPT-OSS', 'account.otherModels': 'Cotas Claude / GPT',
+  'account.expandModels': 'Expandir detalhes dos modelos', 'account.collapseModels': 'Recolher detalhes dos modelos',
   'account.sync': 'Sincronizar', 'account.syncing': 'Sincronizando...', 'account.syncTitle': 'Atualizar esta conta (sincroniza e-mail, cota e modelos depois de trocar de conta)',
   'account.models': 'Detalhes por modelo:', 'account.clearCooldown': 'Limpar espera', 'account.clearCooldownDone': 'Espera limpa',
   'account.collapsedCoolingHint': ' ({families} em espera)', 'account.poolHeading': 'Pool de contas ({count})',
