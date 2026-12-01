@@ -1,5 +1,19 @@
 # Changelog
 
+## 0.6.122 (2026-12-02)
+
+### English
+
+- **Fix(accounts): a plan upgrade shows up within a day, without a manual sync (issue #250).** The background quota refresh skipped the `agy acp` tier probe for every account whose tier was already ACP-verified, so it only ran again on a manual sync — an account upgraded from Pro to Ultra kept its Pro badge indefinitely, because the quota summary cannot tell the two plans apart. A verified tier is now re-checked once its re-verify window has elapsed (24 hours): the badge follows the subscription within a day, and no poll starts an `agy acp` child more often than that. Only a real answer restarts the window; a failed probe falls back to the existing back-off and never counts as a fresh verification.
+- **Fix(accounts): the discovered model catalog outranks stale quota buckets for Claude / GPT-OSS access (merges PR #251 by @Ronnoc).** Quota buckets only ever merge, so an account that lost third-party access kept showing Claude and GPT-OSS bars — and an active cooldown for a family it can no longer use — as long as old buckets lingered. When the account's own `agy models` catalog is available it is now authoritative, matching how the per-model rows already decide; the cached buckets and cooldowns remain the fallback when discovery has not answered.
+- **Fix(accounts): a Gemini-only account keeps its expand control (merges PR #251 by @Ronnoc).** Hiding the "Claude & GPT-OSS" toggle for accounts without those families also hid the per-model breakdown of their Gemini models. The toggle stays whenever there are model details to show, labelled "expand models" when neither secondary family is available, and the collapsed cooling hint no longer lists a family the account cannot use.
+
+### 中文
+
+- **修复(账号)：套餐升级后一天内徽标自动更新，无需手动同步（issue #250）。** 后台配额刷新会跳过所有“已由 ACP 验证过档位”的账号，探测只在手动同步时才再跑——于是从 Pro 升级到 Ultra 的账号会无限期显示 Pro，因为配额摘要根本分不出这两个套餐。现在已验证的档位在复核窗口（24 小时）到期后会被重新检查：徽标在一天内跟上订阅，且任何轮询起 `agy acp` 子进程的频率都不会高于此。只有真实应答才会重置窗口；探测失败走既有的退避重试，绝不会被算作一次新的验证。
+- **修复(账号)：判定 Claude / GPT-OSS 权限时，按账号发现的模型清单优先于过期的配额桶（合并 PR #251，作者 @Ronnoc）。** 配额桶只会合并、不会清除，所以失去第三方权限的账号只要旧桶还在，就会一直显示 Claude 与 GPT-OSS 的配额条——甚至是一个它已无法使用的家族的生效中冷却。现在只要该账号自己的 `agy models` 清单可用，就以它为准（与每模型行的判定方式一致）；发现尚未回答时，仍回退到缓存的配额桶与冷却。
+- **修复(账号)：纯 Gemini 账号保留展开控件（合并 PR #251，作者 @Ronnoc）。** 为没有这两个家族的账号隐藏“展开 Claude 与 GPT-OSS”开关时，把 Gemini 模型的逐模型明细也一并藏掉了。现在只要有可展示的模型明细，开关就保留；两个次级家族都不可用时标签改为“展开模型”，折叠态的冷却提示也不再列出账号无法使用的家族。
+
 ## 0.6.121 (2026-12-02)
 
 ### English
