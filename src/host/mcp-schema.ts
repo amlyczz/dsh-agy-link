@@ -227,19 +227,28 @@ function sanitizeNode(
  * .properties[args].items: missing field`) when a single declaration is
  * malformed, so "one bad tool kills the turn" is the failure mode to prevent.
  */
+/**
+ * JSON Schema keywords whose value is a map of `{ propertyOrDefName -> subschema }`,
+ * NOT a schema node itself. Walking these maps as schema nodes corrupts any tool
+ * defining a parameter literally named `items` (setting `properties.type = 'array'`).
+ */
+const SCHEMA_MAP_KEYS = new Set(['properties', '$defs', 'definitions', 'patternProperties', 'dependentSchemas'])
+
 export function findArraysMissingItems(node: unknown, path = ''): string[] {
   const out: string[] = []
-  const walk = (value: unknown, at: string, depth: number): void => {
+  const walk = (value: unknown, at: string, depth: number, isSchemaMap: boolean): void => {
     if (depth > 40 || value === null || typeof value !== 'object') return
     if (Array.isArray(value)) {
-      value.forEach((item, i) => walk(item, `${at}[${i}]`, depth + 1))
+      value.forEach((item, i) => walk(item, `${at}[${i}]`, depth + 1, false))
       return
     }
     const rec = value as Record<string, unknown>
-    if (rec.type === 'array' && rec.items === undefined) out.push(at === '' ? '(root)' : at)
-    for (const [k, v] of Object.entries(rec)) walk(v, at === '' ? k : `${at}.${k}`, depth + 1)
+    if (!isSchemaMap && rec.type === 'array' && rec.items === undefined) out.push(at === '' ? '(root)' : at)
+    for (const [k, v] of Object.entries(rec)) {
+      walk(v, at === '' ? k : `${at}.${k}`, depth + 1, !isSchemaMap && SCHEMA_MAP_KEYS.has(k))
+    }
   }
-  walk(node, path, 0)
+  walk(node, path, 0, false)
   return out
 }
 
@@ -250,22 +259,26 @@ export function findArraysMissingItems(node: unknown, path = ''): string[] {
  * array escape the bridge.
  */
 export function enforceArrayItems<T>(node: T): T {
-  const walk = (value: unknown, depth: number): void => {
+  const walk = (value: unknown, depth: number, isSchemaMap: boolean): void => {
     if (depth > 40 || value === null || typeof value !== 'object') return
     if (Array.isArray(value)) {
-      for (const item of value) walk(item, depth + 1)
+      for (const item of value) walk(item, depth + 1, false)
       return
     }
     const rec = value as Record<string, unknown>
-    if (rec.items !== undefined) {
-      if (rec.type !== 'array') rec.type = 'array'
-      if (!isPlainObj(rec.items) || Object.keys(rec.items).length === 0) rec.items = { type: 'string' }
-    } else if (rec.type === 'array') {
-      rec.items = { type: 'string' }
+    if (!isSchemaMap) {
+      if (rec.items !== undefined) {
+        if (rec.type !== 'array') rec.type = 'array'
+        if (!isPlainObj(rec.items) || Object.keys(rec.items).length === 0) rec.items = { type: 'string' }
+      } else if (rec.type === 'array') {
+        rec.items = { type: 'string' }
+      }
     }
-    for (const v of Object.values(rec)) walk(v, depth + 1)
+    for (const [k, v] of Object.entries(rec)) {
+      walk(v, depth + 1, !isSchemaMap && SCHEMA_MAP_KEYS.has(k))
+    }
   }
-  walk(node, 0)
+  walk(node, 0, false)
   return node
 }
 

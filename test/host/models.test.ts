@@ -57,8 +57,8 @@ test('parseModelsOutput handles dotted current-gen slugs', () => {
   assert.deepEqual(base?.efforts, ['medium'])
 })
 
-// Verbatim `agy models` output (agy 1.5.18, macOS, 2026-11-26).
-const AGY_1518_MODELS = [
+// Verbatim `agy models` union mirrored in DEFAULT_FALLBACK_MODELS (agy 1.5.20).
+const AGY_1520_MODELS = [
   'gemini-4-carbon-medium\tGemini 4 Carbon (Medium)',
   'gemini-4-carbon-high\tGemini 4 Carbon (High)',
   'gemini-4-carbon-low\tGemini 4 Carbon (Low)',
@@ -67,6 +67,7 @@ const AGY_1518_MODELS = [
   'gemini-4-neon-medium\tGemini 4 Neon (Medium)',
   'gemini-4-neon-low\tGemini 4 Neon (Low)',
   'gemini-4-hydrogen-high\tGemini 4 Hydrogen (High)',
+  'gemini-4-hydrogen-xhigh\tGemini 4 Hydrogen (XHigh)',
   'gemini-4-hydrogen-medium\tGemini 4 Hydrogen (Medium)',
   'gemini-4-hydrogen-low\tGemini 4 Hydrogen (Low)',
   'gemini-4-argon-medium\tGemini 4 Argon (Medium)',
@@ -91,17 +92,19 @@ const AGY_1518_MODELS = [
   'claude-sonnet-5-5-high\tClaude Sonnet 5.5 (High)',
   'claude-sonnet-5-5-medium\tClaude Sonnet 5.5 (Medium)',
   'claude-sonnet-5-5-low\tClaude Sonnet 5.5 (Low)',
+  'gemini-pro-orchestrator-neon\tOrchestrator (Neon)',
   'gemini-pro-orchestrator\tOrchestrator',
+  'gemini-pro-orchestrator-argon\tOrchestrator (Argon)',
 ].join('\n')
 
-test('REGRESSION: the DSH catalog is agy 1.5.18 folded — no effort leaks in as a model', () => {
-  const folded = foldEfforts(parseModelsOutput(AGY_1518_MODELS))
+test('REGRESSION: the DSH catalog is agy 1.5.20 folded — no effort leaks in as a model', () => {
+  const folded = foldEfforts(parseModelsOutput(AGY_1520_MODELS))
   assert.deepEqual(
     folded.map((m) => [m.id, m.efforts]),
     [
       ['gemini-4-carbon', ['low', 'medium', 'high']],
       ['gemini-4-neon', ['low', 'medium', 'high', 'xhigh']],
-      ['gemini-4-hydrogen', ['low', 'medium', 'high']],
+      ['gemini-4-hydrogen', ['low', 'medium', 'high', 'xhigh']],
       ['gemini-4-argon', ['low', 'medium', 'high']],
       ['gemini-3.8-flash', ['low', 'medium', 'high']],
       ['gemini-3.7-flash', ['low', 'medium', 'high']],
@@ -109,7 +112,9 @@ test('REGRESSION: the DSH catalog is agy 1.5.18 folded — no effort leaks in as
       ['gemini-3.1-pro', ['low', 'high']],
       ['claude-opus-5-5', ['low', 'medium', 'high', 'max']],
       ['claude-sonnet-5-5', ['low', 'medium', 'high', 'max']],
+      ['gemini-pro-orchestrator-neon', null],
       ['gemini-pro-orchestrator', null],
+      ['gemini-pro-orchestrator-argon', null],
     ],
   )
   // The bug itself: `xhigh` must never appear as a standalone model id (the
@@ -130,15 +135,15 @@ test('foldEfforts leaves a verbatim non-family id with an effort-like suffix unt
 test('the offline fallback lineup is the same set the live discovery produces', () => {
   // A fallback that disagrees with discovery is a bug the user only sees when
   // signed out — keep them byte-identical in id and effort set.
-  const discovered = foldEfforts(parseModelsOutput(AGY_1518_MODELS)).map((m) => [m.id, m.efforts])
+  const discovered = foldEfforts(parseModelsOutput(AGY_1520_MODELS)).map((m) => [m.id, m.efforts])
   const fallback = buildFallbackCatalog(DEFAULT_FALLBACK_MODELS).map((m) => [m.id, m.efforts])
   assert.deepEqual(fallback, discovered)
 })
 
-test('fallback catalog mirrors agy 1.5.18 exactly — nothing agy does not list', () => {
+test('fallback catalog mirrors agy 1.5.20 exactly — nothing retired lingers', () => {
   const cat = buildFallbackCatalog(DEFAULT_FALLBACK_MODELS)
   const ids = cat.map((e) => e.id)
-  // Ground truth: `agy models` on 1.5.18, in its own order.
+  // Ground truth: `agy models` lineup mirrored through 1.5.20.
   assert.deepEqual(ids, [
     'gemini-4-carbon',
     'gemini-4-neon',
@@ -150,22 +155,22 @@ test('fallback catalog mirrors agy 1.5.18 exactly — nothing agy does not list'
     'gemini-3.1-pro',
     'claude-opus-5-5',
     'claude-sonnet-5-5',
+    'gemini-pro-orchestrator-neon',
     'gemini-pro-orchestrator',
+    'gemini-pro-orchestrator-argon',
   ])
   // Retired upstream: offering them here is exactly how DSH ends
   // up listing models agy's own picker does not have.
   assert.equal(ids.includes('claude-opus-4-6-thinking'), false, 'Claude 4.6 line is retired')
   assert.equal(ids.includes('claude-sonnet-4-6'), false, 'Claude 4.6 line is retired')
-  assert.equal(ids.includes('gemini-pro-orchestrator-neon'), false, 'orchestrator variants retired in 1.5.18')
-  assert.equal(ids.includes('gemini-pro-orchestrator-argon'), false, 'orchestrator variants retired in 1.5.18')
   assert.equal(ids.includes('gpt-oss-120b-medium'), false, 'GPT-OSS retired in 1.5.18')
 
   const byId = (id: string) => cat.find((e) => e.id === id)
   assert.deepEqual(byId('gemini-3.8-flash')?.efforts, ['low', 'medium', 'high'])
   assert.deepEqual(byId('gemini-4-carbon')?.efforts, ['low', 'medium', 'high'])
   assert.deepEqual(byId('gemini-4-argon')?.efforts, ['low', 'medium', 'high'])
-  // agy 1.5.7 added `xhigh` to the Hydrogen family; 1.5.18 retired it again.
-  assert.deepEqual(byId('gemini-4-hydrogen')?.efforts, ['low', 'medium', 'high'])
+  // agy 1.5.20 restored `xhigh` to the Hydrogen family.
+  assert.deepEqual(byId('gemini-4-hydrogen')?.efforts, ['low', 'medium', 'high', 'xhigh'])
   // The 3.x lines are back on 1.5.18. 3.1 Pro ships two tiers only.
   assert.deepEqual(byId('gemini-3.1-pro')?.efforts, ['low', 'high'])
   assert.deepEqual(byId('gemini-3.7-flash')?.efforts, ['low', 'medium', 'high'])
@@ -276,7 +281,7 @@ test('buildFallbackCatalog carries configurable efforts', () => {
   const flash38 = cat.find((e) => e.id === 'gemini-3.8-flash')
   assert.deepEqual(flash38?.efforts, ['low', 'medium', 'high'])
   const hydrogen = cat.find((e) => e.id === 'gemini-4-hydrogen')
-  assert.deepEqual(hydrogen?.efforts, ['low', 'medium', 'high'])
+  assert.deepEqual(hydrogen?.efforts, ['low', 'medium', 'high', 'xhigh'])
   const opus = cat.find((e) => e.id === 'claude-opus-5-5')
   assert.deepEqual(opus?.efforts, ['low', 'medium', 'high', 'max'])
   const orchestrator = cat.find((e) => e.id === 'gemini-pro-orchestrator')

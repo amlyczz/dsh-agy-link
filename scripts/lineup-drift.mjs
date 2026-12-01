@@ -82,7 +82,9 @@ async function readLiveCatalog(argv) {
     return readFileSync(file, 'utf8')
   }
   const run = promisify(execFile)
-  const { stdout } = await run(process.env.AGY_BIN ?? 'agy', ['models'], { timeout: 30_000, maxBuffer: 4 << 20 })
+  const bin = process.env.DSH_AGY_BIN || process.env.AGY_BIN || 'agy'
+  const shell = process.platform === 'win32' && /\.(?:cmd|bat)$/i.test(bin)
+  const { stdout } = await run(bin, ['models'], { timeout: 30_000, maxBuffer: 4 << 20, ...(shell ? { shell: true } : {}) })
   return stdout
 }
 
@@ -91,7 +93,7 @@ async function main() {
   const verdict = classify(diff)
   console.log(`lineup offers ${diff.offered.size} slugs · agy lists ${diff.live.size}`)
   if (verdict === 'empty') {
-    console.error('lineup-drift: agy listed no models (signed out, or `agy` not on PATH). Set AGY_BIN or pass --tsv.')
+    console.error('lineup-drift: agy listed no models (signed out, or `agy` not on PATH). Set DSH_AGY_BIN or pass --tsv.')
     return 2
   }
   if (verdict === 'drifted') console.error(`lineup-drift: DEFAULT_FALLBACK_MODELS no longer mirrors agy\n${formatReport(diff)}`)

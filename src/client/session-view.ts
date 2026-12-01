@@ -37,6 +37,7 @@ export function useSessionView(sessionId: string): SessionView | null {
 	useEffect(() => {
 		if (sessionId === '') return
 		let cancelled = false
+		let inFlight = false
 		let pendingView: SessionView | null = null
 		let cancelScrollWait: (() => void) | null = null
 
@@ -44,32 +45,43 @@ export function useSessionView(sessionId: string): SessionView | null {
 			setView((prev) => (isSessionViewEqual(prev, next) ? prev : next))
 		}
 
-		const tick = async (): Promise<void> => {
-			if ((win.document as { hidden?: boolean } | undefined)?.hidden === true) return
-			const next = await getJson<SessionView>(
-				`/plugins/agy-link/session-view?session=${encodeURIComponent(sessionId)}`,
-			)
-			if (cancelled || next === null || typeof next !== 'object') return
-			// Never re-render the header/overlay tree mid-scroll; flush once settled.
-			if (isScrollActive()) {
-				pendingView = next
-				if (!cancelScrollWait) {
-					cancelScrollWait = onScrollIdle(() => {
-						cancelScrollWait = null
-						if (cancelled || pendingView === null) return
-						const deferred = pendingView
-						pendingView = null
-						commitView(deferred)
-					})
-				}
-				return
-			}
-			pendingView = null
+		const clearScrollWait = (): void => {
 			if (cancelScrollWait) {
-				cancelScrollWait()
+				const fn = cancelScrollWait
 				cancelScrollWait = null
+				fn()
 			}
-			commitView(next)
+		}
+
+		const tick = async (): Promise<void> => {
+			if (inFlight || cancelled) return
+			if ((win.document as { hidden?: boolean } | undefined)?.hidden === true) return
+			inFlight = true
+			try {
+				const next = await getJson<SessionView>(
+					`/plugins/agy-link/session-view?session=${encodeURIComponent(sessionId)}`,
+				)
+				if (cancelled || next === null || typeof next !== 'object') return
+				// Never re-render the header/overlay tree mid-scroll; flush once settled.
+				if (isScrollActive()) {
+					pendingView = next
+					if (!cancelScrollWait) {
+						cancelScrollWait = onScrollIdle(() => {
+							clearScrollWait()
+							if (cancelled || pendingView === null) return
+							const deferred = pendingView
+							pendingView = null
+							commitView(deferred)
+						})
+					}
+					return
+				}
+				pendingView = null
+				clearScrollWait()
+				commitView(next)
+			} finally {
+				inFlight = false
+			}
 		}
 		void tick()
 		const timer = setInterval(() => { void tick() }, SESSION_VIEW_POLL_MS)
@@ -77,10 +89,7 @@ export function useSessionView(sessionId: string): SessionView | null {
 			cancelled = true
 			clearInterval(timer)
 			pendingView = null
-			if (cancelScrollWait) {
-				cancelScrollWait()
-				cancelScrollWait = null
-			}
+			clearScrollWait()
 		}
 	}, [sessionId])
 	return view

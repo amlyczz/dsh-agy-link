@@ -191,11 +191,11 @@ export function scanAndEnhanceDecisions(): void {
   if (isInteractionLocked()) return;
 
   const markdownContainers = document.querySelectorAll<HTMLElement>(
-    'div[class*="_markdown_"]:not([data-agy-decisions-scanned="true"]), [data-markdown-variant]:not([data-agy-decisions-scanned="true"])',
+    'div[class*="_markdown_"], [data-markdown-variant]',
   );
   for (let i = 0; i < markdownContainers.length; i++) {
     const container = markdownContainers[i];
-    if (!container || container.dataset.agyDecisionsScanned === 'true') continue;
+    if (!container) continue;
 
     // A previous pass (or the host's own snapshot) already injected a toolbar
     // into this container. Mark and skip: never inject a duplicate.
@@ -204,12 +204,19 @@ export function scanAndEnhanceDecisions(): void {
       continue;
     }
 
-    // Mark BEFORE mutating so a self-triggered re-scan (this function inserts
-    // nodes, which fires the observer that called it) short-circuits above.
-    container.dataset.agyDecisionsScanned = 'true';
+    // Track text length fingerprint so streaming messages are re-checked as new
+    // sections arrive, while idle containers short-circuit in O(1).
+    const fp = String((container.textContent ?? '').length);
+    if (container.dataset.agyDecisionsScanned === 'true' && container.dataset.agyDecisionsFp === fp) {
+      continue;
+    }
+
+    // Mark BEFORE mutating so a self-triggered re-scan short-circuits above.
+    container.dataset.agyDecisionsFp = fp;
 
     // Check headings (h2, h3, h4, or strong paragraphs)
     const headings = container.querySelectorAll<HTMLElement>('h2, h3, h4, p > strong');
+    let attachedAny = false;
     for (let j = 0; j < headings.length; j++) {
       const heading = headings[j];
       if (!heading || heading.dataset.agyDecisionAttached === 'true') continue;
@@ -217,8 +224,11 @@ export function scanAndEnhanceDecisions(): void {
       const headingText = (heading.textContent ?? '').trim();
       if (!DECISION_HEADER_REGEX.test(headingText)) continue;
 
-      // Find the list immediately following this heading
-      let sibling = heading.nextElementSibling;
+      // For `p > strong`, the following list is a sibling of `<p>`, not `<strong>`.
+      const blockAnchor = heading.tagName === 'STRONG' && heading.parentElement?.tagName === 'P'
+        ? heading.parentElement
+        : heading;
+      let sibling = blockAnchor.nextElementSibling;
       let targetList: HTMLElement | null = null;
       while (sibling) {
         if (sibling.tagName === 'OL' || sibling.tagName === 'UL') {
@@ -235,6 +245,7 @@ export function scanAndEnhanceDecisions(): void {
       if (options.length === 0) continue;
 
       heading.dataset.agyDecisionAttached = 'true';
+      attachedAny = true;
 
       // Build decision chip toolbar
       const box = document.createElement('div');
@@ -282,6 +293,10 @@ export function scanAndEnhanceDecisions(): void {
 
       box.appendChild(chips);
       targetList.parentNode?.insertBefore(box, targetList.nextSibling);
+    }
+    container.dataset.agyDecisionsScanned = 'true';
+    if (attachedAny) {
+      container.dataset.agyDecisionsFp = String((container.textContent ?? '').length);
     }
   }
 }

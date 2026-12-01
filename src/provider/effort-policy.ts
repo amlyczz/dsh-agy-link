@@ -10,6 +10,10 @@
 // Moved out of src/host/adapter.ts unchanged; the adapter keeps its public
 // effort methods as one-line delegates.
 
+import { LlmError } from '@deepseek-ai/dsh-llm'
+import { Err, type PluginConfig } from '../common/types.ts'
+import { defaultEffortFor, type CatalogEntry } from '../domain/models/parse.ts'
+
 /** Same-model comparison that ignores a provider prefix and case. */
 export function sameModelId(a: string, b: string): boolean {
   const norm = (s: string): string => s.trim().toLowerCase().replace(/^.*\//, '')
@@ -113,4 +117,40 @@ export class EffortPolicy {
     }
     return this.cache
   }
+}
+
+/**
+ * Resolve the effective reasoning effort for one adapter turn across Gemini,
+ * Argon, and Claude 5.5+ models (never gated on `startsWith('gemini')`).
+ */
+export function resolveAttemptEffort(opts: {
+  model: string
+  cfg: PluginConfig
+  entry: CatalogEntry | undefined
+  requestedEffort: unknown
+  suppressEffort: boolean
+  pinLowEffort: boolean
+  isEffortUnsupported: (model: string) => boolean
+}): string | undefined {
+  const { model, cfg, entry, requestedEffort, suppressEffort, pinLowEffort, isEffortUnsupported } = opts
+  if (suppressEffort) return undefined
+  const effectiveId = (model === '' ? cfg.defaultModel : model).toLowerCase()
+  const canEvaluate =
+    entry !== undefined ||
+    effectiveId.startsWith('gemini') ||
+    effectiveId.startsWith('argon') ||
+    /^claude-(?:sonnet|opus)-5-5/.test(effectiveId)
+  if (!canEvaluate || isEffortUnsupported(model)) return undefined
+  if (pinLowEffort) return 'low'
+  if (requestedEffort !== undefined) {
+    const wanted = String(requestedEffort)
+    if (entry && entry.efforts === null) {
+      throw new LlmError('model ' + model + ' has no selectable reasoning efforts', Err.UNSUPPORTED_REASONING_EFFORT)
+    }
+    if (entry && entry.efforts && !entry.efforts.includes(wanted)) {
+      throw new LlmError('reasoning effort ' + wanted + ' is not supported by ' + model, Err.UNSUPPORTED_REASONING_EFFORT)
+    }
+    return wanted
+  }
+  return entry && entry.efforts ? defaultEffortFor(entry, cfg) : undefined
 }

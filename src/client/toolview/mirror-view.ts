@@ -66,27 +66,29 @@ export function AgyMirrorToolView(props: AgyToolViewProps): unknown {
 	const transientMirrorMiss = isTransientMirrorToolNotFound(block);
 	const err = !transientMirrorMiss && isError(block);
 	const baseModel = mirrorCardModel(block, cwd, home);
-	if (baseModel.kind === 'checklist' && !err) {
-		return null;
-	}
 	const model = transientMirrorMiss
 		? { ...baseModel, output: tr(t, 'tv.mirrorReloadSkipped', MIRROR_TOOL_RELOAD_NOTICE) }
 		: baseModel;
 	const cardKey = callId ? `call:${callId}` : `${model.kind}:${model.tool ?? ''}:${model.title}:${model.path ?? model.command ?? ''}`;
 	const defaultOpen = model.kind === 'checklist';
 	const [open, setOpen] = useToggle(defaultOpen, cardKey);
+	// Orchestrator sessions run two seats; the host attributes each step to the
+	// model that drove it, and the badge says which one this card belongs to.
+	// Hooks MUST run unconditionally before any early return (Rules of Hooks).
+	const args = parseArgs(block);
+	const suppressChecklist = baseModel.kind === 'checklist' && !err;
+	const seatRun = !suppressChecklist && typeof args?.run === 'string' ? args.run : '';
+	const seatStep = !suppressChecklist && typeof args?.step === 'number' ? args.step : -1;
+	const seat = useSeat(seatRun, seatStep);
+	if (suppressChecklist) {
+		return null;
+	}
 	const state: 'ok' | 'err' | 'run' = !settle ? 'run' : err ? 'err' : 'ok';
 	const title = displayTitle(model, t);
 	const summary = displaySummary(model, cwd, home, t);
 	const stat = diffStat(model);
 	const preview = !open && model.kind !== 'diff' ? previewLine(model, cwd, home) : undefined;
 	const hasFileLink = (model.kind === 'diff' || model.kind === 'read') && model.path && openFile !== undefined;
-	// Orchestrator sessions run two seats; the host attributes each step to the
-	// model that drove it, and the badge says which one this card belongs to.
-	const args = parseArgs(block);
-	const seatRun = typeof args?.run === 'string' ? args.run : '';
-	const seatStep = typeof args?.step === 'number' ? args.step : -1;
-	const seat = useSeat(seatRun, seatStep);
 	const seatBadge = seat === undefined || seat.seat === 'unknown'
 		? null
 		: h('span', {

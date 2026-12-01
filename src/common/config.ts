@@ -146,7 +146,13 @@ export function resolveConfig(
   const base = defaultConfig()
   const e = entry ?? {}
   const layers: Array<Record<string, unknown>> = [overrides, e]
+  // Runtime overrides may explicitly clear a string setting to `''` even when
+  // the Cordis entry supplied a non-empty value; entry layers still skip `''`
+  // because cordis.patch.yml defaults unset env vars to `''`.
   const get = (k: string): unknown => {
+    if (Object.prototype.hasOwnProperty.call(overrides, k) && overrides[k] !== undefined && overrides[k] !== null) {
+      return overrides[k]
+    }
     for (const l of layers) if (l[k] !== undefined && l[k] !== null && l[k] !== '') return l[k]
     return undefined
   }
@@ -329,11 +335,11 @@ export function resolveConfig(
   if (env.DSH_AGY_CONTEXT_WINDOW) {
     const w = asNum(env.DSH_AGY_CONTEXT_WINDOW)
     if (w !== undefined && w > 0) cfg.contextWindowDefault = Math.floor(w)
-  {
+  }
+  if (env.DSH_AGY_PROMPT_MAX_BYTES) {
     const b = asNum(env.DSH_AGY_PROMPT_MAX_BYTES)
     // Range is enforced where it is used (promptBudgetBytes); junk keeps the current value.
     if (b !== undefined && Number.isFinite(b)) cfg.promptMaxBytes = Math.floor(b)
-  }
   }
   if (env.DSH_AGY_MAX_TOKENS) {
     const m = asNum(env.DSH_AGY_MAX_TOKENS)

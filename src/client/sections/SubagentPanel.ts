@@ -144,9 +144,11 @@ export function SubagentControl(props: {
 		const timer = setInterval(() => setTick((n) => n + 1), 1000)
 		const onKey = (e: unknown): void => { if ((e as { key?: string } | null)?.key === 'Escape') setOpen(false) }
 		const onDown = (e: unknown): void => {
-			const target = (e as { target?: unknown } | null)?.target as { contains?: (n: unknown) => boolean } | null
-			const insidePanel = panelRef.current !== null && target?.contains?.(panelRef.current) === true
-			const insideTrigger = triggerRef.current !== null && target?.contains?.(triggerRef.current) === true
+			const target = (e as { target?: unknown } | null)?.target
+			const panelNode = panelRef.current as { contains?: (n: unknown) => boolean } | null
+			const triggerNode = triggerRef.current as { contains?: (n: unknown) => boolean } | null
+			const insidePanel = panelNode !== null && panelNode.contains?.(target) === true
+			const insideTrigger = triggerNode !== null && triggerNode.contains?.(target) === true
 			if (!insidePanel && !insideTrigger) setOpen(false)
 		}
 		const doc = (win as unknown as {

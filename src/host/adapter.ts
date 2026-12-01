@@ -9,7 +9,7 @@ import type { AgyGenerateOptions, BridgeLease } from '../common/protocol.ts'
 import { resolveCallContext, effectivePermissionMode } from '../provider/call-context.ts'
 import { purposePolicy } from '../provider/purpose-policy.ts'
 import { driveSpan as driveSpanImpl } from '../provider/span.ts'
-import { EffortPolicy } from '../provider/effort-policy.ts'
+import { EffortPolicy, resolveAttemptEffort } from '../provider/effort-policy.ts'
 import { FailoverBudget } from '../provider/failover-budget.ts'
 import { SpawnLimiter } from '../provider/spawn-limiter.ts'
 import { listAvailableModels, resolveModelInfo, type ModelResolutionDeps } from '../provider/model-resolution.ts'
@@ -31,7 +31,7 @@ import { Err, accountsShareSingleEgress, PROVIDER_ID, type PluginConfig } from '
 import { isAgyLinkNoticeSource } from '../common/agy-link-source.ts'
 import { ActiveRunTracker, type LiveSessionAccount } from './active-runs.ts'
 import type { RunRecording } from './recording.ts'
-import { defaultEffortFor, findEntry, resolveModelSlug } from './models.ts'
+import { findEntry, resolveModelSlug } from './models.ts'
 import { detectSystemProxy } from './wincred.ts'
 import { classifyPlanToolContinuation, isGoalToolContinuation, isPlanMode, resolveGoalContext } from './dsh-goal.ts'
 import { classifyAskToolContinuation } from './dsh-ask.ts'
@@ -301,31 +301,15 @@ export class AgyAdapter extends LlmAdapter {
     const rawModel = options.model
     const model = resolveModelSlug(rawModel)
     const entry = findEntry(catalog, model)
-    const isGemini = (model === '' ? cfg.defaultModel : model).toLowerCase().startsWith('gemini')
-    // The catalog is advisory (the fallback list may be stale): accept unknown
-    // ids, but validate explicit reasoning efforts against known entries.
-    let effort: string | undefined
-    if (isGemini && !suppressEffort) {
-      if (this.isEffortUnsupported(model)) {
-        // agy told us this model takes no --effort (issue #67). Asking again
-        // would fail the whole invocation, so the flag is dropped silently —
-        // the requested level is simply not selectable on this agy build.
-        effort = undefined
-      } else if (policy.pinLowEffort) {
-        effort = 'low'
-      } else if (options.reasoningEffort !== undefined) {
-        const wanted = String(options.reasoningEffort)
-        if (entry && entry.efforts === null) {
-          throw new LlmError('model ' + model + ' has no selectable reasoning efforts', Err.UNSUPPORTED_REASONING_EFFORT)
-        }
-        if (entry && entry.efforts && !entry.efforts.includes(wanted)) {
-          throw new LlmError('reasoning effort ' + wanted + ' is not supported by ' + model, Err.UNSUPPORTED_REASONING_EFFORT)
-        }
-        effort = wanted
-      } else if (entry && entry.efforts) {
-        effort = defaultEffortFor(entry, cfg)
-      }
-    }
+    const effort = resolveAttemptEffort({
+      model,
+      cfg,
+      entry,
+      requestedEffort: options.reasoningEffort,
+      suppressEffort,
+      pinLowEffort: policy.pinLowEffort,
+      isEffortUnsupported: (m) => this.isEffortUnsupported(m),
+    })
 
     const messages = options.messages
 

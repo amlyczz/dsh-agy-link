@@ -23,6 +23,7 @@
  */
 import { spawnSync } from 'node:child_process'
 import { readFileSync } from 'node:fs'
+import { fileURLToPath } from 'node:url'
 import { resolve } from 'node:path'
 
 const ROOT = resolve(import.meta.dirname, '..')
@@ -121,7 +122,7 @@ export async function publishWithRetry(o = {}) {
   throw new Error('npm publish failed after ' + attempts + ' attempts; last error:\n' + lastError)
 }
 
-const isMain = process.argv[1] !== undefined && resolve(process.argv[1]) === resolve(new URL(import.meta.url).pathname)
+const isMain = process.argv[1] !== undefined && resolve(process.argv[1]) === resolve(fileURLToPath(import.meta.url))
 if (isMain) {
   publishWithRetry().then(
     (r) => { if (!r.published) process.stdout.write('[publish-retry] already published\n') },
