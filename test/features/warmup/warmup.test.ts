@@ -92,7 +92,7 @@ test('issue #112 + sweep protection: terminal TOS_VIOLATION quarantines account 
       {} as unknown as QuotaService,
       () => '',
       () => '1.5.10',
-      () => ({ autoWarmup: true, warmupModels: ['gemini-3.8-flash'] } as unknown as PluginConfig),
+      () => ({ autoWarmup: true, warmupModels: ['gemini-4-hydrogen'] } as unknown as PluginConfig),
       () => undefined,
       new WarmupHistoryStore(join(dir, 'history.json')),
       {
@@ -128,7 +128,7 @@ test('non-terminal warmup failure (e.g. 401 / transient network blip) NEVER mark
       {} as unknown as QuotaService,
       () => '',
       () => '1.5.10',
-      () => ({ autoWarmup: true, warmupModels: ['gemini-3.8-flash'] } as unknown as PluginConfig),
+      () => ({ autoWarmup: true, warmupModels: ['gemini-4-hydrogen'] } as unknown as PluginConfig),
       () => undefined,
       new WarmupHistoryStore(join(dir, 'history.json')),
       {
@@ -145,7 +145,7 @@ test('non-terminal warmup failure (e.g. 401 / transient network blip) NEVER mark
       cooldowns: {},
       quotas: {},
     }
-    const res = await service.warmupAccount(acc, { force: true, model: 'gemini-3.8-flash' })
+    const res = await service.warmupAccount(acc, { force: true, model: 'gemini-4-hydrogen' })
     assert.equal(res[0]?.success, false)
     assert.equal(authMarked, false, 'transient 401/network failure in warmup must never quarantine account as authRequired')
   } finally {
@@ -155,16 +155,21 @@ test('non-terminal warmup failure (e.g. 401 / transient network blip) NEVER mark
 
 test('autoWarmup is opt-in: the default config never probes on upgrade', () => {
   assert.equal(defaultConfig().autoWarmup, false)
-  assert.deepEqual(defaultConfig().warmupModels, ['gemini-3.8-flash', 'claude-sonnet-5-5'])
+  assert.deepEqual(defaultConfig().warmupModels, ['gemini-4-hydrogen', 'claude-sonnet-5-5'])
 })
 
 test('pickWarmupModelForFamily selects appropriate CLI models honoring monitored preferences', () => {
-  assert.equal(pickWarmupModelForFamily('google'), 'gemini-3.8-flash')
+  assert.equal(pickWarmupModelForFamily('google'), 'gemini-4-hydrogen')
   assert.equal(pickWarmupModelForFamily('google', ['gemini-3.7-flash']), 'gemini-3.7-flash')
   assert.equal(pickWarmupModelForFamily('argon'), 'gemini-4-argon')
   assert.equal(pickWarmupModelForFamily('anthropic'), 'claude-sonnet-5-5')
   assert.equal(pickWarmupModelForFamily('anthropic', ['claude-opus-4-6-thinking']), 'claude-opus-4-6-thinking')
   assert.equal(pickWarmupModelForFamily('openai'), 'gpt-oss-120b-medium')
+  // A warmup list persisted before 2026-11-30 still names the retired Flash (and
+  // its quota bucket): both probes must go to the model that replaced it.
+  assert.equal(pickWarmupModelForFamily('google', ['gemini-3.8-flash']), 'gemini-4-hydrogen')
+  assert.equal(pickWarmupModelForFamily('google', ['gemini-3.8-flash-tiered']), 'gemini-4-hydrogen')
+  assert.equal(pickWarmupModelForFamily('google', ['gemini-3-flash']), 'gemini-4-hydrogen')
 })
 
 test('WarmupHistoryStore tracks records and cooldowns correctly', () => {
@@ -200,7 +205,7 @@ test('WarmupService warmupAccount screens accounts and identifies weekly targets
       {} as unknown as QuotaService,
       () => '',
       () => '1.5.10',
-      () => ({ autoWarmup: true, warmupModels: ['gemini-3.8-flash', 'claude-sonnet-5-5'] } as unknown as PluginConfig),
+      () => ({ autoWarmup: true, warmupModels: ['gemini-4-hydrogen', 'claude-sonnet-5-5'] } as unknown as PluginConfig),
       () => undefined,
       store,
       {
@@ -233,8 +238,8 @@ test('WarmupService warmupAccount screens accounts and identifies weekly targets
     const res1 = await service.warmupAccount(testAccount, { force: false })
     assert.equal(res1.length, 1)
     assert.equal(res1[0]?.success, true)
-    assert.equal(res1[0]?.model, 'gemini-3.8-flash')
-    assert.deepEqual(probedModels, ['gemini-3.8-flash'])
+    assert.equal(res1[0]?.model, 'gemini-4-hydrogen')
+    assert.deepEqual(probedModels, ['gemini-4-hydrogen'])
 
     probedModels = []
     const res2 = await service.warmupAccount(testAccount, { force: false })
@@ -258,7 +263,7 @@ test('WarmupService never treats a missing weeklyFraction as a full bucket', asy
       {} as unknown as QuotaService,
       () => '',
       () => null,
-      () => ({ autoWarmup: true, warmupModels: ['gemini-3.8-flash'] } as unknown as PluginConfig),
+      () => ({ autoWarmup: true, warmupModels: ['gemini-4-hydrogen'] } as unknown as PluginConfig),
       () => undefined,
       new WarmupHistoryStore(join(dir, 'history.json')),
       {
@@ -295,7 +300,7 @@ test('WarmupService backs off after a failed probe instead of retrying every tic
       {} as unknown as QuotaService,
       () => '',
       () => null,
-      () => ({ autoWarmup: true, warmupModels: ['gemini-3.8-flash'] } as unknown as PluginConfig),
+      () => ({ autoWarmup: true, warmupModels: ['gemini-4-hydrogen'] } as unknown as PluginConfig),
       () => undefined,
       new WarmupHistoryStore(join(dir, 'history.json')),
       {
@@ -333,7 +338,7 @@ test('WarmupService skips accounts in cooldown, disabled, authRequired, or with 
   const dir = mkdtempSync(join(tmpdir(), 'warmup-guards-'))
   try {
     const probed: string[] = []
-    let warmupModels: string[] | undefined = ['gemini-3.8-flash']
+    let warmupModels: string[] | undefined = ['gemini-4-hydrogen']
     let autoWarmup = false
     const service = new WarmupService(
       { getAccounts: () => [] } as unknown as AccountPoolManager,
@@ -385,7 +390,7 @@ test('WarmupService triggers probe for floating/post-reset ~7-day window and ski
       {} as unknown as QuotaService,
       () => '',
       () => null,
-      () => ({ autoWarmup: true, warmupModels: ['gemini-3.8-flash'] } as unknown as PluginConfig),
+      () => ({ autoWarmup: true, warmupModels: ['gemini-4-hydrogen'] } as unknown as PluginConfig),
       () => undefined,
       new WarmupHistoryStore(join(dir, 'history.json')),
       {
@@ -409,7 +414,7 @@ test('WarmupService triggers probe for floating/post-reset ~7-day window and ski
 
     const res1 = await service.warmupAccount(postResetAccount, { force: false })
     assert.equal(res1[0]?.success, true)
-    assert.deepEqual(probed, ['gemini-3.8-flash'])
+    assert.deepEqual(probed, ['gemini-4-hydrogen'])
 
     probed.length = 0
     const res2 = await service.warmupAccount(postResetAccount, { force: false })
@@ -519,7 +524,7 @@ test('WarmupService.status() tracks live progress + lastRun, retries backoff wit
       {} as unknown as QuotaService,
       () => '',
       () => null,
-      () => ({ autoWarmup: true, warmupModels: ['gemini-3.8-flash', 'gemini-4-argon'] } as unknown as PluginConfig),
+      () => ({ autoWarmup: true, warmupModels: ['gemini-4-hydrogen', 'gemini-4-argon'] } as unknown as PluginConfig),
       () => undefined,
       history,
       {

@@ -212,7 +212,7 @@ test('issue #67: an `--effort` refusal is learned and the call replayed without 
   process.env.FAKE_AGY_ARGS_FILE = argsFile
   try {
     const { adapter } = makeAdapter()
-    const chunks = await collect(adapter.stream(opts([msg('user', 'hi')], { model: 'gemini-3.8-flash', reasoningEffort: 'medium' } as Partial<GenerateOptions>)))
+    const chunks = await collect(adapter.stream(opts([msg('user', 'hi')], { model: 'gemini-4-hydrogen', reasoningEffort: 'medium' } as Partial<GenerateOptions>)))
     const text = chunks.filter((c) => c.type === 'text-delta').map((c) => (c as { text: string }).text).join('')
     const finish = chunks[chunks.length - 1] as { type: string; reason: { kind: string } }
     assert.equal(finish.type, 'finish')
@@ -225,13 +225,13 @@ test('issue #67: an `--effort` refusal is learned and the call replayed without 
     const lastArgs = JSON.parse(readFileSync(argsFile, 'utf8')) as string[]
     assert.equal(lastArgs.includes('--effort'), false, 'the replay must not pass --effort')
     // Learned in-process: later runs do not ask, and the picker stops offering levels.
-    assert.equal(adapter.isEffortUnsupported('gemini-3.8-flash'), true)
-    assert.deepEqual(adapter.effortUnsupportedModels(), ['gemini-3.8-flash'])
-    const resolved = (await adapter.resolveModel('antigravity', 'gemini-3.8-flash')) as { reasoning?: unknown }
+    assert.equal(adapter.isEffortUnsupported('gemini-4-hydrogen'), true)
+    assert.deepEqual(adapter.effortUnsupportedModels(), ['gemini-4-hydrogen'])
+    const resolved = (await adapter.resolveModel('antigravity', 'gemini-4-hydrogen')) as { reasoning?: unknown }
     assert.equal(resolved.reasoning, undefined, 'a learned model advertises no efforts')
     // A second call for the same model never asks again: one spawn, no --effort.
     rmSync(invocations, { force: true })
-    const again = await collect(adapter.stream(opts([msg('user', 'hi again')], { model: 'gemini-3.8-flash', reasoningEffort: 'medium' } as Partial<GenerateOptions>)))
+    const again = await collect(adapter.stream(opts([msg('user', 'hi again')], { model: 'gemini-4-hydrogen', reasoningEffort: 'medium' } as Partial<GenerateOptions>)))
     assert.equal((again[again.length - 1] as { reason: { kind: string } }).reason.kind, 'stop')
     assert.equal(readFileSync(invocations, 'utf8').split('\n').filter(Boolean).length, 1)
     assert.equal((JSON.parse(readFileSync(argsFile, 'utf8')) as string[]).includes('--effort'), false)
@@ -292,12 +292,12 @@ test('issue #67: a persisted / seeded refusal is honoured before any spawn', asy
   process.env.FAKE_AGY_ARGS_FILE = argsFile
   process.env.FAKE_AGY_INVOCATION_FILE = invocations
   try {
-    const { adapter } = makeAdapter({}, { effortUnsupported: () => ['gemini-3.8-flash'] })
-    await collect(adapter.stream(opts([msg('user', 'hi')], { model: 'gemini-3.8-flash', reasoningEffort: 'medium' } as Partial<GenerateOptions>)))
+    const { adapter } = makeAdapter({}, { effortUnsupported: () => ['gemini-4-hydrogen'] })
+    await collect(adapter.stream(opts([msg('user', 'hi')], { model: 'gemini-4-hydrogen', reasoningEffort: 'medium' } as Partial<GenerateOptions>)))
     // Seeded from the host's list: the very first spawn already omits the flag.
     assert.equal(readFileSync(invocations, 'utf8').split('\n').filter(Boolean).length, 1)
     assert.equal((JSON.parse(readFileSync(argsFile, 'utf8')) as string[]).includes('--effort'), false)
-    const resolved = (await adapter.resolveModel('antigravity', 'gemini-3.8-flash')) as { reasoning?: unknown }
+    const resolved = (await adapter.resolveModel('antigravity', 'gemini-4-hydrogen')) as { reasoning?: unknown }
     assert.equal(resolved.reasoning, undefined)
     // An unrelated model keeps its levels.
     const other = (await adapter.resolveModel('antigravity', 'gemini-4-argon')) as { reasoning?: { efforts?: unknown[] } }

@@ -5,12 +5,18 @@
 import type { FamilyQuotaInfo, ManagedAccount, ModelFamily } from '../../common/pool-types.ts'
 import type { WarmupWindowMode } from '../../common/types.ts'
 import { isFamilyCooling } from '../../common/quota-bench.ts'
-import { PREFERRED_CLAUDE, PREFERRED_GEMINI_FLASH, PREFERRED_OPENAI } from '../../common/model-lineup.ts'
+import { PREFERRED_CLAUDE, PREFERRED_GEMINI_HYDROGEN, PREFERRED_OPENAI } from '../../common/model-lineup.ts'
 
 /** Normalize a configured or quota-reported model ID into a clean `agy --model` CLI slug. */
 export function toCliWarmupModel(model: string): string {
   const clean = model.trim().toLowerCase()
-  if (clean === 'gemini-3-flash' || clean === 'gemini-3.8-flash-tiered') return 'gemini-3.8-flash'
+  // `gemini-3.8-flash` was retired from Antigravity on 2026-11-30; `gemini-3-flash`
+  // never named a runnable agy model and `-tiered` ids are quota buckets. All
+  // three still sit in persisted warmup lists, so they are rewritten onto the
+  // model that replaced them instead of being handed to agy as a dead id.
+  if (clean === 'gemini-3-flash' || clean === 'gemini-3.8-flash' || clean === 'gemini-3.8-flash-tiered') {
+    return PREFERRED_GEMINI_HYDROGEN
+  }
   const tieredFlash = clean.match(/^(gemini-3\.\d+-flash)-tiered$/)
   if (tieredFlash?.[1]) return tieredFlash[1]
   if (clean === 'argon' || clean.startsWith('gemini-4-argon-')) return 'gemini-4-argon'
@@ -52,7 +58,10 @@ export function pickWarmupModelForFamily(
     return toCliWarmupModel(found ?? PREFERRED_OPENAI)
   }
   const found = monitoredModels.find((m) => m.toLowerCase().includes('gemini') && !m.toLowerCase().includes('argon'))
-  return toCliWarmupModel(found ?? PREFERRED_GEMINI_FLASH)
+  // `found` is a user preference, so it wins even when a later agy build retires
+  // it (`toCliWarmupModel` rewrites the known-dead ids). With NO preference the
+  // default probe is the current workhorse, not the retired 3.8 Flash.
+  return toCliWarmupModel(found ?? PREFERRED_GEMINI_HYDROGEN)
 }
 
 export interface WarmupResult {
@@ -262,7 +271,7 @@ export function planWarmupTargets(params: {
   if (configuredModels !== undefined && configuredModels.length === 0) {
     return { kind: 'skip', model: 'none', reason: 'No warmup models configured' }
   }
-  const monitored = configuredModels ?? [PREFERRED_GEMINI_FLASH, PREFERRED_CLAUDE]
+  const monitored = configuredModels ?? [PREFERRED_GEMINI_HYDROGEN, PREFERRED_CLAUDE]
   const quotas = account.quotas ?? {}
   const families = Object.keys(quotas) as ModelFamily[]
   const targets: WarmupTarget[] = []

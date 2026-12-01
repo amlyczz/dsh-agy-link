@@ -329,11 +329,13 @@ test('resolveImageTarget defaults to medium effort, prefers discovered Hydrogen 
     effort: 'medium',
   })
 
-  // Falls back to Flash when catalog is omitted, not discovered, or free-tier (no Hydrogen).
-  assert.deepEqual(resolveImageTarget(base), { model: 'gemini-3.8-flash', effort: 'medium' })
+  // Falls back to Hydrogen whenever the catalog cannot be read or has not
+  // discovered it; Flash survives only for a discovered catalog that predates
+  // the 2026-11-30 retirement.
+  assert.deepEqual(resolveImageTarget(base), { model: 'gemini-4-hydrogen', effort: 'medium' })
   assert.deepEqual(
     resolveImageTarget(base, undefined, { source: 'fallback', models: [{ id: 'gemini-4-hydrogen' }] }),
-    { model: 'gemini-3.8-flash', effort: 'medium' },
+    { model: 'gemini-4-hydrogen', effort: 'medium' },
   )
   assert.deepEqual(
     resolveImageTarget(base, undefined, { source: 'discovered', models: [{ id: 'gemini-3.8-flash' }] }),

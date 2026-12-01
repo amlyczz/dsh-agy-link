@@ -18,7 +18,6 @@ import type { SessionStore } from '../host/sessions.ts'
 import {
   PREFERRED_CLAUDE,
   PREFERRED_GEMINI_ARGON,
-  PREFERRED_GEMINI_FLASH,
   PREFERRED_GEMINI_HYDROGEN,
   PREFERRED_OPENAI,
 } from '../common/model-lineup.ts'
@@ -147,14 +146,14 @@ export function pickAuxFallbackCandidate(
   const reqSlug = resolveModelSlug(requestedModel)
   const seen = new Set<string>(reqSlug ? [reqSlug] : [])
   const sameFamilyMap: Partial<Record<ModelFamily, readonly string[]>> = {
-    google: [PREFERRED_GEMINI_FLASH, PREFERRED_GEMINI_HYDROGEN, PREFERRED_GEMINI_ARGON],
-    argon: [PREFERRED_GEMINI_FLASH, PREFERRED_GEMINI_HYDROGEN, PREFERRED_GEMINI_ARGON],
+    google: [PREFERRED_GEMINI_HYDROGEN, PREFERRED_GEMINI_ARGON],
+    argon: [PREFERRED_GEMINI_HYDROGEN, PREFERRED_GEMINI_ARGON],
     anthropic: [PREFERRED_CLAUDE],
     openai: [PREFERRED_OPENAI],
   }
   const ordered = [
     ...(sameFamilyMap[preferredFamily] ?? []),
-    PREFERRED_GEMINI_FLASH,
+    PREFERRED_GEMINI_HYDROGEN,
     PREFERRED_CLAUDE,
     PREFERRED_OPENAI,
   ]
@@ -181,7 +180,7 @@ function crossFamilyFallback(
   // Quota pools are per FAMILY; downgrading within one shares the exhausted
   // pool, so fail over across families and pin a model of the picked family.
   const familyModel: Partial<Record<ModelFamily, string>> = {
-    google: PREFERRED_GEMINI_FLASH,
+    google: PREFERRED_GEMINI_HYDROGEN,
     anthropic: PREFERRED_CLAUDE,
     openai: PREFERRED_OPENAI,
   }

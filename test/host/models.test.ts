@@ -320,6 +320,22 @@ test('findEntry resolves aliases via resolveModelSlug', () => {
   assert.equal(findEntry(cat, 'claude-opus-4-6'), undefined)
 })
 
+test('a persisted 3.8 Flash id resolves to Hydrogen once Antigravity retired it', () => {
+  // 2026-11-30: `gemini-3.8-flash` left Antigravity. An overrides file written
+  // before that still names it, and the quota snapshot still reports the
+  // `-tiered` bucket, so both have to land on the model that replaced it.
+  assert.equal(resolveModelSlug('gemini-3.8-flash'), 'gemini-4-hydrogen')
+  assert.equal(resolveModelSlug('gemini-3.8-flash-tiered'), 'gemini-4-hydrogen')
+  // A catalog from an agy build that still lists the old id keeps answering to
+  // it verbatim: the direct hit wins over the alias.
+  const legacy = {
+    source: 'discovered' as const,
+    models: [{ id: 'gemini-3.8-flash', name: 'Gemini 3.8 Flash', efforts: ['low'] }],
+    discoveredAt: 0,
+  }
+  assert.equal(findEntry(legacy, 'gemini-3.8-flash')?.id, 'gemini-3.8-flash')
+})
+
 test('isArgonModel identifies Argon variants case-insensitively', () => {
   assert.equal(isArgonModel('gemini-4-argon'), true)
   assert.equal(isArgonModel('gemini-4-argon-high'), true)

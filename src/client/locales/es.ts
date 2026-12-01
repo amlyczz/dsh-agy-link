@@ -182,7 +182,7 @@ export const es: AgyDictionary = {
   'config.warmupWindowBoth': 'Ambas',
   'config.warmupModelsLabel': 'Modelos de calentamiento',
   'config.warmupModelsDesc': 'Modelo preferido por familia (separado por comas). Vacío desactiva el calentamiento. Se sondea por familia: cada familia con cuota se sondea una vez',
-  'config.warmupModelsPlaceholder': 'p. ej. gemini-3.8-flash, claude-sonnet-5-5',
+  'config.warmupModelsPlaceholder': 'p. ej. gemini-4-hydrogen, claude-sonnet-5-5',
   'config.warmupMaxProbes': 'Sondas por ejecución',
   'config.warmupMaxProbesDesc': 'Límite de sondas CLI por ejecución (0 = sin límite); las cuentas que sobran se omiten esta ronda',
   'config.autoWarmup': 'Precalentamiento automático de 7 días',

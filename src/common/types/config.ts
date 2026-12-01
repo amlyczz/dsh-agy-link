@@ -1,6 +1,6 @@
 // Plugin identity, the user-facing config shape, and its defaults.
 
-import { DEFAULT_FALLBACK_MODELS, PREFERRED_CLAUDE, PREFERRED_GEMINI_FLASH, type FallbackModelDef } from '../model-lineup.ts'
+import { DEFAULT_FALLBACK_MODELS, PREFERRED_CLAUDE, PREFERRED_GEMINI_HYDROGEN, type FallbackModelDef } from '../model-lineup.ts'
 
 export const PROVIDER_ID = 'antigravity'
 export const PLUGIN_ID = 'agy-link'
@@ -495,7 +495,7 @@ export function defaultConfig(): PluginConfig {
     // endpoints, so it must never start probing on upgrade. Users enable it
     // explicitly with `autoWarmup: true` / DSH_AGY_AUTO_WARMUP=1.
     autoWarmup: false,
-    warmupModels: [PREFERRED_GEMINI_FLASH, PREFERRED_CLAUDE],
+    warmupModels: [PREFERRED_GEMINI_HYDROGEN, PREFERRED_CLAUDE],
     warmupWindows: 'weekly',
     warmupDailyTime: '',
     warmupTimezone: '',
@@ -506,7 +506,7 @@ export function defaultConfig(): PluginConfig {
     // turn, so the default must never silently start billing a user.
     autoTranslate: false,
     translateDisplay: 'card',
-    translateModel: PREFERRED_GEMINI_FLASH,
+    translateModel: PREFERRED_GEMINI_HYDROGEN,
     // Default to 'low': real agy measurements give ~12s cold / ~4-9s warm at low
     // vs ~33s at medium and ~45s at high, and plain-language rewriting needs
     // conversational clarity rather than multi-step chain-of-thought reasoning.
