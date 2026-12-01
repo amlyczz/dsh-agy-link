@@ -38,10 +38,14 @@ Each invariant below is enforced in code AND covered by a regression test.
 - `inlineFiles()` confines resolved real paths (`realpath`) to the effective workspace
   `cwd`, refusing arbitrary traversal (`../` or `/etc/...`) and sensitive credential files.
 
-## Plugin HTTP routes (`src/transport/http/respond.ts` + `src/host/read-json-body.ts`)
+## Plugin HTTP routes (`src/transport/http/router.ts`, `src/transport/http/respond.ts`, `src/host/read-json-body.ts`)
 
+- **All dynamic GET & POST routes enforce `authorizePluginRequest(req, services.connection?.())`**: only public static assets (`/assets`, `/mermaid.min.js`) are unauthenticated; `/open`, `/media`, `/embed`, and `/lease*` run their own dedicated authorization gates.
+- `/status` and `/pool` mask embedded proxy credentials (`http://user:***@host`) and redact secret tokens in `agySettings`; resubmitting an unchanged masked proxy on `POST /pool/proxy` preserves the stored password without exposing it to the browser. `POST /pool/{begin-add,import,proxy}` and `POST /auth` validate proxy schemes (`http`/`https`/`socks4`/`socks5`), and `POST /auth` confines `homeDir` to managed pool directories or user home.
+- `POST /config` strictly type- and range-validates every settable key before persisting to `runtime-overrides.json`.
+- `/agy` sets `recordInput: false` so `/agy import <refresh_token>` and `/agy auth-code <code>` are never persisted verbatim in DSH session logs.
 - Every JSON body is read through `readJsonBody()`, capped at **1 MiB**; oversized
-  bodies are discarded (`strict` callers get `__invalidJson`). (test: `test/transport/http-body.test.ts`)
+  bodies are discarded (`strict` callers get `__invalidJson`). (test: `test/transport/http-body.test.ts`, `test/transport/security-hardening-p0.test.ts`)
 
 ## External credential-lease routes (`src/transport/http/routes/lease.ts`)
 
@@ -100,19 +104,28 @@ so they are gated more strictly than the console routes:
   - Rejects cross-origin browser requests (`Origin` header present and not matching
     loopback `127.0.0.1` / `localhost` / `app://` / `file://`); never emits
     `Access-Control-Allow-Origin: *` on `/open` or `/media`.
-- **Root Confinement**:
-  - When `allowedRoots` (`workspaceRoots`) are configured on `/open` and `/media`,
+- **Root Confinement & Pre-Stat Guard**:
+  - When `allowedRoots` (`workspaceRoots`) are configured on `/open`, `/media`, and `/embed`,
     resolved real paths (`realpathSync`) must stay within the allowed workspace,
-    staged `mediaDir`, or `agy` brain artifact directories; sensitive credential
-    files (`.env`, `antigravity-oauth-token`, `primary-credential.json`, `.ssh`,
-    `Keychains`) are unconditionally blocked (`403`).
+    staged `mediaDir`, or `agy` brain artifact directories; explicit empty `workspaceRoots: []`
+    is **fail-closed** (`403`).
+  - Remote UNC paths (`\\host\share` / `//host/share`, excluding local `\\wsl.localhost\`) and
+    out-of-root / sensitive absolute paths are rejected **before** calling `existsSync`
+    (`isDisallowedAbsoluteTarget`), eliminating both outbound Windows SMB/NTLM credential leaks
+    and filesystem existence oracles.
+  - Sensitive credential files across both `SENSITIVE_PATH_RE` and `SECRET_FILE_RE`
+    (`.env`, `.npmrc`, `*.pem`, `*.key`, `antigravity-oauth-token`, `.primary-credential.json`,
+    `.ssh`, `Keychains`, `key4.db`) are unconditionally blocked (`403`).
+  - `/open` checks `DANGEROUS_OPEN_EXTS` against **both** the raw path and `realpathSync(filePath)`
+    so symlinks (`readme.txt -> payload.exe`) cannot bypass executable blocking.
 - **Command-Injection-Free OS Launch (`executeOpenInSystem` & `openAccountTerminal`)**:
   - Windows PowerShell `Start-Process` passes the target path via an environment
     variable (`$env:AGY_OPEN_TARGET`), **never** interpolating user/model paths into
     double-quoted PowerShell strings where `$()` or `` ` `` execute arbitrary commands.
 - **Media MIME Gate & Safe URI Decoding**:
   - `/plugins/agy-link/media` serves `image/*`, `video/*`, `audio/*`, and `.svg` only
-    (with `Content-Security-Policy: default-src 'none'; sandbox` and `X-Content-Type-Options: nosniff`).
+    (with `Content-Security-Policy: default-src 'none'; style-src 'unsafe-inline'; sandbox`
+    on **both 200 and 206 Partial Content** responses, plus `X-Content-Type-Options: nosniff`).
   - Malformed `file://` percent-escapes return `404` via `safeDecodeUri()`.
 - **Client Toast XSS Safety (`src/client/images/lightbox.ts`)**:
   - `showToast()` writes dynamic filenames/error messages via `textContent`, never `innerHTML`.
@@ -198,9 +211,9 @@ so they are gated more strictly than the console routes:
 
 ## Generative UI 沙箱化 HTML 微件投递（`/plugins/agy-link/embed`, `src/host/embed-route.ts`）
 
-- 仅允许 `.html` / `.htm` 正规文件，大小上限 **2 MiB**（超限返回 `413`），跨站 `Origin` 拦截与工作区/staging 根目录限制（`isCrossOriginBlocked` / `isConfinementAllowed`）与 `/media` 完全对齐。
-- 响应强制 `Cache-Control: private, no-store`、`X-Content-Type-Options: nosniff` 及严格 CSP（`default-src 'none'; connect-src 'none'; style-src 'unsafe-inline'; img-src data: blob:; font-src data:; script-src 'unsafe-inline' https://www.gstatic.com/antigravity/web/dev/tailwindcss.min.js`）。
-- 注入的 `postMessage` 桥接脚本对 `id` 参数做 `[a-zA-Z0-9_-]{1,64}` 清洗，前端渲染于 `<iframe sandbox="allow-scripts">` 且校验证 `ev.source === frame.contentWindow`。（测试：`test/transport/http-contract-*.test.ts`, `test/client/extended-ui-and-embed.test.ts`）
+- 仅允许 `.html` / `.htm` 正规文件，大小上限 **2 MiB**（超限返回 `413`），经 `authorizePluginRequest(req, connection)` 强制对齐 DSH 鉴权与跨站隔离，并默认不包含 `~/Downloads` 与 `os.tmpdir()`。
+- 响应强制 `Cache-Control: private, no-store`、`X-Content-Type-Options: nosniff` 及严格 CSP（含 `default-src 'none'; connect-src 'none'; form-action 'none'; base-uri 'none'; sandbox allow-scripts; style-src 'unsafe-inline'; img-src data: blob:; font-src data:; script-src 'unsafe-inline' https://www.gstatic.com/antigravity/web/dev/tailwindcss.min.js`），直接顶层访问也处于不透明源隔离态。
+- 注入的 `postMessage` 桥接脚本对 `id` 参数做 `[a-zA-Z0-9_-]{1,64}` 清洗，前端渲染于 `<iframe sandbox="allow-scripts">` 且校验证 `ev.source === frame.contentWindow`。（测试：`test/transport/http-contract-*.test.ts`, `test/transport/security-hardening-p0.test.ts`, `test/client/extended-ui-and-embed.test.ts`）
 
 ## 多账号定制生态白名单同步（`src/features/ecosystem/sync.ts`, `inventory.ts`）
 

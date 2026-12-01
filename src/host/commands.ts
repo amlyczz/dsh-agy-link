@@ -67,6 +67,9 @@ export function agyCommandDefinition(deps: CommandDeps): CommandDefinition {
   return {
     name: 'agy',
     description: 'Antigravity (agy CLI) bridge: status, login, models, mode, diagnostics, goal',
+    // Do not persist raw command input in durable session logs: `/agy import <refresh_token>`
+    // and `/agy auth-code <code>` carry Google OAuth credentials.
+    recordInput: false,
     // Without `input`, DSH's composer treats `/agy <sub>` as an illegal bare
     // command and silently falls back to a normal chat message (issue #27).
     input: { hint: '<status|pool|use|add-account|enable-account|disable-account|remove-account|refresh-quota|clear-cooldown|auth|auth-status|auth-code|import|image|goal|session|btw|fork|grill|learn|compact|mcp|plugins|agents|skills|sync-ecosystem|models|mode|sandbox|agent|settings|transport|wakeup|effort|dispatch|dispatch-retries|parallel|max-concurrent|workspace|clear|doctor|help>' },

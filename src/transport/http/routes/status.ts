@@ -3,6 +3,8 @@ import { runRoute, sendJsonWithEtag, type RawRes, type RouteRegistrar } from '..
 import { sanitizeCatalogEntries } from '../../../host/models.ts'
 import { mergeCatalogWithQuotaModels, quotaCatalogForAccount } from '../../../domain/models/quota-catalog.ts'
 import type { ManagedAccount } from '../../../common/pool-types.ts'
+import { maskPoolProxyCredentials } from '../../../common/proxy-validate.ts'
+import { redactLine } from '../../../host/diagnostics.ts'
 import { cacheMetrics } from '../../../host/cache-metrics.ts'
 import { snapshotSubagents } from '../../../features/subagent/live.ts'
 
@@ -84,6 +86,8 @@ function handleStatus(services: HostServices, req: unknown, res: unknown): void 
         const acpStatus = rawAcpStatus && typeof rawAcpStatus === 'object' && 'availableCommands' in rawAcpStatus
           ? (({ availableCommands: _omit, ...rest }) => rest)(rawAcpStatus as Record<string, unknown>)
           : rawAcpStatus
+        const safePoolData = poolData ? maskPoolProxyCredentials(poolData) : undefined
+        const safeAgySettings = cfg.agySettings ? redactLine(cfg.agySettings) : cfg.agySettings
         sendJsonWithEtag(req, res as RawRes, 200, {
           plugin: 'dsh-agy-link',
           bin: bin(),
@@ -93,7 +97,7 @@ function handleStatus(services: HostServices, req: unknown, res: unknown): void 
           permissionMode: cfg.permissionMode,
           sandbox: cfg.sandbox,
           agent: cfg.agent,
-          agySettings: cfg.agySettings,
+          agySettings: safeAgySettings,
           transport: cfg.transport,
           acpStatus,
           backgroundWakeup: cfg.backgroundWakeup,
@@ -115,7 +119,7 @@ function handleStatus(services: HostServices, req: unknown, res: unknown): void 
           askTool: cfg.askTool,
           auth: auth.status(),
           poolAuth: poolAuth.status(),
-          pool: poolData,
+          pool: safePoolData,
           // Real in-flight refreshes. The client used to derive "syncing" from
           // its own click, which cleared the moment the route answered — so a
           // ~55s serial cascade showed no progress at all.

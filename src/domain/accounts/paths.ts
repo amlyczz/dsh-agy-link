@@ -1,18 +1,19 @@
 // Account-pool filesystem paths and the crash-safe atomic JSON writer.
+import { randomBytes } from 'node:crypto'
 import { readFileSync, renameSync, unlinkSync, writeFileSync } from 'node:fs'
 import { homedir } from 'node:os'
 import { basename, dirname, join } from 'node:path'
 
 /**
- * Write `body` to `file` without ever publishing a torn snapshot: a tmp name
- * unique per writer (pid + random), a JSON round-trip check, then `rename`
- * with retries. Two host processes persisting at once used to collide on one
- * fixed `.pool.json.tmp` and silently truncate the pool (2026-11-04).
+ * Write `body` to `file` without ever publishing a torn snapshot: a CSPRNG tmp
+ * name opened exclusively (`wx`, mode `0600` owner-only), a JSON round-trip
+ * check, then `rename` with retries. Two host processes persisting at once used
+ * to collide on one fixed `.pool.json.tmp` and silently truncate the pool.
  */
 export function writeJsonAtomic(file: string, body: string): void {
   const dir = dirname(file)
-  const tmp = join(dir, '.' + basename(file) + '.' + process.pid + '.' + Math.random().toString(36).slice(2, 8) + '.tmp')
-  writeFileSync(tmp, body, 'utf8')
+  const tmp = join(dir, '.' + basename(file) + '.' + process.pid + '.' + randomBytes(6).toString('hex') + '.tmp')
+  writeFileSync(tmp, body, { encoding: 'utf8', mode: 0o600, flag: 'wx' })
   // Never rename a truncated/unparsable snapshot over the real file.
   JSON.parse(readFileSync(tmp, 'utf8'))
   let lastErr: unknown

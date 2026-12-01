@@ -10,6 +10,7 @@ test('/auth forwards the trimmed proxy and returns the auth status', async () =>
   const beginCalls: unknown[][] = []
   const s = setup({
     getConfig: () => ({ ...BASE_CONFIG, proxyUrl: 'http://cfg:1' }),
+    pool: { ...poolDouble({ getAccounts: () => [{ id: 'a1', dir: '/home/u' }] }).pool },
     auth: {
       status: () => ({ phase: 'idle' }),
       begin: async (...args: unknown[]) => {

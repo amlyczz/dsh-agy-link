@@ -1,6 +1,6 @@
 // Local OS file opener (`POST /plugins/agy-link/open`), strictly loopback/desktop-gated
 // and workspace-confined so remote browsers can never pop up host OS windows.
-import { existsSync } from 'node:fs'
+import { existsSync, realpathSync } from 'node:fs'
 import { extname } from 'node:path'
 import { spawn, spawnSync } from 'node:child_process'
 import {
@@ -13,13 +13,17 @@ import {
 export interface OpenFileDeps {
   resolveLocalMediaPath: (rawPath: string, workspaceRoots?: string | readonly string[]) => string | null
   isConfinementAllowed: (filePath: string, workspaceRoots?: string | readonly string[]) => boolean
+  isDisallowedAbsoluteTarget?: (rawPath: string, workspaceRoots?: string | readonly string[]) => boolean
 }
 
 const DANGEROUS_OPEN_EXTS = new Set([
-  '.exe', '.bat', '.cmd', '.com', '.msi', '.msix', '.ps1', '.psm1', '.psd1',
+  '.exe', '.bat', '.cmd', '.com', '.msi', '.msix', '.msp', '.msc', '.ps1', '.psm1', '.psd1',
   '.vbs', '.vbe', '.js', '.jse', '.wsf', '.wsh', '.scr', '.pif', '.hta',
-  '.cpl', '.lnk', '.url', '.reg', '.sh', '.bash', '.zsh', '.command', '.app',
+  '.cpl', '.lnk', '.url', '.reg', '.scf', '.appref-ms', '.settingcontent-ms', '.library-ms',
+  '.sh', '.bash', '.zsh', '.command', '.app', '.desktop', '.terminal', '.scpt', '.applescript',
+  '.dmg', '.pkg', '.iso', '.vhd', '.vhdx', '.chm', '.py', '.pyw',
   '.action', '.workflow', '.apk', '.jar', '.dll', '.sys', '.drv',
+  '.docm', '.xlsm', '.pptm',
 ])
 
 /**
@@ -173,6 +177,12 @@ export function handleOpenFileWithDeps(
     return
   }
 
+  if (deps.isDisallowedAbsoluteTarget?.(targetPath, opts.workspaceRoots)) {
+    res.writeHead(403, { 'Content-Type': 'application/json' })
+    res.end(JSON.stringify({ ok: false, error: 'access denied: path outside allowed workspace roots' }))
+    return
+  }
+
   const filePath = deps.resolveLocalMediaPath(targetPath, opts.workspaceRoots)
   if (!filePath) {
     res.writeHead(404, { 'Content-Type': 'application/json' })
@@ -185,7 +195,16 @@ export function handleOpenFileWithDeps(
     return
   }
 
-  if (!reveal && DANGEROUS_OPEN_EXTS.has(extname(filePath).toLowerCase())) {
+  // Resolve symlinks BEFORE checking executable extensions so `readme.txt -> payload.exe` cannot bypass.
+  let realTarget = filePath
+  try {
+    realTarget = realpathSync(filePath)
+  } catch {
+    realTarget = filePath
+  }
+  const rawExt = extname(filePath).toLowerCase()
+  const realExt = extname(realTarget).toLowerCase()
+  if (!reveal && (DANGEROUS_OPEN_EXTS.has(rawExt) || DANGEROUS_OPEN_EXTS.has(realExt))) {
     res.writeHead(403, { 'Content-Type': 'application/json' })
     res.end(JSON.stringify({ ok: false, error: 'access denied: executable file type requires reveal=1' }))
     return

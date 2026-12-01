@@ -8,101 +8,85 @@ const TRANSPORTS = new Set(['cli', 'acp'])
 const WARMUP_WINDOWS = new Set(['weekly', '5h', 'both'])
 const TRANSLATE_DISPLAYS = new Set(['card', 'replace'])
 
+const BOOLEAN_KEYS = new Set([
+  'enabled', 'sandbox', 'askTool', 'imageTool', 'syncAccountCustomizations', 'backgroundWakeup',
+  'mcpBridge', 'btwEnabled', 'slashCommandsEnabled', 'tslEnabled', 'cloakSystemPrompt',
+  'respectExternalSignIn', 'macFileAuthOnly', 'auxNeutralWorkspace', 'builtInMediaPreviewOnly',
+  'autoWarmup', 'autoTranslate', 'translateSkipSameModel', 'translateBindConversation',
+  'showHeaderBadge', 'showTranslateAction', 'poolWideCatalog',
+])
+
+const STRING_KEYS = new Set([
+  'agent', 'defaultModel', 'workspaceRoot', 'warmupTimezone',
+  'orchestratorPlannerModel', 'orchestratorExecutorModel',
+  'translateModel', 'translateTargetLanguage',
+  'imageModel', 'imageOutputDir', 'btwModel',
+])
+
+const EFFORT_KEYS = new Set([
+  'defaultEffort', 'orchestratorPlannerEffort', 'orchestratorExecutorEffort',
+  'translateEffort', 'imageEffort', 'btwEffort',
+])
+
+const STRING_ARRAY_LABELS: Record<string, string> = {
+  hiddenModels: 'model ids',
+  selectedModels: 'model ids',
+  warmupModels: 'model names',
+}
+
+const INT_BOUNDS: Record<string, [number, number, string]> = {
+  mcpAlwaysLoadMaxBytes: [0, 100_000, 'mcpAlwaysLoadMaxBytes must be an integer between 0 and 100000 (0 = disabled)'],
+  promptMaxBytes: [16_000, 192_000, 'promptMaxBytes must be a whole number of bytes between 16000 and 192000'],
+  scheduleReleaseSeconds: [0, 600, 'scheduleReleaseSeconds must be a whole number of seconds between 0 and 600 (0 = keep the turn open)'],
+  translateMaxChars: [256, 200_000, 'translateMaxChars must be an integer between 256 and 200000'],
+  translateMinIntervalMs: [0, 300_000, 'translateMinIntervalMs must be an integer between 0 and 300000'],
+  imageTimeoutMs: [5_000, 600_000, 'imageTimeoutMs must be an integer between 5000 and 600000'],
+  imageMaxBytes: [1024, 100 * 1024 * 1024, 'imageMaxBytes must be an integer between 1024 and 104857600'],
+  imageRetries: [0, 5, 'imageRetries must be an integer between 0 and 5'],
+}
+
 export function validateConfigValue(key: string, value: unknown): string | null {
-  if (key === 'hiddenModels') {
+  if (key in STRING_ARRAY_LABELS) {
     return Array.isArray(value) && value.every((x) => typeof x === 'string')
       ? null
-      : 'hiddenModels must be an array of model ids'
+      : `${key} must be an array of ${STRING_ARRAY_LABELS[key]}`
   }
-  if (key === 'selectedModels') {
-    // Allow-list of model ids; an empty array means "no restriction".
-    return Array.isArray(value) && value.every((x) => typeof x === 'string')
-      ? null
-      : 'selectedModels must be an array of model ids'
+  if (BOOLEAN_KEYS.has(key)) return typeof value === 'boolean' ? null : `${key} must be a boolean`
+  if (STRING_KEYS.has(key)) {
+    if (typeof value !== 'string') return `${key} must be a string`
+    if (/[\r\n\0]/.test(value)) return `${key} must not contain control characters`
+    return null
   }
-  if (key === 'warmupModels') {
-    return Array.isArray(value) && value.every((x) => typeof x === 'string')
-      ? null
-      : 'warmupModels must be an array of model names'
+  if (EFFORT_KEYS.has(key)) {
+    if (typeof value !== 'string') return `${key} must be a string`
+    const trimmed = value.trim().toLowerCase()
+    if (trimmed !== '' && !isEffortId(trimmed)) return `${key} must be empty or a valid reasoning effort`
+    return null
+  }
+  if (key in INT_BOUNDS) {
+    const [min, max, msg] = INT_BOUNDS[key]!
+    return typeof value === 'number' && Number.isInteger(value) && value >= min && value <= max ? null : msg
   }
   if (key === 'permissionMode') {
-    return typeof value === 'string' && PERMISSION_MODES.has(value)
-      ? null
-      : 'permissionMode must be skip, auto, plan, or accept-edits'
+    return typeof value === 'string' && PERMISSION_MODES.has(value) ? null : 'permissionMode must be skip, auto, plan, or accept-edits'
   }
-  if (key === 'mcpBridgeScope') {
-    return value === 'all' || value === 'host-only' ? null : 'mcpBridgeScope must be all or host-only'
-  }
-  if (key === 'mcpAlwaysLoadMaxBytes') {
-    return typeof value === 'number' && Number.isInteger(value) && value >= 0 && value <= 100_000
-      ? null
-      : 'mcpAlwaysLoadMaxBytes must be an integer between 0 and 100000 (0 = disabled)'
-  }
-  if (key === 'transport') {
-    return typeof value === 'string' && TRANSPORTS.has(value)
-      ? null
-      : 'transport must be cli or acp'
-  }
-  if (key === 'translateDisplay') {
-    return typeof value === 'string' && TRANSLATE_DISPLAYS.has(value)
-      ? null
-      : 'translateDisplay must be card or replace'
-  }
-  if (key === 'sandbox' || key === 'imageTool' || key === 'syncAccountCustomizations' || key === 'backgroundWakeup' || key === 'mcpBridge' || key === 'btwEnabled' || key === 'slashCommandsEnabled' || key === 'tslEnabled' || key === 'cloakSystemPrompt' || key === 'respectExternalSignIn' || key === 'macFileAuthOnly' || key === 'auxNeutralWorkspace' || key === 'builtInMediaPreviewOnly') {
-    return typeof value === 'boolean' ? null : `${key} must be a boolean`
-  }
-  if (key === 'warmupWindows') {
-    return typeof value === 'string' && WARMUP_WINDOWS.has(value)
-      ? null
-      : 'warmupWindows must be weekly, 5h, or both'
-  }
+  if (key === 'mcpBridgeScope') return value === 'all' || value === 'host-only' ? null : 'mcpBridgeScope must be all or host-only'
+  if (key === 'transport') return typeof value === 'string' && TRANSPORTS.has(value) ? null : 'transport must be cli or acp'
+  if (key === 'translateDisplay') return typeof value === 'string' && TRANSLATE_DISPLAYS.has(value) ? null : 'translateDisplay must be card or replace'
+  if (key === 'warmupWindows') return typeof value === 'string' && WARMUP_WINDOWS.has(value) ? null : 'warmupWindows must be weekly, 5h, or both'
   if (key === 'warmupDailyTime') {
-    return typeof value === 'string' && (value === '' || /^\d{1,2}:\d{2}$/.test(value.trim()))
-      ? null
-      : 'warmupDailyTime must be HH:MM or empty'
-  }
-  if (key === 'warmupTimezone') {
-    return typeof value === 'string' ? null : 'warmupTimezone must be an IANA timezone string'
+    return typeof value === 'string' && (value === '' || /^\d{1,2}:\d{2}$/.test(value.trim())) ? null : 'warmupDailyTime must be HH:MM or empty'
   }
   if (key === 'warmupIntervalHours') {
-    if (typeof value !== 'number' || !Number.isFinite(value) || value < 0 || value > 168) {
-      return 'warmupIntervalHours must be a number between 0 and 168'
-    }
-    if (value > 0 && value < MIN_WARMUP_INTERVAL_HOURS) {
-      return `warmupIntervalHours must be 0 (off) or at least ${MIN_WARMUP_INTERVAL_HOURS}`
-    }
+    if (typeof value !== 'number' || !Number.isFinite(value) || value < 0 || value > 168) return 'warmupIntervalHours must be a number between 0 and 168'
+    if (value > 0 && value < MIN_WARMUP_INTERVAL_HOURS) return `warmupIntervalHours must be 0 (off) or at least ${MIN_WARMUP_INTERVAL_HOURS}`
     return null
   }
   if (key === 'warmupMaxProbesPerRun') {
-    return typeof value === 'number' && Number.isFinite(value) && value >= 0 && value <= 200
-      ? null
-      : 'warmupMaxProbesPerRun must be a number between 0 and 200 (0 = unlimited)'
-  }
-  if (key === 'agent' || key === 'orchestratorPlannerModel' || key === 'orchestratorExecutorModel' || key === 'btwModel') {
-    return typeof value === 'string' ? null : `${key} must be a string`
-  }
-  if (key === 'orchestratorPlannerEffort' || key === 'orchestratorExecutorEffort' || key === 'btwEffort') {
-    if (typeof value !== 'string') return `${key} must be a string`
-    const trimmed = value.trim().toLowerCase()
-    if (trimmed !== '' && !isEffortId(trimmed)) {
-      return `${key} must be empty or a valid reasoning effort`
-    }
-    return null
+    return typeof value === 'number' && Number.isFinite(value) && value >= 0 && value <= 200 ? null : 'warmupMaxProbesPerRun must be a number between 0 and 200 (0 = unlimited)'
   }
   if (key === 'quotaPollIntervalMs') {
-    return typeof value === 'number' && Number.isFinite(value) && value >= 60_000
-      ? null
-      : 'quotaPollIntervalMs must be a number of milliseconds >= 60000'
-  }
-  if (key === 'promptMaxBytes') {
-    return typeof value === 'number' && Number.isInteger(value) && value >= 16_000 && value <= 192_000
-      ? null
-      : 'promptMaxBytes must be a whole number of bytes between 16000 and 192000'
-  }
-  if (key === 'scheduleReleaseSeconds') {
-    return typeof value === 'number' && Number.isInteger(value) && value >= 0 && value <= 600
-      ? null
-      : 'scheduleReleaseSeconds must be a whole number of seconds between 0 and 600 (0 = keep the turn open)'
+    return typeof value === 'number' && Number.isFinite(value) && value >= 60_000 ? null : 'quotaPollIntervalMs must be a number of milliseconds >= 60000'
   }
   if (key === 'agySettings') {
     if (typeof value !== 'string') return 'agySettings must be a string'
@@ -110,9 +94,7 @@ export function validateConfigValue(key: string, value: unknown): string | null 
     if (trimmed.startsWith('{')) {
       try {
         const parsed = JSON.parse(trimmed)
-        if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) {
-          return 'agySettings JSON must be a plain object'
-        }
+        if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) return 'agySettings JSON must be a plain object'
       } catch {
         return 'agySettings inline JSON is invalid'
       }

@@ -5,9 +5,11 @@
 import { readFileSync, statSync } from 'node:fs'
 import { extname } from 'node:path'
 import {
+  authorizePluginRequest,
   isConfinementAllowed,
-  isCrossOriginBlocked,
+  isDisallowedAbsoluteTarget,
   resolveLocalMediaPath,
+  type ConnectionTrustLike,
   type HttpRequestLike,
   type HttpResponseLike,
 } from './media-route.ts'
@@ -21,6 +23,9 @@ const EMBED_CSP = [
   "img-src data: blob:",
   "font-src data:",
   "connect-src 'none'",
+  "form-action 'none'",
+  "base-uri 'none'",
+  'sandbox allow-scripts',
 ].join('; ')
 
 function buildEmbedBridgeScript(embedId: string): string {
@@ -90,11 +95,16 @@ export function injectEmbedBridge(html: string, embedId: string): string {
 export function handleEmbedRequest(
   req: HttpRequestLike,
   res: HttpResponseLike,
-  opts: { workspaceRoot?: string; workspaceRoots?: string | readonly string[] } = {},
+  opts: {
+    workspaceRoot?: string
+    workspaceRoots?: string | readonly string[]
+    connection?: ConnectionTrustLike
+  } = {},
 ): void {
-  if (isCrossOriginBlocked(req)) {
-    res.writeHead(403, { 'Content-Type': 'text/plain' })
-    res.end('cross-origin embed access denied')
+  const rejection = authorizePluginRequest(req, opts.connection)
+  if (rejection !== undefined) {
+    res.writeHead(rejection, { 'Content-Type': 'text/plain' })
+    res.end(rejection === 401 ? 'authentication required' : 'cross-origin embed access denied')
     return
   }
   let targetPath = ''
@@ -115,6 +125,11 @@ export function handleEmbedRequest(
     return
   }
   const roots = opts.workspaceRoots ?? opts.workspaceRoot
+  if (isDisallowedAbsoluteTarget(targetPath, roots)) {
+    res.writeHead(403, { 'Content-Type': 'text/plain' })
+    res.end('access denied: outside allowed workspace roots')
+    return
+  }
   const filePath = resolveLocalMediaPath(targetPath, roots)
   if (!filePath) {
     res.writeHead(404, { 'Content-Type': 'text/plain' })

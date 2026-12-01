@@ -113,16 +113,23 @@ test('/config treats malformed and oversized bodies as empty (non-strict read)',
   assert.equal(writes.length, 0)
 })
 
-test('/config does not type-check free-form values (current contract)', async () => {
+test('/config strictly type-checks all settable keys including previously unchecked strings and integers', async () => {
   const writes: unknown[] = []
   const s = setup({ setOverride: (...args: unknown[]) => writes.push(args) })
-  const captured = await invoke(
-    s.route('/plugins/agy-link/config'),
-    fakeReq('POST', '/', { key: 'defaultModel', value: 42 }),
-  )
-  assert.equal(captured.status(), 200)
-  assert.deepEqual(captured.json(), { ok: true, key: 'defaultModel', value: 42 })
-  assert.deepEqual(writes, [['defaultModel', 42]])
+  const route = s.route('/plugins/agy-link/config')
+  for (const [key, badVal] of [
+    ['defaultModel', 42],
+    ['enabled', 'true'],
+    ['askTool', 1],
+    ['defaultEffort', 'turbo'],
+    ['imageRetries', 99],
+    ['translateMaxChars', 10],
+    ['workspaceRoot', 'bad\npath'],
+  ] as const) {
+    const res = await invoke(route, fakeReq('POST', '/', { key, value: badVal }))
+    assert.equal(res.status(), 400, `${key}=${String(badVal)} must be rejected`)
+  }
+  assert.equal(writes.length, 0)
 })
 
 test('/config validates auto mode, sandbox, transport, agent, agySettings, imageTool, and syncAccountCustomizations', async () => {

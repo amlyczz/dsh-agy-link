@@ -20,17 +20,32 @@ import { register as registerToolSeats } from './routes/tool-seats.ts'
 
 export type { WebServerLike, Route, RouteHandler, RouteRegistrar } from './respond.ts'
 
+const ROUTER_AUTH_EXEMPT_EXACT = new Set([
+  '/plugins/agy-link/open',
+  '/plugins/agy-link/media',
+  '/plugins/agy-link/embed',
+  '/plugins/agy-link/mermaid.min.js',
+])
+
+function isRouterAuthExempt(path: string): boolean {
+  return (
+    ROUTER_AUTH_EXEMPT_EXACT.has(path) ||
+    path.startsWith('/plugins/agy-link/lease') ||
+    path.startsWith('/plugins/agy-link/assets')
+  )
+}
+
 export function registerRoutes(webServer: WebServerLike, services: HostServices): () => void {
   const disposers: Array<() => void> = []
   const reg: RouteRegistrar = (route) => {
-    const exempt = route.path === '/plugins/agy-link/open' || route.path.startsWith('/plugins/agy-link/lease')
+    const exempt = isRouterAuthExempt(route.path)
     const guarded = exempt
       ? route
       : {
           ...route,
           handler: (req: unknown, res: unknown) => {
             const m = methodOf(req)
-            if (m !== 'GET' && m !== 'HEAD' && m !== 'OPTIONS') {
+            if (m !== 'OPTIONS') {
               const rejection = authorizePluginRequest(req as HttpRequestLike, services.connection?.())
               if (rejection !== undefined) {
                 sendJson(res as RawRes, rejection, {

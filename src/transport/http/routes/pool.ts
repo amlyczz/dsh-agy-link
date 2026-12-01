@@ -1,5 +1,6 @@
 import type { HostServices } from '../../../host/services.ts'
 import { isTerminalAuthError } from '../../../common/pool-types.ts'
+import { maskPoolProxyCredentials, maskProxyUrl, validateProxyUrl } from '../../../common/proxy-validate.ts'
 import { normalizeModelFamily } from '../../../common/quota-bench.ts'
 import { runRoute, sendJson, readBody, methodOf, type RawRes, type RouteRegistrar } from '../respond.ts'
 import { QUOTA_REFRESH_DEDUP_MS } from '../../../common/timeouts.ts'
@@ -7,9 +8,13 @@ import { detectSystemProxy } from '../../../host/wincred.ts'
 import { isolatedHomeEnv, openAccountTerminal } from '../../../host/runner.ts'
 import { agyMcpConfigPath, registerBridgeMcpConfig } from '../../../host/mcp-bridge.ts'
 
+function safePoolSnapshot(pool: HostServices['pool'], fallbackProxy?: string) {
+  return maskPoolProxyCredentials(pool.getPoolData(fallbackProxy))
+}
+
 function handlePoolList(services: HostServices, req: unknown, res: unknown): void {
   const { getConfig, pool } = services
-      sendJson(res as RawRes, 200, pool.getPoolData(getConfig().proxyUrl.trim() || undefined))
+      sendJson(res as RawRes, 200, safePoolSnapshot(pool, getConfig().proxyUrl.trim() || undefined))
 }
 
 function handlePoolBeginAdd(services: HostServices, req: unknown, res: unknown): void {
@@ -23,13 +28,19 @@ function handlePoolBeginAdd(services: HostServices, req: unknown, res: unknown):
         const accountId = typeof body.accountId === 'string' && body.accountId.trim() !== '' ? body.accountId.trim() : undefined
         const cfgProxy = getConfig().proxyUrl.trim()
         const bodyProxy = typeof body.proxyUrl === 'string' && body.proxyUrl.trim() !== '' ? body.proxyUrl.trim() : ''
+        const proxyErr = validateProxyUrl(bodyProxy)
+        if (proxyErr) {
+          sendJson(res as RawRes, 400, { ok: false, phase: 'failed', code: 'invalid_proxy', error: proxyErr })
+          return
+        }
         if (accountId !== undefined) {
           const acc = pool.getAccount(accountId)
           if (!acc) {
             sendJson(res as RawRes, 404, { ok: false, phase: 'failed', code: 'request_failed', error: 'account not found' })
             return
           }
-          const effectiveProxy = bodyProxy || acc.proxyUrl || cfgProxy || detectSystemProxy() || undefined
+          const resolvedBodyProxy = bodyProxy && acc.proxyUrl && bodyProxy === maskProxyUrl(acc.proxyUrl) ? acc.proxyUrl : bodyProxy
+          const effectiveProxy = resolvedBodyProxy || acc.proxyUrl || cfgProxy || detectSystemProxy() || undefined
           const st = acc.systemHome || acc.id === 'acc_primary'
             ? await poolAuth.beginPrimary(effectiveProxy)
             : await poolAuth.beginAccount(acc.id, effectiveProxy)
@@ -171,9 +182,17 @@ function handlePoolProxy(services: HostServices, req: unknown, res: unknown): vo
         }
         const body = await readBody(req)
         const id = typeof body.id === 'string' ? body.id : ''
-        const proxyUrl = typeof body.proxyUrl === 'string' ? body.proxyUrl : undefined
-        pool.setAccountProxy(id, proxyUrl)
-        sendJson(res as RawRes, 200, { ok: true, pool: pool.getPoolData() })
+        const rawProxy = typeof body.proxyUrl === 'string' ? body.proxyUrl : undefined
+        const proxyErr = validateProxyUrl(rawProxy)
+        if (proxyErr) {
+          sendJson(res as RawRes, 400, { ok: false, error: proxyErr })
+          return
+        }
+        const existing = id && typeof pool.getAccount === 'function' ? pool.getAccount(id)?.proxyUrl : undefined
+        // Preserve stored credentials when the client resubmits the masked display value unchanged.
+        const nextProxy = rawProxy !== undefined && existing && rawProxy.trim() === maskProxyUrl(existing) ? existing : rawProxy
+        pool.setAccountProxy(id, nextProxy)
+        sendJson(res as RawRes, 200, { ok: true, pool: safePoolSnapshot(pool) })
       })
 }
 
@@ -507,6 +526,11 @@ function handlePoolImport(services: HostServices, req: unknown, res: unknown): v
     const token = typeof body.token === 'string' ? body.token.trim() : ''
     const alias = typeof body.alias === 'string' ? body.alias.trim() : undefined
     const bodyProxy = typeof body.proxyUrl === 'string' && body.proxyUrl.trim() !== '' ? body.proxyUrl.trim() : ''
+    const proxyErr = validateProxyUrl(bodyProxy)
+    if (proxyErr) {
+      sendJson(res as RawRes, 400, { ok: false, error: proxyErr, code: 'invalid_proxy' })
+      return
+    }
     // 导入凭据也要走配置的代理：请求体没填 proxyUrl 时回落到 config.proxyUrl，
     // 否则只剩 detectSystemProxy()（多数宿主进程没有 HTTP(S)_PROXY，会退化成直连），
     // 而 token 端点在受限网络下直连必然失败。行为与本文件的 begin-add 路由保持一致。
@@ -523,7 +547,7 @@ function handlePoolImport(services: HostServices, req: unknown, res: unknown): v
         account: result.account,
         isNew: result.isNew,
         email: result.email,
-        pool: pool.getPoolData(),
+        pool: safePoolSnapshot(pool),
       })
     } else {
       sendJson(res as RawRes, 400, {

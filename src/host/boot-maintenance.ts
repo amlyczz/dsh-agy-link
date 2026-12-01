@@ -56,12 +56,19 @@ export function sweepStalePresenceLocks(accountDir: string, now = Date.now(), ma
   return removed
 }
 
-/** Markers of MCP servers we consider safe to reap once orphaned. */
-const MCP_MARKERS = ['mcp', 'godot-mcp', 'blender-mcp', 'computer-use-mcp', 'chrome-devtools-mcp'] as const
+/**
+ * Explicit MCP server / bridge command-line patterns safe to reap once orphaned.
+ * Never matches bare `'mcp'` substrings (which would falsely kill unrelated tools
+ * such as `icmp`, `cmpt`, or user paths containing `mcpherson`).
+ */
+const MCP_SERVER_RE =
+  /(?:^|[\s\\/._-])(?:(?:godot|blender|computer-use|chrome-devtools|playwright|filesystem|github|fetch|memory|sqlite|postgres|context7|sequential-thinking)-mcp|mcp-(?:server|sanitize|proxy)|mcp-sanitize\.mjs|bridge\.mjs)(?:$|\b|[@\s\\/._-])/i
+
+/** Shims owned exclusively by dsh-agy-link (safe to reap even when reparented to POSIX PID 1). */
+const OWN_SHIM_RE = /(?:^|[\s\\/])(?:mcp-sanitize\.mjs|dsh-agy-link[\\/]dist[\\/]bridge\.mjs)(?:$|[\s"'])/i
 
 function looksLikeMcpServer(commandLine: string): boolean {
-  const cmd = commandLine.toLowerCase()
-  return MCP_MARKERS.some((m) => cmd.includes(m))
+  return MCP_SERVER_RE.test(commandLine)
 }
 
 /**
@@ -84,9 +91,13 @@ export function pickOrphanMcpProcesses(
   for (const row of rows) {
     if (row.pid <= 0 || row.pid === process.pid) continue
     if (row.parentPid === 0) continue
-    // A live parent inside the table is not orphaned even if kill(0) lies.
-    if (pids.has(row.parentPid)) continue
-    if (isAlive(row.parentPid)) continue
+    const reparentedOwnShim = row.parentPid === 1 && OWN_SHIM_RE.test(row.commandLine)
+    // A live parent inside the table is not orphaned even if kill(0) lies,
+    // except POSIX PID 1 reparenting for shims owned exclusively by dsh-agy-link.
+    if (!reparentedOwnShim) {
+      if (pids.has(row.parentPid)) continue
+      if (isAlive(row.parentPid)) continue
+    }
     if (!looksLikeMcpServer(row.commandLine)) continue
     if (row.startedAtMs <= 0) continue
     if (now - row.startedAtMs < minAgeMs) continue
@@ -99,7 +110,8 @@ export function pickOrphanMcpProcesses(
 export function killOrphan(pid: number): void {
   try {
     if (process.platform === 'win32') {
-      spawn('taskkill', ['/pid', String(pid), '/T', '/F'], { stdio: 'ignore', windowsHide: true })
+      const child = spawn('taskkill', ['/pid', String(pid), '/T', '/F'], { stdio: 'ignore', windowsHide: true })
+      child.on('error', () => {})
       return
     }
     process.kill(pid, 'SIGTERM')

@@ -168,9 +168,10 @@ function ensureWinCredHelper(): string | null {
 }
 
 // Embedded PowerShell script using Win32 advapi32 CredRead/CredWrite/CredDelete.
-// Uses base64 encoding for safe binary / JSON payload transfer.
+// Write payload is read from stdin (never argv) so OAuth tokens do not leak to
+// process lists, WMI, or PowerShell ScriptBlock command-line telemetry.
 const WIN_CRED_SCRIPT = `
-param($target, $user, $action, $payload)
+param($target, $user, $action)
 
 $sig = @'
 using System;
@@ -240,6 +241,7 @@ public class WinCred {
 Add-Type -TypeDefinition $sig -ErrorAction Stop
 
 if ($action -eq "write") {
+  $payload = [Console]::In.ReadToEnd().Trim()
   $bytes = [System.Convert]::FromBase64String($payload)
   $ok = [WinCred]::Write($target, $user, $bytes)
   [Console]::Out.Write($ok)
@@ -254,10 +256,13 @@ if ($action -eq "write") {
 }
 `
 
+const HELPER_RETRY_COOLDOWN_MS = 60_000
+let helperRetryAfter = 0
+
 /** Execute an action against Windows Credential Manager (fast cached .exe with PowerShell fallback). */
 function runWinCred(target: string, user: string, action: 'read' | 'write' | 'delete', payload = ''): string {
   const timeout = action === 'write' ? 30_000 : 8000
-  const helper = ensureWinCredHelper()
+  const helper = Date.now() >= helperRetryAfter ? ensureWinCredHelper() : null
   if (helper) {
     try {
       const args = action === 'write' ? [action, target, user] : [action, target]
@@ -269,16 +274,22 @@ function runWinCred(target: string, user: string, action: 'read' | 'write' | 'de
         stdio: [action === 'write' ? 'pipe' : 'ignore', 'pipe', 'ignore'],
       }).trim()
     } catch {
-      // Disable helper on unexpected failure and transparently fall back to PowerShell
-      helperDisabled = true
+      // Back off temporarily instead of permanently disabling the native helper.
+      helperRetryAfter = Date.now() + HELPER_RETRY_COOLDOWN_MS
     }
   }
   return execFileSync(
     'powershell.exe',
-    ['-NoProfile', '-NonInteractive', '-ExecutionPolicy', 'Bypass', '-Command', `& { ${WIN_CRED_SCRIPT} }`, target, user, action, payload],
+    ['-NoProfile', '-NonInteractive', '-ExecutionPolicy', 'Bypass', '-Command', `& { ${WIN_CRED_SCRIPT} }`, target, user, action],
     // A cold start compiles the C# P/Invoke shim via Add-Type: ~1-2s idle, and
     // many seconds while agy runs and builds compete for CPU.
-    { encoding: 'utf8', timeout, windowsHide: true, stdio: ['ignore', 'pipe', 'ignore'] },
+    {
+      encoding: 'utf8',
+      timeout,
+      windowsHide: true,
+      input: action === 'write' ? payload : undefined,
+      stdio: [action === 'write' ? 'pipe' : 'ignore', 'pipe', 'ignore'],
+    },
   ).trim()
 }
 
@@ -296,17 +307,17 @@ function execFileUtf8(
 }
 
 async function runWinCredReadAsync(target: string): Promise<string> {
-  const helper = ensureWinCredHelper()
+  const helper = Date.now() >= helperRetryAfter ? ensureWinCredHelper() : null
   if (helper) {
     try {
       return await execFileUtf8(helper, ['read', target], 8000)
     } catch {
-      helperDisabled = true
+      helperRetryAfter = Date.now() + HELPER_RETRY_COOLDOWN_MS
     }
   }
   return execFileUtf8(
     'powershell.exe',
-    ['-NoProfile', '-NonInteractive', '-ExecutionPolicy', 'Bypass', '-Command', `& { ${WIN_CRED_SCRIPT} }`, target, 'antigravity', 'read', ''],
+    ['-NoProfile', '-NonInteractive', '-ExecutionPolicy', 'Bypass', '-Command', `& { ${WIN_CRED_SCRIPT} }`, target, 'antigravity', 'read'],
     8000,
   )
 }

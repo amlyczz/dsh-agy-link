@@ -91,7 +91,12 @@ export function authorizePluginRequest(
   try {
     const u = new URL(origin)
     if (isLoopbackHostname(u.hostname)) return undefined
-    const reqHost = normalizeHostWithPort(headerFirst(req, 'x-forwarded-host') || headerFirst(req, 'host'))
+    const rawHost = headerFirst(req, 'host')
+    const rawForwardedHost = headerFirst(req, 'x-forwarded-host')
+    // Only honour X-Forwarded-Host when the direct Host header is loopback (local reverse proxy)
+    // or absent, preventing spoofing from non-loopback/untrusted hosts.
+    const canTrustForwarded = rawHost === '' || isLoopbackHostname(stripPort(rawHost))
+    const reqHost = normalizeHostWithPort((canTrustForwarded && rawForwardedHost) || rawHost)
     if (reqHost !== '') {
       const originHost = u.host.toLowerCase()
       const originHostNoPort = u.hostname.toLowerCase()
@@ -204,6 +209,7 @@ export function sendMediaStream(
     'Accept-Ranges': 'bytes',
     'Cache-Control': 'private, max-age=3600',
     'Content-Disposition': disposition,
+    'Content-Security-Policy': "default-src 'none'; style-src 'unsafe-inline'; sandbox",
     'ETag': etag,
     'Last-Modified': lastModified,
     'X-Content-Type-Options': 'nosniff',
@@ -254,7 +260,6 @@ export function sendMediaStream(
     'Content-Type': contentType,
     'Content-Length': totalSize,
     ...commonHeaders,
-    'Content-Security-Policy': "default-src 'none'; style-src 'unsafe-inline'; sandbox",
   })
 
   if (isHead || totalSize === 0) {

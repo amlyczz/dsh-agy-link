@@ -5,7 +5,7 @@ import { createReadStream, existsSync, readdirSync, realpathSync, statSync, type
 import { extname, join, resolve, sep } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { homedir, tmpdir } from 'node:os';
-import { SENSITIVE_PATH_RE } from '../common/sensitive-paths.ts';
+import { isSensitivePath } from '../common/sensitive-paths.ts';
 import {
   authorizePluginRequest,
   isRemoteOpenBlocked,
@@ -84,20 +84,36 @@ export function isCrossOriginBlocked(req: HttpRequestLike, connection?: Connecti
   return authorizePluginRequest(req, connection) !== undefined;
 }
 
+const WSL_UNC_RE = /^\\\\(?:wsl\.localhost|wsl\$)\\/i;
+
+/** True when `p` is a remote SMB/UNC path (excluding local WSL loopback shares). */
+export function isRemoteUncPath(p: string): boolean {
+  const s = p.trim();
+  if (s.startsWith('\\\\')) return !WSL_UNC_RE.test(s);
+  if (s.startsWith('//')) return !/^\/\/(?:wsl\.localhost|wsl\$)\//i.test(s);
+  return false;
+}
+
+function isAbsoluteLocalPath(p: string): boolean {
+  return (IS_WIN && (/^[A-Za-z]:/.test(p) || p.startsWith('\\\\'))) || (!IS_WIN && p.startsWith('/'));
+}
+
 export function isConfinementAllowed(filePath: string, workspaceRoots?: string | readonly string[]): boolean {
-  if (SENSITIVE_PATH_RE.test(filePath)) return false;
+  if (isSensitivePath(filePath)) return false;
+  if (isRemoteUncPath(filePath)) return false;
   if (workspaceRoots === undefined) return true;
   const rawRoots = typeof workspaceRoots === 'string'
     ? (workspaceRoots ? [workspaceRoots] : [])
     : workspaceRoots.filter((r) => typeof r === 'string' && r !== '');
-  if (rawRoots.length === 0) return true;
+  // Fail-closed when the caller explicitly passed confinement roots that resolved to empty.
+  if (rawRoots.length === 0) return false;
   let realTarget: string;
   try {
     realTarget = realpathSync(filePath);
   } catch {
     realTarget = resolve(filePath);
   }
-  if (SENSITIVE_PATH_RE.test(realTarget)) return false;
+  if (isSensitivePath(realTarget) || isRemoteUncPath(realTarget)) return false;
   for (const r of rawRoots) {
     let realRoot: string;
     try {
@@ -112,6 +128,55 @@ export function isConfinementAllowed(filePath: string, workspaceRoots?: string |
     }
   }
   return false;
+}
+
+/**
+ * Pre-stat guard for absolute or UNC targets: rejects remote UNC paths (preventing
+ * outbound Windows SMB/NTLM connections) and out-of-root / sensitive absolute paths
+ * BEFORE any `existsSync` call (preventing a filesystem existence oracle).
+ */
+export function isDisallowedAbsoluteTarget(
+  rawPath: string,
+  workspaceRoots?: string | readonly string[],
+): boolean {
+  if (!rawPath || typeof rawPath !== 'string') return false;
+  const parsed = parseRawMediaUri(rawPath.trim());
+  if (parsed === null) return false;
+  const cleanPath = parsed.split(/[?#]/)[0] ?? parsed;
+  if (isRemoteUncPath(cleanPath)) return true;
+  if (!isAbsoluteLocalPath(cleanPath)) return false;
+  if (isSensitivePath(cleanPath)) return true;
+  if (workspaceRoots === undefined) return false;
+  const rawRoots = typeof workspaceRoots === 'string'
+    ? (workspaceRoots ? [workspaceRoots] : [])
+    : workspaceRoots.filter((r) => typeof r === 'string' && r !== '');
+  if (rawRoots.length === 0) return true;
+  // Lexical root check without touching disk; if target is under no root, reject before existsSync.
+  const normTarget = resolve(cleanPath);
+  for (const r of rawRoots) {
+    const normRoot = resolve(r);
+    const cmpTarget = IS_WIN ? normTarget.toLowerCase() : normTarget;
+    const cmpRoot = IS_WIN ? normRoot.toLowerCase() : normRoot;
+    if (cmpTarget === cmpRoot || cmpTarget.startsWith(cmpRoot.endsWith(sep) ? cmpRoot : cmpRoot + sep)) {
+      return false;
+    }
+    // Also check realpath of the root (e.g. macOS /var -> /private/var symlink) without stating target.
+    try {
+      const realRoot = realpathSync(r);
+      const cmpRealRoot = IS_WIN ? realRoot.toLowerCase() : realRoot;
+      if (cmpTarget === cmpRealRoot || cmpTarget.startsWith(cmpRealRoot.endsWith(sep) ? cmpRealRoot : cmpRealRoot + sep)) {
+        return false;
+      }
+    } catch {
+      // ignore missing root
+    }
+  }
+  // Allow bare leading-slash relative paths like `/test-image.png` to fall through to root-relative lookup
+  // ONLY when the caller passed workspaceRoots and there is no Windows drive letter.
+  if (!IS_WIN && cleanPath.startsWith('/') && !cleanPath.startsWith('//') && cleanPath.split('/').length <= 2) {
+    return false;
+  }
+  return true;
 }
 
 function parseRawMediaUri(raw: string): string | null {
@@ -196,8 +261,9 @@ export function resolveLocalMediaPath(
   if (p === null) return null;
 
   const cleanPath = p.split(/[?#]/)[0] ?? p;
+  if (isRemoteUncPath(cleanPath)) return null;
 
-  if ((IS_WIN && (/^[A-Za-z]:/.test(cleanPath) || cleanPath.startsWith('\\\\'))) || (!IS_WIN && cleanPath.startsWith('/'))) {
+  if (isAbsoluteLocalPath(cleanPath)) {
     const resolved = resolve(cleanPath);
     if (existsSync(resolved)) return resolved;
   }
@@ -289,6 +355,11 @@ function resolveAuthorizedMediaTarget(
   }
 
   const roots = opts.workspaceRoots ?? opts.workspaceRoot;
+  if (isDisallowedAbsoluteTarget(targetPath, roots)) {
+    res.writeHead(403, { 'Content-Type': 'text/plain' });
+    res.end('access denied: outside allowed workspace roots');
+    return null;
+  }
   const filePath = resolveLocalMediaPath(targetPath, roots);
   if (!filePath) {
     res.writeHead(404, { 'Content-Type': 'text/plain' });
@@ -394,7 +465,7 @@ export function handleOpenFile(
   res: HttpResponseLike,
   opts: { workspaceRoots?: string | readonly string[]; connection?: ConnectionTrustLike } = {},
 ): void {
-  handleOpenFileWithDeps(req, res, { resolveLocalMediaPath, isConfinementAllowed }, opts);
+  handleOpenFileWithDeps(req, res, { resolveLocalMediaPath, isConfinementAllowed, isDisallowedAbsoluteTarget }, opts);
 }
 
 export function handleAssetRequest(
