@@ -6,7 +6,7 @@ import { defaultConfig, type AgyTransportMode, type PermissionMode, type PluginC
 import { MIN_WARMUP_INTERVAL_HOURS } from './timeouts.ts'
 import { readFileSync, existsSync } from 'node:fs'
 import { homedir } from 'node:os'
-import { join } from 'node:path'
+import { delimiter, join } from 'node:path'
 
 export interface OverridesFile { [key: string]: unknown }
 
@@ -203,6 +203,7 @@ export function resolveConfig(
     allowAuxiliary: asBool(get('allowAuxiliary')) ?? base.allowAuxiliary,
     compactionMaxChars: asNum(get('compactionMaxChars')) ?? base.compactionMaxChars,
     workspaceRoot: asString(get('workspaceRoot')) ?? base.workspaceRoot,
+    addDirs: asStringArray(get('addDirs')) ?? base.addDirs,
     fallbackModels: Array.isArray(get('fallbackModels'))
       ? (get('fallbackModels') as unknown[]).filter(
           (x): x is PluginConfig['fallbackModels'][number] =>
@@ -217,6 +218,7 @@ export function resolveConfig(
     mediaMaxBytes: asNum(get('mediaMaxBytes')) ?? base.mediaMaxBytes,
     mediaMaxImages: asNum(get('mediaMaxImages')) ?? base.mediaMaxImages,
     mcpBridge: asBool(get('mcpBridge')) ?? base.mcpBridge,
+    mcpSchemaDoctor: asBool(get('mcpSchemaDoctor')) ?? base.mcpSchemaDoctor,
     mcpBridgeScope: [env.DSH_AGY_MCP_BRIDGE_SCOPE, overrides.mcpBridgeScope, e.mcpBridgeScope]
       .find(value => value === 'all' || value === 'host-only') ?? base.mcpBridgeScope,
     mcpConfigScope: asMcpConfigScope(get('mcpConfigScope')) ?? base.mcpConfigScope,
@@ -360,6 +362,11 @@ export function resolveConfig(
     if (list && list.length > 0) cfg.selectedModels = list
   }
   if (env.DSH_AGY_WORKSPACE_ROOT) cfg.workspaceRoot = env.DSH_AGY_WORKSPACE_ROOT
+  if (env.DSH_AGY_ADD_DIRS !== undefined) {
+    const sepRe = delimiter === ';' ? /[;,\n]/ : /[:,\n]/
+    const list = asStringArray(env.DSH_AGY_ADD_DIRS.split(sepRe))
+    if (list) cfg.addDirs = list
+  }
   if (env.DSH_AGY_MEDIA_DIR) cfg.mediaDir = env.DSH_AGY_MEDIA_DIR
   if (env.DSH_AGY_MEDIA_TTL_MS) {
     const t = asNum(env.DSH_AGY_MEDIA_TTL_MS)
@@ -368,6 +375,10 @@ export function resolveConfig(
   if (env.DSH_AGY_MCP_BRIDGE !== undefined) {
     const b = asBool(env.DSH_AGY_MCP_BRIDGE)
     if (b !== undefined) cfg.mcpBridge = b
+  }
+  if (env.DSH_AGY_MCP_SCHEMA_DOCTOR !== undefined) {
+    const sd = asBool(env.DSH_AGY_MCP_SCHEMA_DOCTOR)
+    if (sd !== undefined) cfg.mcpSchemaDoctor = sd
   }
   if (env.DSH_AGY_MCP_TOOL_ALLOWLIST) cfg.mcpToolAllowlist = env.DSH_AGY_MCP_TOOL_ALLOWLIST
   if (env.DSH_AGY_MCP_ALWAYS_LOAD_MAX_BYTES !== undefined) {

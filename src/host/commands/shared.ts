@@ -80,6 +80,8 @@ export interface CommandDeps {
   goals?: () => GoalServiceLike | undefined
   agents?: () => { get(id: unknown): unknown } | undefined
   imageService?: () => import('../image.ts').ImageService
+  readImage?: import('../media.ts').MediaReader
+  mediaDir?: () => string
   acpStatus?: () => AcpStatusView
   backgroundStatus?: () => BackgroundWakeStatus
   ecosystem?: () => EcosystemService
@@ -155,6 +157,8 @@ export const HELP = [
   '- `/agy parallel [on|off]` — inspect or toggle same-account parallel agy runs (Windows slot fast path)',
   '- `/agy max-concurrent [n|off]` — inspect or cap concurrent agy request streams (off = unlimited, native)',
   '- `/agy workspace [path]` — set the agy working directory (absolute path; omit to show)',
+  '- `/agy add-dir [list|add <path>|remove <path>|clear]` (`/agy add-dirs`) — manage extra workspace directories (`--add-dir`)',
+  '- `/agy conversations [list|clean|compact]` (`/agy convs`) — inspect, prune, or compact saved agy conversation storage',
   '- `/agy clear` — drop the most recent conversation binding',
   '- `/agy doctor` — write a diagnostic report and return its path',
   '- `/agy help` — this text',

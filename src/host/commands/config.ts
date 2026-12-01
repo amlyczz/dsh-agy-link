@@ -228,5 +228,41 @@ export function handleConfig(deps: CommandDeps, ctx: CommandContext): CommandRes
     return ok('Workspace set to **' + target + '** — effective next turn.')
   }
 
+  if (sub === 'add-dir' || sub === 'add-dirs') {
+    const restRaw = (raw ?? '').trim().replace(/^(?:\/agy\s+)?add-dirs?\s*/i, '').trim()
+    const lowered = restRaw.toLowerCase()
+    const current = [...(deps.cfg().addDirs ?? [])]
+    if (restRaw === '' || lowered === 'list') {
+      const body = current.length === 0
+        ? '*(none)*'
+        : current.map((d) => `- \`${d}\``).join('\n')
+      return ok(`**Extra Workspace Directories (\`--add-dir\`)**\n${body}\n\nUsage: \`/agy add-dir [list | add <absPath> | remove <path> | clear]\``)
+    }
+    if (lowered === 'clear') {
+      deps.setOverride('addDirs', [])
+      return ok('Cleared all extra `--add-dir` directories — effective next turn.')
+    }
+    if (/^add\s+/i.test(restRaw)) {
+      const target = restRaw.replace(/^add\s+/i, '').replace(/^(['"])(.*)\1$/, '$2').trim()
+      if (target === '' || !isAbsolute(target) || /[\r\n\0]/.test(target)) {
+        return err('usage: /agy add-dir add <absolute-path> (must be an absolute path without control characters)')
+      }
+      if (current.includes(target)) {
+        return ok(`Directory already in \`addDirs\`: **${target}**`)
+      }
+      deps.setOverride('addDirs', [...current, target])
+      return ok(`Added extra workspace directory **${target}** — effective next turn.`)
+    }
+    if (/^(?:remove|rm|del)\s+/i.test(restRaw)) {
+      const target = restRaw.replace(/^(?:remove|rm|del)\s+/i, '').replace(/^(['"])(.*)\1$/, '$2').trim()
+      if (target === '') return err('usage: /agy add-dir remove <path>')
+      const next = current.filter((d) => d !== target)
+      if (next.length === current.length) return err(`Directory not found in \`addDirs\`: \`${target}\``)
+      deps.setOverride('addDirs', next)
+      return ok(`Removed extra workspace directory **${target}** — effective next turn.`)
+    }
+    return err('usage: /agy add-dir [list | add <absPath> | remove <path> | clear]')
+  }
+
   return err(`Unknown config command \`${sub}\`.`)
 }

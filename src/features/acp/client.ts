@@ -9,7 +9,7 @@ import { killTree } from '../../runtime/agy/process.ts'
 import { consoleOutputEncoding, makeLineDecoder } from '../../runtime/agy/console.ts'
 import { withAgyQuietEnv } from '../../runtime/agy/env.ts'
 import { awaitAuthEvidence, classifyIdentity, readAuthEmailFromLog, type AuthEvidence } from './identity.ts'
-import { extractAvailableCommands, pickPermissionOption, type AvailableCommand, type JsonRpcResponse } from './protocol.ts'
+import { extractAvailableCommands, pickPermissionOption, type AcpPermissionOutcome, type AvailableCommand, type JsonRpcResponse } from './protocol.ts'
 import { runAcpTurn, type AcpPromptOptions } from './turn.ts'
 import { collectAdvertisedModelIds } from './session-models.ts'
 import {
@@ -76,6 +76,7 @@ export class AcpProcess extends EventEmitter {
   private nextId = 1
   private readonly pending = new Map<number, PendingRpc>()
   private readonly sessionListeners = new Map<string, Set<(u: Record<string, unknown>) => void>>()
+  private readonly permissionHandlers = new Map<string, (params: Record<string, unknown>) => Promise<AcpPermissionOutcome | null>>()
   private readonly openSessions = new Set<string>()
   // Last mode/model/effort actually applied per session. `set_config_option` is
   // not idempotent on agy's side: every call logs `Switching model in session
@@ -295,8 +296,35 @@ export class AcpProcess extends EventEmitter {
     }
   }
 
+  /** Register an async per-session handler for `session/request_permission` (bridges DSH ApprovalService). */
+  setPermissionHandler(
+    sessionId: string,
+    handler: (params: Record<string, unknown>) => Promise<AcpPermissionOutcome | null>,
+  ): () => void {
+    this.permissionHandlers.set(sessionId, handler)
+    return () => {
+      if (this.permissionHandlers.get(sessionId) === handler) {
+        this.permissionHandlers.delete(sessionId)
+      }
+    }
+  }
+
   private handleServerRequest(id: number | string, method: string, params: Record<string, unknown>): void {
     if (method === 'session/request_permission') {
+      const sid = typeof params.sessionId === 'string' ? params.sessionId : ''
+      const handler = sid !== '' ? this.permissionHandlers.get(sid) : undefined
+      if (handler && this.opts.permissionMode !== 'skip' && this.opts.permissionMode !== 'plan') {
+        void handler(params)
+          .then((outcome) => {
+            const resolved = outcome ?? pickPermissionOption(params, this.opts.permissionMode)
+            if (this.alive) this.writeLine({ jsonrpc: '2.0', id, result: { outcome: resolved } })
+          })
+          .catch(() => {
+            // Fail closed on unexpected approval bridge error.
+            if (this.alive) this.writeLine({ jsonrpc: '2.0', id, result: { outcome: { outcome: 'cancelled' } } })
+          })
+        return
+      }
       const outcome = pickPermissionOption(params, this.opts.permissionMode)
       this.writeLine({ jsonrpc: '2.0', id, result: { outcome } })
       return

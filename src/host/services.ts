@@ -43,6 +43,7 @@ import {
   createForcedPlanGuard,
   findSessionLogFile,
   readSessionImage,
+  requestDshApproval,
   resolveSessionGoal,
   resolveSessionPendingModel,
   resolveSessionPlanMode,
@@ -122,10 +123,6 @@ export function createHostServices(ctx: Context, entryConfig: Record<string, unk
     pool,
     () => getConfig().proxyUrl || detectSystemProxy() || '',
     version,
-    // On Windows the CLI reads Credential Manager, so a token refreshed for the
-    // safety window has to land in the slot too — QuotaService already holds
-    // credentialSlotMutex for this read. Other platforms have no slot: agy reads
-    // the token document itself, which the refresh just rewrote.
     {
       ...buildCliQuotaDeps({
         bin: () => bin(),
@@ -138,10 +135,7 @@ export function createHostServices(ctx: Context, entryConfig: Record<string, unk
       respectExternalSignIn: () => getConfig().respectExternalSignIn,
     },
   )
-  // Keep the account actually in use fresh. `recordSuccess`/a switch fires
-  // `onAccountUsed`; we refresh just that account (throttled) instead of waiting
-  // for the next full sweep, so the panel reflects real consumption within
-  // minutes. Fire-and-forget: a quota probe must never delay or fail a turn.
+  // Refresh the active account after a settled turn (throttled, fire-and-forget).
   const quotaRefresher = new AccountQuotaRefresher(
     async (accountId) => { const acc = pool.getAccount(accountId); if (acc !== undefined) await quota.refreshAccountQuota(acc, false) },
     undefined, undefined, { isBusy: () => adapter !== undefined && adapter.activeRunCount() > 0 },
@@ -329,7 +323,7 @@ export function createHostServices(ctx: Context, entryConfig: Record<string, unk
       if (bridgeState.bridge !== null && acc.dir) {
         const cfg = getConfig()
         if (cfg.mcpConfigScope === 'global' || cfg.mcpConfigScope === 'both') {
-          registerBridgeMcpConfig(bridgeState, agyMcpConfigPath('', isolatedHomeEnv(acc.dir)))
+          registerBridgeMcpConfig(bridgeState, agyMcpConfigPath('', isolatedHomeEnv(acc.dir)), cfg.mcpSchemaDoctor)
         }
       }
     },
@@ -477,7 +471,11 @@ export function createHostServices(ctx: Context, entryConfig: Record<string, unk
     onParser: (p) => { lastParser = p },
     readImage: (ref) => readSessionImage(ctx, dshHome(), ref),
     runAcp: (attemptDeps, attemptInput, slot) =>
-      runAcpAttempt(acpPool, { ...attemptDeps, onAcpModels: (ids, accId) => catalog.ingestAcpModels(ids, accId) }, attemptInput, slot),
+      runAcpAttempt(acpPool, {
+        ...attemptDeps,
+        onAcpModels: (ids, accId) => catalog.ingestAcpModels(ids, accId),
+        requestApproval: (req) => requestDshApproval(ctx, req),
+      }, attemptInput, slot),
     agyVersion: version,
     backgroundObserver: backgroundWakeup,
     appendAcpNotice,
@@ -580,7 +578,8 @@ export function createHostServices(ctx: Context, entryConfig: Record<string, unk
   })
   return {
     getConfig, log, notifyPicker, bin, version, resolveVersion, status, store, pool, quota, quotaRefresher, warmup, semaphore,
-    catalog, auth, poolAuth, runs, adapter, acpPool, backgroundWakeup, ecosystem, imageService, translation, translationWorkers, btw, setOverride, armForcedPlan: forcedPlan.arm,
+    catalog, auth, poolAuth, runs, adapter, acpPool, backgroundWakeup, ecosystem, imageService, translation, translationWorkers, btw, setOverride,
+    armForcedPlan: forcedPlan.arm, clearForcedPlan: forcedPlan.clear, readSessionImage: (ref: import('./media.ts').MediaRefLike) => readSessionImage(ctx, dshHome(), ref),
     readEffortUnsupported: effortStore.read, rememberEffortUnsupported: rememberEffortGuarded,
     sessionsSvc, sessionAuto,
     get lastRun() { return lastRun },

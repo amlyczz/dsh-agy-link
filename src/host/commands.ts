@@ -18,7 +18,7 @@ export function buildAgyCommandDeps(opts: {
   agents: () => { get(id: unknown): unknown } | undefined
 }): CommandDeps {
   const { services, goals, agents } = opts
-  const { getConfig, log, bin, version, store, pool, quota, catalog, auth, poolAuth, adapter, acpPool, ecosystem, imageService, setOverride, notifyPicker, readEffortUnsupported, rememberEffortUnsupported, sessionsSvc, backgroundWakeup } = services
+  const { getConfig, log, bin, version, store, pool, quota, catalog, auth, poolAuth, adapter, acpPool, ecosystem, imageService, readSessionImage, mediaDir, setOverride, notifyPicker, readEffortUnsupported, rememberEffortUnsupported, sessionsSvc, backgroundWakeup } = services
   return {
     cfg: getConfig,
     bin,
@@ -31,6 +31,8 @@ export function buildAgyCommandDeps(opts: {
     quota: () => quota,
     lastRun: () => services.lastRun,
     imageService: () => imageService,
+    readImage: readSessionImage,
+    mediaDir,
     acpStatus: () => acpPool.status(),
     backgroundStatus: () => backgroundWakeup.status(),
     ecosystem: () => ecosystem,
@@ -72,7 +74,7 @@ export function agyCommandDefinition(deps: CommandDeps): CommandDefinition {
     recordInput: false,
     // Without `input`, DSH's composer treats `/agy <sub>` as an illegal bare
     // command and silently falls back to a normal chat message (issue #27).
-    input: { hint: '<status|pool|use|add-account|enable-account|disable-account|remove-account|refresh-quota|clear-cooldown|auth|auth-status|auth-code|import|image|goal|session|btw|fork|grill|learn|compact|mcp|plugins|agents|skills|sync-ecosystem|models|mode|sandbox|agent|settings|transport|wakeup|effort|dispatch|dispatch-retries|parallel|max-concurrent|workspace|clear|doctor|help>' },
+    input: { hint: '<status|pool|use|add-account|enable-account|disable-account|remove-account|refresh-quota|clear-cooldown|auth|auth-status|auth-code|import|image|goal|session|conversations|btw|fork|grill|learn|compact|mcp|plugins|agents|skills|sync-ecosystem|models|mode|sandbox|agent|settings|transport|wakeup|effort|dispatch|dispatch-retries|parallel|max-concurrent|workspace|add-dir|clear|doctor|help>', images: true },
     handler: (invocation) => handle(deps, invocation.rawInput, invocation),
   }
 }

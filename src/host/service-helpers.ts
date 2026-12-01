@@ -426,6 +426,7 @@ const FORCED_PLAN_TTL_MS = 5 * 60_000
 export function createForcedPlanGuard(now: () => number = Date.now): {
   arm: (sessionId: string) => void
   consume: (sessionId: string) => boolean
+  clear: (sessionId: string) => void
 } {
   const armed = new Map<string, number>()
   return {
@@ -438,5 +439,40 @@ export function createForcedPlanGuard(now: () => number = Date.now): {
       armed.delete(sessionId)
       return now() - ts <= FORCED_PLAN_TTL_MS
     },
+    clear: (sessionId: string): void => {
+      if (sessionId !== '') armed.delete(sessionId)
+    },
+  }
+}
+
+export async function requestDshApproval(
+  ctx: Context,
+  req: { sessionKey: string; toolName: string; callId?: string; reason?: string; signal?: AbortSignal },
+): Promise<'allowed-once' | 'rejected' | 'cancelled' | 'unavailable'> {
+  try {
+    type ApprovalSvc = {
+      request?: (opts: {
+        agent: unknown
+        toolName: string
+        callId?: string
+        reason?: string
+        signal?: AbortSignal
+      }) => Promise<'allowed-once' | 'rejected' | 'cancelled' | 'unavailable'>
+    }
+    const approval = (ctx.get('approval' as never) as ApprovalSvc | undefined)
+      ?? (ctx as unknown as { approval?: ApprovalSvc }).approval
+    const agents = (ctx.get('agents') as { get(id: unknown): unknown } | undefined)
+      ?? (ctx as unknown as { agents?: { get(id: unknown): unknown } }).agents
+    const agent = agents?.get(req.sessionKey)
+    if (!approval || typeof approval.request !== 'function' || !agent) return 'unavailable'
+    return await approval.request({
+      agent,
+      toolName: req.toolName,
+      ...(req.callId ? { callId: req.callId } : {}),
+      ...(req.reason ? { reason: req.reason } : {}),
+      ...(req.signal ? { signal: req.signal } : {}),
+    })
+  } catch {
+    return 'unavailable'
   }
 }

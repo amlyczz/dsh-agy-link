@@ -1,7 +1,7 @@
 // Command registry: maps each /agy subcommand to its group handler. The
 // dispatcher is order-independent because every subcommand appears once.
 import type { CommandResult } from '@deepseek-ai/dsh-commands'
-import { HELP, ok, type CommandContext, type CommandDeps, type CommandHandler } from './shared.ts'
+import { err, HELP, ok, type CommandContext, type CommandDeps, type CommandHandler } from './shared.ts'
 import { handleStatus } from './status.ts'
 import { handlePool } from './pool.ts'
 import { handleAuth } from './auth.ts'
@@ -13,6 +13,7 @@ import { handleCacheStats } from './cache.ts'
 import { handleImage } from './image.ts'
 import { handleEcosystem } from './ecosystem.ts'
 import { handleSlashBridge } from './slash-bridge.ts'
+import { handleConversations } from './conversations.ts'
 
 interface CommandEntry {
   readonly subs: readonly string[]
@@ -37,10 +38,11 @@ export const COMMAND_REGISTRY: readonly CommandEntry[] = [
       'mode', 'sandbox', 'agent', 'settings', 'transport', 'wakeup', 'effort',
       'dispatch', 'dispatch-retries',
       'parallel', 'max-concurrent',
-      'workspace',
+      'workspace', 'add-dir', 'add-dirs',
     ],
     handle: handleConfig,
   },
+  { subs: ['conversations', 'convs'], handle: handleConversations },
   { subs: ['goal'], handle: handleGoal },
   { subs: ['session'], handle: handleSession },
   { subs: ['clear'], handle: handleClear },
@@ -53,6 +55,10 @@ export const COMMAND_REGISTRY: readonly CommandEntry[] = [
 
 /** Route one parsed invocation to its group handler; `help`/unknown returns HELP. */
 export async function dispatchCommand(deps: CommandDeps, ctx: CommandContext): Promise<CommandResult> {
+  const hasImages = Boolean(ctx.invocation?.attachments && ctx.invocation.attachments.length > 0)
+  if (hasImages && ctx.sub !== 'image' && ctx.sub !== 'img') {
+    return err(`/agy ${ctx.sub} does not accept image attachments.`)
+  }
   for (const entry of COMMAND_REGISTRY) {
     if (entry.subs.includes(ctx.sub)) return entry.handle(deps, ctx)
   }

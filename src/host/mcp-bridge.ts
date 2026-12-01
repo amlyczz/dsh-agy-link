@@ -47,8 +47,10 @@ import {
   invalidateToolStateCaches,
   makeRegistryRestore,
   sanitizeShimPath,
+  syncStandaloneSchemaDoctor,
   writePrivateMcpFile,
 } from './mcp-registry.ts'
+import { unwrapForeignServers } from './mcp-sanitize.ts'
 import { homedir } from 'node:os'
 
 const MCP_SERVER_KEY = BRIDGE_SERVER_KEY
@@ -462,34 +464,39 @@ export function mcpServerEntry(
 export interface BridgeRegistryState {
   bridge: McpBridge | null
   restores: Array<() => void>
+  doctorRestores?: Array<() => void>
   /** Optional host logger (schema-doctor wrap decisions are worth a line). */
   log?: (message: string) => void
 }
 
 /** Absolute path of the schema-doctor shim that ships next to the bridge. */
-export { sanitizeShimPath }
+export { sanitizeShimPath, syncStandaloneSchemaDoctor }
 
-const registeredFilesByBridge = new WeakMap<McpBridge, Set<string>>()
+const registeredFilesByBridge = new WeakMap<McpBridge, Map<string, boolean>>()
 
 /**
  * Idempotently register the MCP bridge into `file` and record its restore
- * hook on `state.restores` at most once per `(state.bridge, file)` pair.
+ * hook on `state.restores` at most once per `(state.bridge, file, schemaDoctor)`.
  */
-export function registerBridgeMcpConfig(state: BridgeRegistryState, file: string): void {
+export function registerBridgeMcpConfig(state: BridgeRegistryState, file: string, schemaDoctor = true): void {
   const bridge = state.bridge
   if (bridge === null) return
   let files = registeredFilesByBridge.get(bridge)
   if (files === undefined) {
-    files = new Set<string>()
+    files = new Map<string, boolean>()
     registeredFilesByBridge.set(bridge, files)
   }
-  if (files.has(file)) return
-  files.add(file)
-  state.restores.push(writeMcpConfig(file, bridge, state.log))
+  if (files.get(file) === schemaDoctor) return
+  files.set(file, schemaDoctor)
+  state.restores.push(writeMcpConfig(file, bridge, state.log, schemaDoctor))
 }
 
 /** Restore every registered MCP config file and close the active bridge. */
 export async function teardownBridgeState(state: BridgeRegistryState): Promise<void> {
+  if (state.doctorRestores) {
+    for (const undo of state.doctorRestores) undo()
+    state.doctorRestores = []
+  }
   for (const undo of state.restores) undo()
   const bridge = state.bridge
   state.bridge = null
@@ -523,7 +530,7 @@ export async function teardownBridgeState(state: BridgeRegistryState): Promise<v
  * @returns how many entries were dropped (0 when nothing changed).
  */
 
-export function writeMcpConfig(file: string, bridge: McpBridge, log?: (message: string) => void): () => void {
+export function writeMcpConfig(file: string, bridge: McpBridge, log?: (message: string) => void, schemaDoctor = true): () => void {
   const key = mcpServerKey(bridge.port)
   let previous: string | null = null
   try {
@@ -547,12 +554,14 @@ export function writeMcpConfig(file: string, bridge: McpBridge, log?: (message: 
   // Google verbatim by `agy`: ONE array without `items` fails every turn with
   // `400 INVALID_ARGUMENT … items: missing field`, so they are routed through
   // the schema doctor that ships next to the bridge (see mcp-registry.ts).
-  const wrappedNames = applySchemaDoctor(servers, {
-    shimScript: sanitizeShimPath(bridge.bridgeScript),
-    nodeBin: process.execPath,
-    isElectron: process.versions.electron !== undefined,
-    ...(log === undefined ? {} : { log }),
-  })
+  const wrappedNames = schemaDoctor
+    ? applySchemaDoctor(servers, {
+        shimScript: sanitizeShimPath(bridge.bridgeScript),
+        nodeBin: process.execPath,
+        isElectron: process.versions.electron !== undefined,
+        ...(log === undefined ? {} : { log }),
+      })
+    : (unwrapForeignServers(servers), [])
   root.mcpServers = servers
   let writtenBytes = ''
   try {

@@ -1,8 +1,10 @@
 // /agy image — generate or edit images inline from chat via ImageService.
 import type { CommandResult } from '@deepseek-ai/dsh-commands'
 import { isAbsolute, resolve } from 'node:path'
+import { stateDir } from '../../common/config.ts'
 import { formatImageResultMarkdown } from '../image-tool.ts'
 import type { ImageRequest } from '../image.ts'
+import { defaultMediaDir, stageImages, type ImageReader, type ImageRefLike } from '../media.ts'
 import { err, ok, type CommandContext, type CommandDeps } from './shared.ts'
 import { resolveSessionWorkspace } from './slash-context.ts'
 
@@ -115,6 +117,44 @@ export function parseImageCommandInput(raw: string): ImageRequest | { error: str
   }
 }
 
+function extractCommandImageRefs(ctx: CommandContext): ImageRefLike[] {
+  const raw = (ctx.invocation as { attachments?: readonly unknown[] } | undefined)?.attachments
+  if (!Array.isArray(raw) || raw.length === 0) return []
+  const refs: ImageRefLike[] = []
+  for (const item of raw) {
+    if (!item || typeof item !== 'object') continue
+    const obj = item as { type?: unknown; attachment?: unknown; attachmentId?: unknown }
+    if (obj.type !== undefined && obj.type !== 'image') continue
+    const candidate = obj.attachment && typeof obj.attachment === 'object' ? obj.attachment : obj
+    const ref = candidate as Partial<ImageRefLike>
+    if (typeof ref.attachmentId === 'string' && ref.attachmentId !== '' && typeof ref.mediaType === 'string') {
+      refs.push(ref as ImageRefLike)
+    }
+  }
+  return refs
+}
+
+async function stageCommandImageAttachments(deps: CommandDeps, ctx: CommandContext): Promise<string[]> {
+  const refs = extractCommandImageRefs(ctx)
+  if (refs.length === 0) return []
+  const cfg = deps.cfg()
+  const dir = deps.mediaDir?.() || (cfg.mediaDir !== '' ? cfg.mediaDir : defaultMediaDir(stateDir()))
+  const agentId = (ctx.invocation?.agent as { id?: unknown } | undefined)?.id
+  const key = typeof agentId === 'string' && agentId.trim() !== ''
+    ? agentId.trim().replace(/[^a-zA-Z0-9_-]+/g, '_')
+    : 'cmd-image'
+  const readImage: ImageReader = deps.readImage ? (r) => deps.readImage!(r) : async () => null
+  const res = await stageImages({
+    dir,
+    key,
+    images: refs,
+    readImage,
+    maxImages: cfg.mediaMaxImages,
+    maxBytes: cfg.mediaMaxBytes,
+  })
+  return res.staged.map((s) => s.path)
+}
+
 export async function handleImage(deps: CommandDeps, ctx: CommandContext): Promise<CommandResult> {
   if (!deps.imageService) {
     return err('Image service is not initialized in this host.')
@@ -123,11 +163,14 @@ export async function handleImage(deps: CommandDeps, ctx: CommandContext): Promi
   if ('error' in parsed) return err(parsed.error)
 
   const baseCwd = resolveSessionWorkspace(deps, ctx) || process.cwd()
+  const explicitPaths = parsed.imagePaths
+    ? parsed.imagePaths.map((p) => (isAbsolute(p) ? p : resolve(baseCwd, p)))
+    : []
+  const attachedPaths = await stageCommandImageAttachments(deps, ctx)
+  const mergedImagePaths = [...explicitPaths, ...attachedPaths]
   const resolvedReq: ImageRequest = {
     ...parsed,
-    ...(parsed.imagePaths
-      ? { imagePaths: parsed.imagePaths.map((p) => (isAbsolute(p) ? p : resolve(baseCwd, p))) }
-      : {}),
+    ...(mergedImagePaths.length > 0 ? { imagePaths: mergedImagePaths } : {}),
     ...(parsed.outPath && !isAbsolute(parsed.outPath)
       ? { outPath: resolve(baseCwd, parsed.outPath) }
       : {}),

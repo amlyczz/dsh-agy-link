@@ -13,6 +13,7 @@ export { DIRECT_AGY_SLASH_COMMANDS }
 export interface AgySlashCommandsOpts {
   deps: () => CommandDeps
   armForcedPlan: (sessionId: string) => void
+  clearForcedPlan?: (sessionId: string) => void
   planMode?: () => { enter?: (agent: unknown) => unknown } | undefined
 }
 
@@ -159,12 +160,19 @@ async function handleAgoalCommand(deps: CommandDeps, invocation?: CommandInvocat
 
 /** Register the full `a`-prefix Antigravity command catalog (except `/atw`, owned by btw-command). */
 export function agySlashCommandDefinitions(opts: AgySlashCommandsOpts): CommandDefinition[] {
-  const { deps, armForcedPlan, planMode } = opts
+  const { deps, armForcedPlan, clearForcedPlan, planMode } = opts
   return [
     buildDirectSpec('aplan', 'plan', 'Antigravity 只读规划模式：制定方案，本轮强制禁用写文件修改（/aplan [任务]）', '[规划目标]', false, deps, (raw, _d, inv) => {
+      const agent = inv?.agent as FollowupAgentLike | undefined
+      if (!agent || typeof agent.followup !== 'function') {
+        return err('No active DSH conversation agent is available to receive this command.')
+      }
+      const mismatch = validateAgyProvider(agent)
+      if (mismatch) return err(mismatch)
       const sid = inv?.agent?.id ? String(inv.agent.id) : ''
       if (sid !== '') armForcedPlan(sid)
       try { if (inv?.agent) planMode?.()?.enter?.(inv.agent) } catch { /* host optional */ }
+      if (typeof agent.followup !== 'function' && sid !== '') clearForcedPlan?.(sid)
       return raw !== '' ? `/plan ${raw}` : '/plan'
     }),
     {

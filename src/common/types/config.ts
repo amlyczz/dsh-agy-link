@@ -158,6 +158,8 @@ export interface PluginConfig {
   compactionMaxChars: number
   /** Lock the working directory for agy spawns; empty string = process.cwd(). */
   workspaceRoot: string
+  /** Extra directories always granted to agy (`--add-dir` / ACP `additionalDirectories`). */
+  addDirs: readonly string[]
   fallbackModels: readonly FallbackModelDef[]
   /**
    * Model ids hidden from the DSH model picker (deny-list: anything not
@@ -184,6 +186,8 @@ export interface PluginConfig {
   mediaMaxImages: number
   /** Experimental: expose DSH tools to agy over a local MCP bridge. */
   mcpBridge: boolean
+  /** Protect third-party MCP servers by auto-wrapping invalid array JSON Schemas (independent of mcpBridge, default: true). */
+  mcpSchemaDoctor: boolean
   mcpBridgeScope: 'all' | 'host-only'
   /** Where the bridge publishes its MCP entry. `agy` 1.4+ only reads the global registry. */
   mcpConfigScope: 'global' | 'workspace' | 'both'
@@ -460,6 +464,7 @@ export function defaultConfig(): PluginConfig {
     allowAuxiliary: true,
     compactionMaxChars: 800_000,
     workspaceRoot: '',
+    addDirs: [],
     fallbackModels: DEFAULT_FALLBACK_MODELS,
     hiddenModels: [],
     // Empty = no allow-list: every model the account supports stays visible.
@@ -470,6 +475,7 @@ export function defaultConfig(): PluginConfig {
     mediaMaxBytes: 10 * 1024 * 1024,
     mediaMaxImages: 8,
     mcpBridge: false,
+    mcpSchemaDoctor: true,
     mcpBridgeScope: 'all',
     mcpConfigScope: 'global',
     mcpConfigPath: '',

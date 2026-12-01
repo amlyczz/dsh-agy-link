@@ -114,6 +114,17 @@ export interface AttemptDeps {
    * credential), which turns an identity mismatch into a hard failure.
    */
   reinstallCredentialSlot?: (account: ManagedAccount) => boolean
+  /**
+   * Bridge ACP `session/request_permission` prompts to DSH's user-approval
+   * service when permissionMode is `'auto'` or `'accept-edits'`.
+   */
+  requestApproval?: (req: {
+    sessionKey: string
+    toolName: string
+    callId?: string
+    reason?: string
+    signal?: AbortSignal
+  }) => Promise<'allowed-once' | 'rejected' | 'cancelled' | 'unavailable'>
 }
 
 /** One user-visible ACP channel notice. */
@@ -272,6 +283,9 @@ export function buildSpawnArgs(
   const activeModelForArgs = input.activeModel === '' ? input.cfg.defaultModel : input.activeModel
   const conversationId = input.persistBinding && input.binding !== undefined ? input.binding.conversationId : undefined
   const effectiveAgySettings = resolveEffectiveAgySettings(input)
+  const mergedAddDirs = Array.from(
+    new Set([...input.addDirs, ...(input.cfg.addDirs ?? [])].map((d) => d.trim()).filter(Boolean)),
+  )
   const base = {
     prompt,
     model: activeModelForArgs,
@@ -281,7 +295,7 @@ export function buildSpawnArgs(
     timeoutMs: input.cfg.timeoutMs,
     printTimeoutMinutes,
     extraArgs: input.cfg.extraArgs,
-    addDirs: input.addDirs,
+    addDirs: mergedAddDirs,
     sandbox: input.sandbox ?? input.cfg.sandbox,
     ...((input.agent ?? input.cfg.agent).trim() !== '' ? { agent: (input.agent ?? input.cfg.agent).trim() } : {}),
     ...(effectiveAgySettings !== undefined ? { agySettings: effectiveAgySettings } : {}),

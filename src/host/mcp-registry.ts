@@ -152,6 +152,77 @@ export function mcpRegistryTargets(
   return Array.from(new Set(targets))
 }
 
+export interface StandaloneDoctorState {
+  doctorRestores?: Array<() => void>
+}
+
+export interface StandaloneDoctorOptions extends SchemaDoctorOptions {
+  enabled: boolean
+}
+
+function makeStandaloneRestore(file: string): () => void {
+  return () => {
+    try {
+      if (!existsSync(file)) return
+      const current = readFileSync(file, 'utf8')
+      const parsed = JSON.parse(current) as unknown
+      if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) return
+      const doc = parsed as Record<string, unknown>
+      if (!doc.mcpServers || typeof doc.mcpServers !== 'object' || Array.isArray(doc.mcpServers)) return
+      const servers = doc.mcpServers as Record<string, unknown>
+      if (unwrapIfOrphaned(servers).length === 0) return
+      writePrivateMcpFile(file, JSON.stringify({ ...doc, mcpServers: servers }, null, 2) + '\n')
+    } catch {
+      /* best effort */
+    }
+  }
+}
+
+/**
+ * Apply or tear down foreign MCP schema-doctor wrappers independently of `mcpBridge`.
+ * When disabled or handed an empty target list, any previous standalone wrappers are
+ * unwrapped cleanly via `state.doctorRestores`.
+ */
+export function syncStandaloneSchemaDoctor(
+  state: StandaloneDoctorState,
+  targets: readonly string[],
+  opts: StandaloneDoctorOptions,
+): void {
+  if (state.doctorRestores) {
+    for (const undo of state.doctorRestores) undo()
+  }
+  state.doctorRestores = []
+  if (!opts.enabled) {
+    for (const file of targets) makeStandaloneRestore(file)()
+    return
+  }
+  if (!existsSync(opts.shimScript)) return
+  for (const file of targets) {
+    try {
+      if (!existsSync(file)) continue
+      const previous = readFileSync(file, 'utf8')
+      const parsed = JSON.parse(previous) as unknown
+      if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) continue
+      const root = parsed as Record<string, unknown>
+      if (!root.mcpServers || typeof root.mcpServers !== 'object' || Array.isArray(root.mcpServers)) continue
+      const servers = root.mcpServers as Record<string, unknown>
+      const wrapped = applySchemaDoctor(servers, opts)
+      if (wrapped.length === 0) continue
+      const nextBytes = JSON.stringify({ ...root, mcpServers: servers }, null, 2) + '\n'
+      if (nextBytes !== previous) {
+        writePrivateMcpFile(file, nextBytes)
+        const cleared = invalidateToolStateCaches(file, wrapped)
+        if (cleared.length > 0) {
+          opts.log?.('[mcp] dropped stale agy tool state for: ' + cleared.join(','))
+        }
+      }
+      state.doctorRestores.push(makeStandaloneRestore(file))
+    } catch {
+      /* best effort: leave unreadable/invalid user registries untouched */
+    }
+  }
+}
+
 /** Atomic 0600 write: the registry embeds `DSH_MCP_TOKEN`. */
 export function writePrivateMcpFile(file: string, content: string): void {
   writeFileAtomicSync(file, content, 0o600)

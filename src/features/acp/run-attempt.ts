@@ -4,8 +4,6 @@
 // stderr ring and its --log-file are sliced from the offsets captured before the
 // prompt. Feeding the whole tail into classifyFailure made an old proxy blip
 // blame a later healthy turn.
-import { readFile } from 'node:fs/promises'
-import type { ManagedAccount, ModelFamily } from '../../common/pool-types.ts'
 import {
   Err,
   extractAgyQuotaBanner,
@@ -21,16 +19,12 @@ import { readAccountCredential } from '../../domain/credentials/backup.ts'
 import { accountTokenFilePath } from '../../domain/credentials/docs.ts'
 
 import { supportsSshIsolation } from '../../runtime/agy/env.ts'
-import { accountHome, buildAgyEnv } from '../../runtime/net/account-env.ts'
+import { buildAgyEnv } from '../../runtime/net/account-env.ts'
 import { prepareOrchestratorSettingsForAcp } from './orchestrator-prep.ts'
 import { createAttemptRecorder, type AttemptDeps, type AttemptInput, type AttemptSlot } from '../../provider/attempt.ts'
-import { deliverContext } from '../../provider/context-delivery.ts'
-import { finalizeAttempt } from '../../provider/finalize.ts'
-import { buildDigest, wrapLiveRequest } from '../../provider/prompt-text.ts'
 import {
   createLiveQuotaController,
   reportDirectToolQuota,
-  type LiveQuotaFailoverState,
 } from '../../provider/quota-failover.ts'
 import { SubagentTracker } from '../subagent/tracker.ts'
 import { beginOrchestrationTurn, instrumentTurn } from '../orchestration/instrument.ts'
@@ -55,7 +49,7 @@ import {
 export { isAgyFailureBanner, shouldSelfHealAcpResult } from './settle.ts'
 import { AcpTranscriptUsageTailer } from './transcript-usage.ts'
 import { reportAcpCacheTurn } from './cache-turn.ts'
-import { FIRST_OUTPUT_GATE_MS, firstLine, loadInlineAcpImages } from './turn-format.ts'
+import { bindAcpPermissionBridge, FIRST_OUTPUT_GATE_MS, firstLine, loadInlineAcpImages, mergeAddDirs } from './turn-format.ts'
 import { createBackgroundWaitMonitor, persistInterimAcpBinding } from './bg-wait-notice.ts'
 import { healAcpAuthOnce, isAcpPreStreamAuthError } from './auth-heal.ts'
 
@@ -148,6 +142,7 @@ async function runAcpPrompt(opts: {
     return samples.length
   }
 
+  const unbindPermission = bindAcpPermissionBridge(proc, sid, input, deps)
   try {
     subTracker?.start()
     bgWait?.start()
@@ -329,6 +324,7 @@ async function runAcpPrompt(opts: {
       startedAt,
     })
   } finally {
+    unbindPermission()
     bgWait?.stop()
     // Subagents belong to this round: stopping detaches the tracker from the
     // live registry so the header stops reporting them the moment the turn ends.
@@ -401,6 +397,8 @@ export async function runAcpAttempt(
   let authRetried = false
   for (;;) {
     try {
+      const mergedSessionDirs = mergeAddDirs(input.addDirs, cfg.addDirs)
+      const procAddDirs = mergeAddDirs(cfg.mediaDir !== '' ? [cfg.mediaDir] : [], cfg.addDirs)
       proc = pool.acquireProcess({
         bin: input.bin,
         cwd: workspaceRoot,
@@ -409,7 +407,7 @@ export async function runAcpAttempt(
         mode: input.permissionMode,
         sandbox: input.sandbox ?? cfg.sandbox,
         agent: (input.agent ?? cfg.agent).trim(),
-        ...(cfg.mediaDir !== '' ? { addDirs: [cfg.mediaDir] } : {}),
+        ...(procAddDirs.length > 0 ? { addDirs: procAddDirs } : {}),
         preemptAutoUpdate: cfg.suppressAgyAutoUpdate,
         ...(account?.email ? { expectedEmail: account.email } : {}),
         ...(account?.dir && !account.systemHome ? { expectedIsolated: true } : {}),
@@ -423,7 +421,7 @@ export async function runAcpAttempt(
       const opened = await proc.openSession({
         cwd: sessionCwd,
         ...(resumeId ? { resumeId } : {}),
-        addDirs: input.addDirs,
+        addDirs: mergedSessionDirs,
         model: resolveModelSlug(input.activeModel || cfg.defaultModel),
         ...(input.effort ? { effort: input.effort } : {}),
         mode: input.permissionMode,
@@ -440,7 +438,7 @@ export async function runAcpAttempt(
       if (account && verifiedTier !== undefined) {
         deps.pool?.setAccountPlanTier?.(account.id, verifiedTier, 'acp')
       }
-      if (proc.advertisedModelIds.length > 0) {
+      if (Array.isArray(proc.advertisedModelIds) && proc.advertisedModelIds.length > 0) {
         deps.onAcpModels?.(proc.advertisedModelIds, account?.id)
       }
       break

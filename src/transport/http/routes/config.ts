@@ -10,7 +10,7 @@ const TRANSLATE_DISPLAYS = new Set(['card', 'replace'])
 
 const BOOLEAN_KEYS = new Set([
   'enabled', 'sandbox', 'askTool', 'imageTool', 'syncAccountCustomizations', 'backgroundWakeup',
-  'mcpBridge', 'btwEnabled', 'slashCommandsEnabled', 'tslEnabled', 'cloakSystemPrompt',
+  'mcpBridge', 'mcpSchemaDoctor', 'btwEnabled', 'slashCommandsEnabled', 'tslEnabled', 'cloakSystemPrompt',
   'respectExternalSignIn', 'macFileAuthOnly', 'auxNeutralWorkspace', 'builtInMediaPreviewOnly',
   'autoWarmup', 'autoTranslate', 'translateSkipSameModel', 'translateBindConversation',
   'showHeaderBadge', 'showTranslateAction', 'poolWideCatalog',
@@ -32,6 +32,7 @@ const STRING_ARRAY_LABELS: Record<string, string> = {
   hiddenModels: 'model ids',
   selectedModels: 'model ids',
   warmupModels: 'model names',
+  addDirs: 'directory paths',
 }
 
 const INT_BOUNDS: Record<string, [number, number, string]> = {
@@ -47,9 +48,13 @@ const INT_BOUNDS: Record<string, [number, number, string]> = {
 
 export function validateConfigValue(key: string, value: unknown): string | null {
   if (key in STRING_ARRAY_LABELS) {
-    return Array.isArray(value) && value.every((x) => typeof x === 'string')
-      ? null
-      : `${key} must be an array of ${STRING_ARRAY_LABELS[key]}`
+    if (!Array.isArray(value) || !value.every((x) => typeof x === 'string')) {
+      return `${key} must be an array of ${STRING_ARRAY_LABELS[key]}`
+    }
+    if (key === 'addDirs' && value.some((x) => /[\r\n\0]/.test(x))) {
+      return 'addDirs entries must not contain control characters'
+    }
+    return null
   }
   if (BOOLEAN_KEYS.has(key)) return typeof value === 'boolean' ? null : `${key} must be a boolean`
   if (STRING_KEYS.has(key)) {
@@ -114,11 +119,11 @@ function handleConfig(services: HostServices, req: unknown, res: unknown): void 
         const body = await readBody(req)
         const key = typeof body.key === 'string' ? body.key : ''
         const allowed = [
-          'enabled', 'permissionMode', 'sandbox', 'agent', 'agySettings', 'transport', 'imageTool', 'syncAccountCustomizations', 'backgroundWakeup', 'mcpBridge', 'mcpBridgeScope', 'mcpAlwaysLoadMaxBytes', 'btwEnabled', 'slashCommandsEnabled', 'tslEnabled',
+          'enabled', 'permissionMode', 'sandbox', 'agent', 'agySettings', 'transport', 'imageTool', 'syncAccountCustomizations', 'backgroundWakeup', 'mcpBridge', 'mcpSchemaDoctor', 'mcpBridgeScope', 'mcpAlwaysLoadMaxBytes', 'btwEnabled', 'slashCommandsEnabled', 'tslEnabled',
           'cloakSystemPrompt', 'respectExternalSignIn', 'macFileAuthOnly', 'auxNeutralWorkspace',
           'defaultModel', 'defaultEffort',
           'orchestratorPlannerModel', 'orchestratorPlannerEffort', 'orchestratorExecutorModel', 'orchestratorExecutorEffort',
-          'askTool', 'workspaceRoot', 'hiddenModels',
+          'askTool', 'workspaceRoot', 'addDirs', 'hiddenModels',
           'autoWarmup', 'warmupModels', 'warmupWindows', 'warmupDailyTime', 'warmupTimezone', 'warmupIntervalHours', 'warmupMaxProbesPerRun',
           'autoTranslate', 'translateDisplay', 'translateModel', 'translateEffort', 'translateTargetLanguage', 'translateMaxChars', 'translateSkipSameModel', 'translateBindConversation', 'translateMinIntervalMs',
           'imageModel', 'imageEffort', 'imageTimeoutMs', 'imageMaxBytes', 'imageOutputDir', 'imageRetries',
@@ -137,13 +142,14 @@ function handleConfig(services: HostServices, req: unknown, res: unknown): void 
         }
         setOverride(key, body.value)
         onConfigWritten(key, body.value)
-        // Both keys change the model set DSH's picker must display:
-        // `hiddenModels`/`selectedModels` change visibility, `poolWideCatalog`
-        // switches between the active account's catalog and the pool-wide union
-        // (issue #107/#108). Without this event the cached picker keeps the old
-        // list until a restart, so ticking a checkbox looked like "it did
-        // nothing".
-        if (key === 'hiddenModels' || key === 'selectedModels' || key === 'poolWideCatalog' || key === 'enabled') {
+        // Keys that affect the model/effort catalog shown in DSH's picker must
+        // invalidate the host snapshot immediately so changes take effect without restart.
+        if (
+          key === 'hiddenModels'
+          || key === 'selectedModels'
+          || key === 'poolWideCatalog'
+          || key === 'enabled'
+        ) {
           notifyPicker()
         }
         sendJson(res as RawRes, 200, { ok: true, key, value: body.value })

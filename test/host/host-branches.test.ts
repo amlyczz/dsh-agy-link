@@ -954,8 +954,8 @@ test('getValidAccessToken: dedupes concurrent calls and returns cached/fresh or 
       account('acc_e'),
       new Map(),
     ),
-    'stale',
-    'an expired token without a refresh token falls back to the stored access token',
+    null,
+    'an expired token is never returned even without a refresh token',
   )
 })
 
