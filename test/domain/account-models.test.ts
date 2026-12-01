@@ -239,3 +239,38 @@ test('accountHasFamilyAccess checks quota bucket, active cooldown, and per-accou
     true,
   )
 })
+
+test('accountHasFamilyAccess trusts authoritative discovered catalog over stale quotas and cooldowns', () => {
+  const now = 1_700_000_000_000
+  // Account whose quota pool still holds stale anthropic/openai buckets and an
+  // active anthropic cooldown from before it lost third-party access, while its
+  // discovered `agy models` catalog only exposes Gemini.
+  const staleThirdParty = baseAccount({
+    quotas: {
+      google: { remainingFraction: 1, updatedAt: now },
+      anthropic: { remainingFraction: 1, updatedAt: now - 86_400_000 },
+      openai: { remainingFraction: 1, updatedAt: now - 86_400_000 },
+    },
+    cooldowns: {
+      anthropic: { cooldownUntil: now + 3_600_000, reason: '429', consecutiveFailures: 2 },
+    },
+  })
+  assert.equal(
+    accountHasFamilyAccess(staleThirdParty, 'anthropic', [{ id: 'gemini-4-hydrogen' }], now),
+    false,
+  )
+  assert.equal(
+    accountHasFamilyAccess(staleThirdParty, 'openai', [{ id: 'gemini-4-hydrogen' }], now),
+    false,
+  )
+
+  // Account with Claude models in catalog and mirrored third-party openai quota
+  // bucket, but no GPT-OSS model in its catalog.
+  const claudeCatalog = [
+    { id: 'gemini-4-neon' },
+    { id: 'claude-opus-5-5' },
+    { id: 'claude-sonnet-5-5' },
+  ]
+  assert.equal(accountHasFamilyAccess(staleThirdParty, 'anthropic', claudeCatalog, now), true)
+  assert.equal(accountHasFamilyAccess(staleThirdParty, 'openai', claudeCatalog, now), false)
+})

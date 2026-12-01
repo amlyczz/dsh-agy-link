@@ -144,7 +144,7 @@ export function AccountsPanel(props: AccountsPanelProps): unknown {
 			});
 		};
 		const collapsedCoolingNames = (['anthropic', 'openai'] as const)
-			.filter((fam) => isFamilyCooling(acc, fam, now))
+			.filter((fam) => (fam === 'anthropic' ? hasClaude : hasOpenAi) && isFamilyCooling(acc, fam, now))
 			.map((fam) => (fam === 'anthropic' ? 'Claude' : 'GPT-OSS'));
 
 		return h('div', {
