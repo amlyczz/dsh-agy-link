@@ -153,6 +153,53 @@ function renderAgentRow(props: RuntimeControlsProps & {
 	});
 }
 
+/** Split comma/newline separated directory paths while keeping spaces inside folder names. */
+export function parseAddDirs(text: string): string[] {
+	return text
+		.split(/[,，\r\n]+/)
+		.map((s) => s.trim())
+		.filter((s) => s !== '');
+}
+
+function renderAddDirsRow(props: RuntimeControlsProps): unknown {
+	const { t, status, loadingAction, setCfg } = props;
+	const savedDirs = status.addDirs ?? [];
+	const savedText = savedDirs.join(', ');
+	const [draft, setDraft] = useState<string | null>(null);
+	const value = draft ?? savedText;
+	const parsed = parseAddDirs(value);
+	const dirty = parsed.join('\0') !== savedDirs.join('\0');
+	const busy = loadingAction === 'config:addDirs';
+	return h(Row, {
+		left: rowCaption(t('config.addDirs'), t('config.addDirsDesc')),
+		right: h('div', { style: { display: 'flex', alignItems: 'center', gap: '6px', flexWrap: 'wrap', maxWidth: '100%' } },
+			h('input', {
+				style: { ...S.input, width: '210px', maxWidth: '100%', padding: '3px 8px', fontSize: '11.5px' },
+				value,
+				placeholder: t('config.addDirsPlaceholder'),
+				'aria-label': t('config.addDirs'),
+				onChange: (e: { target?: { value?: string } }) => setDraft(e?.target?.value ?? ''),
+			}),
+			h(Button, {
+				variant: 'default',
+				size: 'sm',
+				className: 'agy-btn',
+				disabled: busy || !dirty,
+				onClick: () => void setCfg('addDirs', parsed).then(() => setDraft(null)),
+			}, t('config.save')),
+			savedDirs.length > 0
+				? h(Button, {
+					variant: 'default',
+					size: 'sm',
+					className: 'agy-btn',
+					disabled: busy,
+					onClick: () => void setCfg('addDirs', []).then(() => setDraft(null)),
+				}, t('config.clear'))
+				: null,
+		),
+	});
+}
+
 export function renderImageToolRow(props: RuntimeControlsProps): unknown {
 	return boolRow({
 		t: props.t,
@@ -230,6 +277,15 @@ export function RuntimeControlsSection(props: RuntimeControlsProps): unknown {
 				onClick: () => void setCfg('mcpBridgeScope', scope),
 			}, t(scope === 'all' ? 'config.mcpScopeAll' : 'config.mcpScopeHostOnly')))),
 		}),
+		boolRow({
+			t,
+			title: t('config.mcpSchemaDoctor'),
+			desc: t('config.mcpSchemaDoctorDesc'),
+			cfgKey: 'mcpSchemaDoctor',
+			value: status.mcpSchemaDoctor !== false,
+			loadingAction,
+			setCfg,
+		}),
 		// Issue #201: a user with a dedicated /btw plugin may not want this one
 		// registered. Off needs a restart (commands are registered at startup).
 		boolRow({
@@ -275,5 +331,6 @@ export function RuntimeControlsSection(props: RuntimeControlsProps): unknown {
 			setCfg,
 		}),
 		renderAgentRow({ ...props, draft: agentDraft, setDraft: setAgentDraft }),
+		renderAddDirsRow(props),
 	);
 }

@@ -388,4 +388,10 @@ export const en: AgyDictionary = {
   'sidebarMedia.openInApp': 'Open in app',
   'sidebarMedia.transcoding': 'Transcoding to browser-compatible MP4…',
   'sidebarMedia.retry': 'Reload',
+  'account.priorityTitle': 'Priority #{num}',
+  'config.mcpSchemaDoctor': 'MCP Schema Doctor',
+  'config.mcpSchemaDoctorDesc': 'On by default. Validates and normalizes MCP tool schemas before launch so agy does not reject unsupported JSON Schema keywords.',
+  'config.addDirs': 'Extra workspace directories (--add-dir)',
+  'config.addDirsDesc': 'Additional workspace directories mounted for every CLI and ACP turn (comma or newline separated; leave blank for primary workspace only).',
+  'config.addDirsPlaceholder': 'e.g. /path/one, /path/two',
 }

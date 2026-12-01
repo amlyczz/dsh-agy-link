@@ -386,6 +386,12 @@ export const zh = {
   'sidebarMedia.openInApp': '外部打开',
   'sidebarMedia.transcoding': '正在自动转码为浏览器兼容 MP4…',
   'sidebarMedia.retry': '重新加载',
+  'account.priorityTitle': '优先级 #{num}',
+  'config.mcpSchemaDoctor': 'MCP Schema 自动修复',
+  'config.mcpSchemaDoctorDesc': '默认开启。启动前自动校验并归一化 MCP 工具 schema，避免 agy 因不支持的 JSON Schema 关键字报错。',
+  'config.addDirs': '附加工作区目录 (--add-dir)',
+  'config.addDirsDesc': '为所有 CLI / ACP 会话额外挂载的读写目录（用逗号或换行分隔；留空则仅使用当前工作区）。',
+  'config.addDirsPlaceholder': '例如 D:/docs, D:/shared-libs',
 } as const
 
 export type AgyLocaleKey = keyof typeof zh

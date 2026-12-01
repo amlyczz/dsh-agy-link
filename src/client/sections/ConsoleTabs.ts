@@ -114,17 +114,34 @@ export function renderConsoleTabBar(params: {
 		{ id: 'features', label: t('tab.features') },
 		{ id: 'runtime', label: t('tab.runtime') },
 	];
-	return h('div', { className: 'agy-console-tabs', role: 'tablist', style: S.tabBar },
-		...tabs.map((tab) => {
+	return h('div', { className: 'agy-console-tabs', role: 'tablist', 'aria-label': t('console.title'), style: S.tabBar },
+		...tabs.map((tab, idx) => {
 			const active = activeTab === tab.id;
+			const onKeyDown = (e: { key?: string; preventDefault?: () => void; currentTarget?: unknown }) => {
+				let nextIdx: number | null = null;
+				if (e.key === 'ArrowRight') nextIdx = (idx + 1) % tabs.length;
+				else if (e.key === 'ArrowLeft') nextIdx = (idx - 1 + tabs.length) % tabs.length;
+				else if (e.key === 'Home') nextIdx = 0;
+				else if (e.key === 'End') nextIdx = tabs.length - 1;
+				if (nextIdx === null) return;
+				e.preventDefault?.();
+				const nextTab = tabs[nextIdx]!;
+				onSelectTab(nextTab.id);
+				const parent = (e.currentTarget as { parentElement?: { querySelector?: (sel: string) => { focus?: () => void } | null } } | null)?.parentElement;
+				parent?.querySelector?.(`[data-tab="${nextTab.id}"]`)?.focus?.();
+			};
 			return h('button', {
 				key: tab.id,
+				id: `agy-tab-${tab.id}`,
 				type: 'button',
 				role: 'tab',
 				'aria-selected': active,
+				'aria-controls': `agy-tabpanel-${tab.id}`,
+				tabIndex: active ? 0 : -1,
 				'data-tab': tab.id,
 				style: active ? S.tabBtnActive : S.tabBtn,
 				onClick: () => onSelectTab(tab.id),
+				onKeyDown,
 			},
 				h('span', null, tab.label),
 				tab.badge !== undefined ? h('span', { style: S.tabCount }, tab.badge) : null,
@@ -334,5 +351,13 @@ export function renderConsoleTabContent(p: ConsoleTabsProps): unknown {
 			: p.activeTab === 'runtime'
 				? renderRuntimeTab(p)
 				: renderAccountsTab(p);
-	return h('div', { style: { display: 'flex', flexDirection: 'column' } }, bar, body);
+	return h('div', { style: { display: 'flex', flexDirection: 'column' } },
+		bar,
+		h('div', {
+			role: 'tabpanel',
+			id: `agy-tabpanel-${p.activeTab}`,
+			'aria-labelledby': `agy-tab-${p.activeTab}`,
+			tabIndex: 0,
+		}, body),
+	);
 }

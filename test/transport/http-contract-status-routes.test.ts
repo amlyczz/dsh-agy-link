@@ -29,10 +29,10 @@ test('/status answers 200 with the client-visible shape', async () => {
   assert.equal(body.lastRun, null)
   // Field names the client half depends on (frozen contract).
   for (const key of [
-    'permissionMode', 'workspaceRoot', 'defaultModel', 'defaultEffort', 'askTool', 'auth', 'poolAuth',
+    'permissionMode', 'workspaceRoot', 'addDirs', 'defaultModel', 'defaultEffort', 'askTool', 'auth', 'poolAuth',
     'autoWarmup', 'warmupModels', 'autoTranslate', 'translateModel', 'translateEffort',
     'translateTargetLanguage', 'imageModel', 'imageEffort', 'imageOutputDir',
-    'btwModel', 'btwEffort',
+    'btwModel', 'btwEffort', 'mcpSchemaDoctor',
     'showHeaderBadge', 'showTranslateAction', 'poolWideCatalog',
   ]) {
     assert.ok(key in body, 'status must keep field ' + key)

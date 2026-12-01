@@ -47,10 +47,12 @@ export interface StatusPayload {
 	backgroundWakeup?: boolean;
 	mcpBridge?: boolean;
 	mcpBridgeScope?: 'all' | 'host-only';
+	mcpSchemaDoctor?: boolean;
 	bridgeDiagnostic?: import('../common/bridge-tools.ts').BridgeDiagnostic | null;
 	imageTool?: boolean;
 	syncAccountCustomizations?: boolean;
 	workspaceRoot?: string;
+	addDirs?: readonly string[];
 	defaultModel?: string;
 	defaultEffort?: string;
 	orchestratorPlannerModel?: string;

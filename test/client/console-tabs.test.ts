@@ -11,6 +11,8 @@ import { en } from '../../src/client/locales/en.ts'
 import { es } from '../../src/client/locales/es.ts'
 import { ptBR } from '../../src/client/locales/ptBR.ts'
 import { renderConsoleTabContent, type ConsoleTabId, type ConsoleTabsProps } from '../../src/client/sections/ConsoleTabs.ts'
+import { AccountsPanel } from '../../src/client/sections/AccountsPanel.ts'
+import { parseAddDirs } from '../../src/client/sections/RuntimeControlsRows.ts'
 import { createSettingsSection, resetConsoleTabForTest } from '../../src/client/sections/SettingsSection.ts'
 import { disposeStatusPolling, publishStatusSnapshot } from '../../src/client/status.ts'
 import type { StatusPayload } from '../../src/client/status.ts'
@@ -146,10 +148,15 @@ test('console tabs separate accounts, models/orchestrator, features, and runtime
 	assert.ok(runtimeHtml.includes(zh['section.execution']))
 	assert.ok(runtimeHtml.includes(zh['config.permissionMode']))
 	assert.ok(runtimeHtml.includes(zh['config.transport']))
+	assert.ok(runtimeHtml.includes(zh['config.mcpSchemaDoctor']))
+	assert.ok(runtimeHtml.includes(zh['config.addDirs']))
 	assert.ok(runtimeHtml.includes(zh['section.ecosystem']))
 	assert.ok(runtimeHtml.includes(zh['config.syncCustomizations']))
 	assert.ok(runtimeHtml.includes(zh['eco.heading']))
 	assert.equal(runtimeHtml.includes(zh['config.imageTool']), false)
+	assert.ok(runtimeHtml.includes('role="tabpanel"'))
+	assert.ok(runtimeHtml.includes('aria-labelledby="agy-tab-runtime"'))
+	assert.deepEqual(parseAddDirs(' D:/docs, C:/Program Files/lib \n /tmp/shared , '), ['D:/docs', 'C:/Program Files/lib', '/tmp/shared'])
 
 	// 5. All 4 locales define every new tab & section key
 	const keys = [
@@ -158,6 +165,8 @@ test('console tabs separate accounts, models/orchestrator, features, and runtime
 		'section.thinkingOrchestrator', 'section.translation', 'section.imageGen',
 		'section.btw', 'config.btw', 'config.btwDesc', 'config.btwModel', 'config.btwModelDesc', 'config.btwEffort', 'config.btwEffortDesc',
 		'section.uiDisplay', 'section.execution', 'section.ecosystem',
+		'account.priorityTitle', 'config.mcpSchemaDoctor', 'config.mcpSchemaDoctorDesc',
+		'config.addDirs', 'config.addDirsDesc', 'config.addDirsPlaceholder',
 	] as const
 	for (const dict of [zh, en, es, ptBR]) {
 		for (const k of keys) {
@@ -203,9 +212,42 @@ test('SettingsSection switches tabs interactively, remembers selection, and jump
 		})
 		const modelsTabBtn = container.querySelector('[data-tab="models"]') as HTMLButtonElement | null
 		assert.ok(modelsTabBtn)
+		assert.equal(container.querySelector('[role="tablist"]')?.getAttribute('aria-label'), en['console.title'])
+		assert.equal(container.querySelector('[data-tab="accounts"]')?.getAttribute('tabindex'), '0')
+		assert.equal(modelsTabBtn.getAttribute('tabindex'), '-1')
+		assert.equal(modelsTabBtn.getAttribute('aria-controls'), 'agy-tabpanel-models')
 		await testUtils.act(async () => { modelsTabBtn.click() })
 		assert.equal(modelsTabBtn.getAttribute('aria-selected'), 'true')
+		assert.equal(modelsTabBtn.getAttribute('tabindex'), '0')
+		assert.equal(container.querySelector('[role="tabpanel"]')?.getAttribute('id'), 'agy-tabpanel-models')
 		assert.ok((container.textContent ?? '').includes(en['section.thinkingOrchestrator']))
+
+		// Arrow/Home/End keyboard navigation moves active tab and focus
+		modelsTabBtn.focus()
+		await testUtils.act(async () => {
+			modelsTabBtn.dispatchEvent(new dom.window.KeyboardEvent('keydown', { key: 'ArrowRight', bubbles: true }))
+		})
+		const featuresTabBtn = container.querySelector('[data-tab="features"]') as HTMLButtonElement | null
+		assert.equal(featuresTabBtn?.getAttribute('aria-selected'), 'true')
+		assert.equal(dom.window.document.activeElement, featuresTabBtn)
+
+		await testUtils.act(async () => {
+			featuresTabBtn?.dispatchEvent(new dom.window.KeyboardEvent('keydown', { key: 'End', bubbles: true }))
+		})
+		const runtimeTabBtn = container.querySelector('[data-tab="runtime"]') as HTMLButtonElement | null
+		assert.equal(runtimeTabBtn?.getAttribute('aria-selected'), 'true')
+		assert.equal(dom.window.document.activeElement, runtimeTabBtn)
+
+		await testUtils.act(async () => {
+			runtimeTabBtn?.dispatchEvent(new dom.window.KeyboardEvent('keydown', { key: 'Home', bubbles: true }))
+		})
+		const accountsTabBtn = container.querySelector('[data-tab="accounts"]') as HTMLButtonElement | null
+		assert.equal(accountsTabBtn?.getAttribute('aria-selected'), 'true')
+
+		await testUtils.act(async () => {
+			accountsTabBtn?.dispatchEvent(new dom.window.KeyboardEvent('keydown', { key: 'ArrowRight', bubbles: true }))
+		})
+		assert.equal(container.querySelector('[data-tab="models"]')?.getAttribute('aria-selected'), 'true')
 
 		// Unmount + remount remembers the selected tab
 		await testUtils.act(async () => { root.unmount() })
@@ -232,4 +274,31 @@ test('SettingsSection switches tabs interactively, remembers selection, and jump
 		;(globalThis as any).IS_REACT_ACT_ENVIRONMENT = prevAct
 		dom.window.close()
 	}
+})
+
+test('AccountsPanel localizes priority tooltip and exposes aria-labels on reorder controls', () => {
+	const p = baseTabProps('accounts', en)
+	const second = { ...p.accounts[0]!, id: 'acc_second', alias: 'Second' }
+	const html = renderToStaticMarkup(createElement('div', null, AccountsPanel({
+		t: p.t,
+		pool: p.pool,
+		accounts: [p.accounts[0]!, second],
+		accountModels: p.accountModels,
+		loadingAction: null,
+		proxyInputs: {},
+		setProxyInputs: () => {},
+		editingProxyId: null,
+		setEditingProxyId: () => {},
+		aliasInputs: {},
+		setAliasInputs: () => {},
+		editingAliasId: null,
+		setEditingAliasId: () => {},
+		expandedModels: {},
+		toggleExpand: () => {},
+		optimisticActiveByFamily: {},
+		handlers: p.accountHandlers,
+	} as never)))
+	assert.ok(html.includes('title="Priority #1"'))
+	assert.ok(html.includes('aria-label="Move up priority"'))
+	assert.ok(html.includes('aria-label="Move down priority"'))
 })

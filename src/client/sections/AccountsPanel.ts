@@ -5,7 +5,7 @@
 // Rendering lives here; async actions come in as handlers from useAccounts so
 // busy scoping and host-derived progress survive modal close/reopen.
 
-import { buildAccountModelRows, type AccountModelDisplayItem } from '../../common/account-models.ts';
+import { buildAccountModelRows } from '../../common/account-models.ts';
 import { argonSharesGoogleGroup, type AccountPlanTier, type AccountPoolData, type ManagedAccount } from '../../common/pool-types.ts';
 import { renderDuplicateBadge } from './duplicate-badge.ts';
 import { resolveFamilyActiveIds, resolveFamilyPinnedIds } from './active-account-ids.ts';
@@ -20,30 +20,23 @@ import {
 	type AccountAuthState,
 	type QuotaFamily,
 } from '../../common/quota-bench.ts';
-import { effortLabel } from '../../common/reasoning.ts';
 import type { WarmupStatusSnapshot } from '../../common/warmup-types.ts';
 import type { CatalogModelView } from '../status.ts';
 import { h } from '../react.ts';
 import { S } from '../styles.ts';
 import { uiIcon } from '../icons.ts';
 import { Button } from '../ui/Button.ts';
-import { Spinner } from '../ui/Spinner.ts';
-import { renderInlineEditor } from './inline-editor.ts';
 import type { Translator } from '../hooks/useTranslation.ts';
-import { formatQuotaWindow, renderFamilyQuotaBar, renderQuotaUnavailableNote } from './QuotaPanel.ts';
+import { renderFamilyQuotaBar, renderQuotaUnavailableNote } from './QuotaPanel.ts';
+import {
+	renderActionButtons,
+	renderAliasEditor,
+	renderChildModels,
+	renderProxyEditor,
+	type AccountsPanelHandlers,
+} from './AccountCardParts.ts';
 
-export interface AccountsPanelHandlers {
-	moveAccount: (accId: string, delta: number) => Promise<void>;
-	setActiveAccount: (id: string, family?: QuotaFamily) => Promise<void>;
-	beginReauth?: (acc: ManagedAccount) => Promise<void>;
-	removeAccount: (id: string, alias: string) => Promise<void>;
-	toggleAccountEnabled: (acc: ManagedAccount) => Promise<void>;
-	refreshQuota: (id?: string) => Promise<void>;
-	warmupAccount: (id?: string) => Promise<void>;
-	saveProxy: (id: string) => Promise<void>;
-	saveAlias: (id: string) => Promise<void>;
-	clearCooldown: (id?: string, family?: QuotaFamily) => Promise<void>;
-}
+export type { AccountsPanelHandlers };
 
 export interface AccountsPanelProps {
 	t: Translator;
@@ -101,7 +94,7 @@ export function AccountsPanel(props: AccountsPanelProps): unknown {
 		);
 		const hasPinnedFamily = frameFamilies.some((fam) => pinnedIds[fam] === acc.id);
 		const hasPredictedFamily = !hasPinnedFamily && frameFamilies.length > 0;
-		const dotColor = !acc.enabled ? '#64748b' : authState === 'review' ? '#f59e0b' : isAuthRequired ? '#ef4444' : isFullyCooling ? '#f59e0b' : '#10b981';
+		const dotColor = accountDotColor(acc.enabled, authState, isAuthRequired, isFullyCooling);
 		const isEditingProxy = editingProxyId === acc.id;
 		const isEditingAlias = editingAliasId === acc.id;
 		const isExpanded = expandedModels[acc.id] ?? false;
@@ -173,7 +166,7 @@ export function AccountsPanel(props: AccountsPanelProps): unknown {
 					uiIcon(isExpanded ? 'chevronUp' : 'chevronDown', 10),
 					h('span', null, isExpanded ? t('account.collapseOthers') : t('account.expandOthers')),
 					!isExpanded && collapsedCoolingNames.length > 0
-						? h('span', { style: { color: '#f59e0b', fontWeight: 700 } }, t('account.collapsedCoolingHint', { families: collapsedCoolingNames.join(', ') }))
+						? h('span', { style: { color: 'var(--agy-status-warn, #f59e0b)', fontWeight: 700 } }, t('account.collapsedCoolingHint', { families: collapsedCoolingNames.join(', ') }))
 						: null,
 				),
 				isExpanded ? h('div', { key: 'expanded-details' },
@@ -182,10 +175,18 @@ export function AccountsPanel(props: AccountsPanelProps): unknown {
 					childModels.length > 0 ? renderChildModels(t, childModels) : null,
 				) : null,
 			),
-			isEditingAlias ? renderAliasEditor(t, acc, aliasInputs, setAliasInputs, setEditingAliasId, displayAlias, loadingAction, accountActionBusy, handlers) : null,
-			isEditingProxy ? renderProxyEditor(t, acc, pool, proxyInputs, setProxyInputs, setEditingProxyId, loadingAction, accountActionBusy, handlers) : null,
+			isEditingAlias ? renderAliasEditor(t, acc, aliasInputs, setAliasInputs, setEditingAliasId, displayAlias, accountActionBusy, handlers) : null,
+			isEditingProxy ? renderProxyEditor(t, acc, pool, proxyInputs, setProxyInputs, setEditingProxyId, accountActionBusy, handlers) : null,
 		);
 	});
+}
+
+/** Theme-tokenized status dot color for an account card. */
+function accountDotColor(enabled: boolean, authState: AccountAuthState, isAuthRequired: boolean, isFullyCooling: boolean): string {
+	if (!enabled) return 'var(--agy-status-muted, #64748b)';
+	if (authState === 'review' || isFullyCooling) return 'var(--agy-status-warn, #f59e0b)';
+	if (isAuthRequired) return 'var(--agy-status-err, #ef4444)';
+	return 'var(--agy-status-ok, #10b981)';
 }
 
 /** Card label: a generated default alias is re-rendered in the active locale. */
@@ -261,8 +262,8 @@ function renderStatusBadges(t: Translator, acc: ManagedAccount, ctx: CardHeaderC
 				? t('status.authReview')
 				: t('status.authRequired');
 	const authColor = authState === 'review'
-		? { color: '#b45309', borderColor: '#fcd34d', bg: 'rgba(245, 158, 11, 0.14)' }
-		: { color: '#ef4444', borderColor: '#fca5a5', bg: 'var(--agy-badge-email-bg)' };
+		? { color: 'var(--agy-auth-review-text, #b45309)', borderColor: 'var(--agy-auth-review-border, #fcd34d)', bg: 'var(--agy-auth-review-bg, rgba(245, 158, 11, 0.14))' }
+		: { color: 'var(--agy-status-err, #ef4444)', borderColor: 'var(--agy-auth-err-border, #fca5a5)', bg: 'var(--agy-badge-email-bg)' };
 	const authTitle = authState === 'review'
 		? `${acc.authError || authLabel} · ${t('status.authReviewHint')}`
 		: (acc.authError || authLabel);
@@ -326,7 +327,7 @@ function renderStatusBadges(t: Translator, acc: ManagedAccount, ctx: CardHeaderC
 				fontWeight: 700,
 			},
 			title: t('status.disabled'),
-		}, uiIcon('power', 10, '#64748b'), t('status.disabled')) : null,
+		}, uiIcon('power', 10, 'var(--agy-status-muted, #64748b)'), t('status.disabled')) : null,
 		renderDuplicateBadge(t, acc, ctx.accounts),
 	];
 }
@@ -344,7 +345,7 @@ function renderHeaderBadges(t: Translator, acc: ManagedAccount, ctx: CardHeaderC
 				color: isPrimary ? 'var(--agy-badge-primary-text)' : 'var(--agy-badge-tag-text)',
 				borderColor: isPrimary ? 'var(--agy-badge-primary-border)' : 'var(--agy-badge-tag-border)',
 			},
-			title: `优先级 #${accIndex + 1}`,
+			title: t('account.priorityTitle', { num: accIndex + 1 }),
 		}, `#${accIndex + 1}`),
 		accounts.length > 1 ? h('div', {
 			style: { display: 'inline-flex', gap: '2px', alignItems: 'center' },
@@ -353,18 +354,20 @@ function renderHeaderBadges(t: Translator, acc: ManagedAccount, ctx: CardHeaderC
 				variant: 'default', size: 'sm', className: 'agy-btn',
 				style: { padding: '1px 4px', fontSize: '10px', lineHeight: 1, height: '18px' },
 				title: t('account.moveUp'),
+				'aria-label': t('account.moveUp'),
 				onClick: () => void handlers.moveAccount(acc.id, -1),
 			}, uiIcon('arrowUp', 10)) : null,
 			accIndex < accounts.length - 1 ? h(Button, {
 				variant: 'default', size: 'sm', className: 'agy-btn',
 				style: { padding: '1px 4px', fontSize: '10px', lineHeight: 1, height: '18px' },
 				title: t('account.moveDown'),
+				'aria-label': t('account.moveDown'),
 				onClick: () => void handlers.moveAccount(acc.id, 1),
 			}, uiIcon('arrowDown', 10)) : null,
 		) : null,
 		h('span', {
 			className: 'agy-pulse-dot',
-			style: { background: dotColor, boxShadow: `0 0 6px ${dotColor}aa`, marginLeft: '1px' },
+			style: { color: dotColor, background: dotColor, boxShadow: '0 0 6px currentColor', marginLeft: '1px' },
 		}),
 		h('span', {
 			className: 'agy-card-alias',
@@ -446,153 +449,4 @@ function renderCardHeader(t: Translator, acc: ManagedAccount, ctx: CardHeaderCtx
 		),
 		renderMetaRow(t, acc, ctx),
 	);
-}
-
-function renderActionButtons(t: Translator, acc: ManagedAccount, ctx: {
-	isEditingProxy: boolean;
-	isAuthRequired: boolean;
-	isSyncing: boolean;
-	isWarming: boolean;
-	displayAlias: string;
-	showRemove: boolean;
-	pool: AccountPoolData | undefined;
-	loadingAction: string | null;
-	accountActionBusy: (acc: ManagedAccount, action: string) => boolean;
-	handlers: AccountsPanelHandlers;
-	setEditingProxyId: (id: string | null) => void;
-}): unknown {
-	const { isEditingProxy, isAuthRequired, isSyncing, isWarming, displayAlias, showRemove, pool, loadingAction, accountActionBusy, handlers, setEditingProxyId } = ctx;
-	const effectiveProxy = acc.proxyUrl || pool?.systemProxy;
-	return h('div', {
-		className: 'agy-card-actions',
-		style: { display: 'flex', gap: '4px', alignItems: 'center', flexWrap: 'wrap', maxWidth: '100%', flexShrink: 0 },
-	},
-		h(Button, {
-			variant: acc.enabled ? 'default' : 'primary', size: 'sm', className: 'agy-btn',
-			style: { gap: '3px', fontSize: '11px', padding: '1px 6px', height: '22px' },
-			title: acc.enabled ? t('account.disableTitle') : t('account.enableTitle'),
-			disabled: accountActionBusy(acc, 'enable'),
-			onClick: () => void handlers.toggleAccountEnabled(acc),
-		}, ...(loadingAction === `enable:${acc.id}`
-			? [Spinner(), acc.enabled ? t('account.disable') : t('account.enable')]
-			: [uiIcon('power', 10, acc.enabled ? 'var(--agy-text-secondary)' : '#ffffff'), ` ${acc.enabled ? t('account.disable') : t('account.enable')}`])),
-		h(Button, {
-			variant: 'default', size: 'sm', className: 'agy-btn',
-			style: { gap: '3px', fontSize: '11px', padding: '1px 6px', height: '22px', justifyContent: 'center' },
-			title: t('account.syncTitle'),
-			disabled: isSyncing,
-			onClick: () => void handlers.refreshQuota(acc.id),
-		}, ...(isSyncing ? [Spinner(), t('account.syncing')] : [uiIcon('refresh', 10), ` ${t('account.sync')}`])),
-		// Re-login is ALWAYS available (not only after an auth failure): the user
-		// may want to re-authenticate a healthy account, switch its Google
-		// identity, or refresh a token that Google revoked server-side.
-		handlers.beginReauth ? h(Button, {
-			variant: isAuthRequired ? 'primary' : 'default', size: 'sm', className: 'agy-btn',
-			style: { gap: '3px', fontSize: '11px', padding: '1px 6px', height: '22px' },
-			title: t('account.reauthTitle'),
-			disabled: accountActionBusy(acc, 'reauth'),
-			onClick: () => void handlers.beginReauth!(acc),
-		}, ...(loadingAction === `reauth:${acc.id}` ? [Spinner(), t('account.reauthing')] : [uiIcon('externalLink', 10, isAuthRequired ? '#ffffff' : 'var(--agy-text-secondary)'), ` ${t('account.reauth')}`])) : null,
-		acc.enabled && !isAuthRequired ? h(Button, {
-			variant: 'default', size: 'sm', className: 'agy-btn',
-			style: { gap: '3px', fontSize: '11px', padding: '1px 6px', height: '22px', justifyContent: 'center' },
-			title: t('account.warmupTitle'),
-			disabled: isWarming,
-			onClick: () => void handlers.warmupAccount(acc.id),
-		}, ...(isWarming ? [Spinner(), t('account.warmingUp')] : [uiIcon('flame', 10, '#f97316'), ` ${t('account.warmup')}`])) : null,
-		h(Button, {
-			variant: isEditingProxy ? 'primary' : 'default', size: 'sm', className: 'agy-btn',
-			style: { gap: '3px', fontSize: '11px', padding: '1px 6px', height: '22px' },
-			title: effectiveProxy || t('proxy.placeholder'),
-			disabled: accountActionBusy(acc, 'proxy'),
-			onClick: () => setEditingProxyId(isEditingProxy ? null : acc.id),
-		}, uiIcon('globe', 10), ` ${t('proxy.button')}`),
-		(showRemove ? h(Button, {
-			variant: 'danger', size: 'sm', className: 'agy-btn',
-			style: { padding: '1px 6px', fontSize: '11px', height: '22px', display: 'inline-flex', alignItems: 'center', justifyContent: 'center' },
-			title: t('account.removeTitle'),
-			'aria-label': t('account.removeTitle'),
-			disabled: accountActionBusy(acc, 'remove'),
-			onClick: () => void handlers.removeAccount(acc.id, displayAlias),
-		}, loadingAction === `remove:${acc.id}` ? Spinner() : uiIcon('trash', 11, 'var(--agy-danger-text)')) : null),
-	);
-}
-
-function renderChildModels(t: Translator, childModels: readonly AccountModelDisplayItem[]): unknown {
-	return h('div', {
-		style: {
-			marginTop: '6px',
-			paddingTop: '6px',
-			borderTop: '1px solid var(--agy-border-box)',
-		},
-	},
-		h('div', { style: { color: 'var(--agy-text-secondary)', marginBottom: '6px', fontWeight: 600, fontSize: '11px' } }, `${t('account.models')} (${childModels.length})`),
-		childModels.map((model) => {
-			const hasPct = typeof model.remainingFraction === 'number';
-			const pct = hasPct ? Math.round((model.remainingFraction ?? 0) * 100) : null;
-			const w = formatQuotaWindow(t, model.resetTime);
-			const pColor = pct === null ? 'var(--agy-text-secondary)' : pct <= 20 ? 'var(--agy-quota-low-text)' : pct <= 50 ? 'var(--agy-quota-med-text)' : 'var(--agy-quota-high-text)';
-			const effortTag = model.efforts.length > 0 ? model.efforts.map(effortLabel).join('/') : '';
-			return h('div', { key: `${model.family}-${model.id}`, className: 'agy-submodel-row' },
-				h('div', { key: 'left', style: { display: 'flex', alignItems: 'center', gap: '6px', minWidth: 0, flexWrap: 'wrap', flex: '1 1 140px' } },
-					h('span', { key: 'label', style: { fontWeight: 500, color: 'var(--agy-text-primary)', overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap', maxWidth: '100%' }, title: `[${model.familyLabel}] ${model.name}` }, `[${model.familyLabel}] ${model.name}`),
-					effortTag ? h('span', { key: 'efforts', style: { color: 'var(--agy-text-tertiary)', fontSize: '10px' } }, effortTag) : null,
-				),
-				h('div', { key: 'right', style: { display: 'flex', alignItems: 'center', gap: '8px', flexShrink: 0 } },
-					pct !== null ? h('span', { key: 'pct', style: { color: pColor, fontWeight: 700 } }, `${pct}%`) : null,
-					w.resetText ? h('span', { key: 'reset', style: { color: 'var(--agy-text-tertiary)', fontSize: '10.5px' } }, `↻ ${w.resetText}`) : null,
-				),
-			);
-		}),
-	);
-}
-
-function renderAliasEditor(
-	t: Translator,
-	acc: ManagedAccount,
-	aliasInputs: Record<string, string>,
-	setAliasInputs: (next: Record<string, string>) => void,
-	setEditingAliasId: (id: string | null) => void,
-	displayAlias: string,
-	loadingAction: string | null,
-	accountActionBusy: (acc: ManagedAccount, action: string) => boolean,
-	handlers: AccountsPanelHandlers,
-): unknown {
-	return renderInlineEditor(t, {
-		key: 'alias-body',
-		value: aliasInputs[acc.id] ?? displayAlias,
-		placeholder: t('account.renamePlaceholder'),
-		ariaLabel: t('aria.aliasInput'),
-		saveLabel: t('proxy.save'),
-		cancelLabel: t('cancel'),
-		busy: accountActionBusy(acc, 'alias'),
-		onChange: (next) => setAliasInputs({ ...aliasInputs, [acc.id]: next }),
-		onSave: () => void handlers.saveAlias(acc.id),
-		onCancel: () => setEditingAliasId(null),
-	});
-}
-
-function renderProxyEditor(
-	t: Translator,
-	acc: ManagedAccount,
-	pool: AccountPoolData | undefined,
-	proxyInputs: Record<string, string>,
-	setProxyInputs: (next: Record<string, string>) => void,
-	setEditingProxyId: (id: string | null) => void,
-	loadingAction: string | null,
-	accountActionBusy: (acc: ManagedAccount, action: string) => boolean,
-	handlers: AccountsPanelHandlers,
-): unknown {
-	return renderInlineEditor(t, {
-		key: 'proxy-body',
-		value: proxyInputs[acc.id] ?? acc.proxyUrl ?? '',
-		placeholder: pool?.systemProxy ? `${t('proxy.placeholder')} (${pool.systemProxy})` : t('proxy.placeholder'),
-		ariaLabel: t('aria.proxyInput'),
-		saveLabel: t('proxy.save'),
-		cancelLabel: t('cancel'),
-		busy: accountActionBusy(acc, 'proxy'),
-		onChange: (next) => setProxyInputs({ ...proxyInputs, [acc.id]: next }),
-		onSave: () => void handlers.saveProxy(acc.id),
-		onCancel: () => setEditingProxyId(null),
-	});
 }

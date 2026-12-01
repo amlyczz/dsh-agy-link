@@ -388,4 +388,10 @@ export const es: AgyDictionary = {
   'sidebarMedia.openInApp': 'Abrir en app',
   'sidebarMedia.transcoding': 'Transcodificando a MP4 compatible con el navegador…',
   'sidebarMedia.retry': 'Recargar',
+  'account.priorityTitle': 'Prioridad #{num}',
+  'config.mcpSchemaDoctor': 'Reparación automática de esquema MCP',
+  'config.mcpSchemaDoctorDesc': 'Activado por defecto. Valida y normaliza los esquemas de herramientas MCP antes de iniciar para que agy no los rechace.',
+  'config.addDirs': 'Directorios extra de trabajo (--add-dir)',
+  'config.addDirsDesc': 'Directorios adicionales montados en cada turno CLI y ACP (separados por comas o saltos de línea; vacío usa solo el workspace actual).',
+  'config.addDirsPlaceholder': 'ej.: /ruta/uno, /ruta/dos',
 }

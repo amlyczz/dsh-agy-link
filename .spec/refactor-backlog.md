@@ -74,7 +74,7 @@
 | `src/host/recording.ts` | 599 → **495** | 镜像调用 ID 的编解码早已在 `recording-helpers.ts`（本条原记录过时）；真正贴着上限的是类代码——`RunRegistry`（跨运行的登记 / 固定 / 淘汰）已整体移入 `run-registry.ts`，与 `RunRecording`（单次运行的事件日志）分为两个职责。引用方直接从新模块导入（25 个文件），不再导出，避免成环 |
 | `src/host/services.ts` | 599 | 组合根只留装配；`isXxxAvailable` 一类的探测函数集中到 `host/service-probes.ts` |
 | `src/features/background/watcher.ts` | 599 | 定时器调度与唤醒判定分离（与 #225 的 schedule release 相邻，等其稳定后再动） |
-| `src/client/sections/AccountsPanel.ts` | 599 | 配额条渲染分离 |
+| ~~`src/client/sections/AccountsPanel.ts`~~ | 599 → **449** | 按钮/子模型/行内编辑器已抽入 `AccountCardParts.ts` |
 
 ## 2026-11-25 测试树与样式表
 
