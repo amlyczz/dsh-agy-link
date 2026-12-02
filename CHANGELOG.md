@@ -1,5 +1,21 @@
 # Changelog
 
+## 0.6.123 (2026-12-02)
+
+### English
+
+- **Fix(acp, background): a session with live background work is no longer evicted while idle (merges PR #253 by @franksong2702).** An idle `agy acp` process was retired on a timer that only asked whether a prompt was running — not whether the process was still doing anything for the user. A backgrounded `run_command` (a daemon, or one that outlived its wait), a recurring `schedule({ CronExpression })`, a pending one-shot timer or an alive subagent therefore lost their host mid-flight, and recurring crons were dropped outright. A new `ActiveWorkGuard` now checks, before any idle eviction, whether the process has direct non-MCP worker children (read off the event loop, as in #229) or standing session work, and keeps it; each entry is re-verified against agy's own records every time, so nothing is retained after the work is really over. This is independent of `backgroundWakeup`, whose default stays off.
+- **Fix(acp): releasing a turn for a one-shot timer no longer kills its background work (merges PR #253 by @franksong2702).** The release of #225 sends `session/cancel`, and agy answers that by stopping the whole cascade tree — so a turn that armed a timer next to a daemon, a cron or a subagent took them all down. The release is now skipped whenever the turn or the session owns such work; the turn simply stays open, as it did before #225.
+- **Fix(quota): a repeated model-scoped 429 no longer cancels the whole session (merges PR #252 by @franksong2702).** The first model-scoped failure recorded its family in the live controller's "cooled" set before returning, so the second one fell through to the family path: the session was cancelled and, on ACP, every running background task with it. A model-scoped failure now returns before it touches that set and is de-duplicated per model, so an image model that runs out stays an image-model problem.
+- **Fix(acp): a transient upstream `NOT_FOUND (code 404)` is recognised as a status banner (merges PR #254 by @Ronnoc).** agy reports it as one or two lines of assistant text and a normal end of turn, which settled as a green reply carrying the error. It is now handled like the 401 / 503 / 504 banners: a banner-only turn discards the process and falls back, a trailing one fails cleanly and stays retryable. The rule is anchored on the status glyph, so a tool's own "not found" is never mistaken for it.
+
+### 中文
+
+- **修复(acp / 后台)：有活后台工作的会话不再被当作空闲淘汰（合并 PR #253，作者 @franksong2702）。** 空闲的 `agy acp` 进程此前按一个只问"有没有提示在跑"的定时器退役——不问这个进程是否还在为用户干活。于是转后台的 `run_command`（守护进程，或超过等待时间仍在运行的命令）、周期性的 `schedule({ CronExpression })`、待触发的一次性定时器、以及存活的子代理，都会在半途失去宿主；周期性 cron 更是被直接丢弃。新增的 `ActiveWorkGuard` 在任何空闲淘汰前检查该进程是否有**非 MCP 的直系工作子进程**（在事件循环之外读取，与 #229 一致）或持久的会话工作，有则保留；每个条目在每次评估时都对照 agy 自己的记录重新核实，工作真正结束后不会被继续保留。它独立于 `backgroundWakeup`，后者默认仍为关闭。
+- **修复(acp)：为一次性定时器释放回合时，不再连带杀掉后台工作（合并 PR #253，作者 @franksong2702）。** #225 的释放会发送 `session/cancel`，而 agy 以"停止整棵级联树"来回应——于是回合在守护进程、cron 或子代理旁边上了定时器，就把它们一起带走了。现在只要回合或会话拥有这类工作，就跳过释放；回合保持打开，与 #225 之前一致。
+- **修复(配额)：重复的模型级 429 不再取消整个会话（合并 PR #252，作者 @franksong2702）。** 第一次模型级失败在返回前把自己的家族记进了实时控制器的"已冷却"集合，于是第二次落到了家族路径上：会话被取消，在 ACP 上还会连带取消所有正在运行的后台任务。模型级失败现在在触碰该集合之前就返回，并按模型去重——图像模型额度用完，只是图像模型的问题。
+- **修复(acp)：上游临时的 `NOT_FOUND (code 404)` 被识别为状态横幅（合并 PR #254，作者 @Ronnoc）。** agy 把它当作一两行助手文本加正常结束发回来，此前会落成一条带着错误文字的绿色回复。现在它与 401 / 503 / 504 横幅同样处理：仅横幅的回合丢弃进程并回退，尾部横幅则干净失败且保持可重试。规则锚定在状态图标上，工具自己的"未找到"不会被误认。
+
 ## 0.6.122 (2026-12-02)
 
 ### English
