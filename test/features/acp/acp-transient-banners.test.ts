@@ -119,6 +119,16 @@ function makeFakeProc(
 test('isAgyFailureBanner recognises 401/404/503/504 transient status banners without false positives', () => {
   assert.equal(isAgyFailureBanner('⚠ UNAUTHENTICATED (code 401): Request had invalid authentication credentials.'), true)
   assert.equal(isAgyFailureBanner('⚠ NOT_FOUND (code 404): Requested entity was not found.'), true)
+  // The anchor is the status glyph: a tool's own "not found", or prose that
+  // merely quotes the status, must never end the turn as an upstream failure.
+  for (const lookAlike of [
+    'File not found: src/foo.ts',
+    'Error: tool read_file not found',
+    'NOT_FOUND (code 404)',
+    'The API returned NOT_FOUND (code 404) for that model; see logs.',
+  ]) {
+    assert.equal(isAgyFailureBanner(lookAlike), false, lookAlike)
+  }
   assert.equal(isAgyFailureBanner('⚠️ UNAVAILABLE (code 503): The service is currently unavailable.'), true)
   assert.equal(isAgyFailureBanner('⚠ DEADLINE_EXCEEDED (code 504): Gateway Timeout'), true)
   assert.equal(isAgyFailureBanner('⚠ failed to construct the executor: proxyconnect tcp'), true)
