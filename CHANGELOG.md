@@ -1,5 +1,17 @@
 # Changelog
 
+## 0.6.125 (2026-12-02)
+
+### English
+
+- **Fix(media): a four-slash `file:////…` URL resolves on Linux again (release blocker).** v0.6.124 is tagged and released on GitHub but **could not be published to npm**: its coverage gate failed on the Linux runner in a media-route test. The cause is a platform difference, not the test — `fileURLToPath` returns `//tmp/a.png` for a four-slash URL everywhere, macOS folds the leading `//` in `resolve()` while Linux keeps it, so the file no longer existed as far as the route was concerned. agy still emits that legacy form, so on Linux those images stopped loading. The path is canonicalised to one leading slash after the `file://` conversion, in both the `fileURLToPath` branch and the manual fallback; interior slashes, bare root references and Windows UNC paths are untouched, as are the confinement rules. Verified on macOS; the Linux behaviour is what this release's CI run confirms.
+- **Also shipping: everything in v0.6.124 below**, which npm users have not been able to install yet — fixes for #256 (background-work detection across DSH-side jobs), #257 (`notifications/tools/list_changed` now really sent), #258, and the ACP / quota / MCP retry and warm-up hardening.
+
+### 中文
+
+- **修复(媒体)：四斜杠的 `file:////…` URL 在 Linux 上重新可解析（发布阻塞）。** v0.6.124 在 GitHub 上已打 tag、建了 Release，但**没能发到 npm**：覆盖率门禁在 Linux runner 上的一个媒体路由测试里失败了。原因是平台差异而非测试本身——对四斜杠 URL，`fileURLToPath` 在所有平台都返回 `//tmp/a.png`，macOS 的 `resolve()` 会折叠前导的 `//`，Linux 则保留，于是从路由看来文件不存在。agy 仍会发出这种旧写法，所以在 Linux 上这些图片停止加载。现在路径在 `file://` 转换后被规范化为单个前导斜杠（`fileURLToPath` 分支与手工回退分支都处理）；中间的斜杠、纯根引用、Windows UNC 路径，以及各项限制规则均未改动。已在 macOS 上验证；Linux 上的行为以本次发布的 CI 结果为准。
+- **同时带上 v0.6.124 的全部内容**（见下）——npm 用户此前一直装不到它：#256（跨 DSH 侧 job 的后台工作判定）、#257（`notifications/tools/list_changed` 真正发出）、#258 的修复，以及 ACP / 配额 / MCP 重试与预热的加固。
+
 ## 0.6.124 (2026-12-02)
 
 ### English
