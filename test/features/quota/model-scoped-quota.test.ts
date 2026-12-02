@@ -94,6 +94,49 @@ test('live failover: a model-scoped 429 pauses only that model, keeps the turn o
   assert.equal(calls.record, 1, 'a genuine family quota refusal still cools down')
 })
 
+test('live failover: repeated model-scoped 429s never leak into family cooldown or kill the session', () => {
+  let kills = 0
+  let modelFailures = 0
+  let familyFailures = 0
+  let notices = 0
+  const pool = {
+    getAccounts: () => [{ id: 'acc-1' }, { id: 'acc-2', alias: 'backup' }],
+    isAccountEligibleForModel: () => true,
+    isAccountEligible: () => true,
+    recordModelFailure: () => { modelFailures += 1 },
+    recordFailure: () => { familyFailures += 1 },
+  }
+  const ctrl = createLiveQuotaController({
+    pool: pool as never,
+    account: { id: 'acc-1' } as never,
+    inputFamily: 'google',
+    activeModel: 'gemini-4-neon',
+    emitNotice: () => { notices += 1 },
+    onTriggerKill: () => { kills += 1 },
+  })
+
+  for (let i = 0; i < 3; i++) {
+    ctrl.handleQuotaExhausted({
+      source: 'tool-step',
+      errorText: IMAGE_429,
+      modelScoped: true,
+      model: 'gemini-3.1-flash-image',
+    })
+  }
+  assert.equal(kills, 0, 'repeated model-scoped 429s must never cancel/rotate the session')
+  assert.equal(modelFailures, 1, 'model failure is recorded once per model bucket')
+  assert.equal(notices, 1, 'notice is emitted once per model bucket')
+  assert.equal(familyFailures, 0, 'family cooldown must stay untouched')
+  assert.equal(ctrl.cooledFamilies().size, 0, 'family cooled set must not be polluted by a model-scoped refusal')
+  assert.equal(ctrl.failoverState(), null)
+
+  // A subsequent genuine family refusal in the same turn still cools and fails over cleanly.
+  ctrl.handleQuotaExhausted({ source: 'tool-step', errorText: FAMILY_429 })
+  assert.equal(familyFailures, 1)
+  assert.equal(kills, 1)
+  assert.notEqual(ctrl.failoverState(), null)
+})
+
 test('startup migration: model-scoped cooldowns are released, family cooldowns survive', () => {
   const dir = mkdtempSync(join(tmpdir(), 'agy-model-scoped-'))
   try {
