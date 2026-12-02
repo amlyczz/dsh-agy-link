@@ -19,7 +19,12 @@ import {
   matchesTimerCondition,
   type WakeNoticeItem,
 } from './schedule-parse.ts'
-import { createWatchState, type SessionWatchState } from './watch-state.ts'
+import {
+  createWatchState,
+  hasStandingBackgroundWork,
+  recordStandingSignals,
+  type SessionWatchState,
+} from './watch-state.ts'
 import {
   buildAnnouncementNudgeText,
   finalAssistantText,
@@ -52,45 +57,21 @@ export interface BackgroundWakeWatcherOptions {
   resolveAgent: (sessionId: string) => Promise<AgentLike | null>
   isArchived?: (sessionId: string) => boolean
   getActiveRun?: (sessionId: string) => { isSettled: boolean } | undefined
-  /**
-   * Keep an ACP session retained so its background work can still report.
-   * `sessionKey` is the DSH session the transcript belongs to; drain notices
-   * need it because agy's own session id means nothing to the host.
-   */
+  /** Keep an ACP session retained so its background work can still report. */
   retainAcpSession?: (sessionId: string, sessionKey: string) => () => void
-  /**
-   * 方案 A: write an ACP post-turn report straight into the session transcript.
-   * Returns true when the host accepted it, in which case no model turn is
-   * spent re-reading text the agent already produced. Returning false (host
-   * without a writable session, or a failed append) degrades to exactly one
-   * coalesced followup — never one wake per chunk.
-   */
+  /** True when the backing ACP process still has live child processes or standing work. */
+  hasActiveAcpWork?: (sessionKey: string) => boolean
+  /** 方案 A: write an ACP post-turn report straight into the session transcript. */
   presentAcpReport?: (sessionId: string, text: string) => Promise<boolean | number>
-  /**
-   * True when the session holds an armed goal. Goal-driven sessions always get
-   * a real turn: a goal is only advanced by the model reading the report.
-   */
+  /** True when the session holds an armed goal (needs a real model turn). */
   hasArmedGoal?: (sessionId: string) => boolean | Promise<boolean>
   log?: (msg: string) => void
   pollIntervalMs?: number
   coalesceMs?: number
-  /** Silence after the last agent_message_chunk before the report is delivered. */
   acpReportSilenceMs?: number
-  /** Shortened window used once a usage_update proves the report is complete. */
   acpReportUsageGraceMs?: number
-  /** Grace window after a post-turn tool completion, for the agent's own report. */
   acpToolGraceMs?: number
-  /**
-   * How long the ACP watch stays armed after the last thing it was waiting for
-   * reported. The agent narrates its own completion a beat later; releasing the
-   * watch the instant the tool call lands loses that sentence.
-   */
   acpReportWindowMs?: number
-  /**
-   * Delay before an announcement nudge is dispatched (default 6 s). Tests shrink
-   * it; production needs the window for the settled attempt's `finish` chunk and
-   * DSH's own `turn/end` to land before a follow-up is accepted.
-   */
   announcementNudgeDelayMs?: number
 }
 
@@ -249,15 +230,14 @@ export class BackgroundWakeWatcher implements BackgroundTurnObserver, AcpWatchHo
     if (brainDir) st.brainDir = brainDir
 
     const aliveSubagents = brainDir ? this.baselineBrainDir(st, brainDir) : false
-    const hasPendingTasks = signals.backgroundTools.length > 0 || aliveSubagents
+    recordStandingSignals(st, signals, info.transport)
+    const hasStanding = hasStandingBackgroundWork(st)
+    const hasPendingTasks = signals.backgroundTools.length > 0 || aliveSubagents || hasStanding
     const maxScheduleDelay = signals.schedules.reduce((m, s) => Math.max(m, s.delayMs), 0)
     const watchWindow = Math.min(ttlMs, Math.max(ttlMs, maxScheduleDelay + 5_000))
 
     const keepsAcpAlive = hasPendingTasks || signals.schedules.length > 0
     if (signals.schedules.length === 0 && !hasPendingTasks) {
-      // Nothing new to watch — but a previous turn's background tool may still
-      // be live, or a report may still be waiting out its silence window.
-      // Releasing here would silence the rest of its reports.
       if (
         st.schedules.size === 0
         && !st.hasActiveTasks
@@ -278,12 +258,8 @@ export class BackgroundWakeWatcher implements BackgroundTurnObserver, AcpWatchHo
       this.armScheduleTimer(st, turnGen, s.stepKey, Math.min(s.delayMs, ttlMs), s.prompt, s.timerCondition, info.transport)
     }
 
-    // Keep the ACP session retained whenever ANYTHING is still outstanding —
-    // a background task, a live subagent, or a pending one-shot timer. A pure
-    // timer used to fall through here, so the process could be reaped by the
-    // pool before the timer fired and the wake was lost.
     if (info.transport === 'acp' && info.acpProcess && info.acpSessionId && keepsAcpAlive) {
-      const outstanding = signals.backgroundTools.map((t) => t.stepKey)
+      const outstanding = signals.backgroundTools.filter((t) => !t.detached).map((t) => t.stepKey)
       this.attachAcpWatch(st, info.acpProcess, info.acpSessionId, turnGen, outstanding)
     }
 
@@ -320,8 +296,8 @@ export class BackgroundWakeWatcher implements BackgroundTurnObserver, AcpWatchHo
     // Something really is still running: the background wake path owns that
     // turn, and a second continuation here would double-drive the same work.
     const signals = extractAttemptBackgroundSignals(info.recording)
-    if (signals.backgroundTools.length > 0 || signals.schedules.length > 0) return
-    if (st.acpOutstanding.size > 0) return
+    if (signals.backgroundTools.length > 0 || signals.schedules.length > 0 || (info.transport === 'acp' && signals.recurringCrons.length > 0)) return
+    if (st.acpOutstanding.size > 0 || hasStandingBackgroundWork(st)) return
 
     st.announcementTurn = st.generation
     st.announcementNudges += 1
@@ -408,8 +384,12 @@ export class BackgroundWakeWatcher implements BackgroundTurnObserver, AcpWatchHo
         continue
       }
       if (st.expiresAt > 0 && now > st.expiresAt) {
-        this.clearSessionWatches(st)
-        continue
+        if (hasStandingBackgroundWork(st) || this.opts.hasActiveAcpWork?.(st.sessionKey) === true) {
+          st.expiresAt = now + Math.max(1, cfg.backgroundWakeupTtlMinutes) * 60_000
+        } else {
+          this.clearSessionWatches(st)
+          continue
+        }
       }
       if (!st.hasActiveTasks || st.activeTurn || !st.brainDir) continue
       this.pollSessionBrain(st, st.brainDir)
@@ -419,9 +399,14 @@ export class BackgroundWakeWatcher implements BackgroundTurnObserver, AcpWatchHo
 
   private pollSessionBrain(st: SessionWatchState, brainDir: string): void {
     const delivered = st.acpLastReport === '' ? [] : [st.acpLastReport]
-    const res = pollSessionBrainDir(st, brainDir, (item) => this.enqueueWake(st, item), delivered)
+    const res = pollSessionBrainDir(st, brainDir, (item) => {
+      if (item.kind === 'task-log' && item.sender) st.detachedTasks.delete(item.sender.toLowerCase())
+      this.enqueueWake(st, item)
+    }, delivered)
     if (res.stoppedByServer) {
       st.hasActiveTasks = false
+      st.detachedTasks.clear()
+      st.recurringCrons.clear()
       this.releaseAcp(st)
     }
   }
@@ -522,7 +507,7 @@ export class BackgroundWakeWatcher implements BackgroundTurnObserver, AcpWatchHo
       // wake is not the end of the turn's work: an 18s command and a subagent
       // each report separately, and releasing here dropped every report after
       // the first (the timer wake beat the command's own completion).
-      if (st.schedules.size === 0 && st.acpOutstanding.size === 0) {
+      if (st.schedules.size === 0 && st.acpOutstanding.size === 0 && !hasStandingBackgroundWork(st)) {
         st.hasActiveTasks = false
         this.releaseAcp(st)
       }
@@ -546,6 +531,8 @@ export class BackgroundWakeWatcher implements BackgroundTurnObserver, AcpWatchHo
     st.expiresAt = 0
     this.cancelAnnouncementNudge(st)
     st.acpOutstanding.clear()
+    st.detachedTasks.clear()
+    st.recurringCrons.clear()
     st.pendingNotices = []
     st.acpReportText = ''
     st.acpReportGen = 0

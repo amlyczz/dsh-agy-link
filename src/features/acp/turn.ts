@@ -29,11 +29,65 @@ export interface AcpPromptOptions {
   scheduleReleaseMs?: number
   /** Called when the turn was released for a pending schedule, before it resolves. */
   onScheduleRelease?: (info: { delayMs: number }) => void
+  /** True when this session already owns standing background work (daemons/crons) that session/cancel would kill. */
+  hasBackgroundWork?: boolean
   signal?: AbortSignal
   onUpdate: (update: Record<string, unknown>) => void
 }
 
 const TERMINAL_TOOL_STATUS = new Set(['completed', 'failed', 'error', 'cancelled', 'canceled'])
+const FAILED_TOOL_STATUS = new Set(['failed', 'error', 'cancelled', 'canceled'])
+const SUBAGENT_TOOL_NAMES = new Set(['invoke_subagent', 'run_workflow', 'swarm'])
+const BG_HANDOFF_RE = /running as a background task|background task with task id:/i
+
+function hasCronExpression(input: unknown): boolean {
+  if (typeof input !== 'object' || input === null) return false
+  for (const k of ['CronExpression', 'cron_expression']) {
+    const v = (input as Record<string, unknown>)[k]
+    if (typeof v === 'string' && v.trim() !== '') return true
+  }
+  return false
+}
+
+function hasDaemonFlag(input: unknown): boolean {
+  if (typeof input !== 'object' || input === null) return false
+  for (const k of ['IsDaemon', 'is_daemon', 'run_in_background', 'background']) {
+    const v = (input as Record<string, unknown>)[k]
+    if (v === true || (typeof v === 'string' && v.trim().toLowerCase() === 'true')) return true
+  }
+  return false
+}
+
+function updateOutputText(update: Record<string, unknown>): string {
+  const ro = update.rawOutput
+  if (typeof ro === 'string') return ro
+  if (ro && typeof ro === 'object') {
+    const obj = ro as Record<string, unknown>
+    for (const k of ['output', 'text', 'result']) {
+      if (typeof obj[k] === 'string') return obj[k] as string
+    }
+  }
+  if (Array.isArray(update.content)) {
+    return update.content
+      .map((item) => {
+        if (!item || typeof item !== 'object') return ''
+        const o = item as Record<string, unknown>
+        if (typeof o.text === 'string') return o.text
+        const c = o.content as Record<string, unknown> | undefined
+        return typeof c?.text === 'string' ? c.text : ''
+      })
+      .join('\n')
+  }
+  return ''
+}
+
+function isBackgroundWorkUpdate(name: unknown, input: unknown, update: Record<string, unknown>): boolean {
+  const norm = typeof name === 'string' ? name.trim().toLowerCase() : ''
+  if (SUBAGENT_TOOL_NAMES.has(norm)) return true
+  if (isScheduleToolName(norm) && hasCronExpression(input) && scheduleDurationSeconds(input) === 0) return true
+  if (hasDaemonFlag(input)) return true
+  return BG_HANDOFF_RE.test(updateOutputText(update))
+}
 
 /** agy's built-in `schedule` tool (exact name, any case — the same test the post-turn extractor applies). */
 export function isScheduleToolName(name: unknown): boolean {
@@ -70,6 +124,7 @@ export async function runAcpTurn(host: AcpTurnHost, opts: AcpPromptOptions): Pro
   // One-shot `schedule` calls by toolCallId, so a turn that only waits on such
   // a timer can be released instead of holding the session open (issue #225).
   const schedules = new Map<string, ScheduleCall>()
+  let hasBackgroundWork = opts.hasBackgroundWork === true
   let lastActivityAt = Date.now()
   let releaseTimer: NodeJS.Timeout | null = null
   let settled = false
@@ -123,7 +178,7 @@ export async function runAcpTurn(host: AcpTurnHost, opts: AcpPromptOptions): Pro
       clearTimeout(releaseTimer)
       releaseTimer = null
     }
-    if (settled || scheduleReleaseMs <= 0) return
+    if (settled || scheduleReleaseMs <= 0 || hasBackgroundWork) return
     const armed = [...schedules.values()].some((s) => s.durationSeconds > 0 && s.done && !s.failed)
     if (!armed) return
     // A real foreground tool still running means real work: never release then.
@@ -168,6 +223,9 @@ export async function runAcpTurn(host: AcpTurnHost, opts: AcpPromptOptions): Pro
               failed: status === 'failed' || status === 'error' || status === 'cancelled' || status === 'canceled',
             })
           }
+        }
+        if (!FAILED_TOOL_STATUS.has(status) && isBackgroundWorkUpdate(name, update.rawInput ?? update.args, update)) {
+          hasBackgroundWork = true
         }
         if (TERMINAL_TOOL_STATUS.has(status)) activeTools.delete(tcId)
         else activeTools.add(tcId)

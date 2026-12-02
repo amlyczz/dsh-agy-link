@@ -3,7 +3,7 @@
 // Split out of watcher.ts so the ACP report half can be its own module: the two
 // halves share exactly this shape and nothing else.
 import type { WatchedTaskLog } from './brain-poll.ts'
-import type { WakeNoticeItem } from './schedule-parse.ts'
+import type { ExtractedBackgroundSignals, WakeNoticeItem } from './schedule-parse.ts'
 
 export interface PendingScheduleTimer {
   key: string
@@ -43,6 +43,10 @@ export interface SessionWatchState {
    * completion of a command or subagent that outlives one turn.
    */
   acpOutstanding: Set<string>
+  /** Detached background tasks (e.g. run_command IsDaemon / background handoff) still running. */
+  detachedTasks: Set<string>
+  /** Standing ACP recurring cron schedules armed in agy. */
+  recurringCrons: Set<string>
   /**
    * Turn generation the accumulated report belongs to. A report may only be
    * delivered while the session is still on that generation: the flush awaits
@@ -92,6 +96,8 @@ export function createWatchState(sessionKey: string): SessionWatchState {
     acpDeferredTools: [],
     acpToolGraceTimer: null,
     acpOutstanding: new Set(),
+    detachedTasks: new Set(),
+    recurringCrons: new Set(),
     acpReportGen: 0,
     acpIdleTimer: null,
     acpLastReport: '',
@@ -100,5 +106,39 @@ export function createWatchState(sessionKey: string): SessionWatchState {
     announcementNudges: 0,
     announcementPending: '',
     announcementTimer: null,
+  }
+}
+
+/** True when any tracked subagent descriptor is still alive. */
+export function hasAliveSubagent(st: SessionWatchState): boolean {
+  for (const state of st.knownSubagents.values()) {
+    if (state === '' || state === 'SUBAGENT_STATE_ALIVE') return true
+  }
+  return false
+}
+
+/** True when standing detached daemons, recurring crons, or alive subagents still need ACP kept open. */
+export function hasStandingBackgroundWork(st: SessionWatchState): boolean {
+  return st.detachedTasks.size > 0 || st.recurringCrons.size > 0 || hasAliveSubagent(st)
+}
+
+/** Apply newly settled turn signals onto the session's standing background task sets. */
+export function recordStandingSignals(
+  st: SessionWatchState,
+  signals: ExtractedBackgroundSignals,
+  transport: string,
+): void {
+  for (const killed of signals.killedTaskIds) {
+    const token = killed.toLowerCase()
+    st.detachedTasks.delete(token)
+    st.recurringCrons.delete(token)
+  }
+  for (const tool of signals.backgroundTools) {
+    if (tool.detached) st.detachedTasks.add((tool.taskId ?? tool.stepKey).toLowerCase())
+  }
+  if (transport === 'acp') {
+    for (const cron of signals.recurringCrons) {
+      st.recurringCrons.add((cron.taskId ?? cron.stepKey).toLowerCase())
+    }
   }
 }
