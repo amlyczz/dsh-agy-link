@@ -1,5 +1,19 @@
 # Changelog
 
+## 0.6.126 (2026-12-02)
+
+### English
+
+- **Docs: `docs/CONFIGURATION.md` says `respectExternalSignIn` defaults to `true`, as it has since v0.6.124.** The default was turned on in v0.6.124 without a note in these release notes, and the configuration table — the one place that documents defaults — kept saying `false`, so a reader would expect the opposite of what the plugin does. The row now gives the right default, says since when, and says that `false` restores the earlier behaviour (re-asserting the saved primary over an external sign-in).
+- **Test: documented defaults can no longer drift from the code.** A new test reads every default in `CONFIGURATION.md` that carries an environment variable and compares it with `defaultConfig()`. It understands the table's two legitimate spellings — a platform-dependent default ("`true` on Windows, `false` elsewhere") and a string in single quotes — so it reports only real drift; on the tree as it stood it reported exactly this one.
+- **Note on v0.6.124: it was never published to npm.** Its CI failed on the Linux runner (a media-route test, fixed in v0.6.125). Everything in it reaches npm users through v0.6.125; the GitHub release for 0.6.124 now says so.
+
+### 中文
+
+- **文档：`docs/CONFIGURATION.md` 中 `respectExternalSignIn` 的默认值为 `true`，自 v0.6.124 起如此。** 该默认值在 v0.6.124 被打开，版本说明里没有提及，而配置表——唯一记录默认值的地方——一直写着 `false`，读者会得到与插件实际行为相反的预期。现在这一行给出了正确的默认值、说明自何时起、并说明设为 `false` 可恢复早先的行为（用已保存的主账号覆盖外部登录）。
+- **测试：文档里的默认值不会再与代码漂移。** 新增一条测试，读取 `CONFIGURATION.md` 中每个带环境变量的默认值并与 `defaultConfig()` 比对。它理解配置表的两种合法写法——平台相关的默认值（"`true` on Windows, `false` elsewhere"）与单引号字符串——因此只对真实漂移报错；在修正前的代码上，它报告的恰好就是这一处。
+- **关于 v0.6.124：它从未发布到 npm。** 其 CI 在 Linux runner 上失败（一个媒体路由测试，已在 v0.6.125 修复）。它的全部内容通过 v0.6.125 到达 npm 用户；0.6.124 的 GitHub Release 上已注明这一点。
+
 ## 0.6.125 (2026-12-02)
 
 ### English
