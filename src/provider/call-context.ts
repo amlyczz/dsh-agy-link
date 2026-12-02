@@ -179,9 +179,12 @@ export function resolveCallContext(input: CallContextInput): CallContext {
       workspaceRoot = fromSession
     } else {
       workspaceRoot = input.cwd ?? process.cwd()
+      const hashedHint = sessionKey.startsWith('h:session:')
+        ? ' (hashed sessionId suggests another plugin/middleware rewrote options.sessionId; set workspaceRoot as a workaround)'
+        : ''
       input.warnOnce(
         'cwd:' + (sessionKey || 'anon'),
-        'session workspace unresolved (sessionId=' + (sessionKey || 'none') + ') — running agy in the DSH process cwd: ' + workspaceRoot,
+        'session workspace unresolved (sessionId=' + (sessionKey || 'none') + ') — running agy in the DSH process cwd: ' + workspaceRoot + hashedHint,
       )
     }
   }
