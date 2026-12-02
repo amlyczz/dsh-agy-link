@@ -126,7 +126,7 @@ export async function buildPromptPlan(input: PromptPlanInput, freshConversation 
   const sessionAccountKey = account ? `${bindingKey}:${account.id}` : bindingKey
   const currentModel = activeModel === '' ? cfg.defaultModel : activeModel
 
-  const { binding, compactionNotice } = freshConversation ? { binding: undefined, compactionNotice: undefined } : resolvePromptBinding({
+  const { binding, compactionNotice } = freshConversation || !persistBinding ? { binding: undefined, compactionNotice: undefined } : resolvePromptBinding({
     cfg, ctx, account, activeModel, currentModel, persistBinding,
     bindingKey, sessionAccountKey, messages, lastAssistantIdx, deps,
   })
@@ -165,7 +165,12 @@ export async function buildPromptPlan(input: PromptPlanInput, freshConversation 
   const bridgeHint = input.bridgeServer && options.tools?.length ? bridgeRouting(input.bridgeServer, options.tools, cfg) : ''
   const subagentHint = !cfg.nativeSubagents && !isAux ? `${NATIVE_SUBAGENTS_DISABLED_NOTICE}\n\n` : ''
   const routing = bridgeHint + subagentHint
-  const forward = (cfg.forwardSystemPrompt && !isAux) || ctx.isReview || ctx.isTitle
+  // 自定义后台辅助调用仅在显式传入非空 options.system 时转发，防止泄露主会话系统工具提示
+  const forward =
+    (cfg.forwardSystemPrompt && !isAux) ||
+    ctx.isReview ||
+    ctx.isTitle ||
+    (ctx.isCustomAux && typeof options.system === 'string' && options.system.trim() !== '')
   const reusable = persistBinding && (!binding?.prefixFilesExpireAt || binding.prefixFilesExpireAt > Date.now()) ? binding : undefined
   const delta = forward ? systemDelta(options.system, messages, cfg.cloakSystemPrompt, !isAux, reusable) : undefined
   const maxBytes = promptBudgetBytes(cfg)

@@ -123,3 +123,29 @@ test('auxNeutralWorkspace:false restores the old behaviour', () => {
   assert.equal(context.neutralAuxWorkspace, false)
   assert.equal(context.workspaceRoot, '/proc-cwd')
 })
+
+test('issue #262: 未知自定义 purpose（如 timeline-report）识别为 isCustomAux + isAux + plan + neutralAuxWorkspace', () => {
+  const { context } = ctx({ purpose: 'timeline-report' }, { permissionMode: 'skip' })
+  assert.equal(context.purpose, 'timeline-report')
+  assert.equal(context.isCustomAux, true)
+  assert.equal(context.isAux, true)
+  assert.equal(context.isTitle, false)
+  assert.equal(context.isCompaction, false)
+  assert.equal(context.isTranslate, false)
+  assert.equal(context.isImage, false)
+  assert.equal(context.permissionMode, 'plan')
+  assert.equal(context.neutralAuxWorkspace, true)
+  assert.ok(context.workspaceRoot.replaceAll('\\', '/').endsWith('/agy-link/aux-cwd'))
+
+  // allowAuxiliary: false 同样拦截自定义后台辅助调用
+  assert.throws(() => ctx({ purpose: 'timeline-report' }, { allowAuxiliary: false }), /allowAuxiliary/)
+
+  // 显式 workspaceRoot 或关闭 auxNeutralWorkspace 的优先级保持一致
+  assert.equal(ctx({ purpose: 'timeline-report' }, { workspaceRoot: '/cfg' }).context.neutralAuxWorkspace, false)
+  assert.equal(ctx({ purpose: 'timeline-report' }, { auxNeutralWorkspace: false }).context.neutralAuxWorkspace, false)
+
+  // 原有 5 种已知 purpose 与空目的地的 isCustomAux 必须为 false
+  for (const known of [undefined, 'chat', 'compaction', 'session-title', 'translation', 'image'] as const) {
+    assert.equal(ctx(known === undefined ? {} : { purpose: known }).context.isCustomAux, false, String(known))
+  }
+})

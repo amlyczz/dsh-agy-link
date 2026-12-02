@@ -1,8 +1,9 @@
 import { test } from 'node:test'
 import assert from 'node:assert/strict'
 import { purposePolicy } from '../../src/provider/purpose-policy.ts'
+import type { CallPurpose } from '../../src/provider/call-context.ts'
 
-const p = (purpose: 'chat' | 'compaction' | 'session-title' | 'translation' | 'image', isReview = false) =>
+const p = (purpose: CallPurpose, isReview = false) =>
   purposePolicy({ purpose, isReview })
 
 test('chat mirrors tools and persists its binding', () => {
@@ -42,4 +43,15 @@ test('image never persists a binding and keeps the caller effort', () => {
   assert.equal(i.pinLowEffort, false)
   assert.equal(i.mirrorTools, false)
   assert.equal(i.persistBinding(true), false)
+})
+
+test('issue #262: 未知自定义 purpose（如 timeline-report 与原型属性名）兜底回退到 BACKGROUND 策略', () => {
+  for (const purpose of ['timeline-report', 'plugin-summary', 'toString'] as const) {
+    const policy = p(purpose)
+    assert.equal(policy.aux, true, purpose + ' aux')
+    assert.equal(policy.pinLowEffort, true, purpose + ' pinLowEffort')
+    assert.equal(policy.mirrorTools, false, purpose + ' mirrorTools')
+    assert.equal(policy.persistBinding(false), false, purpose + ' persistBinding(false)')
+    assert.equal(policy.persistBinding(true), false, purpose + ' persistBinding(true)')
+  }
 })

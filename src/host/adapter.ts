@@ -236,7 +236,7 @@ export class AgyAdapter extends LlmAdapter {
       ...(this.deps.sessionCwd === undefined ? {} : { sessionCwd: (id: string) => this.deps.sessionCwd?.(id) }),
       warnOnce: (key: string, message: string) => this.warnOnce(key, message),
     })
-    const { bin, isReview, isTitle, isCompaction, isTranslate, isImage, isAux } = ctx
+    const { bin, isReview, isTitle, isCompaction, isTranslate, isImage, isCustomAux, isAux } = ctx
     const { permissionMode, sessionKey, workspaceRoot, isCodeMode, hasToolSupport } = ctx
     if (!isAux) this.bridgeDiagnostic = diagnoseBridge(cfg, options.tools, (key, msg, level) =>
       logOnce(this.warnedKeys, key, () => this.deps.log?.(msg, level)))
@@ -245,8 +245,8 @@ export class AgyAdapter extends LlmAdapter {
     const isTranslateSession = translateSession !== null
     // DSH synthetic lifecycle continuations: short-circuit on goal completion
     // or dismissed plan review; approved/keep-planning must run agy next.
-    if (isGoalToolContinuation(options.messages) || classifyPlanToolContinuation(options.messages) === 'dismissed'
-      || classifyAskToolContinuation(options.messages) === 'pending') {
+    if (!isAux && (isGoalToolContinuation(options.messages) || classifyPlanToolContinuation(options.messages) === 'dismissed'
+      || classifyAskToolContinuation(options.messages) === 'pending')) {
       yield { type: 'finish', reason: { kind: 'stop' } }
       return
     }
@@ -257,14 +257,14 @@ export class AgyAdapter extends LlmAdapter {
     // that re-emitted `update_goal` with the same deterministic call id on every
     // later turn and ended in `400 Duplicate 'call_id'` on HTTP providers
     // (2026-11-07 incident).
-    const liveGoal = sessionKey !== '' && this.deps.sessionGoal ? this.deps.sessionGoal(sessionKey) : undefined
-    const goalContext = resolveGoalContext(options.messages, liveGoal)
-    const livePlanMode = sessionKey !== '' && this.deps.sessionPlanMode ? this.deps.sessionPlanMode(sessionKey) : undefined
+    const liveGoal = !isAux && sessionKey !== '' && this.deps.sessionGoal ? this.deps.sessionGoal(sessionKey) : undefined
+    const goalContext = !isAux ? resolveGoalContext(options.messages, liveGoal) : null
+    const livePlanMode = !isAux && sessionKey !== '' && this.deps.sessionPlanMode ? this.deps.sessionPlanMode(sessionKey) : undefined
     // Which host tools this hop may call for agy, and how (PTC exposes only run_code
     // directly — issue #233): the goal completion, the plan exit, the question card.
-    const bridgeTools = resolveBridgeToolSupport(options.tools, options.system, { planActive: isPlanMode(options.messages, options.system, livePlanMode), aux: isAux })
+    const bridgeTools = resolveBridgeToolSupport(options.tools, options.system, { planActive: !isAux && isPlanMode(options.messages, options.system, livePlanMode), aux: isAux })
     // Native tool mirroring continuation spans (v0.3): resume live RunRecording without re-running prompt assembly.
-    const continuation = detectContinuation(options.messages)
+    const continuation = !isAux ? detectContinuation(options.messages) : null
     if (continuation !== null) {
       const rec = this.deps.runs.get(continuation.runId)
       // Do not re-drive a settled recording that failed account-scoped or lacks finishable events:
@@ -545,7 +545,7 @@ export class AgyAdapter extends LlmAdapter {
       sessionKey,
       workspaceRoot,
       isAux,
-      isBackgroundAux: isCompaction || isTitle || isReview,
+      isBackgroundAux: isCompaction || isTitle || isReview || isCustomAux,
       account,
       prompt,
       model,

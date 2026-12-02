@@ -69,6 +69,8 @@ export interface ResolveBindingInput {
  */
 export function resolvePromptBinding(input: ResolveBindingInput): ResolvedPromptBinding {
   const { cfg, ctx, account, activeModel, currentModel, persistBinding, bindingKey, sessionAccountKey, messages, lastAssistantIdx, deps } = input
+  // 不持久化绑定的辅助调用始终运行在一次性独立会话中，绝不读取或回写主会话绑定
+  if (!persistBinding) return { binding: undefined, compactionNotice: undefined }
   const { sessionKey, isAux } = ctx
 
   let binding = sessionAccountKey !== '' ? deps.store.get(sessionAccountKey) : undefined

@@ -11,7 +11,8 @@ import { Err, type PermissionMode, type PluginConfig } from '../common/types.ts'
 import { stateDir } from '../common/config.ts'
 import { agyBinDiagnostics } from '../runtime/agy/bin.ts'
 
-export type CallPurpose = 'chat' | 'compaction' | 'session-title' | 'translation' | 'image'
+export type KnownCallPurpose = 'chat' | 'compaction' | 'session-title' | 'translation' | 'image'
+export type CallPurpose = KnownCallPurpose | (string & {})
 
 export interface CallContext {
   cfg: PluginConfig
@@ -22,6 +23,7 @@ export interface CallContext {
   isCompaction: boolean
   isTranslate: boolean
   isImage: boolean
+  isCustomAux: boolean
   isAux: boolean
   translateSession: AgyTranslateSession | null
   isTranslateSession: boolean
@@ -109,14 +111,16 @@ export function resolveCallContext(input: CallContextInput): CallContext {
   }
 
   const isReview = typeof options.system === 'string' && options.system.includes('REVIEW_POLICY')
-  const purpose: CallPurpose = options.purpose ?? 'chat'
+  const purpose: CallPurpose = options.purpose && options.purpose.trim() !== '' ? options.purpose : 'chat'
   const isTitle = purpose === 'session-title'
   const isCompaction = purpose === 'compaction'
   const isTranslate = purpose === 'translation'
   const isImage = purpose === 'image'
+  // 宿主插件传入的未知非 chat purpose（如 timeline-report）归类为自定义后台辅助调用
+  const isCustomAux = purpose !== 'chat' && !isTitle && !isCompaction && !isTranslate && !isImage
   // Title calls are aux, but must not be forced into plan mode (that drops the
   // length/format constraints).
-  const isAux = isCompaction || isTitle || isReview || isTranslate || isImage
+  const isAux = isCompaction || isTitle || isReview || isTranslate || isImage || isCustomAux
 
   // Image may override the configured mode for one call (headless `skip`).
   // Everything else keeps the historical rules: aux runs are read-only plan
@@ -169,7 +173,7 @@ export function resolveCallContext(input: CallContextInput): CallContext {
   // (~15-20k uncached tokens at 0% cache). A stable empty directory keeps the
   // prefix tiny and identical across calls, so Gemini's implicit cache can hit
   // after the first one. Titles/compaction/translation never read files.
-  const neutralAuxWorkspace = cfg.auxNeutralWorkspace && cfg.workspaceRoot === '' && (isTitle || isCompaction || isTranslate)
+  const neutralAuxWorkspace = cfg.auxNeutralWorkspace && cfg.workspaceRoot === '' && (isTitle || isCompaction || isTranslate || isCustomAux)
   if (neutralAuxWorkspace) {
     workspaceRoot = auxWorkspaceDir()
   }
@@ -183,6 +187,7 @@ export function resolveCallContext(input: CallContextInput): CallContext {
     isCompaction,
     isTranslate,
     isImage,
+    isCustomAux,
     isAux,
     translateSession,
     isTranslateSession,

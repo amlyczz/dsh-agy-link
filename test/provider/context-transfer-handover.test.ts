@@ -61,6 +61,7 @@ function makeCallCtx(sessionKey: string, workspaceRoot: string, cfg: PluginConfi
     isReview: false,
     isTranslate: false,
     isImage: false,
+    isCustomAux: false,
     isTranslateSession: false,
     translateSession: null,
   }

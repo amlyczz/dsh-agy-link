@@ -9,7 +9,9 @@
 import type { GenerateOptions } from '@deepseek-ai/dsh-llm'
 import type { AgyEvent, AgyTransportMode, PermissionMode } from './types.ts'
 
-export type AgyPurpose = 'compaction' | 'session-title' | 'translation' | 'image'
+export type KnownAgyPurpose = 'chat' | 'compaction' | 'session-title' | 'translation' | 'image'
+/** 已知路由与宿主插件传入的任意自定义后台 purpose（如 timeline-report）。 */
+export type AgyPurpose = KnownAgyPurpose | (string & {})
 
 export interface AgyTranslateSession {
   /** Persona + how to read the DSH session history; sent once per conversation. */

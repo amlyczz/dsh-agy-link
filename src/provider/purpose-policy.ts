@@ -1,7 +1,7 @@
 // What a purpose is allowed to do. Keeping this as data (instead of five
 // booleans spread through streamAttempt) is what makes a new purpose a
 // one-line addition rather than a five-site edit.
-import type { CallContext, CallPurpose } from './call-context.ts'
+import type { CallContext, KnownCallPurpose } from './call-context.ts'
 
 export interface PurposePolicy {
   readonly aux: boolean
@@ -40,7 +40,7 @@ const IMAGE: PurposePolicy = {
   persistBinding: () => false,
 }
 
-const BY_PURPOSE: Record<CallPurpose, PurposePolicy> = {
+const BY_PURPOSE: Record<KnownCallPurpose, PurposePolicy> = {
   chat: CHAT,
   compaction: BACKGROUND,
   'session-title': BACKGROUND,
@@ -48,8 +48,14 @@ const BY_PURPOSE: Record<CallPurpose, PurposePolicy> = {
   image: IMAGE,
 }
 
+function isKnownPurpose(purpose: string): purpose is KnownCallPurpose {
+  return Object.hasOwn(BY_PURPOSE, purpose)
+}
+
 export function purposePolicy(ctx: Pick<CallContext, 'purpose' | 'isReview'>): PurposePolicy {
   // A review call is a host system-prompt probe, not a chat turn: it must not
   // mirror tools or persist a conversation binding.
-  return ctx.isReview ? BACKGROUND : BY_PURPOSE[ctx.purpose]
+  // 未知自定义后台 purpose 兜底回退至 BACKGROUND，避免读取 pinLowEffort 崩溃
+  if (ctx.isReview) return BACKGROUND
+  return isKnownPurpose(ctx.purpose) ? BY_PURPOSE[ctx.purpose] : BACKGROUND
 }
