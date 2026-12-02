@@ -68,9 +68,10 @@ async function runAcpPrompt(opts: {
   sid: string
   prompt: string
   onFirstOutput?: () => void
+  hasBackgroundWork?: boolean
   sessionStatus: 'created' | 'resumed' | 'loaded' | 'cached' | 'rebuilt'
 }): Promise<AcpPromptOutcome> {
-  const { deps, input, recorder, proc, sid, prompt, onFirstOutput, sessionStatus } = opts
+  const { deps, input, recorder, proc, sid, prompt, onFirstOutput, hasBackgroundWork, sessionStatus } = opts
   const { cfg, account } = input
   const startedAt = Date.now()
   const streamState = createAcpStreamState()
@@ -184,6 +185,7 @@ async function runAcpPrompt(opts: {
         idleTimeoutMs: idleMs,
         longToolIdleMs,
         maxTurnMs,
+        ...(hasBackgroundWork ? { hasBackgroundWork: true } : {}),
         ...(scheduleReleaseMs > 0 ? { scheduleReleaseMs } : {}),
         onScheduleRelease: ({ delayMs }) => {
           const secs = Math.round(delayMs / 1000)
@@ -531,6 +533,7 @@ export async function runAcpAttempt(
     proc,
     sid,
     prompt,
+    hasBackgroundWork: pool.isSessionProtected(sid),
     sessionStatus: openedStatus,
     onFirstOutput: () => {
       persistInterimAcpBinding({ deps, input, recorder, sid })
@@ -575,13 +578,13 @@ export async function runAcpAttempt(
       return null
     }
     handoff?.onFirstEvent()
-    await finishAcpAttempt({ deps, input, recorder, slot, proc, sid, result })
+    await finishAcpAttempt({ pool, deps, input, recorder, slot, proc, sid, result })
     return recorder.rec
   }
 
   handoff?.onFirstEvent()
   void promptPromise
-    .then((result) => finishAcpAttempt({ deps, input, recorder, slot, proc, sid, result }))
+    .then((result) => finishAcpAttempt({ pool, deps, input, recorder, slot, proc, sid, result }))
     .catch((e: unknown) => {
       recorder.stop()
       deps.unregisterActiveRun(sessionKey, recorder.rec)

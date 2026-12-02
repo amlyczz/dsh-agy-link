@@ -31,11 +31,23 @@ export interface PendingBackgroundToolSignal {
   readonly toolName: string
   readonly taskId?: string
   readonly summary: string
+  /** True when the tool call completed synchronously after handing work off to a background task/daemon. */
+  readonly detached?: boolean
+}
+
+export interface PendingCronScheduleSignal {
+  readonly stepKey: string
+  readonly cronExpression: string
+  readonly prompt: string
+  readonly isDaemon: boolean
+  readonly taskId?: string
 }
 
 export interface ExtractedBackgroundSignals {
   readonly schedules: readonly PendingScheduleSignal[]
   readonly backgroundTools: readonly PendingBackgroundToolSignal[]
+  readonly recurringCrons: readonly PendingCronScheduleSignal[]
+  readonly killedTaskIds: readonly string[]
   readonly ignoredRecurringCron: boolean
 }
 
@@ -88,11 +100,46 @@ function isStillLive(state: string | undefined, rawStatus: string | undefined): 
   return ACP_LIVE_STATUSES.has(mapped)
 }
 
+function boolArg(input: Record<string, unknown>, ...keys: string[]): boolean {
+  for (const k of keys) {
+    const raw = input[k]
+    if (raw === true) return true
+    if (typeof raw === 'string' && raw.trim().toLowerCase() === 'true') return true
+  }
+  return false
+}
+
+function isFailedState(state: string | undefined, rawStatus: string | undefined): boolean {
+  const mapped = (state ?? '').toLowerCase()
+  const raw = (rawStatus ?? '').toLowerCase()
+  return (
+    mapped === 'error' || mapped === 'failed' || mapped === 'canceled' || mapped === 'cancelled' ||
+    raw === 'error' || raw === 'failed' || raw === 'canceled' || raw === 'cancelled'
+  )
+}
+
+const BACKGROUND_HANDOFF_RE = /running as a background task|background task with task id:/i
+const TASK_FINISHED_RE = /(?:finished with (?:result|status)|exited with code \d+|\[exit code \d+\])/i
+
+function normalizeTaskToken(raw: string): string {
+  const m = /\b(task-\d+)\b/i.exec(raw)
+  return m?.[1]?.toLowerCase() ?? raw.trim().toLowerCase()
+}
+
+function isDetachedBackgroundCall(name: string, input: Record<string, unknown>, output: string): boolean {
+  if (BACKGROUND_HANDOFF_RE.test(output)) return true
+  if (BACKGROUND_TOOL_NAMES.has(name) && boolArg(input, 'IsDaemon', 'is_daemon', 'run_in_background', 'background')) {
+    return true
+  }
+  return false
+}
+
 /** Cheap pre-filter: could this call plausibly start a background job? */
 function hasBackgroundTaskHint(input: Record<string, unknown>, ev: Extract<AgyEvent, { kind: 'step' }>): boolean {
   if (typeof input.bgTaskId === 'string') return true
+  if (boolArg(input, 'IsDaemon', 'is_daemon', 'run_in_background', 'background')) return true
   const text = typeof ev.tool?.output === 'string' ? ev.tool.output : ev.text
-  if (/\b(task-\d+)\b/i.test(text)) return true
+  if (BACKGROUND_HANDOFF_RE.test(text) || /\b(task-\d+)\b/i.test(text)) return true
   try {
     return /\b(task-\d+)\b/i.test(JSON.stringify(input))
   } catch {
@@ -112,14 +159,18 @@ export function extractAttemptBackgroundSignals(
 ): ExtractedBackgroundSignals {
   const schedules: PendingScheduleSignal[] = []
   const backgroundTools: PendingBackgroundToolSignal[] = []
+  const recurringCrons: PendingCronScheduleSignal[] = []
+  const killedAt = new Map<string, number>()
   let ignoredRecurringCron = false
 
   // Track which tool steps had later substantial assistant/tool progress
   // well after the schedule call (indicating in-turn self-wakeup).
   const scheduleCandidates: Array<{ index: number; ts: number; item: PendingScheduleSignal }> = []
+  const cronCandidates = new Map<string, { index: number; item: PendingCronScheduleSignal }>()
   // Last event seen per tool call, filled in the first pass and judged in the
   // second one (see the comment there).
   const toolCalls = new Map<string, {
+    index: number
     toolName: string
     name: string
     input: Record<string, unknown>
@@ -134,16 +185,44 @@ export function extractAttemptBackgroundSignals(
     const input = unwrapped.input
     const evTs = rec.eventTimestampAt?.(i) ?? now
 
+    if (name === 'manage_task') {
+      const action = (pick(input, 'Action', 'action') ?? '').toLowerCase()
+      const taskId = pick(input, 'TaskId', 'task_id')
+      if (action === 'kill' && taskId && !isFailedState(ev.state, ev.rawStatus)) {
+        killedAt.set(normalizeTaskToken(taskId), i)
+      }
+      continue
+    }
+
     if (name === 'schedule') {
       const cron = pick(input, 'CronExpression', 'cron_expression')
       const duration = numArg(input, 'DurationSeconds', 'duration_seconds')
       const prompt = pick(input, 'Prompt', 'prompt') ?? 'Check scheduled task progress and continue.'
       const cond = pick(input, 'TimerCondition', 'timer_condition') ?? 'never'
+      const isDaemon = boolArg(input, 'IsDaemon', 'is_daemon')
+      const output = typeof ev.tool.output === 'string' ? ev.tool.output : ev.text
+      const taskMatch = /\b(task-\d+)\b/i.exec(output)
       if (cron && (!duration || duration <= 0)) {
         ignoredRecurringCron = true
+        if (isFailedState(ev.state, ev.rawStatus)) {
+          cronCandidates.delete(ev.stepKey)
+        } else {
+          const prev = cronCandidates.get(ev.stepKey)
+          const taskId = taskMatch?.[1] ?? prev?.item.taskId
+          cronCandidates.set(ev.stepKey, {
+            index: prev?.index ?? i,
+            item: {
+              stepKey: ev.stepKey,
+              cronExpression: cron,
+              prompt: clipText(prompt, 500),
+              isDaemon,
+              ...(taskId ? { taskId } : {}),
+            },
+          })
+        }
         continue
       }
-      if (duration !== undefined && duration > 0 && ev.state !== 'ERROR' && ev.state !== 'CANCELED' && ev.state !== 'CANCELLED') {
+      if (duration !== undefined && duration > 0 && !isFailedState(ev.state, ev.rawStatus)) {
         scheduleCandidates.push({
           index: i,
           ts: evTs,
@@ -163,29 +242,45 @@ export function extractAttemptBackgroundSignals(
     // Remember the LAST event of every tool call: its final state decides
     // whether the call was a background job still running when the turn ended.
     if (BACKGROUND_TOOL_NAMES.has(name) || hasBackgroundTaskHint(input, ev)) {
-      toolCalls.set(ev.stepKey, { toolName: unwrapped.tool, name, input, event: ev })
+      const prev = toolCalls.get(ev.stepKey)
+      toolCalls.set(ev.stepKey, { index: prev?.index ?? i, toolName: unwrapped.tool, name, input, event: ev })
     }
   }
 
+  const finishedInTurn = (taskId: string, afterIndex: number): boolean => {
+    const token = normalizeTaskToken(taskId)
+    const killIdx = killedAt.get(token)
+    if (killIdx !== undefined && killIdx > afterIndex) return true
+    for (let j = afterIndex + 1; j < rec.length; j++) {
+      const later = rec.eventAt(j)
+      if (!later || later.kind !== 'step') continue
+      const text = typeof later.tool?.output === 'string' ? later.tool.output : later.text
+      if (text !== '' && text.toLowerCase().includes(token) && TASK_FINISHED_RE.test(text)) return true
+    }
+    return false
+  }
+
+  for (const cand of cronCandidates.values()) {
+    if (cand.item.taskId && finishedInTurn(cand.item.taskId, cand.index)) continue
+    recurringCrons.push(cand.item)
+  }
+
   for (const call of toolCalls.values()) {
-    // `stillLive` is the state of the LAST event seen for this call:
-    //   • CLI reports terminal states in place (DONE / ERROR) and marks a job
-    //     that is still running as RUNNING.
-    //   • ACP reports `in_progress` / `pending` while the tool lives and sends a
-    //     `completed` update for the same toolCallId when it finishes. A call
-    //     still not terminal when the turn ended is exactly the background job
-    //     we must keep watching; a call that DID get a terminal update is not,
-    //     however live it looked earlier.
-    if (!isStillLive(call.event.state, call.event.rawStatus)) continue
+    if (isFailedState(call.event.state, call.event.rawStatus)) continue
     const output = typeof call.event.tool?.output === 'string' ? call.event.tool.output : call.event.text
+    const stillLive = isStillLive(call.event.state, call.event.rawStatus)
+    const detached = !stillLive && isDetachedBackgroundCall(call.name, call.input, output)
+    if (!stillLive && !detached) continue
     const taskMatch = /\b(task-\d+)\b/i.exec(output) ?? /\b(task-\d+)\b/i.exec(JSON.stringify(call.input))
     const taskId = taskMatch?.[1] ?? (typeof call.input.bgTaskId === 'string' ? call.input.bgTaskId : undefined)
-    if (!BACKGROUND_TOOL_NAMES.has(call.name) && taskId === undefined) continue
+    if (!BACKGROUND_TOOL_NAMES.has(call.name) && taskId === undefined && !detached) continue
+    if (taskId !== undefined && finishedInTurn(taskId, call.index)) continue
     const cmd = pick(call.input, 'CommandLine', 'command_line', 'command', 'cmd', 'Role', 'role', 'Description', 'description')
     backgroundTools.push({
       stepKey: call.event.stepKey,
       toolName: call.toolName,
       ...(taskId ? { taskId } : {}),
+      ...(detached ? { detached: true } : {}),
       summary: cmd ? clipText(cmd, 120) : (taskId ?? call.toolName),
     })
   }
@@ -213,7 +308,13 @@ export function extractAttemptBackgroundSignals(
     schedules.push({ ...cand.item, delayMs: remainingMs })
   }
 
-  return { schedules, backgroundTools, ignoredRecurringCron }
+  return {
+    schedules,
+    backgroundTools,
+    recurringCrons,
+    killedTaskIds: Array.from(killedAt.keys()),
+    ignoredRecurringCron,
+  }
 }
 
 export function matchesTimerCondition(condition: string, sender: string | undefined): boolean {

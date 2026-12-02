@@ -357,17 +357,24 @@ export function createHostServices(ctx: Context, entryConfig: Record<string, unk
       restoringSlot = false
     }
   }
+  const isSessionArchived = (sessionId: string): boolean => {
+    try {
+      const reg = safeCtxGet<{ archivedSessionIds?: Iterable<string> | { has?: (id: string) => boolean } }>(ctx, 'workspaceRegistry')
+      const archived = reg?.archivedSessionIds
+      if (!archived) return false
+      if (typeof (archived as { has?: (id: string) => boolean }).has === 'function') {
+        return (archived as { has: (id: string) => boolean }).has(sessionId)
+      }
+      for (const id of archived as Iterable<string>) if (id === sessionId) return true
+    } catch { /* ignore optional workspaceRegistry errors */ }
+    return false
+  }
   const acpPool = new AcpSessionPool({
     bin,
     cfg: getConfig,
     log,
-    // A drained process that ran out of budget is killed mid-flight; say so in
-    // the conversation instead of letting the background task vanish silently.
+    isArchived: isSessionArchived,
     onDrainExpired: (info) => {
-      // Only the deadline branch speaks: a drain that ends on its own is the
-      // normal path, and warning about it would be a false alarm. The target's
-      // sessionKey is the DSH session (info.sessions holds agy's UUIDs, which
-      // the transcript service cannot resolve).
       for (const target of info.targets) {
         appendAcpNotice(target.sessionKey, {
           kind: 'acp-drain-aborted',
@@ -375,15 +382,8 @@ export function createHostServices(ctx: Context, entryConfig: Record<string, unk
         })
       }
     },
-    // Gate 3: once the last process of the OLD account is gone, nothing else can
-    // legitimately own the machine-wide slot — put the primary back so the next
-    // interactive turn authenticates as the user's own account.
-    onDrainClosed: () => {
-      void restorePrimarySlot('drain-closed')
-    },
-    onIdle: () => {
-      void restorePrimarySlot('idle')
-    },
+    onDrainClosed: () => { void restorePrimarySlot('drain-closed') },
+    onIdle: () => { void restorePrimarySlot('idle') },
   })
   let adapter!: AgyAdapter
   const forcedPlan = createForcedPlanGuard()
@@ -392,22 +392,8 @@ export function createHostServices(ctx: Context, entryConfig: Record<string, unk
     log,
     getActiveRun: (sessionId) => adapter.getActiveRun(sessionId),
     retainAcpSession: (sid, sessionKey) => acpPool.retainSession(sid, sessionKey),
-    isArchived: (sessionId) => {
-      try {
-        const reg = safeCtxGet<{ archivedSessionIds?: Iterable<string> | { has?: (id: string) => boolean } }>(ctx, 'workspaceRegistry')
-        const archived = reg?.archivedSessionIds
-        if (!archived) return false
-        if (typeof (archived as { has?: (id: string) => boolean }).has === 'function') {
-          return (archived as { has: (id: string) => boolean }).has(sessionId)
-        }
-        for (const id of archived as Iterable<string>) {
-          if (id === sessionId) return true
-        }
-      } catch {
-        // ignore optional workspaceRegistry errors
-      }
-      return false
-    },
+    hasActiveAcpWork: (sessionId) => acpPool.hasActiveWorkForSession(sessionId),
+    isArchived: isSessionArchived,
     resolveAgent: async (sessionId) => {
       try {
         const agents = safeCtxGet<{ get?: (id: unknown) => unknown }>(ctx, 'agents')
