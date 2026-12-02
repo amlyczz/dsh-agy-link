@@ -126,7 +126,7 @@ export async function buildPromptPlan(input: PromptPlanInput, freshConversation 
   const sessionAccountKey = account ? `${bindingKey}:${account.id}` : bindingKey
   const currentModel = activeModel === '' ? cfg.defaultModel : activeModel
 
-  const { binding, compactionNotice } = freshConversation ? { binding: undefined, compactionNotice: undefined } : resolvePromptBinding({
+  const { binding, compactionNotice } = freshConversation || !persistBinding ? { binding: undefined, compactionNotice: undefined } : resolvePromptBinding({
     cfg, ctx, account, activeModel, currentModel, persistBinding,
     bindingKey, sessionAccountKey, messages, lastAssistantIdx, deps,
   })
@@ -170,7 +170,7 @@ export async function buildPromptPlan(input: PromptPlanInput, freshConversation 
   // tools and must not inherit the main prompt, while its level-1+ summaries
   // carry their JSON-schema/style instructions in `options.system`.
   const forward = (cfg.forwardSystemPrompt && !isAux) || ctx.isReview || ctx.isTitle
-    || (ctx.isCustomAux && typeof options.system === 'string' && options.system !== '')
+    || (ctx.isCustomAux && typeof options.system === 'string' && options.system.trim() !== '')
   const reusable = persistBinding && (!binding?.prefixFilesExpireAt || binding.prefixFilesExpireAt > Date.now()) ? binding : undefined
   const delta = forward ? systemDelta(options.system, messages, cfg.cloakSystemPrompt, !isAux, reusable) : undefined
   const maxBytes = promptBudgetBytes(cfg)

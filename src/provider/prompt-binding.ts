@@ -69,6 +69,10 @@ export interface ResolveBindingInput {
  */
 export function resolvePromptBinding(input: ResolveBindingInput): ResolvedPromptBinding {
   const { cfg, ctx, account, activeModel, currentModel, persistBinding, bindingKey, sessionAccountKey, messages, lastAssistantIdx, deps } = input
+  // Non-persisting calls (aux helpers, one-shot translation) never resume the
+  // main agy conversation, so reading or shrinking the main session's binding
+  // would slice their prompt to a delta or corrupt the main watermark.
+  if (!persistBinding) return { binding: undefined, compactionNotice: undefined }
   const { sessionKey, isAux } = ctx
 
   let binding = sessionAccountKey !== '' ? deps.store.get(sessionAccountKey) : undefined

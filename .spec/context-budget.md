@@ -21,7 +21,7 @@
 
 纯文本辅助调用（`session-title` / `compaction` / `translation`，以及宿主插件声明的自定义 `purpose`，如 `dsh-timeline` 的 `timeline-report`）默认在 `<state>/agy-link/aux-cwd` 这个稳定的空目录里运行（`auxNeutralWorkspace`，默认 true），且不追加 `--add-dir`：这些调用不读文件，却会因落在会话工作区而被迫加载 GEMINI.md/AGENTS.md（每次 1–2 万 token、0% 缓存）。显式配置 `workspaceRoot` 时仍以配置为准。
 
-`dsh-llm` 只对**辅助请求**打 `purpose`，且允许生产者包通过模块增强声明自己的 purpose，所以本适配器把「未声明的 purpose」一律当作辅助调用（`isCustomAux`）：只读 plan 模式、不镜像工具、不持久化会话绑定、走中性工作区。这类调用若显式带非空 `options.system`（时间线的 Level ≥ 1 汇总把 JSON Schema / 文风放在那里），则转发该系统文本；Level 0 报告不带 `system` 且禁止工具，**不得**把主会话系统提示泄露给它。它们携带主会话历史前缀，因此 `isGoalToolContinuation` / `detectContinuation` 等续跑判定必须对 `isCustomAux` 关闭（issue #262）。
+`dsh-llm` 只对**辅助请求**打 `purpose`，且允许生产者包通过模块增强声明自己的 purpose，所以本适配器把「未声明的 purpose」一律当作辅助调用（`isCustomAux`）：只读 plan 模式、不镜像工具、不持久化会话绑定、走中性工作区。这类调用若显式带非空 `options.system`（时间线的 Level ≥ 1 汇总把 JSON Schema / 文风放在那里），则转发该系统文本；Level 0 报告不带 `system` 且禁止工具，**不得**把主会话系统提示泄露给它。所有不持久化绑定的辅助调用（`!persistBinding`）都不读取也不改写主会话 `SessionBinding`（避免拉低主水位或按增量切片），且 `isGoalToolContinuation` / `detectContinuation` 等续跑判定对全部 `isAux` 关闭（issue #262）。
 
 ### 引用斜杠指令去活化（`defuseQuotedSlashCommands`）
 
