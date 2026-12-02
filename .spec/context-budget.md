@@ -14,11 +14,14 @@
 两条 agy 硬约束决定了装配顺序与内联/落盘边界：
 - 单条 `USER_INPUT` 消息按 **192,000 B 从尾部截断**（2026-11-25 实测 agy 1.5.15：连 ACP `embeddedContext` 的 `resource` 块同样在 192 KB 处截断，无法绕过此上限），所以 live request 必须放在**历史摘要之前**（`wrapLiveRequest`），摘要排在其后，且总内联预算严格扣除 `liveRequestBytes` 以守住 `promptMaxBytes`（默认 150,000 B）。
 - 开启 forwardSystemPrompt 时，系统指令和生产者快照位于请求之前。先按 UTF-8 字节预留完整请求与 2,000 B 包装空间，再为前缀分配预算。超长 PTC 声明优先写入只读文件，续接同一会话时仅发送已确认水印之后的变化。
+- **系统提示是增量协议，必须整段折叠**：`@deepseek-ai/dsh-system-prompt` 首条 `role:'system'` 携带完整提示，之后只在切模型/改 section 时追加**增量补丁**（一段 supersession 通知 + 变更内容），只有全量重建才带 `source.reset === true`。因此 `systemDelta()` 在宿主未给 `options.system`（循环构造的请求一律如此）时必须用 `collectEffectiveSystem()` 折叠**全部** system 消息（遇 `reset` 清空重来），不能取 `findLast`——否则中途切模型后只剩补丁，主系统提示整体丢失（issue #261）。显式传入的 `options.system` 仍然优先。
 - `agy` 的 `read_file` 单次硬限 **46,080 B**：过早将 55 KB–150 KB 的历史全量甩进 `.md` 文件会导致新会话首轮零上下文、读盘被截断后漏读后半段。因此默认内联阈值提升至 **150,000 B**；超限时采用**尾内联（`[RECENT CONVERSATION]`）+ 头落盘（`[conversation so far]` `.md`）**的零重复切分，确保最新对话始终直接在上下文中。
 - ACP 常驻进程启动时同步通过 `--add-dir` 挂载 `<state>/context-transfer` 与 `<state>/media`，与 CLI 每轮 `--add-dir` 授权对齐，保证 `session/resume` / `session/load` 续跑旧会话时在非 `skip` 模式下也可正常读盘。
 - 压缩提示词（`buildCompactionPrompt`）同样先把固定的 `<conversation_history>` 闭合标签与「严禁调用工具」尾注从 `promptMaxBytes` 中扣出，再填充锚点与最新回合，确保闭合指令永不被 `buildSpawnArgs` 截尾丢弃。
 
-纯文本辅助调用（`session-title` / `compaction` / `translation`）默认在 `<state>/agy-link/aux-cwd` 这个稳定的空目录里运行（`auxNeutralWorkspace`，默认 true），且不追加 `--add-dir`：这些调用不读文件，却会因落在会话工作区而被迫加载 GEMINI.md/AGENTS.md（每次 1–2 万 token、0% 缓存）。显式配置 `workspaceRoot` 时仍以配置为准。
+纯文本辅助调用（`session-title` / `compaction` / `translation`，以及宿主插件声明的自定义 `purpose`，如 `dsh-timeline` 的 `timeline-report`）默认在 `<state>/agy-link/aux-cwd` 这个稳定的空目录里运行（`auxNeutralWorkspace`，默认 true），且不追加 `--add-dir`：这些调用不读文件，却会因落在会话工作区而被迫加载 GEMINI.md/AGENTS.md（每次 1–2 万 token、0% 缓存）。显式配置 `workspaceRoot` 时仍以配置为准。
+
+`dsh-llm` 只对**辅助请求**打 `purpose`，且允许生产者包通过模块增强声明自己的 purpose，所以本适配器把「未声明的 purpose」一律当作辅助调用（`isCustomAux`）：只读 plan 模式、不镜像工具、不持久化会话绑定、走中性工作区。这类调用若显式带非空 `options.system`（时间线的 Level ≥ 1 汇总把 JSON Schema / 文风放在那里），则转发该系统文本；Level 0 报告不带 `system` 且禁止工具，**不得**把主会话系统提示泄露给它。它们携带主会话历史前缀，因此 `isGoalToolContinuation` / `detectContinuation` 等续跑判定必须对 `isCustomAux` 关闭（issue #262）。
 
 ### 引用斜杠指令去活化（`defuseQuotedSlashCommands`）
 

@@ -165,7 +165,12 @@ export async function buildPromptPlan(input: PromptPlanInput, freshConversation 
   const bridgeHint = input.bridgeServer && options.tools?.length ? bridgeRouting(input.bridgeServer, options.tools, cfg) : ''
   const subagentHint = !cfg.nativeSubagents && !isAux ? `${NATIVE_SUBAGENTS_DISABLED_NOTICE}\n\n` : ''
   const routing = bridgeHint + subagentHint
+  // A host-declared auxiliary purpose (issue #262) gets its system slot only
+  // when it explicitly supplied one: dsh-timeline's level-0 report forbids
+  // tools and must not inherit the main prompt, while its level-1+ summaries
+  // carry their JSON-schema/style instructions in `options.system`.
   const forward = (cfg.forwardSystemPrompt && !isAux) || ctx.isReview || ctx.isTitle
+    || (ctx.isCustomAux && typeof options.system === 'string' && options.system !== '')
   const reusable = persistBinding && (!binding?.prefixFilesExpireAt || binding.prefixFilesExpireAt > Date.now()) ? binding : undefined
   const delta = forward ? systemDelta(options.system, messages, cfg.cloakSystemPrompt, !isAux, reusable) : undefined
   const maxBytes = promptBudgetBytes(cfg)

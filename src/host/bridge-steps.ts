@@ -7,15 +7,57 @@ export type StepSchemas = NonNullable<GenerateOptions['tools']>
 export interface StepToolSet {
   view(scope?: unknown): ReadonlyMap<string, unknown>
 }
+/**
+ * DSH 0.2.3's step-owned tool selection. `system-prompt/assemble` used to hand
+ * the adapter a `ResolvedToolSet` (`toolSet`); 0.2.3 replaced it with a
+ * `ToolStep` (`toolStep`) whose admitted entries are `declarations`.
+ */
+export interface StepToolSelection {
+  readonly declarations: readonly { name: string }[]
+}
 interface AssemblyStep {
   agent: { session: { id: string } }
   signal: AbortSignal
   toolSet: StepToolSet
+  /** Present on 0.2.3+; forwarded so `tools.execute` admits the exact step. */
+  toolStep?: StepToolSelection
 }
 export interface BridgeStep extends AssemblyStep {
   schemas: StepSchemas
   /** Re-enter the host driver's initiator scope for this validated live step. */
   runInInitiator?: <T>(fn: () => T) => T
+}
+
+/**
+ * Normalise the host's step-owned tool selection across DSH versions.
+ *
+ * Requiring only `toolSet` meant `capture` silently did nothing on 0.2.3, so no
+ * step was ever minted, agy never received `DSH_MCP_ROUTE`, and `/tools`
+ * answered an empty list forever (issue #260).
+ */
+function stepToolsOf(context: {
+  agent?: { session: { id: string } }
+  toolSet?: StepToolSet
+  toolStep?: StepToolSelection
+}): { toolSet: StepToolSet; toolStep?: StepToolSelection } | undefined {
+  const declared = context.toolStep
+  const toolStep = declared && Array.isArray(declared.declarations) ? declared : undefined
+  // A transitional host may carry both; keep the 0.2.2 view and still forward
+  // the 0.2.3 selection rather than silently dropping one of them.
+  if (context.toolSet) return { toolSet: context.toolSet, ...(toolStep ? { toolStep } : {}) }
+  if (!toolStep) return undefined
+  const agent = context.agent
+  return {
+    toolStep,
+    toolSet: {
+      // 0.2.2 never admits another scope; keep that boundary when adapting.
+      view: (scope?: unknown) => new Map(
+        scope !== undefined && scope !== agent
+          ? []
+          : toolStep.declarations.map((definition) => [definition.name, definition] as const),
+      ),
+    },
+  }
 }
 
 // The host owns the admitted set. Only an active generation may borrow it.
@@ -31,11 +73,12 @@ export class BridgeSteps {
   }
 
   capture(context: Partial<AssemblyStep>): void {
-    const { agent, signal, toolSet } = context
-    if (agent && signal && toolSet) {
+    const { agent, signal } = context
+    const tools = stepToolsOf(context)
+    if (agent && signal && tools) {
       const previous = this.owners.get(agent)
-      if (previous && this.assemblies.get(agent)?.toolSet !== toolSet) this.revoke(previous.token)
-      this.assemblies.set(agent, { agent, signal, toolSet })
+      if (previous && this.assemblies.get(agent)?.toolSet !== tools.toolSet) this.revoke(previous.token)
+      this.assemblies.set(agent, { agent, signal, ...tools })
     }
   }
 

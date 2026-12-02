@@ -11,7 +11,21 @@ import { Err, type PermissionMode, type PluginConfig } from '../common/types.ts'
 import { stateDir } from '../common/config.ts'
 import { agyBinDiagnostics } from '../runtime/agy/bin.ts'
 
-export type CallPurpose = 'chat' | 'compaction' | 'session-title' | 'translation' | 'image'
+/** Purposes this adapter gives dedicated behaviour to. */
+export type KnownCallPurpose = 'chat' | 'compaction' | 'session-title' | 'translation' | 'image'
+
+/**
+ * A declared call purpose. `dsh-llm` states that a forwarding adapter may
+ * accept any string, and producer packages declare their own purposes through
+ * module augmentation (`LlmRequestPurposeMap`, e.g. dsh-timeline's
+ * `'timeline-report'`). The set is therefore open by design: an undeclared
+ * purpose is a host-declared *auxiliary* call, not an error (issue #262).
+ */
+export type CallPurpose = KnownCallPurpose | (string & {})
+
+const KNOWN_CALL_PURPOSES: ReadonlySet<string> = new Set<KnownCallPurpose>([
+  'chat', 'compaction', 'session-title', 'translation', 'image',
+])
 
 export interface CallContext {
   cfg: PluginConfig
@@ -22,6 +36,8 @@ export interface CallContext {
   isCompaction: boolean
   isTranslate: boolean
   isImage: boolean
+  /** A purpose this adapter has no dedicated behaviour for (issue #262). */
+  isCustomAux: boolean
   isAux: boolean
   translateSession: AgyTranslateSession | null
   isTranslateSession: boolean
@@ -109,14 +125,20 @@ export function resolveCallContext(input: CallContextInput): CallContext {
   }
 
   const isReview = typeof options.system === 'string' && options.system.includes('REVIEW_POLICY')
-  const purpose: CallPurpose = options.purpose ?? 'chat'
+  const declared = options.purpose ?? 'chat'
+  // An empty string is a malformed classification, not a declared purpose.
+  const purpose: CallPurpose = declared === '' ? 'chat' : declared
   const isTitle = purpose === 'session-title'
   const isCompaction = purpose === 'compaction'
   const isTranslate = purpose === 'translation'
   const isImage = purpose === 'image'
+  // dsh-llm only stamps `purpose` on auxiliary calls, so anything this adapter
+  // does not recognise is still background work — treating it as a chat turn
+  // both misclassifies the call and crashes purposePolicy (issue #262).
+  const isCustomAux = !KNOWN_CALL_PURPOSES.has(purpose)
   // Title calls are aux, but must not be forced into plan mode (that drops the
   // length/format constraints).
-  const isAux = isCompaction || isTitle || isReview || isTranslate || isImage
+  const isAux = isCompaction || isTitle || isReview || isTranslate || isImage || isCustomAux
 
   // Image may override the configured mode for one call (headless `skip`).
   // Everything else keeps the historical rules: aux runs are read-only plan
@@ -169,7 +191,8 @@ export function resolveCallContext(input: CallContextInput): CallContext {
   // (~15-20k uncached tokens at 0% cache). A stable empty directory keeps the
   // prefix tiny and identical across calls, so Gemini's implicit cache can hit
   // after the first one. Titles/compaction/translation never read files.
-  const neutralAuxWorkspace = cfg.auxNeutralWorkspace && cfg.workspaceRoot === '' && (isTitle || isCompaction || isTranslate)
+  const neutralAuxWorkspace = cfg.auxNeutralWorkspace && cfg.workspaceRoot === ''
+    && (isTitle || isCompaction || isTranslate || isCustomAux)
   if (neutralAuxWorkspace) {
     workspaceRoot = auxWorkspaceDir()
   }
@@ -183,6 +206,7 @@ export function resolveCallContext(input: CallContextInput): CallContext {
     isCompaction,
     isTranslate,
     isImage,
+    isCustomAux,
     isAux,
     translateSession,
     isTranslateSession,

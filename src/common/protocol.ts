@@ -9,7 +9,14 @@
 import type { GenerateOptions } from '@deepseek-ai/dsh-llm'
 import type { AgyEvent, AgyTransportMode, PermissionMode } from './types.ts'
 
-export type AgyPurpose = 'compaction' | 'session-title' | 'translation' | 'image'
+export type KnownAgyPurpose = 'chat' | 'compaction' | 'session-title' | 'translation' | 'image'
+/**
+ * A declared purpose. `dsh-llm` lets producer packages declare their own
+ * purposes (module augmentation of `LlmRequestPurposeMap`) and states that a
+ * forwarding adapter may accept any string, so this alias stays open instead
+ * of narrowing the host's value to a compile-time lie (issue #262).
+ */
+export type AgyPurpose = KnownAgyPurpose | (string & {})
 
 export interface AgyTranslateSession {
   /** Persona + how to read the DSH session history; sent once per conversation. */

@@ -17,7 +17,8 @@
 import { bridgeAllows, projectBridgeTools, INTERNAL_TOOL_NAMES } from '../common/bridge-tools.ts'
 import type { PluginConfig } from '../common/types.ts'
 export { toMcpName } from '../common/bridge-tools.ts'
-import type { BridgeStep, StepToolSet } from './bridge-steps.ts'
+import type { BridgeStep } from './bridge-steps.ts'
+import { bridgeExecutePayload, type BridgeExecutePayload } from './bridge-execute-payload.ts'
 import { createServer, type IncomingMessage, type Server, type ServerResponse } from 'node:http'
 import { existsSync, mkdirSync, readFileSync } from 'node:fs'
 import { basename, dirname, join } from 'node:path'
@@ -71,28 +72,7 @@ export interface ToolsServiceLike {
    * (0.2.1 -> 0.2.2 did: the missing `calls` array made every bridged call die
    * inside `executeToolBatch` with `ToolBatchExecutionError`.)
    */
-  execute(input: {
-    /** DSH 0.2.2+ batch shape; `arguments` is the raw model JSON text. */
-    calls: Array<{ type: 'tool-call'; id: string; name: string; arguments: string }>
-    /** DSH 0.2.1 single-call shape; ignored by 0.2.2+. */
-    callId?: string
-    name?: string
-    arguments?: unknown
-    toolSet?: StepToolSet
-    agent?: unknown
-    /**
-     * DSH 0.2.1 PTC nested-dispatch token (#66). 0.2.2 gates PTC on the
-     * execution source instead, so native calls never set it; a PTC scope keeps
-     * it so a 0.2.1 host still treats the bridged call as a nested dispatch.
-     */
-    parent?: symbol
-    /**
-     * Caller-owned cancellation, required by DSH's `ToolExecutionInput`. Tools
-     * read `exec.signal` before/while they settle, so a call without one throws
-     * `Cannot read properties of undefined (reading 'aborted')`.
-     */
-    signal: AbortSignal
-  }): Promise<unknown>
+  execute(input: BridgeExecutePayload): Promise<unknown>
 }
 
 export interface McpBridge {
@@ -318,26 +298,10 @@ export function startMcpBridge(opts: {
             cid: string,
           ): Promise<{ settled?: unknown; err?: unknown }> => {
             try {
-              const invoke = () => svc.execute({
-                calls: [{
-                  type: 'tool-call',
-                  id: cid,
-                  name: targetName,
-                  // The batch API expects the raw model JSON text; it parses it and
-                  // keeps malformed input for tool-owned diagnostics.
-                  arguments: JSON.stringify(targetArgs ?? {}),
-                }],
-                signal: execSignal,
-                ...(step && { toolSet: {
-                  view: (scope?: unknown) => new Map([...step.toolSet.view(scope)].filter(([name]) => allows(name))),
-                } }),
-                ...(agent === undefined ? {} : { agent }),
-                // DSH 0.2.1 compatibility (ignored by 0.2.2+).
-                callId: cid,
-                name: targetName,
-                arguments: targetArgs ?? {},
-                ...(isPtc ? { parent: Symbol(cid) } : {}),
-              })
+              const invoke = () => svc.execute(bridgeExecutePayload({
+                callId: cid, name: targetName, args: targetArgs, signal: execSignal,
+                step, agent, isPtc, allows,
+              }))
               const result = await (step?.runInInitiator ? step.runInInitiator(invoke) : invoke())
               if (step && !Array.isArray((result as { results?: unknown } | null)?.results)) {
                 throw new Error('The host returned no tool batch for this step')

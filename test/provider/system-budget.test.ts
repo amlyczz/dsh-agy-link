@@ -7,7 +7,7 @@ import type { AgyAdapterDeps } from '../../src/host/adapter.ts'
 import { rebuildAcpSession } from '../../src/features/acp/rebuild.ts'
 import { RunRecording } from '../../src/host/recording.ts'
 import { finalizeAttempt } from '../../src/provider/finalize.ts'
-import { findSdkBlocks, systemDelta } from '../../src/provider/system-budget.ts'
+import { collectEffectiveSystem, findSdkBlocks, systemDelta } from '../../src/provider/system-budget.ts'
 import { deliverSystemPrompt } from '../../src/provider/system-delivery.ts'
 import { AGY_PROMPT_SAFE_BYTES } from '../../src/provider/prompt-text.ts'
 import { makeAdapter, msg, runTurn, waitFor, workDir } from '../helpers/adapter-fixtures.ts'
@@ -213,4 +213,47 @@ test('a large preceding user context can spill while the actual last request sta
   assert.match(prompt, /^System instructions:\nRole at the head\./)
   assert.ok(prompt.endsWith(latest))
   assert.ok(Buffer.byteLength(prompt) <= 20_000)
+})
+
+// Issue #261: @deepseek-ai/dsh-system-prompt sends the full prompt as the first
+// `role: 'system'` message and later turns only as incremental patches (a
+// supersession notice plus the changed section). Taking `findLast` therefore
+// forwarded only the patch — after a mid-session model switch the main prompt
+// (with the Timeline planning rules) never reached agy.
+function sys(text: string, source?: Record<string, unknown>): Message {
+  return { role: 'system', content: [{ type: 'text', text }], ...(source ? { source } : {}) } as unknown as Message
+}
+
+test('issue #261: every system message is merged so the main prompt survives a patch', () => {
+  const patch = 'The following replaces the earlier instructions from deployment:persona-prefix.\nYou are a coding agent powered by gemini-4-neon.'
+  const messages = [sys('## Task planning with Timeline\nUse timeline_tree.'), sys(patch)]
+  assert.equal(collectEffectiveSystem(messages), '## Task planning with Timeline\nUse timeline_tree.\n\n' + patch)
+})
+
+test('issue #261: source.reset starts a new epoch and discards earlier system text', () => {
+  const messages = [sys('stale prompt'), sys('fresh prompt', { kind: 'system-prompt', reset: true })]
+  assert.equal(collectEffectiveSystem(messages), 'fresh prompt')
+})
+
+test('issue #261: a reset in the middle keeps only what follows it', () => {
+  const messages = [sys('a'), sys('b', { reset: true }), sys('c')]
+  assert.equal(collectEffectiveSystem(messages), 'b\n\nc')
+})
+
+test('issue #261: non-system messages and empty system text never leak into the prompt', () => {
+  const messages = [sys('keep'), { ...msg('user', 'hello') } as Message, sys('')]
+  assert.equal(collectEffectiveSystem(messages), 'keep')
+})
+
+test('issue #261: systemDelta uses the merged system when the host passes no system slot', () => {
+  const messages = [sys('main prompt'), sys('patch text')]
+  const delta = systemDelta(undefined, messages, false, false)
+  assert.match(delta.system, /main prompt/)
+  assert.match(delta.system, /patch text/)
+})
+
+test('issue #261: an explicit system slot still wins over the message history', () => {
+  const messages = [sys('history prompt')]
+  const delta = systemDelta('explicit prompt', messages, false, false)
+  assert.equal(delta.system, 'explicit prompt')
 })

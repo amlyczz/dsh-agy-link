@@ -203,6 +203,7 @@ so they are gated more strictly than the console routes:
   - 两个端点必须共用同一路由：只给 `/call` 路由、`/tools` 不路由，会让**注册在 preset 内的工具**（`present`、`todo_write`、`job_*`、`schedule_*`、`office_*`）在列表里完全消失，即使已加入 `mcpToolAllowlist`——调用能成功、列表却看不见，属于最难排查的一类不一致（issue #150）。
   - 仅当宿主未接入步骤解析器（`resolveStep`）时才回落到 `X-DSH-Session` → agent；已接入却无匹配步骤时目录为空，不回落。回落规则只有一处（`resolveSessionAgent()`）：先按原值查（裸子会话 key 不得改写），查不到且未带 `session-` 前缀时再试一次前缀形式。
 - 启用反向桥的 ACP 会话按路由使用独立的进程。步骤结束后，两端停止接受工具请求，直到宿主为该会话绑定新的有效步骤。
+- **步骤工具集的跨版本字段名**：`system-prompt/assemble` 在 DSH 0.2.2 给的是 `toolSet`（`ResolvedToolSet`，带 `view(scope)`），0.2.3 改名为 `toolStep`（`ToolStep`，带 `declarations`）。`BridgeSteps.capture()` 必须两种都认，`tools.execute()` 的载荷也要同时带上 `toolSet` 与 `toolStep`（各自版本读自己那个字段）——只认旧字段时 capture 静默不存、步骤永不绑定、agy 进程拿不到 `DSH_MCP_ROUTE`、`/tools` 永远返回空列表（issue #260）。从 `toolStep` 适配出的 `view(scope)` 必须继续拒绝非本 agent 的 scope，不得因为改名而放宽准入边界。测试：`test/host/mcp-bridge-toolstep.test.ts`。
 - 测试见 `test/host/mcp-bridge-registry-and-agent.test.ts` 与 `test/features/acp/acp-pool-idle.test.ts`。
 
 ## `--mode auto`、`--sandbox` 与斜杠命令写入边界

@@ -30,13 +30,34 @@ function hash(text: string): string {
   return createHash('sha256').update(text).digest('hex')
 }
 
+/**
+ * Effective system text folded from the message log.
+ *
+ * `@deepseek-ai/dsh-system-prompt` sends the whole prompt as the first
+ * `role: 'system'` message and later changes as *incremental* patches (a
+ * supersession notice plus the changed sections); only a full rebuild carries
+ * `source.reset === true`. Taking just the last system message therefore
+ * forwarded a bare patch and dropped the main prompt after a mid-session model
+ * switch (issue #261).
+ */
+export function collectEffectiveSystem(messages: readonly Message[]): string {
+  const parts: string[] = []
+  for (const m of messages) {
+    if (m.role !== 'system') continue
+    if ((m.source as { reset?: boolean } | undefined)?.reset === true) parts.length = 0
+    const text = textOf(m)
+    if (text !== '') parts.push(text)
+  }
+  return parts.join('\n\n')
+}
+
 /** Only hashes of the latest snapshot per source are useful to the next turn. */
 export function systemDelta(
   rawSystem: string | undefined, messages: readonly Message[], cloak: boolean,
   includeSnapshots: boolean, binding?: SessionBinding,
 ): SystemDelta {
-  const fallback = rawSystem === undefined ? messages.findLast(m => m.role === 'system') : undefined
-  const system = cloakPromptText(rawSystem ?? (fallback ? textOf(fallback) : ''), cloak)
+  const fallback = rawSystem === undefined ? collectEffectiveSystem(messages) : ''
+  const system = cloakPromptText(rawSystem ?? fallback, cloak)
   const nextSystemHash = hash(system)
   const latest = new Map<string, Message>()
   if (includeSnapshots) {

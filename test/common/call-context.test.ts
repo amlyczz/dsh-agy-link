@@ -123,3 +123,41 @@ test('auxNeutralWorkspace:false restores the old behaviour', () => {
   assert.equal(context.neutralAuxWorkspace, false)
   assert.equal(context.workspaceRoot, '/proc-cwd')
 })
+
+// Issue #262: a host plugin may declare its own purpose (dsh-timeline sends
+// 'timeline-report'). dsh-llm's contract is that `purpose` is an auxiliary
+// classification and forwarding adapters may accept any string, so an unknown
+// purpose must be treated as a background aux call rather than ordinary chat.
+test('issue #262: an undeclared host purpose is aux, read-only and cache-neutral', () => {
+  const { context } = ctx({ purpose: 'timeline-report' as never })
+  assert.equal(context.isCustomAux, true)
+  assert.equal(context.isAux, true, 'an undeclared purpose must not be treated as a chat turn')
+  assert.equal(context.isTitle, false)
+  assert.equal(context.permissionMode, 'plan', 'a tool-free background report must not write')
+  assert.equal(context.neutralAuxWorkspace, true, 'reports must not pay the project prefix')
+  assert.ok(context.workspaceRoot.replaceAll('\\', '/').endsWith('/agy-link/aux-cwd'))
+})
+
+test('issue #262: an undeclared purpose still honours the auxiliary gate', () => {
+  assert.throws(() => ctx({ purpose: 'timeline-report' as never }, { allowAuxiliary: false }), /allowAuxiliary/)
+})
+
+test('issue #262: an explicit workspaceRoot still wins for an undeclared purpose', () => {
+  const { context } = ctx({ purpose: 'timeline-report' as never }, { workspaceRoot: '/cfg' })
+  assert.equal(context.neutralAuxWorkspace, false)
+  assert.equal(context.workspaceRoot, '/cfg')
+})
+
+test('issue #262: chat and every declared purpose are never host-aux', () => {
+  for (const purpose of ['chat', 'compaction', 'session-title', 'translation', 'image'] as const) {
+    assert.equal(ctx({ purpose }).context.isCustomAux, false, purpose + ' is a declared purpose')
+  }
+  assert.equal(ctx().context.isCustomAux, false)
+})
+
+test('issue #262: an empty purpose is ordinary chat, not a host-aux call', () => {
+  const { context } = ctx({ purpose: '' as never })
+  assert.equal(context.purpose, 'chat')
+  assert.equal(context.isCustomAux, false)
+  assert.equal(context.isAux, false)
+})

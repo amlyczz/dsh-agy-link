@@ -56,6 +56,7 @@ function makeCallCtx(sessionKey: string, workspaceRoot: string, cfg: PluginConfi
     isCodeMode: true,
     hasToolSupport: true,
     isAux: false,
+    isCustomAux: false,
     isCompaction: false,
     isTitle: false,
     isReview: false,
