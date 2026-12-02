@@ -179,6 +179,21 @@ export function isDisallowedAbsoluteTarget(
   return true;
 }
 
+/**
+ * Fold two or more LEADING forward slashes into one.
+ *
+ * `fileURLToPath('file:////tmp/a.png')` returns `//tmp/a.png` everywhere; macOS
+ * collapses that in `resolve()`, while POSIX leaves a leading `//` to the
+ * implementation and Linux keeps it — so the same URL resolved on macOS and did
+ * not on Linux. Interior slashes are left alone (they are the caller's business),
+ * and a Windows UNC path uses backslashes, so it never matches.
+ */
+export function collapseLeadingSlashes(p: string): string {
+  // Only when something follows the slashes: a bare run of them is a root
+  // reference with its own meaning, not a doubled path.
+  return /^\/{2,}[^/]/.test(p) ? '/' + p.replace(/^\/+/, '') : p
+}
+
 function parseRawMediaUri(raw: string): string | null {
   let p = raw;
   if (p.startsWith('~/') || p.startsWith('~\\')) {
@@ -192,7 +207,7 @@ function parseRawMediaUri(raw: string): string | null {
       // Fallback manual parsing below
     }
     if (converted !== null) {
-      p = converted;
+      p = collapseLeadingSlashes(converted);
     } else {
       const decoded = safeDecodeUri(p.slice(7));
       if (decoded === null) return null;
@@ -204,6 +219,7 @@ function parseRawMediaUri(raw: string): string | null {
       } else if (!p.startsWith('/') && /^(Users|home|private|tmp|var|opt|Applications)\//.test(p)) {
         p = '/' + p;
       }
+      p = collapseLeadingSlashes(p);
     }
   }
 
