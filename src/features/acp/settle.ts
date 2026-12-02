@@ -18,7 +18,7 @@ const INVALID_OUTPUT_RE = /model produced invalid output/i
 const AGY_INFRA_BANNER =
   /(failed to construct (?:the )?executor|plan model not specified|failed to fetch user info|proxyconnect)/i
 const AGY_TRANSIENT_STATUS_BANNER =
-  /^⚠\uFE0F?\s*(?:UNAUTHENTICATED\s*\(code 401\)|UNAVAILABLE\s*\(code 503\)|DEADLINE_EXCEEDED\s*\(code 504\))/i
+  /^⚠\uFE0F?\s*(?:UNAUTHENTICATED\s*\(code 401\)|NOT_FOUND\s*\(code 404\)|UNAVAILABLE\s*\(code 503\)|DEADLINE_EXCEEDED\s*\(code 504\))/i
 
 /**
  * True when an ACP prompt ended with either an empty thinking-only turn (no

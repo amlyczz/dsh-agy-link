@@ -116,8 +116,9 @@ function makeFakeProc(
   return ee
 }
 
-test('isAgyFailureBanner recognises 401/503/504 transient status banners without false positives', () => {
+test('isAgyFailureBanner recognises 401/404/503/504 transient status banners without false positives', () => {
   assert.equal(isAgyFailureBanner('⚠ UNAUTHENTICATED (code 401): Request had invalid authentication credentials.'), true)
+  assert.equal(isAgyFailureBanner('⚠ NOT_FOUND (code 404): Requested entity was not found.'), true)
   assert.equal(isAgyFailureBanner('⚠️ UNAVAILABLE (code 503): The service is currently unavailable.'), true)
   assert.equal(isAgyFailureBanner('⚠ DEADLINE_EXCEEDED (code 504): Gateway Timeout'), true)
   assert.equal(isAgyFailureBanner('⚠ failed to construct the executor: proxyconnect tcp'), true)
@@ -130,9 +131,10 @@ test('isAgyFailureBanner recognises 401/503/504 transient status banners without
   )
 })
 
-test('banner-only transient 401/503/504 turn discards the ACP process and retries over CLI', async () => {
+test('banner-only transient 401/404/503/504 turn discards the ACP process and retries over CLI', async () => {
   const cases = [
     '⚠ UNAUTHENTICATED (code 401): Request had invalid authentication credentials.',
+    '⚠ NOT_FOUND (code 404): Requested entity was not found.',
     '⚠ UNAVAILABLE (code 503): The service is currently unavailable.',
     '⚠ DEADLINE_EXCEEDED (code 504): Gateway Timeout',
   ]
@@ -166,9 +168,10 @@ test('banner-only transient 401/503/504 turn discards the ACP process and retrie
   }
 })
 
-test('trailing 401/503/504 banner after tool calls fails cleanly without leaking prose or quarantining AUTH', async () => {
+test('trailing 401/404/503/504 banner after tool calls fails cleanly without leaking prose or quarantining AUTH', async () => {
   const cases: Array<{ banner: string; expectedCode: string }> = [
     { banner: '⚠ UNAUTHENTICATED (code 401): Request had invalid authentication credentials.', expectedCode: Err.PROCESS_EXIT },
+    { banner: '⚠ NOT_FOUND (code 404): Requested entity was not found.', expectedCode: Err.PROCESS_EXIT },
     { banner: '⚠ UNAVAILABLE (code 503): The service is currently unavailable.', expectedCode: Err.PROCESS_EXIT },
     { banner: '⚠ DEADLINE_EXCEEDED (code 504): Gateway Timeout', expectedCode: Err.NETWORK },
   ]
