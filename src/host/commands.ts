@@ -18,7 +18,7 @@ export function buildAgyCommandDeps(opts: {
   agents: () => { get(id: unknown): unknown } | undefined
 }): CommandDeps {
   const { services, goals, agents } = opts
-  const { getConfig, log, bin, version, store, pool, quota, catalog, auth, poolAuth, adapter, acpPool, ecosystem, imageService, readSessionImage, mediaDir, setOverride, notifyPicker, readEffortUnsupported, rememberEffortUnsupported, sessionsSvc, backgroundWakeup } = services
+  const { getConfig, log, bin, version, resolveVersion, store, pool, quota, catalog, auth, poolAuth, adapter, acpPool, ecosystem, imageService, readSessionImage, mediaDir, setOverride, notifyPicker, readEffortUnsupported, rememberEffortUnsupported, sessionsSvc, backgroundWakeup } = services
   return {
     cfg: getConfig,
     bin,
@@ -42,6 +42,7 @@ export function buildAgyCommandDeps(opts: {
       bin,
       pool: () => pool,
       agyVersion: version,
+      resolveAgyVersion: resolveVersion,
       acquire: (sig) => services.semaphore.acquire(sig),
       log,
       effortUnsupported: () => readEffortUnsupported(),

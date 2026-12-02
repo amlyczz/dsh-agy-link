@@ -15,7 +15,7 @@ import type { BackgroundTurnObserver } from '../common/background-types.ts'
 import type { AgyEvent, AgyTransportMode, PluginConfig } from '../common/types.ts'
 import type { AgyGenerateOptions } from '../common/protocol.ts'
 import { createToolWatchdog, type ToolWatchdog } from './tool-watchdog.ts'
-import { Err, looksLikeTosViolation } from '../common/types.ts'
+import { Err, isNonConsumableResultError, looksLikeTosViolation } from '../common/types.ts'
 import type { ManagedAccount, ModelFamily } from '../common/pool-types.ts'
 import type { AccountPoolManager } from '../host/pool.ts'
 import type { PromptPlan } from './prompt.ts'
@@ -92,6 +92,8 @@ export interface AttemptDeps {
   onAcpModels?: (modelIds: readonly string[], accountId?: string) => void
   /** Cached `agy --version` string (enables lock-free SSH_CONNECTION isolation on Windows agy >= 1.5). */
   agyVersion?: () => string | null
+  /** On-demand `agy --version` probe when boot probe has not settled yet. */
+  resolveAgyVersion?: () => Promise<string | null>
   /** Cross-turn background wake observer (tracks schedule timers & background tasks). */
   backgroundObserver?: BackgroundTurnObserver
   /**
@@ -549,6 +551,7 @@ export function persistBindingOnResult(
     ev.kind !== 'result' ||
     !ev.ok ||
     looksLikeTosViolation(ev.response) ||
+    isNonConsumableResultError(ev.ok, ev.error, ev.response) ||
     !input.persistBinding ||
     input.sessionAccountKey === '' ||
     deps.isSuperseded(input.sessionKey, recorder.rec)

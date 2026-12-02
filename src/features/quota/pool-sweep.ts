@@ -8,6 +8,8 @@
 //   `sweepPoolQuotas`        — the hourly/global poll (background gate, identity
 //                              reconciliation, egress-bounded force sweep);
 //   `reverifyFlaggedAccounts` — the 2-minute self-heal for 需重新登录 flags.
+import { existsSync, readdirSync, readFileSync, statSync } from 'node:fs'
+import { join } from 'node:path'
 import {
   authReverifyDelayMs,
   isTerminalAuthError,
@@ -42,6 +44,42 @@ export interface PoolSweepDeps {
   forceStaggerMs?: () => number
   forceConcurrency?: () => number
   now?: () => number
+  /** Called once a manual pool sweep knows which accounts will run (shows queued cards immediately). */
+  onSweepStart?: (accounts: readonly ManagedAccount[]) => void
+  /** Called as each account finishes (or on sweep abort) to clear its queued spinner. */
+  onAccountDone?: (account: ManagedAccount) => void
+}
+
+export function detectEmailFromAgyLogs(homeDir: string): string | undefined {
+  const logDir = join(homeDir, '.gemini', 'antigravity-cli', 'log')
+  if (!existsSync(logDir)) return undefined
+  try {
+    const files = readdirSync(logDir)
+      .filter((f) => f.startsWith('cli-') && f.endsWith('.log'))
+      .map((f) => ({ name: f, time: statSync(join(logDir, f)).mtimeMs }))
+      .sort((a, b) => b.time - a.time)
+      .slice(0, 5)
+
+    for (const file of files) {
+      try {
+        const content = readFileSync(join(logDir, file.name), 'utf8')
+        // Logs are append-ordered: the LAST email match is the most recent
+        // login. Taking the first match returned a superseded account after
+        // an external re-login (observed in the wild), mislabeling the slot.
+        const re = /(?:authenticated successfully as|applyAuthResult:\s*email=|"email"\s*:\s*"|User:\s*)\s*([a-zA-Z0-9._%+-]+@[a-zA-Z0-9.-]+\.[a-zA-Z]{2,})/gi
+        let last: string | undefined
+        for (let m = re.exec(content); m !== null; m = re.exec(content)) {
+          if (m[1]) last = m[1]
+        }
+        if (last) return last
+      } catch {
+        // ignore unreadable log
+      }
+    }
+  } catch {
+    // ignore
+  }
+  return undefined
 }
 
 /**
@@ -122,14 +160,23 @@ export async function sweepPoolQuotas(deps: PoolSweepDeps, force = false): Promi
   // `credentialSlotMutex` inside `readCliUsageFamilies`. Keep bounded
   // per-egress concurrency across all platforms to avoid slow serial sweeps.
   const concurrency = Math.max(1, Math.floor(deps.forceConcurrency?.() ?? QUOTA_FORCE_CONCURRENCY))
-  await sweepAccountsByEgress(accounts, {
-    egressOf: (acc) => deps.proxyOf(acc) || '__direct__',
-    run: async (acc) => {
-      await deps.refreshAccountQuota(acc, force).catch(() => null)
-    },
-    staggerMs: nextForceGapMs,
-    concurrency,
-  })
+  deps.onSweepStart?.(accounts)
+  try {
+    await sweepAccountsByEgress(accounts, {
+      egressOf: (acc) => deps.proxyOf(acc) || '__direct__',
+      run: async (acc) => {
+        try {
+          await deps.refreshAccountQuota(acc, force).catch(() => null)
+        } finally {
+          deps.onAccountDone?.(acc)
+        }
+      },
+      staggerMs: nextForceGapMs,
+      concurrency,
+    })
+  } finally {
+    for (const acc of accounts) deps.onAccountDone?.(acc)
+  }
   deps.pool.healAuthFlagsFromQuota()
 }
 

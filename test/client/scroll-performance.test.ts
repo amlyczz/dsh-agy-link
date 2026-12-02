@@ -27,11 +27,13 @@ import { installImageEnhancer } from '../../src/client/images/scanner.ts';
 import {
 	disposeScrollListener,
 	ensureScrollListener,
+	isOverlaySuspended,
 	setOverlaySuspended,
 	setScrollActiveForTest,
 	settleScrollForTest,
 } from '../../src/client/scroll-guard.ts';
-import { disposeStatusPolling, publishStatusSnapshot } from '../../src/client/status.ts';
+import { disposeStatusPolling, publishStatusSnapshot, useAgyStatus } from '../../src/client/status.ts';
+import { createSettingsSection } from '../../src/client/sections/SettingsSection.ts';
 import { setActionState, TranslateAction } from '../../src/client/translate-state.ts';
 import {
 	resetToolSeatsClientForTests,
@@ -505,4 +507,69 @@ test('perf P2: /orchestration emits ETag/304 and orchestration client skips unch
 	} finally {
 		t.mock.timers.reset();
 	}
+});
+
+test('perf P1-4: embedded Plugins-page SettingsSection (isModal=false) does not suspend scanners or toggle html.agy-scrolling', async () => {
+	disposeScrollListener();
+	setOverlaySuspended(false);
+	ensureScrollListener();
+	publishStatusSnapshot({ auth: { phase: 'ok' }, pool: { accounts: [] }, catalogModels: [], hiddenModels: [], selectedModels: [] } as never);
+	setGlobal('fetch', async () => ({
+		ok: true,
+		status: 200,
+		headers: { get: () => 'W/"s-emb"' },
+		json: async () => ({ auth: { phase: 'ok' }, pool: { accounts: [] }, catalogModels: [], hiddenModels: [], selectedModels: [] }),
+	}));
+
+	const locale = { bind: () => (k: string) => k, subscribe: () => () => {} };
+	const AgySettingsSection = createSettingsSection(locale as never);
+
+	// 1. Embedded Plugins page (`isModal: false`): must NOT acquire overlay suspend or toggle html.agy-scrolling
+	const embedded = await mount(h(AgySettingsSection, { isModal: false }));
+	assert.equal(isOverlaySuspended(), false, 'embedded Plugins-page section must not acquire overlay suspend');
+	window.dispatchEvent(new window.Event('wheel'));
+	assert.equal(document.documentElement.classList.contains('agy-scrolling'), false, 'embedded Plugins-page scroll must not toggle html.agy-scrolling');
+	await wait(180);
+	await embedded.unmount();
+
+	// 2. Overlay Settings dialog (`isModal: undefined`) / Modal (`isModal: true`): DOES acquire overlay suspend
+	const overlay = await mount(h(AgySettingsSection));
+	assert.equal(isOverlaySuspended(), true, 'overlay Settings dialog must acquire overlay suspend');
+	await overlay.unmount();
+	assert.equal(isOverlaySuspended(), false, 'unmounting overlay Settings releases suspend');
+});
+
+test('perf P1-5: status polling ignores diagnostic-only cacheStats/lastRun changes to avoid re-renders', async () => {
+	let renders = 0;
+	let refreshFn: () => Promise<void> = async () => {};
+	let tick = 1;
+	setGlobal('fetch', async () => ({
+		ok: true,
+		status: 200,
+		headers: { get: () => `W/"tick-${tick}"` },
+		json: async () => ({
+			auth: { phase: 'ok' },
+			pool: { accounts: [] },
+			cacheStats: { today: { date: '2026-12-01', turns: tick } },
+			lastRun: { processOk: true, processCode: '0', durationMs: tick * 10, model: 'm', toolErrors: [] },
+		}),
+	}));
+
+	const Harness = () => {
+		renders++;
+		const { refresh } = useAgyStatus();
+		refreshFn = refresh;
+		return h('div', null, 'ok');
+	};
+	const view = await mount(h(Harness));
+	await wait(25);
+	const afterInitial = renders;
+
+	tick = 2;
+	await act(async () => {
+		await refreshFn();
+		await wait(25);
+	});
+	assert.equal(renders, afterInitial, 'diagnostic-only cacheStats/lastRun changes must not re-render UI consumers');
+	await view.unmount();
 });

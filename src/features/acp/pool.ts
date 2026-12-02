@@ -241,6 +241,9 @@ export class AcpSessionPool {
       ...(this.opts.log ? { log: this.opts.log } : {}),
     }
     const proc = this.opts.createProcess ? this.opts.createProcess(procOpts) : new AcpProcess(procOpts)
+    if (typeof (proc as { on?: unknown }).on === 'function') {
+      proc.on('idle', () => { this.closeFinishedDrains() })
+    }
     proc.once('exit', () => {
       if (this.procs.get(key) === proc) this.procs.delete(key)
       for (const [id, entry] of [...this.draining.entries()]) {
@@ -441,7 +444,7 @@ export class AcpSessionPool {
         this.draining.delete(id)
         continue
       }
-      if (!this.hasRetainedSession(entry.proc)) {
+      if (!this.hasRetainedSession(entry.proc) && entry.proc.hasActivePrompt?.() !== true) {
         this.draining.delete(id)
         const targets = entry.sessions
         this.closeProc(entry.proc, false)
@@ -499,11 +502,20 @@ export class AcpSessionPool {
     return evicted
   }
 
-  /**
-   * Drop a process that can no longer be trusted (a turn that died without a
-   * single event). It is closed immediately — draining would only keep a broken
-   * child alive — and its slot is freed for a fresh spawn.
-   */
+  /** Stop routing new turns to `proc`; drain while sibling prompts run, else discard immediately. */
+  retireProcess(proc: AcpProcess, reason = 'retire'): void {
+    if (proc.isAlive() && proc.hasActivePrompt?.() === true) {
+      for (const entry of this.draining.values()) if (entry.proc === proc) return
+      let procKey = 'retired'
+      for (const [k, p] of this.procs) if (p === proc) { procKey = k; break }
+      this.drain(procKey, proc, reason)
+      this.ensureSweepTimer()
+      return
+    }
+    this.discardProcess(proc)
+  }
+
+  /** Drop a broken process immediately and free its pool slot. */
   discardProcess(proc: AcpProcess): void {
     for (const [k, p] of [...this.procs.entries()]) {
       if (p === proc) this.procs.delete(k)

@@ -149,7 +149,7 @@ export function isAccountScopedFailure(code: string | undefined): boolean {
  */
 export function looksLikeCapacityExhaustion(text?: string): boolean {
   if (!text) return false
-  return /model (?:is )?overloaded|experiencing high traffic|is overloaded|capacity (?:exhausted|unavailable)|temporarily (?:overloaded|unavailable)|server (?:is )?busy|overloaded and unable to|503\s+Service\s+Unavailable|529\s+Overloaded/i.test(text)
+  return /model (?:is )?overloaded|experiencing high traffic|is overloaded|capacity (?:exhausted|unavailable)|temporarily (?:overloaded|unavailable)|server (?:is )?busy|overloaded and unable to|503\s+Service\s+Unavailable|UNAVAILABLE\s*\(code 503\)|service is currently unavailable|529\s+Overloaded/i.test(text)
 }
 
 /**
@@ -345,16 +345,37 @@ export function failureBannerAfter(previous: string | null, chunk: string): stri
  */
 export class TrailingBannerTracker {
   private banner: string | null = null
+  private fragmentAcc = ''
   /** Record one event; true when it is (a continuation of) the trailing banner. */
-  note(ev: { kind: string; stepKind?: string; text?: string }): boolean {
+  note(ev: { kind: string; stepKind?: string; text?: string; fragment?: boolean }): boolean {
     if (ev.kind === 'step' && ev.stepKind === 'text') {
-      const next = failureBannerAfter(this.banner, ev.text ?? '')
+      const chunk = ev.text ?? ''
+      if (ev.fragment === true) {
+        this.fragmentAcc += chunk
+        const extracted = extractAgyFailureBanner(this.fragmentAcc)
+        if (extracted !== undefined) {
+          this.banner = extracted
+          return true
+        }
+        const next = failureBannerAfter(this.banner, chunk)
+        if (next !== null) {
+          this.banner = next
+          return true
+        }
+        this.banner = null
+        return false
+      }
+      this.fragmentAcc = ''
+      const next = failureBannerAfter(this.banner, chunk)
       if (next !== null) {
         this.banner = next
         return true
       }
     }
-    if (ev.kind !== 'init') this.banner = null
+    if (ev.kind !== 'init') {
+      this.banner = null
+      this.fragmentAcc = ''
+    }
     return false
   }
   /** The banner the stream ends on, or null. */
@@ -363,6 +384,7 @@ export class TrailingBannerTracker {
   }
   reset(): void {
     this.banner = null
+    this.fragmentAcc = ''
   }
 }
 

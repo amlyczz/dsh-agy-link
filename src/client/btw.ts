@@ -16,6 +16,8 @@ interface SessionBtwRecord {
   listeners: Set<(view: BtwSessionView) => void>
   es: { close(): void; readyState?: number } | null
   pollTimer: ReturnType<typeof setInterval> | null
+  reconnectTimer: ReturnType<typeof setTimeout> | null
+  sseFailures: number
   retiredEpochs: Set<string>
   dismissedAt: { epoch: string | undefined; revision: number } | null
 }
@@ -34,6 +36,8 @@ function getRecord(sessionId: string): SessionBtwRecord {
       listeners: new Set(),
       es: null,
       pollTimer: null,
+      reconnectTimer: null,
+      sseFailures: 0,
       retiredEpochs: new Set(),
       dismissedAt: null,
     }
@@ -65,6 +69,7 @@ export function publishBtwView(view: BtwSessionView): void {
   if (epochChanged) {
     rec.retiredEpochs.add(rec.view.epoch!)
     rec.dismissedAt = null
+    rec.sseFailures = 0
     closeTransport(rec)
   } else {
     if (rec.view.epoch === view.epoch && view.revision < rec.view.revision) return
@@ -88,7 +93,14 @@ function closeTransport(rec: SessionBtwRecord): void {
     clearInterval(rec.pollTimer)
     rec.pollTimer = null
   }
+  if (rec.reconnectTimer !== null) {
+    clearTimeout(rec.reconnectTimer)
+    rec.reconnectTimer = null
+  }
 }
+
+const MAX_SSE_RECONNECTS = 3
+const SSE_RECONNECT_MS = 15_000
 
 function syncConnection(sessionId: string, rec: SessionBtwRecord): void {
   const active = rec.listeners.size > 0 && (rec.view.open || rec.view.entries.some((e) => e.status === 'running'))
@@ -114,6 +126,7 @@ function syncConnection(sessionId: string, rec: SessionBtwRecord): void {
     try {
       const es = new EventSourceCtor(`${base}${PLUGIN_BTW}/stream?session=${encodeURIComponent(sessionId)}`)
       es.addEventListener('state', (ev) => {
+        rec.sseFailures = 0
         if (typeof ev.data !== 'string') return
         try {
           const next = JSON.parse(ev.data) as BtwSessionView
@@ -123,9 +136,19 @@ function syncConnection(sessionId: string, rec: SessionBtwRecord): void {
         }
       })
       es.onerror = () => {
-        // Fall back to short polling while open/running if SSE fails
+        // Fall back to short polling while open/running if SSE fails, with bounded SSE recovery.
         closeTransport(rec)
         startPollFallback(sessionId, rec)
+        if (rec.sseFailures < MAX_SSE_RECONNECTS && rec.listeners.size > 0) {
+          rec.sseFailures += 1
+          rec.reconnectTimer = setTimeout(() => {
+            rec.reconnectTimer = null
+            if (rec.listeners.size === 0) return
+            closeTransport(rec)
+            syncConnection(sessionId, rec)
+          }, SSE_RECONNECT_MS)
+          ;(rec.reconnectTimer as unknown as { unref?: () => void }).unref?.()
+        }
       }
       rec.es = es
       return

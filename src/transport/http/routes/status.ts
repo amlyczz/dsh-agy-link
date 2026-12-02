@@ -38,6 +38,21 @@ function uiAndCommandFlags(cfg: ReturnType<HostServices['getConfig']>) {
   }
 }
 
+function collectAccountModels(
+  catalog: HostServices['catalog'],
+  accounts: readonly { id: string }[],
+): Record<string, Array<{ id: string; name: string; efforts: string[] }>> {
+  const out: Record<string, Array<{ id: string; name: string; efforts: string[] }>> = {}
+  if (typeof catalog.getAccountCatalog !== 'function') return out
+  for (const acc of accounts) {
+    const accCat = catalog.getAccountCatalog(acc.id)
+    if (accCat && accCat.source === 'discovered' && accCat.models.length > 0) {
+      out[acc.id] = sanitizeCatalogEntries(accCat.models).entries
+    }
+  }
+  return out
+}
+
 function handleStatus(services: HostServices, req: unknown, res: unknown): void {
   const { getConfig, bin, store, pool, quota, warmup, catalog, auth, poolAuth, adapter, acpPool, backgroundWakeup, translation, lastRun } = services
   const { version: versionCache, dormantReason } = services.status
@@ -73,15 +88,7 @@ function handleStatus(services: HostServices, req: unknown, res: unknown): void 
         const catalogCount = typeof catalog.getModelsForAccount === 'function'
           ? sanitizedCatalogModels.length
           : activeCat.models.length
-        const accountModels: Record<string, Array<{ id: string; name: string; efforts: string[] }>> = {}
-        if (typeof catalog.getAccountCatalog === 'function') {
-          for (const acc of poolData?.accounts ?? []) {
-            const accCat = catalog.getAccountCatalog(acc.id)
-            if (accCat && accCat.source === 'discovered' && accCat.models.length > 0) {
-              accountModels[acc.id] = sanitizeCatalogEntries(accCat.models).entries
-            }
-          }
-        }
+        const accountModels = collectAccountModels(catalog, poolData?.accounts ?? [])
         const rawAcpStatus = typeof acpPool?.status === 'function' ? acpPool.status() : null
         const acpStatus = rawAcpStatus && typeof rawAcpStatus === 'object' && 'availableCommands' in rawAcpStatus
           ? (({ availableCommands: _omit, ...rest }) => rest)(rawAcpStatus as Record<string, unknown>)
@@ -126,6 +133,7 @@ function handleStatus(services: HostServices, req: unknown, res: unknown): void 
           // its own click, which cleared the moment the route answered — so a
           // ~55s serial cascade showed no progress at all.
           quotaRefreshing: typeof quota?.refreshingAccounts === 'function' ? quota.refreshingAccounts() : [],
+          quotaRefreshAll: typeof quota?.isRefreshingAll === 'function' ? quota.isRefreshingAll() : false,
           warmupState: typeof warmup?.status === 'function' ? warmup.status() : null,
           // Live agy-internal subagents per session (header badge). Empty when idle.
           subagents: snapshotSubagents(),

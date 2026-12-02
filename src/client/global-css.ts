@@ -292,6 +292,7 @@ body.dark,
 	border-radius: 50%;
 }
 .agy-card-hover {
+	contain: layout style;
 	transition: border-color 0.12s ease;
 }
 html:not(.agy-scrolling) .agy-card-hover:hover {

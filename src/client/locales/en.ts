@@ -394,4 +394,10 @@ export const en: AgyDictionary = {
   'config.addDirs': 'Extra workspace directories (--add-dir)',
   'config.addDirsDesc': 'Additional workspace directories mounted for every CLI and ACP turn (comma or newline separated; leave blank for primary workspace only).',
   'config.addDirsPlaceholder': 'e.g. /path/one, /path/two',
+  'account.warmupQueued': 'Queued',
+  'account.warmupQueuedTitle': 'Queued for pool warmup',
+  'warmup.cardOk': 'Recent warmup succeeded',
+  'warmup.cardSkipped': 'Warmup skipped: {reason}',
+  'warmup.cardFailed': 'Recent warmup failed',
+  'warmup.cardFailedWithError': 'Recent warmup failed: {error}',
 }

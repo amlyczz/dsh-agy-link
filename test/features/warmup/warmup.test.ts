@@ -579,3 +579,63 @@ test('WarmupService.status() tracks live progress + lastRun, retries backoff wit
     rmSync(dir, { recursive: true, force: true })
   }
 })
+
+test('WarmupService.status().accountStates flags sliding-idle unactivated windows and clears them after warmup succeeds', async () => {
+  const dir = mkdtempSync(join(tmpdir(), 'warmup-account-states-'))
+  try {
+    const now = Date.now()
+    const updatedAt = now - 5_000
+    const sliding5h = new Date(updatedAt + 5 * 3_600_000 - 3_000).toISOString()
+    const slidingWeekly = new Date(updatedAt + 7 * 86_400_000 - 3_000).toISOString()
+    const eleAcc: ManagedAccount = {
+      id: 'acc_ele',
+      alias: 'ele',
+      email: 'ele@example.com',
+      dir: '',
+      enabled: true,
+      createdAt: now - 86_400_000,
+      cooldowns: {},
+      quotas: {
+        google: {
+          remainingFraction: 1,
+          resetTime: sliding5h,
+          weeklyFraction: 1,
+          weeklyResetTime: slidingWeekly,
+          updatedAt,
+        },
+      },
+    }
+
+    const history = new WarmupHistoryStore(join(dir, 'history.json'))
+    // Historical failed + parked entry from before restart
+    history.record('ele@example.com:google:failed', now - 60_000)
+    history.record('ele@example.com:google:parked', now - 60_000)
+
+    const svc = new WarmupService(
+      { getAccounts: () => [eleAcc] } as unknown as AccountPoolManager,
+      {} as unknown as QuotaService,
+      () => '',
+      () => null,
+      () => ({ autoWarmup: false, warmupModels: ['gemini-3.8-flash'], warmupWindows: 'both' } as unknown as PluginConfig),
+      () => undefined,
+      history,
+      {
+        bin: () => '/usr/local/bin/agy',
+        runCliProbe: async () => ({ code: 0, stdout: JSON.stringify({ event: 'result', result: { status: 'SUCCESS', response: 'ok', usage: { total_tokens: 10 } } }), stderr: '', durationMs: 5 }),
+      },
+    )
+
+    const before = svc.status().accountStates?.acc_ele
+    assert.ok(before)
+    assert.deepEqual(before.unactivatedWindows, ['google:5h', 'google:weekly'])
+    assert.equal(before.lastStatus, 'failed')
+
+    await svc.warmupAccount(eleAcc, { force: true, now })
+    const after = svc.status().accountStates?.acc_ele
+    assert.ok(after)
+    assert.equal(after.unactivatedWindows, undefined)
+    assert.equal(after.lastStatus, 'ok')
+  } finally {
+    rmSync(dir, { recursive: true, force: true })
+  }
+})

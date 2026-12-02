@@ -99,23 +99,18 @@ export const PREFERRED_CLAUDE_OPUS = 'claude-opus-5-5'
 export const PREFERRED_OPENAI = 'gpt-oss-120b-medium'
 
 /**
- * Offline/signed-out lineup. Mirrors `agy models` (agy 1.5.15) —
+ * Offline/signed-out lineup. Mirrors `agy models` (agy 1.5.20) —
  * same ids, same effort sets, same order.
  */
 export const DEFAULT_FALLBACK_MODELS: readonly FallbackModelDef[] = [
-  { id: 'gemini-4-carbon', name: 'Gemini 4 Carbon', efforts: ['low', 'medium', 'high'] },
   { id: 'gemini-4-neon', name: 'Gemini 4 Neon', efforts: ['low', 'medium', 'high', 'xhigh'] },
+  { id: 'gemini-4-carbon', name: 'Gemini 4 Carbon', efforts: ['low', 'medium', 'high'] },
   { id: 'gemini-4-hydrogen', name: 'Gemini 4 Hydrogen', efforts: ['low', 'medium', 'high', 'xhigh'] },
-  { id: 'gemini-4-argon', name: 'Gemini 4 Argon', efforts: ['low', 'medium', 'high'] },
-  { id: 'gemini-3.8-flash', name: 'Gemini 3.8 Flash', efforts: ['low', 'medium', 'high'] },
-  { id: 'gemini-3.7-flash', name: 'Gemini 3.7 Flash', efforts: ['low', 'medium', 'high'] },
-  { id: 'gemini-3.6-flash', name: 'Gemini 3.6 Flash', efforts: ['low', 'medium', 'high'] },
-  { id: 'gemini-3.1-pro', name: 'Gemini 3.1 Pro', efforts: ['low', 'high'] },
-  { id: 'claude-opus-5-5', name: 'Claude Opus 5.5', efforts: ['low', 'medium', 'high', 'max'] },
-  { id: 'claude-sonnet-5-5', name: 'Claude Sonnet 5.5', efforts: ['low', 'medium', 'high', 'max'] },
   { id: 'gemini-pro-orchestrator-neon', name: 'Orchestrator (Neon)' },
-  { id: 'gemini-pro-orchestrator', name: 'Orchestrator' },
+  { id: 'gemini-pro-orchestrator', name: 'Orchestrator (Carbon)' },
   { id: 'gemini-pro-orchestrator-argon', name: 'Orchestrator (Argon)' },
+  { id: 'claude-opus-5-5', name: 'Claude Opus 5.5', efforts: ['low', 'medium', 'high'] },
+  { id: 'claude-sonnet-5-5', name: 'Claude Sonnet 5.5', efforts: ['low', 'medium', 'high'] },
 ]
 
 /** Models the plugin treats as the Gemini family for UI filtering. */

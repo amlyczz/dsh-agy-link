@@ -96,7 +96,12 @@ export function createSettingsSection(locale: LocaleLike): (props?: SettingsSect
 			setActiveTabState(tab);
 		};
 
-		useEffect(() => acquireOverlaySuspend(), []);
+		// Embedded Plugins-page views (`isModal: false`) live in the workspace
+		// scroll flow rather than floating above a conversation timeline, so only
+		// true overlays (Modal or DSH Settings dialog) suspend background scanners
+		// and toggle `html.agy-scrolling` during scroll gestures.
+		const isOverlay = _props?.isModal !== false;
+		useEffect(() => (isOverlay ? acquireOverlaySuspend() : undefined), [isOverlay]);
 
 		// Cooldown expiry and quota countdowns are Date.now()-derived while the
 		// payload itself does NOT change when they lapse — tick every 30s (skipped mid-scroll).
@@ -144,8 +149,8 @@ export function createSettingsSection(locale: LocaleLike): (props?: SettingsSect
 
 		return h('div', { className: 'agy-console', style: S.container },
 			renderHeader(t, authPhase === 'ok' || accounts.length > 0, auth.addingAccount, loadingAction !== null,
-				loadingAction === 'warmup:all' || status.warmupState?.running === true,
-				loadingAction === 'refresh:all' || (status.quotaRefreshing?.length ?? 0) > 0,
+				loadingAction === 'warmup:all' || (status.warmupState?.running === true && status.warmupState.scope === 'all'),
+				loadingAction === 'refresh:all' || status.quotaRefreshAll === true,
 				{
 					onAdd: () => { selectTab('accounts'); auth.setAddingAccount(true); },
 					onWarmupAll: () => void accountActions.warmupAccount(),

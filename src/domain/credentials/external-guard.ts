@@ -3,9 +3,14 @@
 //   1. `slot == primary`         -> already holds primary, reuse
 //   2. `slot == lastInstalled`   -> leftover from our own plugin lease, safe to restore
 //   3. `slot ∉ {primary, last}`  -> external manual sign-in (refuse overwrite when respectExternalSignIn is on)
+import type { ManagedAccount } from '../../common/pool-types.ts'
 import {
+  accountTokenFilePath,
+  credentialFingerprint,
   isExternalCredentialGrant,
   isProtectedNonConsumerCredential,
+  readLastInstalledFingerprintAt,
+  readTokenFileRaw,
   sameCredentialGrant,
   writeLastInstalledFingerprintAt,
 } from './docs.ts'
@@ -90,4 +95,66 @@ export function assertPrimarySlotSafeToReassert(opts: {
   log(
     `[agy-link] notice: Windows credential slot holds an unrecognised external sign-in; ${actionLabel ?? 're-asserting saved primary'} (set respectExternalSignIn: true to preserve external sign-ins)`,
   )
+}
+
+/** Guard secondary slot writes when the primary account has been dismissed from the pool. */
+export function assertDismissedPrimarySlotSafe(opts: {
+  liveSlotRaw: string | null | undefined
+  accountRaw: string
+  baseDir: string
+  homeDir: string
+  accounts: readonly ManagedAccount[]
+  respectExternalSignIn: boolean
+}): void {
+  const { liveSlotRaw, accountRaw, baseDir, homeDir, accounts, respectExternalSignIn } = opts
+  if (isProtectedNonConsumerCredential(liveSlotRaw, accountRaw)) {
+    throw new SlotUnavailableError(
+      'Windows Credential Manager holds a non-consumer / GCP Pay-as-you-go Antigravity sign-in. ' +
+        'Refusing to overwrite it with a consumer credential so Antigravity Desktop stays on GCP.',
+      'primary',
+    )
+  }
+  if (!respectExternalSignIn) return
+  const liveFp = credentialFingerprint(liveSlotRaw)
+  if (!liveFp) return
+  const lastInstalled = readLastInstalledFingerprintAt(baseDir)
+  if (lastInstalled && liveFp === lastInstalled) return
+  const poolOwnsLive = accounts.some((acc) => {
+    if (!acc.dir) return false
+    const fp = credentialFingerprint(readTokenFileRaw(accountTokenFilePath(acc, homeDir)))
+    return fp !== null && fp === liveFp
+  })
+  if (!poolOwnsLive) {
+    throw new SlotUnavailableError(
+      'Windows Credential Manager holds an external standalone AGY sign-in while no primary account is in the pool. ' +
+        'Disable `respectExternalSignIn` or add the primary account to allow overwriting it.',
+      'primary',
+    )
+  }
+}
+
+/** Validate an isolated secondary account's token file and ensure it does not duplicate the primary grant. */
+export function validateSecondaryCredential(
+  label: string,
+  primaryRaw: string | null | undefined,
+  accountRaw: string | null,
+): { accountRaw: string; fingerprint: string } {
+  if (!accountRaw) {
+    throw new SlotUnavailableError(
+      `Account ${label} has no stored credential. Sign it in again before using it.`,
+    )
+  }
+  const accountFingerprint = credentialFingerprint(accountRaw)
+  if (!accountFingerprint) {
+    throw new SlotUnavailableError(
+      `Account ${label} has an unreadable credential file. Sign it in again.`,
+    )
+  }
+  if (primaryRaw && sameCredentialGrant(accountRaw, primaryRaw)) {
+    throw new SlotUnavailableError(
+      `Account ${label} holds the SAME credential as the primary account — ` +
+        'its login was overwritten. Sign this account in again to restore its own token.',
+    )
+  }
+  return { accountRaw, fingerprint: accountFingerprint }
 }

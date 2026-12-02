@@ -590,6 +590,28 @@ test('dismissed primary: resolvePrimaryCredential returns null and recoverPrimar
     assert.deepEqual(recovered, { restored: false, reason: 'unverifiable' })
     assert.equal(io.current, q98Raw, 'external q98 sign-in in Windows slot must remain untouched')
     assert.equal(io.writes, 0)
+
+    // With primary dismissed, secondary isolated run still succeeds when respectExternalSignIn: false
+    // unless the live slot holds a non-consumer GCP PayGo doc.
+    const lease = await acquireCredentialSlot(
+      makeAccount('acc_q98', { dir: q98Dir, systemHome: false, email: 'q98@example.com' }),
+      poolOnlyIsolated as unknown as AccountPoolManager,
+      { baseDir, homeDir, io, respectExternalSignIn: false, log: () => {} },
+    )
+    assert.ok(lease)
+    assert.equal(io.current, q98Raw)
+    lease.release()
+    assert.equal(io.current, q98Raw, 'dismissed primary release restores prior slot contents cleanly')
+
+    const paygoIo = memoryIo(gcpPaygoDoc('rt-paygo'))
+    await assert.rejects(
+      () => acquireCredentialSlot(
+        makeAccount('acc_q98', { dir: q98Dir, systemHome: false, email: 'q98@example.com' }),
+        poolOnlyIsolated as unknown as AccountPoolManager,
+        { baseDir, homeDir, io: paygoIo, respectExternalSignIn: false, log: () => {} },
+      ),
+      (err: unknown) => err instanceof SlotUnavailableError && err.target === 'primary',
+    )
   } finally {
     rmSync(root, { recursive: true, force: true })
   }

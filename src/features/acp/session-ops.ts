@@ -1,5 +1,5 @@
 // Session restore & mode/model/effort configuration helpers for AcpProcess.
-import { looksLikeAuthFailure, type PermissionMode } from '../../common/types.ts'
+import { looksLikeAuthFailure, sleepWithAbort, type PermissionMode } from '../../common/types.ts'
 
 /** How a requested session id was resolved when the session was opened. */
 export type AcpSessionOpenStatus = 'cached' | 'resumed' | 'loaded' | 'created'
@@ -16,7 +16,7 @@ export interface AcpSessionConfigState {
 }
 
 export interface AcpSessionOpsHost {
-  request(method: string, params: Record<string, unknown>, timeoutMs?: number): Promise<Record<string, unknown>>
+  request(method: string, params: Record<string, unknown>, timeoutMs?: number, signal?: AbortSignal): Promise<Record<string, unknown>>
   subscribeSession(sessionId: string, listener: (u: Record<string, unknown>) => void): () => void
   rememberModels(sid: string, response: Record<string, unknown>): void
   closeSession(sessionId: string): Promise<void>
@@ -33,7 +33,9 @@ export async function restoreAcpSession(
   sessionId: string,
   cwd: string,
   addDirs?: readonly string[],
+  signal?: AbortSignal,
 ): Promise<{ sessionId: string; status: AcpSessionOpenStatus } | null> {
+  if (signal?.aborted) throw new Error('ACP session restore aborted')
   const baseParams: Record<string, unknown> = {
     sessionId,
     cwd,
@@ -41,12 +43,12 @@ export async function restoreAcpSession(
     ...(addDirs && addDirs.length > 0 ? { additionalDirectories: [...addDirs] } : {}),
   }
   try {
-    const r = await host.request('session/resume', baseParams, 30_000)
+    const r = await host.request('session/resume', baseParams, 30_000, signal)
     const sid = typeof r.sessionId === 'string' && r.sessionId !== '' ? r.sessionId : sessionId
     host.rememberModels(sid, r)
     return { sessionId: sid, status: 'resumed' }
   } catch (err) {
-    if (isAuthRpcError(err)) throw err
+    if (signal?.aborted || isAuthRpcError(err)) throw err
   }
   let replayed = 0
   let cachedReadTokens = 0
@@ -65,17 +67,18 @@ export async function restoreAcpSession(
     }
   })
   try {
-    const r = await host.request('session/load', baseParams, 30_000)
+    const r = await host.request('session/load', baseParams, 30_000, signal)
     const sid = typeof r.sessionId === 'string' && r.sessionId !== '' ? r.sessionId : sessionId
     host.rememberModels(sid, r)
-    if (replayed === 0) await new Promise((r2) => setTimeout(r2, 300))
+    if (replayed === 0) await sleepWithAbort(300, signal)
+    if (signal?.aborted) throw new Error('ACP session/load aborted')
     if (replayed === 0 && cachedReadTokens === 0) {
       void host.closeSession(sid)
       return null
     }
     return { sessionId: sid, status: 'loaded' }
   } catch (err) {
-    if (isAuthRpcError(err)) throw err
+    if (signal?.aborted || isAuthRpcError(err)) throw err
     return null
   } finally {
     unsub()
@@ -92,19 +95,23 @@ export async function applyAcpSessionConfig(
   sid: string,
   prev: AcpSessionConfigState | undefined,
   opts: { mode: PermissionMode; model: string; effort: string },
+  signal?: AbortSignal,
 ): Promise<AcpSessionConfigState> {
+  if (signal?.aborted) throw new Error('ACP session config aborted')
   const { mode, model, effort } = opts
   let appliedMode = prev?.mode ?? ''
   if (prev?.mode !== mode) {
     if (mode !== 'skip') {
-      const ok = await host.request('session/set_mode', { sessionId: sid, modeId: mode }, 15_000)
+      const ok = await host.request('session/set_mode', { sessionId: sid, modeId: mode }, 15_000, signal)
         .then(() => true)
         .catch(() => false)
+      if (signal?.aborted) throw new Error('ACP session config aborted')
       if (ok) appliedMode = mode
     } else if (prev?.mode && prev.mode !== 'skip') {
-      const ok = await host.request('session/set_mode', { sessionId: sid, modeId: 'default' }, 15_000)
+      const ok = await host.request('session/set_mode', { sessionId: sid, modeId: 'default' }, 15_000, signal)
         .then(() => true)
         .catch(() => false)
+      if (signal?.aborted) throw new Error('ACP session config aborted')
       if (ok) appliedMode = 'skip'
     } else {
       appliedMode = 'skip'
@@ -116,24 +123,27 @@ export async function applyAcpSessionConfig(
   if (modelChanged) {
     const atomicId = effort !== '' && !model.endsWith('-' + effort) ? `${model}-${effort}` : model
     if (host.sessionModelsFor(sid)?.has(atomicId)) {
-      appliedAtomically = await host.request('session/set_model', { sessionId: sid, modelId: atomicId }, 15_000)
+      appliedAtomically = await host.request('session/set_model', { sessionId: sid, modelId: atomicId }, 15_000, signal)
         .then(() => true)
         .catch(() => false)
+      if (signal?.aborted) throw new Error('ACP session config aborted')
       if (appliedAtomically) appliedModel = model
     }
     if (!appliedAtomically) {
-      const ok = await host.request('session/set_config_option', { sessionId: sid, configId: 'model', value: model }, 15_000)
+      const ok = await host.request('session/set_config_option', { sessionId: sid, configId: 'model', value: model }, 15_000, signal)
         .then(() => true)
         .catch(() => false)
+      if (signal?.aborted) throw new Error('ACP session config aborted')
       if (ok) appliedModel = model
     }
   }
   const effortToSend = effort !== '' ? effort : modelChanged ? '' : (prev?.effort ?? '')
   let appliedEffort = appliedAtomically ? effortToSend : (modelChanged ? '' : (prev?.effort ?? ''))
   if (!appliedAtomically && effortToSend !== '' && (modelChanged || prev?.effort !== effortToSend)) {
-    const ok = await host.request('session/set_config_option', { sessionId: sid, configId: 'thought_level', value: effortToSend }, 15_000)
+    const ok = await host.request('session/set_config_option', { sessionId: sid, configId: 'thought_level', value: effortToSend }, 15_000, signal)
       .then(() => true)
       .catch(() => false)
+    if (signal?.aborted) throw new Error('ACP session config aborted')
     if (ok) appliedEffort = effortToSend
   }
   return { mode: appliedMode, model: appliedModel, effort: appliedEffort }

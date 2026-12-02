@@ -98,6 +98,11 @@ export class WarmupHistoryStore {
     }
   }
 
+  /** In-memory timestamp map snapshot for read-only UI status derivation (no disk I/O). */
+  entriesSnapshot(): ReadonlyMap<string, number> {
+    return new Map(this.history)
+  }
+
   clear(): void {
     this.history.clear()
     this.save()

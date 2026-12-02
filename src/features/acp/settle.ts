@@ -10,7 +10,9 @@ import {
   failureBannerAfter,
   isAgyFailureBanner,
   isTransientUpstreamBanner,
+  sleepWithAbort,
   TrailingBannerTracker,
+  transientRetryDelayMs,
 } from '../../common/types.ts'
 import type { RunRecording } from '../../host/recording.ts'
 import type { RunOutcome } from '../../host/runner.ts'
@@ -22,9 +24,16 @@ import type { AcpProcess } from './client.ts'
 import type { acpPromptResultToAgyEvent } from './protocol.ts'
 import { firstLine } from './turn-format.ts'
 
-export { extractAgyFailureBanner, failureBannerAfter, isAgyFailureBanner, isTransientUpstreamBanner, TrailingBannerTracker }
+export { extractAgyFailureBanner, failureBannerAfter, isAgyFailureBanner, isTransientUpstreamBanner, sleepWithAbort, TrailingBannerTracker }
 
 const INVALID_OUTPUT_RE = /model produced invalid output/i
+
+export interface AcpPromptFlags {
+  sawText: boolean
+  sawThinking: boolean
+  sawTools: boolean
+  sawRealOutput: boolean
+}
 
 /**
  * True when an ACP prompt ended with either an empty thinking-only turn (no
@@ -44,27 +53,7 @@ export function shouldSelfHealAcpResult(
 export const MAX_ACP_MID_TURN_TRANSIENT_RETRIES = 2
 
 /** Delay (ms) before retrying a mid-turn transient upstream banner on the same ACP session. */
-export function transientAcpRetryDelayMs(attempt: number): number {
-  if (process.env.NODE_TEST_CONTEXT !== undefined) return 0
-  return attempt <= 1 ? 1_000 : 2_500
-}
-
-/** Abort-aware delay helper shared by mid-turn transient retries. */
-export function sleepWithAbort(ms: number, signal?: AbortSignal): Promise<void> {
-  if (ms <= 0 || signal?.aborted) return Promise.resolve()
-  return new Promise((resolve) => {
-    const onAbort = () => {
-      clearTimeout(timer)
-      resolve()
-    }
-    const timer = setTimeout(() => {
-      signal?.removeEventListener('abort', onAbort)
-      resolve()
-    }, ms)
-    timer.unref?.()
-    signal?.addEventListener('abort', onAbort, { once: true })
-  })
-}
+export const transientAcpRetryDelayMs = transientRetryDelayMs
 
 /** Inspect both streamed trailing banner and result envelope for a failure banner. */
 export function extractTrailingAcpBanner(
@@ -89,13 +78,14 @@ export async function recoverAcpPromptResult(opts: {
   sid: string
   initialResEv: ReturnType<typeof acpPromptResultToAgyEvent>
   banners: TrailingBannerTracker
-  flags: { sawText: boolean; sawThinking: boolean; sawTools: boolean; sawRealOutput: boolean }
+  flags: AcpPromptFlags | (() => AcpPromptFlags)
   canRetryTurn: () => boolean
   nudgeAndRefresh: () => Promise<ReturnType<typeof acpPromptResultToAgyEvent>>
 }): Promise<{ resEv: ReturnType<typeof acpPromptResultToAgyEvent>; selfHealed: boolean; danglingBanner: string | null }> {
+  const readFlags = () => (typeof opts.flags === 'function' ? opts.flags() : opts.flags)
   let resEv = opts.initialResEv
   let selfHealed = false
-  if (opts.canRetryTurn() && shouldSelfHealAcpResult(resEv, opts.flags)) {
+  if (opts.canRetryTurn() && shouldSelfHealAcpResult(resEv, readFlags())) {
     selfHealed = true
     opts.deps.log?.(`acp self-heal: retrying empty/invalid model output on same session ${opts.sid}`)
     resEv = await opts.nudgeAndRefresh()
@@ -104,7 +94,7 @@ export async function recoverAcpPromptResult(opts: {
   let danglingBanner = extractTrailingAcpBanner(opts.banners.current, resEv)
   while (
     transientRetries < MAX_ACP_MID_TURN_TRANSIENT_RETRIES &&
-    opts.flags.sawRealOutput &&
+    readFlags().sawRealOutput &&
     danglingBanner !== null &&
     isTransientUpstreamBanner(danglingBanner) &&
     opts.canRetryTurn()

@@ -17,6 +17,11 @@ import type {
 } from '../../common/warmup-types.ts'
 import type { AccountPoolManager } from '../../host/pool.ts'
 import type { QuotaService } from '../../host/quota.ts'
+import {
+  deriveWarmupAccountStates,
+  summarizeAccountOutcome,
+  type AccountWarmupOutcome,
+} from './account-state.ts'
 import { WarmupHistoryStore } from './history.ts'
 import {
   runWarmupProbe,
@@ -109,6 +114,7 @@ export class WarmupService {
   private readonly recentHistory: WarmupAuditEntry[] = []
   private readonly resetObservations = new Map<string, ResetObservation>()
   private readonly slidingIdleKeys = new Set<string>()
+  private readonly lastAccountOutcomes = new Map<string, AccountWarmupOutcome>()
 
   constructor(
     private readonly pool: AccountPoolManager,
@@ -329,6 +335,12 @@ export class WarmupService {
         ? { ...this.lastRun, accounts: this.lastRun.accounts.map((a) => ({ ...a })) }
         : null,
       recentHistory: this.recentHistory.map((e) => ({ ...e })),
+      accountStates: deriveWarmupAccountStates({
+        accounts: this.pool.getAccounts(),
+        slidingIdleKeys: this.slidingIdleKeys,
+        historyEntries: this.history.entriesSnapshot(),
+        outcomes: this.lastAccountOutcomes,
+      }),
     }
   }
 
@@ -428,6 +440,8 @@ export class WarmupService {
       }
       return results
     } finally {
+      const outcome = summarizeAccountOutcome(results, Date.now())
+      if (outcome) this.lastAccountOutcomes.set(account.id, outcome)
       if (trackStandalone) {
         this.activeCompleted = 1
         this.lastRun = summarizeWarmupRun(account.id, now, results)

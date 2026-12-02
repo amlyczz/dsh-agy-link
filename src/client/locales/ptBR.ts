@@ -394,4 +394,10 @@ export const ptBR: AgyDictionary = {
   'config.addDirs': 'Diretórios extras de workspace (--add-dir)',
   'config.addDirsDesc': 'Diretórios adicionais montados em todas as sessões CLI e ACP (separados por vírgula ou quebra de linha; vazio usa só o workspace atual).',
   'config.addDirsPlaceholder': 'ex.: /caminho/um, /caminho/dois',
+  'account.warmupQueued': 'Na fila',
+  'account.warmupQueuedTitle': 'Na fila aguardando aquecimento do pool',
+  'warmup.cardOk': 'Aquecimento recente concluído',
+  'warmup.cardSkipped': 'Aquecimento ignorado: {reason}',
+  'warmup.cardFailed': 'Falha no aquecimento recente',
+  'warmup.cardFailedWithError': 'Falha no aquecimento recente: {error}',
 }

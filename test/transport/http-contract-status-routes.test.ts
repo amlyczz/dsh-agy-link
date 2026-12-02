@@ -173,18 +173,22 @@ test('/status reflects bin/dormant/last-run/pool proxy and announces no method g
 })
 
 test('/status forwards the account ids the host is refreshing right now', async () => {
-  const withIds = fakeServices({ quota: { refreshingAccounts: () => ['a1', 'a2'] } })
+  const withIds = fakeServices({ quota: { refreshingAccounts: () => ['a1', 'a2'], isRefreshingAll: () => true } })
   const webServer = fakeWebServer()
   registerRoutes(webServer, withIds)
   const captured = await invoke(routeFor(webServer.routes, '/plugins/agy-link/status'), fakeReq('GET'))
-  assert.deepEqual((captured.json() as Record<string, unknown>).quotaRefreshing, ['a1', 'a2'])
+  const body = captured.json() as Record<string, unknown>
+  assert.deepEqual(body.quotaRefreshing, ['a1', 'a2'])
+  assert.equal(body.quotaRefreshAll, true)
 
   // A host double without the method must degrade to an empty list, not throw.
   const withoutMethod = fakeServices({ quota: {} })
   const ws2 = fakeWebServer()
   registerRoutes(ws2, withoutMethod)
   const second = await invoke(routeFor(ws2.routes, '/plugins/agy-link/status'), fakeReq('GET'))
-  assert.deepEqual((second.json() as Record<string, unknown>).quotaRefreshing, [])
+  const secondBody = second.json() as Record<string, unknown>
+  assert.deepEqual(secondBody.quotaRefreshing, [])
+  assert.equal(secondBody.quotaRefreshAll, false)
   // availableCommands is stripped from HTTP /status to avoid 20KB+ per-poll bloat.
   const withCmds = fakeServices({
     acpPool: { status: () => ({ activeProcesses: 1, sessions: 1, keys: ['k1'], availableCommands: [{ name: 'plan', description: 'big' }] }) },

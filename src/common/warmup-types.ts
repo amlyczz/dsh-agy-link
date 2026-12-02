@@ -35,6 +35,15 @@ export interface WarmupAuditEntry {
   skipReason?: string
 }
 
+export interface WarmupAccountState {
+  /** Keys formatted as `<family>:<5h|weekly>` that still exhibit sliding-idle reset timestamps. */
+  unactivatedWindows?: string[]
+  lastStatus?: 'ok' | 'skipped' | 'failed'
+  lastAt?: number
+  lastError?: string
+  skipReason?: string
+}
+
 export interface WarmupStatusSnapshot {
   running: boolean
   scope: 'all' | string | null
@@ -45,4 +54,5 @@ export interface WarmupStatusSnapshot {
   total: number
   lastRun: WarmupLastRunSnapshot | null
   recentHistory?: WarmupAuditEntry[]
+  accountStates?: Record<string, WarmupAccountState>
 }

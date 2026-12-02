@@ -48,6 +48,8 @@ export interface PromptFailureInput {
   /** Families the live quota controller cooled down during the turn. */
   cooledInLiveFamilies: ReadonlySet<ModelFamily>
   startedAt: number
+  /** Trailing upstream/policy failure banner extracted by the turn loop, if any. */
+  failureBanner?: string
 }
 
 /** Join error fragments while dropping exact/substring duplicates already captured. */
@@ -92,23 +94,24 @@ export function buildPromptFailure(opts: PromptFailureInput): AcpPromptOutcome {
     stdoutHead: '',
     runLogText: logText,
   }
-  const networkStreak = isTransportFailure(evidence) ? deps.noteNetworkFailure(input.sessionKey) : 0
+  const transport = isTransportFailure(evidence)
   const failure = classifyFailure({
     cfg,
     outcome,
     parser: new StreamJsonParser(),
     sawAuthFailure: looksLikeAuthFailure(rawErrText),
     consumable: false,
-    transportFailure: isTransportFailure(evidence),
+    transportFailure: transport,
     keyringJitter: looksLikeAuthVerificationJitter(`${errText} ${logText}`),
     rawErrText,
     isRateLimit: looksLikeRateLimit(rawErrText),
     silentTimeout: timedOut && !opts.emittedAny,
+    ...(opts.failureBanner !== undefined ? { failureBanner: opts.failureBanner } : {}),
   }) ?? { kind: aborted ? 'aborted' : 'error', code: Err.AGY_ERROR, message: msg }
-  // A transport failure that reaches the caller without a backoff makes the CLI
-  // fallback retry instantly into the same dead egress.
-  if (networkStreak > 0 && failure.retryAfterMs === undefined) {
-    failure.retryAfterMs = networkRetryDelayMs(networkStreak)
+  // A transport or capacity-overload failure without a backoff makes the retry
+  // path hammer the same upstream instantly.
+  if ((transport || failure.code === Err.OVERLOADED) && failure.retryAfterMs === undefined) {
+    failure.retryAfterMs = networkRetryDelayMs(deps.noteNetworkFailure(input.sessionKey))
   }
   return {
     failure,

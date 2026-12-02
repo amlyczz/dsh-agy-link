@@ -31,6 +31,7 @@ import { renderFamilyQuotaBar, renderQuotaUnavailableNote } from './QuotaPanel.t
 import {
 	renderActionButtons,
 	renderAliasEditor,
+	renderCardWarmupNote,
 	renderChildModels,
 	renderProxyEditor,
 	type AccountsPanelHandlers,
@@ -63,6 +64,29 @@ export interface AccountsPanelProps {
 	handlers: AccountsPanelHandlers;
 }
 
+function resolveCardWarmupState(
+	warmupState: WarmupStatusSnapshot | null | undefined,
+	loadingAction: string | null,
+	accId: string,
+) {
+	const curIdx = warmupState?.currentAccountId ? warmupState.activeAccountIds.indexOf(warmupState.currentAccountId) : -1;
+	const accIdx = warmupState?.running ? warmupState.activeAccountIds.indexOf(accId) : -1;
+	const isWarming = loadingAction === `warmup:${accId}` || (
+		warmupState?.running === true && (
+			warmupState.currentAccountId ? warmupState.currentAccountId === accId : (warmupState.scope === accId && accIdx >= 0)
+		)
+	);
+	const isWarmupQueued = !isWarming
+		&& warmupState?.running === true
+		&& warmupState.scope === 'all'
+		&& accIdx >= 0
+		&& (curIdx < 0 || accIdx > curIdx);
+	const accWarmup = warmupState?.accountStates?.[accId];
+	const unactivated = new Set(accWarmup?.unactivatedWindows ?? []);
+	const inLastRun = Boolean(warmupState?.lastRun?.accounts?.some((a) => a.accountId === accId));
+	return { isWarming, isWarmupQueued, accWarmup, unactivated, inLastRun };
+}
+
 export function AccountsPanel(props: AccountsPanelProps): unknown {
 	const {
 		t, pool, accounts, accountModels, loadingAction, quotaRefreshing = [], warmupState,
@@ -83,8 +107,8 @@ export function AccountsPanel(props: AccountsPanelProps): unknown {
 		const authState = accountAuthState(acc);
 		const isAuthRequired = authState !== 'healthy';
 		const isFullyCooling = isAccountFullyCooling(acc, now);
-		const isSyncing = loadingAction === `refresh:${acc.id}` || loadingAction === 'refresh:all' || quotaRefreshing.includes(acc.id);
-		const isWarming = loadingAction === `warmup:${acc.id}` || (warmupState?.running === true && warmupState.activeAccountIds.includes(acc.id));
+		const isSyncing = loadingAction === `refresh:${acc.id}` || (loadingAction === 'refresh:all' && acc.enabled) || quotaRefreshing.includes(acc.id);
+		const { isWarming, isWarmupQueued, accWarmup, unactivated, inLastRun } = resolveCardWarmupState(warmupState, loadingAction, acc.id);
 		// A real pin is "in use" (blue); an eligibility prediction uses a quieter accent.
 		const frameFamilies = QUOTA_FAMILIES.filter((fam) =>
 			(fam === 'google' || fam === 'argon') &&
@@ -130,6 +154,8 @@ export function AccountsPanel(props: AccountsPanelProps): unknown {
 				canSetActive: canSetFamActive,
 				settingActive: loadingAction === `active:${acc.id}:${familyKey}`,
 				clearingCooldown: loadingAction === `clearCooldown:${acc.id}:${familyKey}`,
+				unactivated5h: unactivated.has(`${familyKey}:5h`),
+				unactivatedWeekly: unactivated.has(`${familyKey}:weekly`),
 				onSetActive: () => void handlers.setActiveAccount(acc.id, familyKey),
 				onClearCooldown: () => void handlers.clearCooldown(acc.id, familyKey),
 			});
@@ -144,11 +170,12 @@ export function AccountsPanel(props: AccountsPanelProps): unknown {
 			style: cardStyle,
 		},
 			renderCardHeader(t, acc, {
-				isPrimary, isAuthRequired, authState, dotColor, isEditingProxy, isSyncing, isWarming, isEditingAlias,
+				isPrimary, isAuthRequired, authState, dotColor, isEditingProxy, isSyncing, isWarming, isWarmupQueued, isEditingAlias,
 				displayAlias, accountModelIds: accountModels?.[acc.id]?.map((m) => m.id), accIndex, accounts, pool, loadingAction, accountActionBusy, handlers, setEditingProxyId, setEditingAliasId,
 			}),
 			h('div', { key: 'agy-body', style: S.quotaBox },
 				renderQuotaUnavailableNote(t, acc),
+				renderCardWarmupNote(t, accWarmup, inLastRun),
 				renderQuotaBar('Gemini', 'google'),
 				// Merged group: an extra argon row is not a second ledger (2026-11-25).
 				(!argonSharesGoogleGroup(acc) && (acc.quotas.argon !== undefined || isFamilyInCooldown(acc, 'argon', now))) ? renderQuotaBar('Argon', 'argon') : null,
@@ -203,6 +230,7 @@ interface CardHeaderCtx {
 	isEditingAlias: boolean;
 	isSyncing: boolean;
 	isWarming: boolean;
+	isWarmupQueued: boolean;
 	displayAlias: string;
 	accountModelIds?: readonly string[];
 	accIndex: number;
@@ -367,7 +395,7 @@ function renderHeaderBadges(t: Translator, acc: ManagedAccount, ctx: CardHeaderC
 		) : null,
 		h('span', {
 			className: 'agy-pulse-dot',
-			style: { color: dotColor, background: dotColor, boxShadow: '0 0 6px currentColor', marginLeft: '1px' },
+			style: { color: dotColor, background: dotColor, boxShadow: '0 0 0 2px color-mix(in srgb, currentColor 22%, transparent)', marginLeft: '1px' },
 		}),
 		h('span', {
 			className: 'agy-card-alias',
@@ -419,7 +447,7 @@ function renderMetaRow(t: Translator, acc: ManagedAccount, ctx: CardHeaderCtx): 
 
 function renderCardHeader(t: Translator, acc: ManagedAccount, ctx: CardHeaderCtx): unknown {
 	const {
-		isEditingProxy, isAuthRequired, isSyncing, isWarming, displayAlias, accounts, pool, loadingAction, accountActionBusy, handlers, setEditingProxyId,
+		isEditingProxy, isAuthRequired, isSyncing, isWarming, isWarmupQueued, displayAlias, accounts, pool, loadingAction, accountActionBusy, handlers, setEditingProxyId,
 	} = ctx;
 	return h('div', {
 		className: 'agy-card-header',
@@ -443,7 +471,7 @@ function renderCardHeader(t: Translator, acc: ManagedAccount, ctx: CardHeaderCtx
 		},
 			renderHeaderBadges(t, acc, ctx),
 			renderActionButtons(t, acc, {
-				isEditingProxy, isAuthRequired, isSyncing, isWarming, displayAlias,
+				isEditingProxy, isAuthRequired, isSyncing, isWarming, isWarmupQueued, displayAlias,
 				showRemove: accounts.length > 1, pool, loadingAction, accountActionBusy, handlers, setEditingProxyId,
 			}),
 		),

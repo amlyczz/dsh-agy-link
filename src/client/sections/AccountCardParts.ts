@@ -4,6 +4,7 @@
 import type { AccountModelDisplayItem } from '../../common/account-models.ts';
 import type { AccountPoolData, ManagedAccount } from '../../common/pool-types.ts';
 import type { QuotaFamily } from '../../common/quota-bench.ts';
+import type { WarmupAccountState } from '../../common/warmup-types.ts';
 import { effortLabel } from '../../common/reasoning.ts';
 import { h } from '../react.ts';
 import { uiIcon } from '../icons.ts';
@@ -31,6 +32,7 @@ export function renderActionButtons(t: Translator, acc: ManagedAccount, ctx: {
 	isAuthRequired: boolean;
 	isSyncing: boolean;
 	isWarming: boolean;
+	isWarmupQueued?: boolean;
 	displayAlias: string;
 	showRemove: boolean;
 	pool: AccountPoolData | undefined;
@@ -39,7 +41,7 @@ export function renderActionButtons(t: Translator, acc: ManagedAccount, ctx: {
 	handlers: AccountsPanelHandlers;
 	setEditingProxyId: (id: string | null) => void;
 }): unknown {
-	const { isEditingProxy, isAuthRequired, isSyncing, isWarming, displayAlias, showRemove, pool, loadingAction, accountActionBusy, handlers, setEditingProxyId } = ctx;
+	const { isEditingProxy, isAuthRequired, isSyncing, isWarming, isWarmupQueued = false, displayAlias, showRemove, pool, loadingAction, accountActionBusy, handlers, setEditingProxyId } = ctx;
 	const effectiveProxy = acc.proxyUrl || pool?.systemProxy;
 	return h('div', {
 		className: 'agy-card-actions',
@@ -74,10 +76,14 @@ export function renderActionButtons(t: Translator, acc: ManagedAccount, ctx: {
 		acc.enabled && !isAuthRequired ? h(Button, {
 			variant: 'default', size: 'sm', className: 'agy-btn',
 			style: { gap: '3px', fontSize: '11px', padding: '1px 6px', height: '22px', justifyContent: 'center' },
-			title: t('account.warmupTitle'),
-			disabled: isWarming,
+			title: isWarmupQueued ? t('account.warmupQueuedTitle') : t('account.warmupTitle'),
+			disabled: isWarming || isWarmupQueued,
 			onClick: () => void handlers.warmupAccount(acc.id),
-		}, ...(isWarming ? [Spinner(), t('account.warmingUp')] : [uiIcon('flame', 10, 'var(--agy-status-warm, #f97316)'), ` ${t('account.warmup')}`])) : null,
+		}, ...(isWarming
+			? [Spinner(), t('account.warmingUp')]
+			: isWarmupQueued
+				? [uiIcon('flame', 10, 'var(--agy-text-tertiary)'), ` ${t('account.warmupQueued')}`]
+				: [uiIcon('flame', 10, 'var(--agy-status-warm, #f97316)'), ` ${t('account.warmup')}`])) : null,
 		h(Button, {
 			variant: isEditingProxy ? 'primary' : 'default', size: 'sm', className: 'agy-btn',
 			style: { gap: '3px', fontSize: '11px', padding: '1px 6px', height: '22px' },
@@ -171,4 +177,59 @@ export function renderProxyEditor(
 		onSave: () => void handlers.saveProxy(acc.id),
 		onCancel: () => setEditingProxyId(null),
 	});
+}
+
+export function renderCardWarmupNote(
+	t: Translator,
+	state: WarmupAccountState | undefined,
+	inLastRun: boolean,
+): unknown {
+	if (!state?.lastStatus) return null;
+	if ((state.lastStatus === 'ok' || state.lastStatus === 'skipped') && !inLastRun) return null;
+	const isFailed = state.lastStatus === 'failed';
+	const isOk = state.lastStatus === 'ok';
+	const rawErr = state.lastError?.trim() ?? '';
+	const compactErr = rawErr.length > 76 ? `${rawErr.slice(0, 75)}…` : rawErr;
+	const label = isFailed
+		? (compactErr ? t('warmup.cardFailedWithError', { error: compactErr }) : t('warmup.cardFailed'))
+		: isOk
+			? t('warmup.cardOk')
+			: t('warmup.cardSkipped', { reason: state.skipReason || '-' });
+	const toneText = isFailed
+		? 'var(--agy-quota-low-text)'
+		: isOk
+			? 'var(--agy-quota-high-text)'
+			: 'var(--agy-text-secondary)';
+	const toneBg = isFailed
+		? 'var(--agy-quota-low-bg)'
+		: isOk
+			? 'var(--agy-quota-high-bg)'
+			: 'var(--agy-bg-subbox)';
+	const toneBorder = isFailed
+		? 'var(--agy-quota-low-border)'
+		: isOk
+			? 'var(--agy-quota-high-border)'
+			: 'var(--agy-border-box)';
+	return h('div', {
+		key: 'agy-card-warmup-note',
+		className: `agy-card-warmup-note agy-card-warmup-${state.lastStatus}`,
+		title: rawErr || label,
+		style: {
+			display: 'flex',
+			alignItems: 'center',
+			gap: '5px',
+			margin: '2px 0 5px 0',
+			padding: '3px 7px',
+			borderRadius: '6px',
+			fontSize: '10.5px',
+			fontWeight: 600,
+			color: toneText,
+			background: toneBg,
+			border: `1px solid ${toneBorder}`,
+			wordBreak: 'break-word',
+		},
+	},
+		uiIcon(isFailed ? 'alert' : isOk ? 'check' : 'flame', 10, toneText),
+		h('span', null, label),
+	);
 }

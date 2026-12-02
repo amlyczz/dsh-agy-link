@@ -58,6 +58,9 @@ try {
   process.exit(1)
 }
 
+child.stdin?.on('error', () => {
+  /* child exited early; avoid uncaught EPIPE */
+})
 child.on('error', (err) => {
   log('child error: ' + err.message)
   process.exit(1)
@@ -81,7 +84,9 @@ child.stderr?.on('data', (chunk: Buffer | string) => {
 
 // Client -> server: byte-for-byte, including notifications.
 process.stdin.on('data', (chunk: Buffer) => {
-  child.stdin?.write(chunk)
+  if (child.stdin && !child.stdin.destroyed && child.stdin.writable) {
+    child.stdin.write(chunk)
+  }
 })
 process.stdin.on('end', () => {
   try {

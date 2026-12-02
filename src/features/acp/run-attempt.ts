@@ -10,6 +10,8 @@ import {
   isNonConsumableResultError,
   isTransportFailure,
   looksLikeAuthFailure,
+  raceAbort,
+  type AgyEvent,
 } from '../../common/types.ts'
 import { logSize, readLogSlice } from '../../host/agy-log.ts'
 import type { RunRecording } from '../../host/recording.ts'
@@ -30,6 +32,7 @@ import { SubagentTracker } from '../subagent/tracker.ts'
 import { beginOrchestrationTurn, instrumentTurn } from '../orchestration/instrument.ts'
 
 import { noteContextWindow } from './context-window.ts'
+import { AcpBannerGate } from './banner-gate.ts'
 import type { AcpProcess } from './client.ts'
 import type { AcpSessionPool } from './pool.ts'
 import { buildPromptFailure } from './prompt-failure.ts'
@@ -47,9 +50,17 @@ import {
   TrailingBannerTracker,
 } from './settle.ts'
 export { isAgyFailureBanner, shouldSelfHealAcpResult } from './settle.ts'
-import { AcpTranscriptUsageTailer } from './transcript-usage.ts'
+import { AcpTranscriptUsageTailer, flushTranscriptUsageSamples } from './transcript-usage.ts'
 import { reportAcpCacheTurn } from './cache-turn.ts'
-import { bindAcpPermissionBridge, FIRST_OUTPUT_GATE_MS, firstLine, loadInlineAcpImages, mergeAddDirs } from './turn-format.ts'
+import {
+  bindAcpPermissionBridge,
+  FIRST_OUTPUT_GATE_MS,
+  firstLine,
+  formatScheduleReleaseNotice,
+  loadInlineAcpImages,
+  mergeAddDirs,
+  resolveAcpPromptBudgets,
+} from './turn-format.ts'
 import { createBackgroundWaitMonitor, persistInterimAcpBinding } from './bg-wait-notice.ts'
 import { healAcpAuthOnce, isAcpPreStreamAuthError } from './auth-heal.ts'
 
@@ -76,6 +87,8 @@ async function runAcpPrompt(opts: {
   let sawThinking = false
   let sawTools = false
   const banners = new TrailingBannerTracker()
+  const bannerGate = new AcpBannerGate(banners)
+  let failedBanner: string | undefined
   const stderrOffset = proc.stderrOffset()
   const logFile = proc.logFilePath
   const logOffset = logSize(logFile)
@@ -124,44 +137,43 @@ async function runAcpPrompt(opts: {
     learnWindow: (model, size) => noteContextWindow(model, size),
   })
   wiring.resume()
-  const flushTranscriptUsage = (): number => {
-    if (!usageTailer) return 0
-    const samples = usageTailer.poll()
-    for (const s of samples) {
-      recorder.rec.append({
-        kind: 'step',
-        stepKey: s.stepKey,
-        stepKind: 'text',
-        text: '',
-        state: 'DONE',
-        usage: s.usage,
-        raw: { source: 'acp-transcript' },
-      })
-      wiring.noteTranscriptSample(s)
-    }
-    return samples.length
-  }
+  const flushTranscriptUsage = (): number =>
+    flushTranscriptUsageSamples(
+      usageTailer,
+      (ev) => recorder.rec.append(ev),
+      (s) => wiring.noteTranscriptSample(s),
+    )
 
   const unbindPermission = bindAcpPermissionBridge(proc, sid, input, deps)
   try {
     subTracker?.start()
     bgWait?.start()
-    // Align ACP's generation idle floor with the CLI watchdog (15m minimum when
-    // configured timeout >= 60s) so large tool-argument generation never trips a
-    // premature 600s idle timeout (#183).
-    const idleMs = !input.isAux && cfg.timeoutMs >= 60_000 ? Math.max(cfg.timeoutMs, 15 * 60_000) : cfg.timeoutMs
-    const longToolIdleMs = input.isBackgroundAux === true ? 0 : (cfg.longToolIdleMinutes > 0 ? cfg.longToolIdleMinutes * 60_000 : 0)
-    const maxTurnMs = input.isBackgroundAux === true
-      ? Math.min(cfg.timeoutMs > 0 ? cfg.timeoutMs : 180_000, 180_000)
-      : (cfg.maxTurnMinutes > 0 ? cfg.maxTurnMinutes * 60_000 : 0)
-    // Issue #225: a turn that only waits on a one-shot agy `schedule` timer is
-    // released after `scheduleReleaseSeconds` of quiet, and the host re-arms
-    // the timer and wakes the session itself. Only with backgroundWakeup: with
-    // it off there is no DSH-side wake-up, so the turn must stay open for agy's.
-    const scheduleReleaseMs = !input.isAux && cfg.backgroundWakeup && cfg.scheduleReleaseSeconds > 0
-      ? cfg.scheduleReleaseSeconds * 1000
-      : 0
+    const { idleMs, longToolIdleMs, maxTurnMs, scheduleReleaseMs } = resolveAcpPromptBudgets(cfg, input)
     const inlineImages = await loadInlineAcpImages(proc.supportsImageBlocks, input.stagedImages, cfg.mediaMaxBytes)
+    const emitEvent = (ev: AgyEvent, update: Record<string, unknown>) => {
+      if (
+        !sawRealOutput &&
+        ev.kind !== 'init' &&
+        !isAgyFailureBanner(streamState.accumulatedText) &&
+        extractAgyQuotaBanner(streamState.accumulatedText) === undefined
+      ) {
+        sawRealOutput = true
+        onFirstOutput?.()
+      }
+      if (ev.kind === 'step') {
+        if (ev.stepKind === 'text' && ev.text.trim() !== '') sawText = true
+        else if (ev.stepKind === 'thinking' && ev.text.trim() !== '') sawThinking = true
+        else if (ev.stepKind === 'tool') sawTools = true
+      }
+      recorder.rec.append(ev)
+      bgWait?.noteEvent(ev)
+      wiring.noteStep(ev, update)
+      input.agyOnEvent?.(ev)
+      reportDirectToolQuota(quotaCtrl, ev)
+    }
+    const flushBannerGate = () => {
+      for (const item of bannerGate.flush()) emitEvent(item.ev, item.update)
+    }
     const runOnePrompt = (promptText: string, includeImages: boolean) =>
       proc.prompt({
         sessionId: sid,
@@ -174,10 +186,7 @@ async function runAcpPrompt(opts: {
         onKeepaliveReady: (trigger) => { keepaliveTurn = trigger },
         ...(scheduleReleaseMs > 0 ? { scheduleReleaseMs } : {}),
         onScheduleRelease: ({ delayMs }) => {
-          const secs = Math.round(delayMs / 1000)
-          const text =
-            `[定时巡检] 已设置 ${secs}s 后的一次性定时器，本轮提前结束以释放会话（用户消息可立即发送）；到点由后台唤醒自动开启新回合汇报。\n` +
-            `[Schedule release] A one-shot timer (${secs}s) is armed and this turn is released so the session is free; the background wakeup opens a new turn when it fires.\n`
+          const { secs, text } = formatScheduleReleaseNotice(delayMs)
           recorder.rec.append({ kind: 'step', stepKey: `acp-schedule-release-${secs}s`, stepKind: 'subagent', text, state: 'DONE', raw: { kind: 'schedule-release', delayMs } })
           deps.log?.(`acp: released the turn for a pending one-shot schedule (${secs}s); background wakeup will re-open it`)
         },
@@ -187,41 +196,17 @@ async function runAcpPrompt(opts: {
           if (updateKind === 'tool_call' || updateKind === 'tool_call_update' || updateKind === 'usage_update') {
             flushTranscriptUsage()
           }
-          // Session updates the event mapper drops because they carry no
-          // assistant text — and they are exactly the orchestration signal:
-          // the agent's plan, its live mode, the session title, and the real
-          // context window of THIS model (learned on every turn, see
-          // instrument.ts).
           wiring.noteUpdate(update)
           for (const ev of acpUpdateToAgyEvents(sid, update, streamState)) {
-            const isBannerChunk = banners.note(ev)
-            if (
-              !sawRealOutput &&
-              ev.kind !== 'init' &&
-              !isBannerChunk &&
-              !isAgyFailureBanner(streamState.accumulatedText) &&
-              extractAgyQuotaBanner(streamState.accumulatedText) === undefined
-            ) {
-              sawRealOutput = true
-              onFirstOutput?.()
-            }
             emittedAny = true
-            if (ev.kind === 'step') {
-              if (ev.stepKind === 'text' && ev.text.trim() !== '' && !isBannerChunk) sawText = true
-              else if (ev.stepKind === 'thinking' && ev.text.trim() !== '') sawThinking = true
-              else if (ev.stepKind === 'tool') sawTools = true
+            for (const item of bannerGate.push(ev, update)) {
+              emitEvent(item.ev, item.update)
             }
-            if (!isBannerChunk) {
-              recorder.rec.append(ev)
-              bgWait?.noteEvent(ev)
-              wiring.noteStep(ev, update)
-            }
-            input.agyOnEvent?.(ev)
-            reportDirectToolQuota(quotaCtrl, ev)
           }
         },
       })
     let result = await runOnePrompt(prompt, true)
+    flushBannerGate()
     subTracker?.flush()
     // Flush async transcript.jsonl usage entries before falling back to envelope usage.
     if (usageTailer) {
@@ -241,12 +226,14 @@ async function runAcpPrompt(opts: {
       sid,
       initialResEv: acpPromptResultToAgyEvent(sid, result, streamState.accumulatedText, streamState.lastContextUsed),
       banners,
-      flags: { sawText, sawThinking, sawTools, sawRealOutput },
+      flags: () => ({ sawText, sawThinking, sawTools, sawRealOutput }),
       canRetryTurn,
       nudgeAndRefresh: async () => {
         streamState.accumulatedText = ''
         banners.reset()
+        bannerGate.reset()
         result = await runOnePrompt('Continue and provide your response.', false)
+        flushBannerGate()
         subTracker?.flush()
         flushTranscriptUsage()
         liveQf = quotaCtrl.failoverState()
@@ -277,6 +264,7 @@ async function runAcpPrompt(opts: {
       throw new Error(resEv.error ?? 'ACP prompt returned error without response')
     }
     if (sawRealOutput && danglingBanner !== null) {
+      failedBanner = danglingBanner
       throw new Error(`ACP prompt ended with upstream error banner: ${firstLine(danglingBanner)}`)
     }
     recorder.rec.append(resEv)
@@ -299,11 +287,16 @@ async function runAcpPrompt(opts: {
       if (looksLikeAuthFailure(combined)) {
         throw new Error(`ACP prompt returned an empty turn (authentication): ${firstLine(combined)}`)
       }
+      if (danglingBanner !== null) failedBanner = danglingBanner
       throw new Error(`ACP prompt returned an empty turn: ${firstLine(textOnly) || 'agy produced no output for this request'}`)
     }
     return buildAcpPromptOutcome(null, startedAt, roundStderr(), quotaCtrl.cooledFamilies())
   } catch (err) {
     subTracker?.flush()
+    if (!input.signal?.aborted && !recorder.rec.isAbortRequested) {
+      bannerGate.flush()
+      failedBanner ??= banners.current ?? undefined
+    }
     // Classification lives in ./prompt-failure.ts: it only reads evidence.
     return buildPromptFailure({
       cfg,
@@ -319,6 +312,7 @@ async function runAcpPrompt(opts: {
       sawRealOutput,
       cooledInLiveFamilies: quotaCtrl.cooledFamilies(),
       startedAt,
+      ...(failedBanner !== undefined ? { failureBanner: failedBanner } : {}),
     })
   } finally {
     unbindPermission()
@@ -379,16 +373,23 @@ export async function runAcpAttempt(
 
   // Refresh/sync credentials before spawn unless already pre-refreshed for this account.
   if (account && deps.ensureFreshToken && input.tokenRefreshedFor !== account.id) {
-    const fresh = await deps.ensureFreshToken(account).catch(() => false)
+    const fresh = await raceAbort(deps.ensureFreshToken(account), input.signal, 'aborted').catch(() => false)
+    if (input.signal?.aborted) {
+      return settleEarlyAbort(deps, input, slot, input.binding?.conversationId ?? null, 'request aborted during token pre-flight')
+    }
     if (!fresh) deps.log?.('acp: token pre-flight for ' + account.id + ' could not be refreshed')
   }
   let proc!: AcpProcess
   let sid = ''
   let prompt = input.prompt
   let openedStatus: 'created' | 'resumed' | 'loaded' | 'cached' | 'rebuilt' = 'created'
+  let agyVer = deps.agyVersion?.() ?? null
+  if (process.platform === 'win32' && account?.dir && !account.systemHome && agyVer === null && deps.resolveAgyVersion) {
+    agyVer = await raceAbort(deps.resolveAgyVersion(), input.signal, 'aborted').catch(() => null)
+  }
   const usesSharedSlot =
     process.platform === 'win32'
-    && !(account?.dir && !account.systemHome && supportsSshIsolation(deps.agyVersion?.() ?? null))
+    && !(account?.dir && !account.systemHome && supportsSshIsolation(agyVer))
   // Gate 2 allows one self-heal on wrong-account mismatch, plus one retry after pre-stream auth refresh.
   let identityRetried = false
   let authRetried = false
@@ -423,6 +424,7 @@ export async function runAcpAttempt(
         ...(input.effort ? { effort: input.effort } : {}),
         mode: input.permissionMode,
         ...(input.systemPromptAppend ? { systemPromptAppend: input.systemPromptAppend } : {}),
+        ...(input.signal ? { signal: input.signal } : {}),
       })
       sid = opened.sessionId
       openedStatus = opened.resumeFailed ? 'rebuilt' : opened.status
@@ -534,6 +536,14 @@ export async function runAcpAttempt(
   }
   promptPromise.then(finishGate, finishGate)
 
+  const isTurnPoisoned = (res: AcpPromptOutcome): boolean =>
+    res.failure?.code === Err.TIMEOUT || (typeof proc.hasPendingPromptFor === 'function' ? proc.hasPendingPromptFor(sid) : proc.isBusy)
+  const retirePoisonedProc = (res: AcpPromptOutcome): void => {
+    if (!isTurnPoisoned(res)) return
+    if (res.failure?.code === Err.TIMEOUT || proc.hasPendingPromptFor?.(sid)) proc.cancelSession?.(sid)
+    pool.retireProcess(proc, res.failure?.code === Err.TIMEOUT ? 'timeout' : 'busy-leftover')
+  }
+
   const started = await gate
   if (started === 'done') {
     const result = await promptPromise
@@ -556,17 +566,17 @@ export async function runAcpAttempt(
       result.keyringJitter !== true &&
       !input.signal?.aborted
     if (failure !== null && retryOnCli) {
-      deps.log?.(`acp turn produced no output (${failure.code}) — discarding the process and retrying over CLI -p`)
+      deps.log?.(`acp turn produced no output (${failure.code}) — retiring process and retrying over CLI -p`)
       recorder.stop()
       deps.unregisterActiveRun(sessionKey, recorder.rec)
       recorder.rec.settle(failure)
-      pool.discardProcess(proc)
+      pool.retireProcess(proc, 'empty-fallback')
       // Keep the slot held: the CLI re-run is the same turn and must read the
       // same account. releaseOnce() below is the single release point.
       return null
     }
     handoff?.onFirstEvent()
-    if (result.failure?.code === Err.TIMEOUT || proc.isBusy) pool.discardProcess(proc)
+    retirePoisonedProc(result)
     await finishAcpAttempt({ deps, input, recorder, slot, proc, sid, result })
     return recorder.rec
   }
@@ -574,7 +584,7 @@ export async function runAcpAttempt(
   handoff?.onFirstEvent()
   void promptPromise
     .then((result) => {
-      if (result.failure?.code === Err.TIMEOUT || proc.isBusy) pool.discardProcess(proc)
+      retirePoisonedProc(result)
       return finishAcpAttempt({ deps, input, recorder, slot, proc, sid, result })
     })
     .catch((e: unknown) => {

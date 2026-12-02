@@ -26,7 +26,7 @@ import { readJsonBody } from './read-json-body.ts'
 import { extractMcpContentBlocks, prepareMcpTools } from './mcp-schema.ts'
 import { agyConfigHome, agyMcpConfigPath, mcpRegistryTargets, mcpServerKey } from './mcp-registry.ts'
 export { agyConfigHome, agyMcpConfigPath, mcpRegistryTargets, mcpServerKey } from './mcp-registry.ts'
-import { pruneBridgeEntries } from './mcp-registry-prune.ts'
+import { pruneBridgeEntries, pruneDeadBridgeEntries } from './mcp-registry-prune.ts'
 /**
  * Every agy MCP registry file this plugin writes to: the global registry (plus
  * each pool account's isolated home, which needs its own copy) and/or the
@@ -489,6 +489,17 @@ export function registerBridgeMcpConfig(state: BridgeRegistryState, file: string
   if (files.get(file) === schemaDoctor) return
   files.set(file, schemaDoctor)
   state.restores.push(writeMcpConfig(file, bridge, state.log, schemaDoctor))
+}
+
+/** Prune dead bridge entries across `targets` without throwing on unreadable files. */
+export function pruneBridgeRegistryTargets(targets: readonly string[], log: (message: string) => void): void {
+  for (const file of targets) {
+    try {
+      pruneDeadBridgeEntries(file, log)
+    } catch (err) {
+      log('mcp: could not prune ' + file + ': ' + String(err))
+    }
+  }
 }
 
 /** Restore every registered MCP config file and close the active bridge. */

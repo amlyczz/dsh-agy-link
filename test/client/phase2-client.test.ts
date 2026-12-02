@@ -862,3 +862,111 @@ test('AccountsPanel renames by clicking the label itself and always offers re-lo
   alias.props!.onClick!()
   assert.deepEqual(edited, ['acc_healthy'], 'clicking the label opens that account\'s alias editor')
 })
+
+test('AccountsPanel renders unactivated sliding-idle windows without 98% tick, isolates active vs queued warmup, and surfaces card errors', () => {
+  const now = Date.now()
+  const acc1 = {
+    id: 'acc_1',
+    alias: 'first',
+    dir: '/tmp/1',
+    enabled: true,
+    createdAt: 1,
+    cooldowns: {},
+    quotas: {
+      google: {
+        remainingFraction: 1,
+        resetTime: new Date(now + 5 * 3_600_000 - 2_000).toISOString(),
+        weeklyFraction: 1,
+        weeklyResetTime: new Date(now + 7 * 86_400_000 - 2_000).toISOString(),
+        updatedAt: now,
+      },
+    },
+  }
+  const acc2 = {
+    id: 'acc_2',
+    alias: 'second',
+    dir: '/tmp/2',
+    enabled: true,
+    createdAt: 2,
+    cooldowns: {},
+    quotas: {
+      google: {
+        remainingFraction: 0.75,
+        resetTime: new Date(now + 2 * 3_600_000).toISOString(),
+        weeklyFraction: 0.9,
+        weeklyResetTime: new Date(now + 4 * 86_400_000).toISOString(),
+        updatedAt: now,
+      },
+    },
+  }
+  const t = ((k: string, vars?: Record<string, string | number>) =>
+    vars ? `${k}:${JSON.stringify(vars)}` : k) as never
+
+  const warmupState = {
+    running: true,
+    scope: 'all',
+    activeAccountIds: ['acc_1', 'acc_2'],
+    currentAccountId: 'acc_1',
+    startedAt: now - 1000,
+    completed: 0,
+    total: 2,
+    lastRun: null,
+    accountStates: {
+      acc_1: {
+        unactivatedWindows: ['google:5h', 'google:weekly'],
+        lastStatus: 'failed' as const,
+        lastAt: now - 60_000,
+        lastError: 'model unavailable',
+      },
+    },
+  }
+
+  const tree = JSON.stringify(AccountsPanel({
+    t,
+    pool: { mode: 'sequential', accounts: [acc1, acc2], primaryAccountId: 'acc_1' } as never,
+    accounts: [acc1, acc2] as never,
+    loadingAction: null,
+    quotaRefreshing: [],
+    warmupState,
+    proxyInputs: {},
+    setProxyInputs: () => {},
+    editingProxyId: null,
+    setEditingProxyId: () => {},
+    aliasInputs: {},
+    setAliasInputs: () => {},
+    editingAliasId: null,
+    setEditingAliasId: () => {},
+    expandedModels: {},
+    toggleExpand: () => {},
+    optimisticActiveByFamily: {},
+    handlers: {
+      moveAccount: async () => {},
+      setActiveAccount: async () => {},
+      removeAccount: async () => {},
+      toggleAccountEnabled: async () => {},
+      refreshQuota: async () => {},
+      warmupAccount: async () => {},
+      saveProxy: async () => {},
+      saveAlias: async () => {},
+      clearCooldown: async () => {},
+    },
+  }))
+
+  // Card 1: unactivated windows show quota.unactivated & no 98% black notch & failed note
+  assert.ok(tree.includes('quota.unactivated'), 'unactivated sliding-idle windows must render quota.unactivated')
+  assert.equal(tree.includes('quota.timeMarkerTitle'), true, 'active 75% acc2 window keeps time marker')
+  // Verify Card 1 alone omits ↻ countdown & timeMarkerTitle
+  const card1Tree = JSON.stringify(renderFamilyQuotaBar(t, 'Gemini', 'google', acc1 as never, false, {
+    unactivated5h: true,
+    unactivatedWeekly: true,
+  }))
+  assert.ok(card1Tree.includes('quota.unactivated'))
+  assert.equal(card1Tree.includes('↻ '), false, 'unactivated window must not render fake ↻ reset countdown')
+  assert.equal(card1Tree.includes('quota.timeMarkerTitle'), false, 'unactivated 100% bar must not render 98% tick marker')
+
+  assert.ok(tree.includes('agy-card-warmup-failed'), 'card displays failed warmup outcome note')
+  assert.ok(tree.includes('model unavailable'), 'card warmup note includes lastError')
+  // Only currentAccountId (acc_1) shows account.warmingUp; queued acc_2 shows account.warmupQueued
+  assert.equal(tree.split('"account.warmingUp"').length - 1, 1, 'only currentAccountId should show warmingUp spinner')
+  assert.equal(tree.split('"account.warmupQueuedTitle"').length - 1, 1, 'only queued pool warmup account should show warmupQueued')
+})

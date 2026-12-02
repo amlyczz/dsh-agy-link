@@ -59,42 +59,26 @@ test('parseModelsOutput handles dotted current-gen slugs', () => {
 
 // Verbatim `agy models` union mirrored in DEFAULT_FALLBACK_MODELS (agy 1.5.20).
 const AGY_1520_MODELS = [
-  'gemini-4-carbon-medium\tGemini 4 Carbon (Medium)',
-  'gemini-4-carbon-high\tGemini 4 Carbon (High)',
-  'gemini-4-carbon-low\tGemini 4 Carbon (Low)',
   'gemini-4-neon-high\tGemini 4 Neon (High)',
   'gemini-4-neon-xhigh\tGemini 4 Neon (XHigh)',
   'gemini-4-neon-medium\tGemini 4 Neon (Medium)',
   'gemini-4-neon-low\tGemini 4 Neon (Low)',
+  'gemini-4-carbon-medium\tGemini 4 Carbon (Medium)',
+  'gemini-4-carbon-high\tGemini 4 Carbon (High)',
+  'gemini-4-carbon-low\tGemini 4 Carbon (Low)',
   'gemini-4-hydrogen-high\tGemini 4 Hydrogen (High)',
   'gemini-4-hydrogen-xhigh\tGemini 4 Hydrogen (XHigh)',
   'gemini-4-hydrogen-medium\tGemini 4 Hydrogen (Medium)',
   'gemini-4-hydrogen-low\tGemini 4 Hydrogen (Low)',
-  'gemini-4-argon-medium\tGemini 4 Argon (Medium)',
-  'gemini-4-argon-high\tGemini 4 Argon (High)',
-  'gemini-4-argon-low\tGemini 4 Argon (Low)',
-  'gemini-3.8-flash-medium\tGemini 3.8 Flash (Medium)',
-  'gemini-3.8-flash-high\tGemini 3.8 Flash (High)',
-  'gemini-3.8-flash-low\tGemini 3.8 Flash (Low)',
-  'gemini-3.7-flash-medium\tGemini 3.7 Flash (Medium)',
-  'gemini-3.7-flash-high\tGemini 3.7 Flash (High)',
-  'gemini-3.7-flash-low\tGemini 3.7 Flash (Low)',
-  'gemini-3.6-flash-medium\tGemini 3.6 Flash (Medium)',
-  'gemini-3.6-flash-high\tGemini 3.6 Flash (High)',
-  'gemini-3.6-flash-low\tGemini 3.6 Flash (Low)',
-  'gemini-3.1-pro-low\tGemini 3.1 Pro (Low)',
-  'gemini-3.1-pro-high\tGemini 3.1 Pro (High)',
-  'claude-opus-5-5-max\tClaude Opus 5.5 (Max)',
-  'claude-opus-5-5-high\tClaude Opus 5.5 (High)',
-  'claude-opus-5-5-medium\tClaude Opus 5.5 (Medium)',
-  'claude-opus-5-5-low\tClaude Opus 5.5 (Low)',
-  'claude-sonnet-5-5-max\tClaude Sonnet 5.5 (Max)',
-  'claude-sonnet-5-5-high\tClaude Sonnet 5.5 (High)',
-  'claude-sonnet-5-5-medium\tClaude Sonnet 5.5 (Medium)',
-  'claude-sonnet-5-5-low\tClaude Sonnet 5.5 (Low)',
   'gemini-pro-orchestrator-neon\tOrchestrator (Neon)',
-  'gemini-pro-orchestrator\tOrchestrator',
+  'gemini-pro-orchestrator\tOrchestrator (Carbon)',
   'gemini-pro-orchestrator-argon\tOrchestrator (Argon)',
+  'claude-opus-5-5-low\tClaude Opus 5.5 (Low)',
+  'claude-opus-5-5-medium\tClaude Opus 5.5 (Medium)',
+  'claude-opus-5-5-high\tClaude Opus 5.5 (High)',
+  'claude-sonnet-5-5-low\tClaude Sonnet 5.5 (Low)',
+  'claude-sonnet-5-5-medium\tClaude Sonnet 5.5 (Medium)',
+  'claude-sonnet-5-5-high\tClaude Sonnet 5.5 (High)',
 ].join('\n')
 
 test('REGRESSION: the DSH catalog is agy 1.5.20 folded — no effort leaks in as a model', () => {
@@ -102,19 +86,14 @@ test('REGRESSION: the DSH catalog is agy 1.5.20 folded — no effort leaks in as
   assert.deepEqual(
     folded.map((m) => [m.id, m.efforts]),
     [
-      ['gemini-4-carbon', ['low', 'medium', 'high']],
       ['gemini-4-neon', ['low', 'medium', 'high', 'xhigh']],
+      ['gemini-4-carbon', ['low', 'medium', 'high']],
       ['gemini-4-hydrogen', ['low', 'medium', 'high', 'xhigh']],
-      ['gemini-4-argon', ['low', 'medium', 'high']],
-      ['gemini-3.8-flash', ['low', 'medium', 'high']],
-      ['gemini-3.7-flash', ['low', 'medium', 'high']],
-      ['gemini-3.6-flash', ['low', 'medium', 'high']],
-      ['gemini-3.1-pro', ['low', 'high']],
-      ['claude-opus-5-5', ['low', 'medium', 'high', 'max']],
-      ['claude-sonnet-5-5', ['low', 'medium', 'high', 'max']],
       ['gemini-pro-orchestrator-neon', null],
       ['gemini-pro-orchestrator', null],
       ['gemini-pro-orchestrator-argon', null],
+      ['claude-opus-5-5', ['low', 'medium', 'high']],
+      ['claude-sonnet-5-5', ['low', 'medium', 'high']],
     ],
   )
   // The bug itself: `xhigh` must never appear as a standalone model id (the
@@ -145,19 +124,14 @@ test('fallback catalog mirrors agy 1.5.20 exactly — nothing retired lingers', 
   const ids = cat.map((e) => e.id)
   // Ground truth: `agy models` lineup mirrored through 1.5.20.
   assert.deepEqual(ids, [
-    'gemini-4-carbon',
     'gemini-4-neon',
+    'gemini-4-carbon',
     'gemini-4-hydrogen',
-    'gemini-4-argon',
-    'gemini-3.8-flash',
-    'gemini-3.7-flash',
-    'gemini-3.6-flash',
-    'gemini-3.1-pro',
-    'claude-opus-5-5',
-    'claude-sonnet-5-5',
     'gemini-pro-orchestrator-neon',
     'gemini-pro-orchestrator',
     'gemini-pro-orchestrator-argon',
+    'claude-opus-5-5',
+    'claude-sonnet-5-5',
   ])
   // Retired upstream: offering them here is exactly how DSH ends
   // up listing models agy's own picker does not have.
@@ -166,22 +140,16 @@ test('fallback catalog mirrors agy 1.5.20 exactly — nothing retired lingers', 
   assert.equal(ids.includes('gpt-oss-120b-medium'), false, 'GPT-OSS retired in 1.5.18')
 
   const byId = (id: string) => cat.find((e) => e.id === id)
-  assert.deepEqual(byId('gemini-3.8-flash')?.efforts, ['low', 'medium', 'high'])
   assert.deepEqual(byId('gemini-4-carbon')?.efforts, ['low', 'medium', 'high'])
-  assert.deepEqual(byId('gemini-4-argon')?.efforts, ['low', 'medium', 'high'])
+  assert.deepEqual(byId('gemini-4-neon')?.efforts, ['low', 'medium', 'high', 'xhigh'])
   // agy 1.5.20 restored `xhigh` to the Hydrogen family.
   assert.deepEqual(byId('gemini-4-hydrogen')?.efforts, ['low', 'medium', 'high', 'xhigh'])
-  // The 3.x lines are back on 1.5.18. 3.1 Pro ships two tiers only.
-  assert.deepEqual(byId('gemini-3.1-pro')?.efforts, ['low', 'high'])
-  assert.deepEqual(byId('gemini-3.7-flash')?.efforts, ['low', 'medium', 'high'])
-  assert.deepEqual(byId('gemini-3.6-flash')?.efforts, ['low', 'medium', 'high'])
   // Orchestrator is a single fixed slug — no --effort.
   assert.equal(byId('gemini-pro-orchestrator')?.efforts, null)
   // Verified on agy 1.5.3: a base Claude 5.5 slug accepts --effort, while a
   // tiered slug conflicts with it, so the catalog advertises base + tiers.
-  // 1.5.18 added a `max` tier to both Claude 5.5 lines.
-  assert.deepEqual(byId('claude-sonnet-5-5')?.efforts, ['low', 'medium', 'high', 'max'])
-  assert.deepEqual(byId('claude-opus-5-5')?.efforts, ['low', 'medium', 'high', 'max'])
+  assert.deepEqual(byId('claude-sonnet-5-5')?.efforts, ['low', 'medium', 'high'])
+  assert.deepEqual(byId('claude-opus-5-5')?.efforts, ['low', 'medium', 'high'])
 })
 
 test('Claude 5.5 effort variants fold into a base entry, like gemini/argon', () => {
@@ -278,12 +246,12 @@ test('bare gemini base without siblings gets no efforts', () => {
 test('buildFallbackCatalog carries configurable efforts', () => {
   const cat = buildFallbackCatalog(DEFAULT_FALLBACK_MODELS)
   assert.equal(cat.length, DEFAULT_FALLBACK_MODELS.length)
-  const flash38 = cat.find((e) => e.id === 'gemini-3.8-flash')
-  assert.deepEqual(flash38?.efforts, ['low', 'medium', 'high'])
+  const carbon = cat.find((e) => e.id === 'gemini-4-carbon')
+  assert.deepEqual(carbon?.efforts, ['low', 'medium', 'high'])
   const hydrogen = cat.find((e) => e.id === 'gemini-4-hydrogen')
   assert.deepEqual(hydrogen?.efforts, ['low', 'medium', 'high', 'xhigh'])
   const opus = cat.find((e) => e.id === 'claude-opus-5-5')
-  assert.deepEqual(opus?.efforts, ['low', 'medium', 'high', 'max'])
+  assert.deepEqual(opus?.efforts, ['low', 'medium', 'high'])
   const orchestrator = cat.find((e) => e.id === 'gemini-pro-orchestrator')
   assert.equal(orchestrator?.efforts, null)
 })
@@ -291,14 +259,13 @@ test('buildFallbackCatalog carries configurable efforts', () => {
 test('defaultEffortFor prefers config override then high first', () => {
   const cfg: PluginConfig = { ...defaultConfig(), defaultEffort: 'low' }
   const cat = buildFallbackCatalog(DEFAULT_FALLBACK_MODELS)
-  const flash = findEntry({ source: 'discovered', models: cat, discoveredAt: 0 }, 'gemini-3.8-flash')
-  assert.equal(flash && defaultEffortFor(flash, cfg), 'low')
+  const carbon = findEntry({ source: 'discovered', models: cat, discoveredAt: 0 }, 'gemini-4-carbon')
+  assert.equal(carbon && defaultEffortFor(carbon, cfg), 'low')
   // No config override: default is the highest available effort.
   const cfg2: PluginConfig = { ...defaultConfig(), defaultEffort: '' }
-  assert.equal(flash && defaultEffortFor(flash, cfg2), 'high')
-  // Flash line-up defaults to high
-  const flash38 = findEntry({ source: 'discovered', models: cat, discoveredAt: 0 }, 'gemini-3.8-flash')
-  assert.equal(flash38 && defaultEffortFor(flash38, cfg2), 'high')
+  assert.equal(carbon && defaultEffortFor(carbon, cfg2), 'high')
+  const hydrogen = findEntry({ source: 'discovered', models: cat, discoveredAt: 0 }, 'gemini-4-hydrogen')
+  assert.equal(hydrogen && defaultEffortFor(hydrogen, cfg2), 'high')
 })
 
 test('effort suffix ids still resolve to their base entry', () => {

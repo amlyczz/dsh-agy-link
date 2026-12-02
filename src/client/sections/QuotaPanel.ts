@@ -20,6 +20,8 @@ export interface FamilyBarActions {
 	canSetActive?: boolean;
 	settingActive?: boolean;
 	clearingCooldown?: boolean;
+	unactivated5h?: boolean;
+	unactivatedWeekly?: boolean;
 	onSetActive?: () => void;
 	onClearCooldown?: () => void;
 }
@@ -113,8 +115,11 @@ function describePacing(
 	resetStr: string,
 	rawFraction?: number,
 	rawReset?: string,
+	unactivated = false,
 ) {
-	const pacing = typeof rawFraction === 'number' ? computeQuotaPacing(rawFraction, rawReset, windowDurationMs) : null;
+	const pacing = typeof rawFraction === 'number'
+		? computeQuotaPacing(rawFraction, rawReset, windowDurationMs, Date.now(), unactivated ? { unactivated: true } : undefined)
+		: null;
 	const paceLabel = pacing === null ? ''
 		: pacing.status === 'surplus' ? t('quota.paceSurplus', { pct: Math.round(Math.abs(pacing.surplus) * 100) })
 		: pacing.status === 'burning_fast' ? t('quota.paceFast', { pct: Math.round(Math.abs(pacing.surplus) * 100) })
@@ -124,7 +129,8 @@ function describePacing(
 	const tooltipText = typeof rawFraction === 'number'
 		? `${(rawFraction * 100).toFixed(1)}%${paceLabel ? ` · ${paceLabel}` : ''}${rawReset ? ` · reset: ${rawReset}` : ''}`
 		: resetStr ? `↻ ${resetStr}` : undefined;
-	const showTimeMarker = pacing !== null && (pacing.status === 'surplus' || pacing.status === 'on_track' || pacing.status === 'burning_fast');
+	const fullWindowStart = typeof rawFraction === 'number' && rawFraction >= 0.999 && pacing !== null && pacing.elapsedFraction < 0.04;
+	const showTimeMarker = pacing !== null && !fullWindowStart && (pacing.status === 'surplus' || pacing.status === 'on_track' || pacing.status === 'burning_fast');
 	const markerLeftPct = showTimeMarker ? Math.max(2, Math.min(98, Math.round(pacing.timeRemainingFraction * 100))) : 0;
 	return { pacing, tooltipText, showTimeMarker, markerLeftPct };
 }
@@ -139,12 +145,13 @@ const renderLine = (
 	rawFraction?: number,
 	rawReset?: string,
 	isRefreshing = false,
+	unactivated = false,
 ): unknown => {
 	// Only animate shimmer while an active quota refresh is running — never pin
 	// infinite animations on every static `—` (unreported) bar, which caused
 	// Chromium/Electron scroll flicker across multi-account lists.
 	const isShimmer = isRefreshing;
-	const { pacing, tooltipText, showTimeMarker, markerLeftPct } = describePacing(t, windowDurationMs, resetStr, rawFraction, rawReset);
+	const { pacing, tooltipText, showTimeMarker, markerLeftPct } = describePacing(t, windowDurationMs, resetStr, rawFraction, rawReset, unactivated);
 	return h('div', { className: 'agy-quota-line', style: { display: 'flex', alignItems: 'center', fontSize: '11.5px', margin: '2px 0', minWidth: 0 } },
 		h('span', { title: windowName, style: { width: '64px', color: 'var(--agy-text-window-label)', fontSize: '11px', fontWeight: 600, flexShrink: 0, whiteSpace: 'nowrap', overflow: 'hidden', textOverflow: 'ellipsis' } }, windowName),
 		h('div', {
@@ -204,10 +211,10 @@ const renderLine = (
 				overflow: 'hidden',
 			},
 		},
-			resetStr
-				? h('span', { title: resetStr, style: { color: 'var(--agy-text-secondary)', fontSize: '10.5px', fontWeight: 500, whiteSpace: 'nowrap', maxWidth: '100%', overflow: 'hidden', textOverflow: 'ellipsis' } }, `↻ ${resetStr}`)
-				: pacing?.status === 'unactivated'
-					? h('span', { title: t('quota.unactivated'), style: { color: 'var(--agy-text-tertiary)', fontSize: '10px', fontWeight: 500, whiteSpace: 'nowrap', maxWidth: '100%', overflow: 'hidden', textOverflow: 'ellipsis' } }, t('quota.unactivated'))
+			pacing?.status === 'unactivated'
+				? h('span', { title: t('quota.unactivated'), style: { color: 'var(--agy-text-tertiary)', fontSize: '10px', fontWeight: 500, whiteSpace: 'nowrap', maxWidth: '100%', overflow: 'hidden', textOverflow: 'ellipsis' } }, t('quota.unactivated'))
+				: resetStr
+					? h('span', { title: resetStr, style: { color: 'var(--agy-text-secondary)', fontSize: '10.5px', fontWeight: 500, whiteSpace: 'nowrap', maxWidth: '100%', overflow: 'hidden', textOverflow: 'ellipsis' } }, `↻ ${resetStr}`)
 					: null,
 		),
 	);
@@ -237,7 +244,7 @@ function renderFamilyHeaderActions(
 	familyActions?: FamilyBarActions,
 ): unknown {
 	if (cooling) {
-		return h('div', { style: { display: 'inline-flex', alignItems: 'center', gap: '4px', flexShrink: 0 } },
+	return h('div', { style: { display: 'inline-flex', alignItems: 'center', gap: '4px', flexShrink: 0 } },
 			h('span', {
 				key: 'cd-badge',
 				title: cooldownTip,
@@ -297,7 +304,7 @@ function renderFamilyHeaderActions(
 			},
 		}, uiIcon('zap', 10, predicted ? 'var(--agy-text-secondary)' : '#10b981'), label);
 		if (!predicted) return badge;
-		return h('div', { key: 'fam-predicted', style: { display: 'inline-flex', alignItems: 'center', gap: '4px', flexShrink: 0 } },
+	return h('div', { key: 'fam-predicted', style: { display: 'inline-flex', alignItems: 'center', gap: '4px', flexShrink: 0 } },
 			badge,
 			familyActions.canSetActive && familyActions.onSetActive ? setActiveButton(t, familyActions) : null,
 		);
@@ -368,6 +375,8 @@ export function renderFamilyQuotaBar(
 			? 'rgba(245, 158, 11, 0.45)'
 			: 'var(--agy-border-box)';
 
+	const unactivated5h = Boolean(familyActions?.unactivated5h);
+	const unactivatedWeekly = Boolean(familyActions?.unactivatedWeekly);
 	return h('div', {
 		// Stable hook: tests and diagnostics need to count rendered buckets without
 		// matching localized label text.
@@ -402,8 +411,8 @@ export function renderFamilyQuotaBar(
 		),
 		// Hide the 5-hour row when a family is weekly-only (e.g. Free-tier Gemini or
 		// dedicated Argon weekly bucket) so the card reflects the real quota structure.
-		(has5h || (!hasWeekly && familyKey !== 'argon')) ? renderLine(t, t('quota.fiveHour'), pct5h, c5h, note5h, FIVE_H_MS, info?.remainingFraction, info?.resetTime, isRefreshing) : null,
-		renderLine(t, t('quota.weekly'), pctWeekly, cWeekly, noteWeekly, SEVEN_D_MS, info?.weeklyFraction, info?.weeklyResetTime, isRefreshing),
+		(has5h || (!hasWeekly && familyKey !== 'argon')) ? renderLine(t, t('quota.fiveHour'), pct5h, c5h, note5h, FIVE_H_MS, info?.remainingFraction, info?.resetTime, isRefreshing, unactivated5h) : null,
+		renderLine(t, t('quota.weekly'), pctWeekly, cWeekly, noteWeekly, SEVEN_D_MS, info?.weeklyFraction, info?.weeklyResetTime, isRefreshing, unactivatedWeekly),
 		renderModelPauses(t, acc, now),
 	);
 }

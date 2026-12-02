@@ -14,6 +14,7 @@ import { ModelCatalog } from './models.ts'
 import { RunRegistry } from './run-registry.ts'
 import { resolveAgyBin, probeProcess, isolatedHomeEnv, parseVersion } from './runner.ts'
 import { supportsSshIsolation } from '../runtime/agy/env.ts'
+import { setRuntimeAgyVersion } from './oauth.ts'
 import { SessionStore } from './sessions.ts'
 import { AccountPoolManager } from './pool.ts'
 import { AccountQuotaRefresher } from '../features/quota/freshness.ts'
@@ -39,6 +40,7 @@ import { createCachedConfigResolver } from './config-cache.ts'
 import { ACP_REPORT_RECORD_TYPE, createSessionRecords } from './session-records.ts'
 import {
   Semaphore,
+  collectSessionCwds,
   createBtwServiceForHost,
   createForcedPlanGuard,
   findSessionLogFile,
@@ -108,7 +110,15 @@ export function createHostServices(ctx: Context, entryConfig: Record<string, unk
     const b = bin()
     if (!b) return Promise.resolve(null)
     versionProbe ??= probeProcess(b, ['--version'], 10_000, undefined, undefined, getConfig().suppressAgyAutoUpdate)
-      .then((v) => (versionCache = parseVersion(v.stdout)))
+      .then((v) => {
+        const parsed = parseVersion(v.stdout)
+        versionCache = parsed
+        if (parsed) {
+          status.version = parsed
+          setRuntimeAgyVersion(parsed)
+        }
+        return parsed
+      })
       .finally(() => { versionProbe = null })
     return versionProbe
   }
@@ -477,6 +487,7 @@ export function createHostServices(ctx: Context, entryConfig: Record<string, unk
         requestApproval: (req) => requestDshApproval(ctx, req),
       }, attemptInput, slot),
     agyVersion: version,
+    resolveAgyVersion: resolveVersion,
     backgroundObserver: backgroundWakeup,
     appendAcpNotice,
     noteAcpReport: (sessionKey, text, seq) => backgroundWakeup.noteAcpReport(sessionKey, text, seq),
@@ -538,26 +549,7 @@ export function createHostServices(ctx: Context, entryConfig: Record<string, unk
     return cfg.mediaDir !== '' ? cfg.mediaDir : defaultMediaDir(stateDir())
   }
 
-  const activeCwds = (): string[] => {
-    const list: string[] = []
-    try {
-      // DSH's session store exposes `list()`; `values()` never existed on it, so
-      // asserting it here produced an always-empty whitelist and every open/media
-      // request for a session workspace was refused (issue #139). Keep `values()`
-      // as a fallback for hosts that only publish that shape.
-      const svc = sessionsSvc() as unknown as
-        | { list?: () => Iterable<SessionLike>; values?: () => Iterable<SessionLike> }
-        | undefined
-      const source = typeof svc?.list === 'function' ? svc.list() : typeof svc?.values === 'function' ? svc.values() : []
-      for (const s of source) {
-        const cwd = s?.header?.cwd
-        if (cwd && !list.includes(cwd)) list.push(cwd)
-      }
-    } catch {
-      // ignore
-    }
-    return list
-  }
+  const activeCwds = (): string[] => collectSessionCwds(sessionsSvc())
 
   const imageService = new ImageService({
     cfg: getConfig,
@@ -572,7 +564,7 @@ export function createHostServices(ctx: Context, entryConfig: Record<string, unk
   })
 
   const btw = createBtwServiceForHost({
-    cfg: getConfig, bin, pool, catalog, semaphore, log, agyVersion: version,
+    cfg: getConfig, bin, pool, catalog, semaphore, log, agyVersion: version, resolveAgyVersion: resolveVersion,
     effortUnsupported: () => effortStore.read(), onEffortUnsupported: rememberEffortGuarded,
     sessions: sessionsSvc, activeRun: (id) => adapter.activeRun(id),
   })

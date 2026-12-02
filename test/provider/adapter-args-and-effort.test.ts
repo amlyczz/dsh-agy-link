@@ -300,7 +300,7 @@ test('issue #67: a persisted / seeded refusal is honoured before any spawn', asy
     const resolved = (await adapter.resolveModel('antigravity', 'gemini-4-hydrogen')) as { reasoning?: unknown }
     assert.equal(resolved.reasoning, undefined)
     // An unrelated model keeps its levels.
-    const other = (await adapter.resolveModel('antigravity', 'gemini-4-argon')) as { reasoning?: { efforts?: unknown[] } }
+    const other = (await adapter.resolveModel('antigravity', 'gemini-4-neon')) as { reasoning?: { efforts?: unknown[] } }
     assert.ok(Array.isArray(other.reasoning?.efforts), 'unrelated models keep their effort row')
   } finally {
     delete process.env.FAKE_AGY_ARGS_FILE

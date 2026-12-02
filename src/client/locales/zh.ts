@@ -392,6 +392,12 @@ export const zh = {
   'config.addDirs': '附加工作区目录 (--add-dir)',
   'config.addDirsDesc': '为所有 CLI / ACP 会话额外挂载的读写目录（用逗号或换行分隔；留空则仅使用当前工作区）。',
   'config.addDirsPlaceholder': '例如 D:/docs, D:/shared-libs',
+  'account.warmupQueued': '排队中',
+  'account.warmupQueuedTitle': '正在队列中等待执行预热',
+  'warmup.cardOk': '最近预热已触发',
+  'warmup.cardSkipped': '预热已跳过: {reason}',
+  'warmup.cardFailed': '最近预热失败（可点击「预热」重试）',
+  'warmup.cardFailedWithError': '最近预热失败: {error}',
 } as const
 
 export type AgyLocaleKey = keyof typeof zh

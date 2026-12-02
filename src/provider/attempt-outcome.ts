@@ -93,7 +93,7 @@ function createDispatchHeartbeat(deps: AttemptDeps, startedAt: number): { start:
 }
 
 /** Acquire the machine-wide credential slot (skipped under node:test). */
-function acquireSlotLease(
+async function acquireSlotLease(
   deps: AttemptDeps,
   input: AttemptInput,
   dispatchHardCapMs: number,
@@ -102,17 +102,16 @@ function acquireSlotLease(
   // NODE_TEST_CONTEXT, and the fake-agy pool tests build accounts that do not
   // own the machine's system login. Their credential-slot unit tests inject a
   // fake IO and still exercise the handoff directly.
-  if (process.env.NODE_TEST_CONTEXT !== undefined) return Promise.resolve(undefined)
+  if (process.env.NODE_TEST_CONTEXT !== undefined) return undefined
   const { cfg, account, signal } = input
   // On agy >= 1.5, isolated accounts pass SSH_CONNECTION so agy bypasses the
   // shared Windows Credential Manager completely — lock-free multi-account concurrency!
-  if (
-    process.platform === 'win32'
-    && account?.dir
-    && !account.systemHome
-    && supportsSshIsolation(deps.agyVersion?.() ?? null)
-  ) {
-    return Promise.resolve(undefined)
+  if (process.platform === 'win32' && account?.dir && !account.systemHome) {
+    let ver = deps.agyVersion?.() ?? null
+    if (ver === null && deps.resolveAgyVersion) {
+      ver = await deps.resolveAgyVersion().catch(() => null)
+    }
+    if (supportsSshIsolation(ver)) return undefined
   }
   return acquireCredentialSlot(account ?? undefined, deps.pool, {
     baseDir: deps.pool?.dir,
@@ -446,7 +445,7 @@ export async function handleAttemptOutcome(
   // success and on any non-transport failure, so only a sustained outage
   // escalates.
   if (failure !== null) {
-    if (failure.code === Err.NETWORK) {
+    if (failure.code === Err.NETWORK || failure.code === Err.OVERLOADED) {
       failure.retryAfterMs = networkRetryDelayMs(deps.noteNetworkFailure(sessionKey))
     } else {
       deps.clearNetworkStreak(sessionKey)

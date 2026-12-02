@@ -18,6 +18,7 @@ import { PoolStore } from '../../src/domain/accounts/store.ts'
 import { hasRefreshToken } from '../../src/domain/credentials/backup.ts'
 import { isNonConsumerCredential } from '../../src/domain/credentials/docs.ts'
 import { AsyncMutex } from '../../src/domain/credentials/mutex.ts'
+import { computeQuotaPacing } from '../../src/common/quota-pacing.ts'
 import { foldEfforts, resolveModelSlug } from '../../src/domain/models/parse.ts'
 import { accountsOfferingModel, quotaModelsForAccount } from '../../src/domain/models/quota-catalog.ts'
 import { runStaggered } from '../../src/features/quota/sweep.ts'
@@ -270,4 +271,12 @@ test('Phase 1: siblingAliases with identical aliases, sweepStaleStaging minAgeMs
   } finally {
     rmSync(dir, { recursive: true, force: true })
   }
+})
+
+test('computeQuotaPacing treats sliding-idle full windows with resetTime as unactivated when flagged', () => {
+  const now = Date.parse('2026-12-01T15:00:00Z')
+  const reset = new Date(now + 5 * 3_600_000).toISOString()
+  assert.equal(computeQuotaPacing(1, reset, 5 * 3_600_000, now, { unactivated: true }).status, 'unactivated')
+  // Once consumed below 100%, unactivated flag never suppresses active pacing.
+  assert.notEqual(computeQuotaPacing(0.8, reset, 5 * 3_600_000, now, { unactivated: true }).status, 'unactivated')
 })

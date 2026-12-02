@@ -302,3 +302,65 @@ test('AccountsPanel localizes priority tooltip and exposes aria-labels on reorde
 	assert.ok(html.includes('aria-label="Move up priority"'))
 	assert.ok(html.includes('aria-label="Move down priority"'))
 })
+
+test('SettingsSection header stays calm during single-account sync/warmup and flips only for full-pool runs', async () => {
+	const dom = new JSDOM('<!doctype html><html><body><div id="root"></div></body></html>', { url: 'http://127.0.0.1:3000/' })
+	const prevDoc = globalThis.document
+	const prevWin = globalThis.window
+	const prevFetch = globalThis.fetch
+	const prevAct = (globalThis as Record<string, unknown>).IS_REACT_ACT_ENVIRONMENT
+	;(globalThis as Record<string, unknown>).IS_REACT_ACT_ENVIRONMENT = true
+	Object.defineProperty(globalThis, 'document', { configurable: true, writable: true, value: dom.window.document })
+	Object.defineProperty(globalThis, 'window', { configurable: true, writable: true, value: dom.window })
+	const statusPayload: StatusPayload = {
+		...baseStatus(),
+		quotaRefreshing: ['acc_primary'],
+		quotaRefreshAll: false,
+		warmupState: {
+			running: true,
+			scope: 'acc_primary',
+			activeAccountIds: ['acc_primary'],
+			currentAccountId: 'acc_primary',
+			startedAt: Date.now(),
+			completed: 0,
+			total: 1,
+			lastRun: null,
+		},
+	}
+	Object.defineProperty(globalThis, 'fetch', {
+		configurable: true,
+		writable: true,
+		value: async () => new Response(JSON.stringify(statusPayload), { status: 200, headers: { 'Content-Type': 'application/json' } }),
+	})
+
+	try {
+		disposeStatusPolling()
+		resetConsoleTabForTest()
+		publishStatusSnapshot(statusPayload)
+		const locale = {
+			bind: () => makeTranslator(en),
+			subscribe: () => () => {},
+		}
+		const AgySettingsSection = createSettingsSection(locale as never)
+		const container = dom.window.document.getElementById('root')!
+		const root = ReactDOMClient.createRoot(container)
+		await testUtils.act(async () => {
+			root.render(createElement(AgySettingsSection as never))
+			await new Promise((r) => setTimeout(r, 15))
+		})
+		const headerButtons = Array.from(container.querySelectorAll('.agy-header-actions button')).map((b: any) => (b.textContent ?? '').trim())
+		assert.ok(headerButtons.some((t) => t.includes(en['header.refreshQuota'])), 'single-account sync must not turn header button into Refreshing...')
+		assert.equal(headerButtons.some((t) => t.includes(en['header.refreshing'])), false)
+		assert.ok(headerButtons.some((t) => t.includes(en['header.warmup'])), 'single-account warmup must not turn header button into Warming up...')
+		assert.equal(headerButtons.some((t) => t.includes(en['header.warmingUp'])), false)
+		await testUtils.act(async () => { root.unmount() })
+	} finally {
+		disposeStatusPolling()
+		resetConsoleTabForTest()
+		Object.defineProperty(globalThis, 'fetch', { configurable: true, writable: true, value: prevFetch })
+		;(globalThis as any).document = prevDoc
+		;(globalThis as any).window = prevWin
+		;(globalThis as any).IS_REACT_ACT_ENVIRONMENT = prevAct
+		dom.window.close()
+	}
+})

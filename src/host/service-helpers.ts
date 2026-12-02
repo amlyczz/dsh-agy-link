@@ -395,6 +395,7 @@ export function createBtwServiceForHost(opts: {
   sessions: () => { get(id: unknown): unknown } | undefined
   activeRun: CommandDeps['activeRun']
   agyVersion?: () => string | null
+  resolveAgyVersion?: () => Promise<string | null>
 }): BtwService {
   return new BtwService({
     cfg: opts.cfg,
@@ -410,6 +411,7 @@ export function createBtwServiceForHost(opts: {
       bin: opts.bin,
       pool: () => opts.pool,
       ...(opts.agyVersion === undefined ? {} : { agyVersion: opts.agyVersion }),
+      ...(opts.resolveAgyVersion === undefined ? {} : { resolveAgyVersion: opts.resolveAgyVersion }),
       acquire: (sig) => opts.semaphore.acquire(sig),
       log: opts.log,
       effortUnsupported: opts.effortUnsupported,
@@ -475,4 +477,22 @@ export async function requestDshApproval(
   } catch {
     return 'unavailable'
   }
+}
+
+/** Collect unique workspace cwds from DSH's active session store. */
+export function collectSessionCwds(sessionsSvc: unknown): string[] {
+  const list: string[] = []
+  try {
+    const svc = sessionsSvc as
+      | { list?: () => Iterable<{ header?: { cwd?: string } }>; values?: () => Iterable<{ header?: { cwd?: string } }> }
+      | undefined
+    const source = typeof svc?.list === 'function' ? svc.list() : typeof svc?.values === 'function' ? svc.values() : []
+    for (const s of source) {
+      const cwd = s?.header?.cwd
+      if (cwd && !list.includes(cwd)) list.push(cwd)
+    }
+  } catch {
+    // ignore
+  }
+  return list
 }

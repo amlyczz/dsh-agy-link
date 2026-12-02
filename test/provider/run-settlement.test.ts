@@ -111,3 +111,12 @@ test('settleSlotUnavailable: quarantine, except a primary-reassert failure on a 
   settleSlotUnavailable(d.pool, primary, 'google', undefined, new SlotUnavailableError('z', 'primary'))
   assert.deepEqual(d.names(), ['markAuthRequired', 'advanceAccount', 'markAuthRequired'])
 })
+
+test('settleRunFailure classifies transport/network errors as transient without mutating pool', () => {
+  const d = poolDouble()
+  const out1 = settleRunFailure(d.pool, account, 'google', undefined, facts('fetch failed: ECONNRESET socket hang up'))
+  assert.equal(out1?.kind, 'transient')
+  const out2 = settleRunFailure(d.pool, account, 'google', undefined, facts('upstream error: 502 Bad Gateway'))
+  assert.equal(out2?.kind, 'transient')
+  assert.deepEqual(d.calls, [])
+})

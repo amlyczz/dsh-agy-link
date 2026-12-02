@@ -7,7 +7,7 @@
 // the resolved identity in its own `--log-file`, which is the only offline
 // proof available: `applyAuthResult: email=<addr>, authMethod=consumer` a few
 // seconds after start.
-import { looksLikeNetworkError } from '../../common/types.ts'
+import { looksLikeNetworkError, sleepWithAbort } from '../../common/types.ts'
 import { readLogSlice } from '../../host/agy-log.ts'
 
 /** How long to wait for agy to print its resolved identity into the log. */
@@ -154,11 +154,12 @@ export async function awaitAuthEvidence(
   logFile: string | null,
   isAlive: () => boolean,
   probeMs = IDENTITY_PROBE_MS,
+  signal?: AbortSignal,
 ): Promise<AuthEvidence> {
   const deadline = Date.now() + probeMs
   let evidence = readAuthEvidenceFromLog(logFile)
-  while (!evidence.authSeen && isAlive() && Date.now() < deadline) {
-    await new Promise((r) => setTimeout(r, 150))
+  while (!evidence.authSeen && isAlive() && !signal?.aborted && Date.now() < deadline) {
+    await sleepWithAbort(150, signal)
     evidence = readAuthEvidenceFromLog(logFile)
   }
   return evidence

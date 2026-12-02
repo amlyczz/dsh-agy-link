@@ -176,3 +176,46 @@ export function shouldMarkAuthRequired(code: string | undefined, message: string
   if (code === 'AUTH') return true
   return isAuthoritativeAuthError(message)
 }
+
+/** Delay (ms) before retrying a transient upstream or transport glitch. */
+export function transientRetryDelayMs(attempt: number): number {
+  if (process.env.NODE_TEST_CONTEXT !== undefined) return 0
+  return attempt <= 1 ? 1_000 : 2_500
+}
+
+/** Abort-aware delay helper shared by ACP mid-turn retries and one-shot retries. */
+export function sleepWithAbort(ms: number, signal?: AbortSignal): Promise<void> {
+  if (ms <= 0 || signal?.aborted) return Promise.resolve()
+  return new Promise((resolve) => {
+    const onAbort = () => {
+      clearTimeout(timer)
+      resolve()
+    }
+    const timer = setTimeout(() => {
+      signal?.removeEventListener('abort', onAbort)
+      resolve()
+    }, ms)
+    timer.unref?.()
+    signal?.addEventListener('abort', onAbort, { once: true })
+  })
+}
+
+/** Reject with `message` immediately when `signal` aborts while awaiting `promise`. */
+export function raceAbort<T>(promise: Promise<T>, signal: AbortSignal | undefined, message: string): Promise<T> {
+  if (!signal) return promise
+  if (signal.aborted) return Promise.reject(new Error(message))
+  return new Promise<T>((resolve, reject) => {
+    const onAbort = () => reject(new Error(message))
+    signal.addEventListener('abort', onAbort, { once: true })
+    promise.then(
+      (val) => {
+        signal.removeEventListener('abort', onAbort)
+        resolve(val)
+      },
+      (err) => {
+        signal.removeEventListener('abort', onAbort)
+        reject(err)
+      },
+    )
+  })
+}

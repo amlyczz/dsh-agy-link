@@ -182,7 +182,7 @@ test('banner-only transient 401/503/504 turn discards the ACP process and retrie
 test('trailing 401/503/504 banner after tool calls fails cleanly without leaking prose or quarantining AUTH', async () => {
   const cases: Array<{ banner: string; expectedCode: string }> = [
     { banner: '⚠ UNAUTHENTICATED (code 401): Request had invalid authentication credentials.', expectedCode: Err.PROCESS_EXIT },
-    { banner: '⚠ UNAVAILABLE (code 503): The service is currently unavailable.', expectedCode: Err.PROCESS_EXIT },
+    { banner: '⚠ UNAVAILABLE (code 503): The service is currently unavailable.', expectedCode: Err.OVERLOADED },
     { banner: '⚠ DEADLINE_EXCEEDED (code 504): Gateway Timeout', expectedCode: Err.NETWORK },
   ]
   for (const { banner, expectedCode } of cases) {
@@ -434,10 +434,81 @@ test('ACP mid-turn non-transient policy banner (#3501) fails immediately without
       assert.ok(rec !== null)
       await waitSettled(rec)
       assert.equal(call, 1, 'non-transient license banner must not waste mid-turn retries')
-      assert.equal(rec.failureInfo?.code, Err.PROCESS_EXIT)
+      assert.equal(rec.failureInfo?.code, Err.AGY_ERROR)
       assert.match(rec.failureInfo?.message ?? '', /#3501/)
     } finally {
       pool.dispose()
+    }
+  } finally {
+    rmSync(dir, { recursive: true, force: true })
+  }
+})
+
+test('ACP split-chunk 503 banner before output stays gated, falls back to CLI when empty, and classifies OVERLOADED with backoff after tool calls', async () => {
+  const dir = mkdtempSync(join(tmpdir(), 'agy-acp-split-503-'))
+  try {
+    const store = new SessionStore(join(dir, 'sessions.json'))
+    let emptyProcClosed = false
+    const emptyPool = new AcpSessionPool({
+      bin: () => 'agy',
+      cfg: () => defaultConfig(),
+      createProcess: () => {
+        const base = makeFakeProc([])
+        base.prompt = async (opts: { onUpdate?: (u: Record<string, unknown>) => void }) => {
+          opts.onUpdate?.({ sessionUpdate: 'agent_message_chunk', content: { type: 'text', text: '⚠ ' } })
+          opts.onUpdate?.({ sessionUpdate: 'agent_message_chunk', content: { type: 'text', text: 'UNAVAILABLE (code 503): ' } })
+          opts.onUpdate?.({ sessionUpdate: 'agent_message_chunk', content: { type: 'text', text: 'The service is currently unavailable.' } })
+          return { stopReason: 'end_turn' }
+        }
+        base.close = () => {
+          emptyProcClosed = true
+          ;(base as unknown as { alive: boolean }).alive = false
+        }
+        return base
+      },
+    })
+    try {
+      const rec = await runAcpAttempt(emptyPool, makeDeps(store), makeInput(dir), makeSlot())
+      assert.equal(rec, null, 'split 503 banner with no real output must fall back to CLI')
+      assert.equal(emptyProcClosed, true)
+    } finally {
+      emptyPool.dispose()
+    }
+
+    let retryCalls = 0
+    const retryPool = new AcpSessionPool({
+      bin: () => 'agy',
+      cfg: () => defaultConfig(),
+      createProcess: () => {
+        const base = makeFakeProc([])
+        base.prompt = async (opts: { onUpdate?: (u: Record<string, unknown>) => void }) => {
+          retryCalls += 1
+          if (retryCalls === 1) {
+            opts.onUpdate?.({ sessionUpdate: 'agent_message_chunk', content: { type: 'text', text: '⚠ ' } })
+            opts.onUpdate?.({ sessionUpdate: 'agent_message_chunk', content: { type: 'text', text: 'Model produced invalid output.' } })
+            return { stopReason: 'end_turn' }
+          }
+          if (retryCalls === 2) {
+            opts.onUpdate?.({ sessionUpdate: 'tool_call', toolCallId: 'tc-503-1', name: 'read_file', status: 'in_progress', rawInput: { path: 'a.ts' } })
+            opts.onUpdate?.({ sessionUpdate: 'tool_call_update', toolCallId: 'tc-503-1', name: 'read_file', status: 'completed', rawOutput: 'ok' })
+          }
+          opts.onUpdate?.({ sessionUpdate: 'agent_message_chunk', content: { type: 'text', text: '⚠ ' } })
+          opts.onUpdate?.({ sessionUpdate: 'agent_message_chunk', content: { type: 'text', text: 'UNAVAILABLE (code 503): ' } })
+          opts.onUpdate?.({ sessionUpdate: 'agent_message_chunk', content: { type: 'text', text: 'The service is currently unavailable.' } })
+          return { stopReason: 'end_turn' }
+        }
+        return base
+      },
+    })
+    try {
+      const rec = await runAcpAttempt(retryPool, makeDeps(store), makeInput(dir), makeSlot())
+      assert.ok(rec !== null)
+      await waitSettled(rec)
+      assert.equal(retryCalls, 4, 'self-heal then 2 mid-turn retries must use live flags() getter')
+      assert.equal(rec.failureInfo?.code, Err.OVERLOADED)
+      assert.ok((rec.failureInfo?.retryAfterMs ?? 0) > 0, '503 exhaustion must include retryAfterMs backoff')
+    } finally {
+      retryPool.dispose()
     }
   } finally {
     rmSync(dir, { recursive: true, force: true })

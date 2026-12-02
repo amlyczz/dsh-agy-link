@@ -531,6 +531,7 @@ export class AgyAdapter extends LlmAdapter {
       spawnLimiter: this.spawnLimiter,
       ...(this.deps.runAcp === undefined ? {} : { runAcp: this.deps.runAcp }),
       ...(this.deps.agyVersion === undefined ? {} : { agyVersion: this.deps.agyVersion }),
+      ...(this.deps.resolveAgyVersion === undefined ? {} : { resolveAgyVersion: this.deps.resolveAgyVersion }),
       ...(this.deps.backgroundObserver === undefined ? {} : { backgroundObserver: this.deps.backgroundObserver }),
       ...(this.deps.appendAcpNotice === undefined ? {} : { appendAcpNotice: this.deps.appendAcpNotice }),
       ...(this.deps.noteAcpReport === undefined ? {} : { noteAcpReport: this.deps.noteAcpReport }),

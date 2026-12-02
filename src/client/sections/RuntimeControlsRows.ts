@@ -161,7 +161,7 @@ export function parseAddDirs(text: string): string[] {
 		.filter((s) => s !== '');
 }
 
-function renderAddDirsRow(props: RuntimeControlsProps): unknown {
+function AddDirsRow(props: RuntimeControlsProps): unknown {
 	const { t, status, loadingAction, setCfg } = props;
 	const savedDirs = status.addDirs ?? [];
 	const savedText = savedDirs.join(', ');
@@ -331,6 +331,6 @@ export function RuntimeControlsSection(props: RuntimeControlsProps): unknown {
 			setCfg,
 		}),
 		renderAgentRow({ ...props, draft: agentDraft, setDraft: setAgentDraft }),
-		renderAddDirsRow(props),
+		h(AddDirsRow, { ...props }),
 	);
 }

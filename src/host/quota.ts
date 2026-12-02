@@ -10,9 +10,7 @@
 //
 // I/O bodies live in features/quota/http.ts + features/quota/token.ts; this
 // class keeps the public methods and the overridable seams as thin delegates.
-import { existsSync, readdirSync, readFileSync, statSync } from 'node:fs'
 import { homedir } from 'node:os'
-import { join } from 'node:path'
 import {
   type AccountPlanTier,
   type FamilyQuotaInfo,
@@ -47,6 +45,7 @@ import {
 } from '../domain/quota/parse.ts'
 import { refreshAccountQuotaPipeline, type QuotaRefreshDeps } from '../features/quota/refresh.ts'
 import {
+  detectEmailFromAgyLogs,
   reverifyFlaggedAccounts,
   sweepPoolQuotas,
   type PoolSweepDeps,
@@ -101,38 +100,7 @@ export {
 // Quota backend response shapes live in the pure parse module; keep the two
 // historically public types re-exported from here.
 export type { UserQuotaBucket, UserQuotaResponse } from '../domain/quota/parse.ts'
-
-export function detectEmailFromAgyLogs(homeDir: string): string | undefined {
-  const logDir = join(homeDir, '.gemini', 'antigravity-cli', 'log')
-  if (!existsSync(logDir)) return undefined
-  try {
-    const files = readdirSync(logDir)
-      .filter((f) => f.startsWith('cli-') && f.endsWith('.log'))
-      .map((f) => ({ name: f, time: statSync(join(logDir, f)).mtimeMs }))
-      .sort((a, b) => b.time - a.time)
-      .slice(0, 5)
-
-    for (const file of files) {
-      try {
-        const content = readFileSync(join(logDir, file.name), 'utf8')
-        // Logs are append-ordered: the LAST email match is the most recent
-        // login. Taking the first match returned a superseded account after
-        // an external re-login (observed in the wild), mislabeling the slot.
-        const re = /(?:authenticated successfully as|applyAuthResult:\s*email=|"email"\s*:\s*"|User:\s*)\s*([a-zA-Z0-9._%+-]+@[a-zA-Z0-9.-]+\.[a-zA-Z]{2,})/gi
-        let last: string | undefined
-        for (let m = re.exec(content); m !== null; m = re.exec(content)) {
-          if (m[1]) last = m[1]
-        }
-        if (last) return last
-      } catch {
-        // ignore unreadable log
-      }
-    }
-  } catch {
-    // ignore
-  }
-  return undefined
-}
+export { detectEmailFromAgyLogs } from '../features/quota/pool-sweep.ts'
 
 export class QuotaService {
   private preferredEndpointIndex = 0
@@ -145,8 +113,10 @@ export class QuotaService {
   private readonly endpointHealth = new EndpointHealth()
   /** accountId -> refusal behind the last empty summary (drives quotaUnavailable). */
   private readonly summaryFailures = new Map<string, QuotaSummaryFailure | null>()
-  /** accountIds with a refresh in flight, so the console can show real progress. */
-  private readonly refreshingIds = new Set<string>()
+  /** accountIds with a refresh in flight (refcounted across single & queued pool sweeps). */
+  private readonly refreshingCounts = new Map<string, number>()
+  /** Active full-pool manual refresh depth so single-card sync never toggles header "Refreshing...". */
+  private refreshAllDepth = 0
   /** Last raw CLI `/usage` groups per accountId (used for planTier inference). */
   private readonly lastCliUsageGroups = new Map<string, readonly AgyUsageGroup[]>()
   /** accountId -> don't spawn `agy /usage` again before this time (it timed out). */
@@ -516,19 +486,34 @@ export class QuotaService {
    * wires QuotaService's I/O seams (which tests may override) into it, so the
    * public signature and every override point stay unchanged.
    */
+  private addRefreshing(accountId: string): void {
+    this.refreshingCounts.set(accountId, (this.refreshingCounts.get(accountId) ?? 0) + 1)
+  }
+
+  private removeRefreshing(accountId: string): void {
+    const prev = this.refreshingCounts.get(accountId) ?? 0
+    if (prev <= 1) this.refreshingCounts.delete(accountId)
+    else this.refreshingCounts.set(accountId, prev - 1)
+  }
+
   async refreshAccountQuota(account: ManagedAccount, force = false): Promise<Partial<Record<ModelFamily, FamilyQuotaInfo>> | null> {
-    if (force) this.refreshingIds.add(account.id)
+    if (force) this.addRefreshing(account.id)
     this.summaryFailures.delete(account.id)
     try {
       return await this.runQuotaPipeline(account, force)
     } finally {
-      if (force) this.refreshingIds.delete(account.id)
+      if (force) this.removeRefreshing(account.id)
     }
   }
 
   /** Account ids with a quota refresh in flight (the console renders "同步中" from this). */
   refreshingAccounts(): string[] {
-    return [...this.refreshingIds]
+    return [...this.refreshingCounts.keys()]
+  }
+
+  /** True only while a pool-wide manual refresh sweep is active. */
+  isRefreshingAll(): boolean {
+    return this.refreshAllDepth > 0
   }
 
   private async runQuotaPipeline(account: ManagedAccount, force: boolean): Promise<Partial<Record<ModelFamily, FamilyQuotaInfo>> | null> {
@@ -560,7 +545,12 @@ export class QuotaService {
    * this method only supplies the I/O seams.
    */
   async refreshAllQuotas(force = false): Promise<void> {
-    await sweepPoolQuotas(this.sweepDeps(), force)
+    if (force) this.refreshAllDepth++
+    try {
+      await sweepPoolQuotas(this.sweepDeps(force), force)
+    } finally {
+      if (force) this.refreshAllDepth = Math.max(0, this.refreshAllDepth - 1)
+    }
   }
 
   /**
@@ -572,7 +562,8 @@ export class QuotaService {
   }
 
   /** I/O seams for the pool-wide passes. */
-  private sweepDeps(): PoolSweepDeps {
+  private sweepDeps(trackForceProgress = false): PoolSweepDeps {
+    const pendingSweep = new Set<string>()
     return {
       pool: this.pool,
       refreshAccountQuota: (account, force) => this.refreshAccountQuota(account, force),
@@ -582,6 +573,21 @@ export class QuotaService {
       systemHome: () => homedir(),
       ...(this.cliDeps.forceStaggerMs === undefined ? {} : { forceStaggerMs: this.cliDeps.forceStaggerMs }),
       ...(this.cliDeps.forceConcurrency === undefined ? {} : { forceConcurrency: this.cliDeps.forceConcurrency }),
+      ...(trackForceProgress ? {
+        onSweepStart: (accounts) => {
+          for (const acc of accounts) {
+            if (!pendingSweep.has(acc.id)) {
+              pendingSweep.add(acc.id)
+              this.addRefreshing(acc.id)
+            }
+          }
+        },
+        onAccountDone: (acc) => {
+          if (pendingSweep.delete(acc.id)) {
+            this.removeRefreshing(acc.id)
+          }
+        },
+      } : {}),
     }
   }
 }

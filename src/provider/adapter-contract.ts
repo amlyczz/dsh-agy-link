@@ -107,6 +107,8 @@ export interface AgyAdapterDeps {
   runAcp?: (deps: AttemptDeps, input: AttemptInput, slot: AttemptSlot) => Promise<RunRecording | null>
   /** Cached `agy --version` string (used to gate SSH_CONNECTION credential-slot bypass on agy >= 1.5). */
   agyVersion?: () => string | null
+  /** On-demand `agy --version` probe when boot probe has not settled yet. */
+  resolveAgyVersion?: () => Promise<string | null>
   /** Cross-turn background wake observer (tracks schedule timers & background tasks). */
   backgroundObserver?: BackgroundTurnObserver
   /**

@@ -394,4 +394,10 @@ export const es: AgyDictionary = {
   'config.addDirs': 'Directorios extra de trabajo (--add-dir)',
   'config.addDirsDesc': 'Directorios adicionales montados en cada turno CLI y ACP (separados por comas o saltos de línea; vacío usa solo el workspace actual).',
   'config.addDirsPlaceholder': 'ej.: /ruta/uno, /ruta/dos',
+  'account.warmupQueued': 'En cola',
+  'account.warmupQueuedTitle': 'En cola esperando calentamiento del pool',
+  'warmup.cardOk': 'Calentamiento reciente exitoso',
+  'warmup.cardSkipped': 'Calentamiento omitido: {reason}',
+  'warmup.cardFailed': 'Falló el calentamiento reciente',
+  'warmup.cardFailedWithError': 'Falló el calentamiento reciente: {error}',
 }

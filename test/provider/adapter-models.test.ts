@@ -62,17 +62,17 @@ test('listModels never returns duplicate ids even with duplicate fallback defs (
 })
 
 test('listModels hides hiddenModels from the picker while resolveModel still resolves them', async () => {
-  const { adapter } = makeAdapter({ hiddenModels: ['gemini-3.8-flash', ' gemini-pro-orchestrator '] })
+  const { adapter } = makeAdapter({ hiddenModels: ['gemini-4-carbon', ' gemini-pro-orchestrator '] })
   const models = await adapter.listModels('antigravity')
   const ids = models.map((m) => m.id)
-  assert.ok(!ids.includes('gemini-3.8-flash'), 'a hidden id must leave the picker list')
+  assert.ok(!ids.includes('gemini-4-carbon'), 'a hidden id must leave the picker list')
   assert.ok(!ids.includes('gemini-pro-orchestrator'), 'hidden ids are matched after trimming')
   assert.ok(ids.includes('claude-sonnet-5-5'), 'unlisted models stay visible (deny-list semantics)')
   // resolveModel deliberately does not filter: in-flight sessions and direct
   // references keep resolving a model after it has been hidden.
-  const resolved = await adapter.resolveModel('antigravity', 'gemini-3.8-flash')
-  assert.equal(resolved.id, 'gemini-3.8-flash')
-  assert.equal(resolved.name, 'Gemini 3.8 Flash')
+  const resolved = await adapter.resolveModel('antigravity', 'gemini-4-carbon')
+  assert.equal(resolved.id, 'gemini-4-carbon')
+  assert.equal(resolved.name, 'Gemini 4 Carbon')
 })
 
 test('resolveModel uniformly advertises 1M context window across all Antigravity models (ADR-013)', async () => {

@@ -39,6 +39,10 @@ test('embedded .agy-console and modal body share anti-flicker CSS safeguards', (
 	assert.match(scrollPause, /transition:\s*none\s*!important/);
 	assert.doesNotMatch(MODAL_CSS.replace(/\/\*[\s\S]*?\*\//g, ''), /html\.agy-scrolling[^{]*\*/);
 
+	const hoverContainerRule = cssRule(GLOBAL_CSS, '.agy-card-hover');
+	assert.match(hoverContainerRule, /contain:\s*layout style/);
+	assert.doesNotMatch(hoverContainerRule, /contain:[^;]*paint/);
+
 	const hoverRule = cssRule(GLOBAL_CSS, 'html:not(.agy-scrolling) .agy-card-hover:hover');
 	assert.match(hoverRule, /border-color:/);
 

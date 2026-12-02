@@ -86,6 +86,7 @@ function buildDirectSpec(
   requireInput: boolean,
   getDeps: () => CommandDeps,
   transformText?: (raw: string, deps: CommandDeps, invocation?: CommandInvocation) => string | CommandResult,
+  onDispatchFailed?: (invocation?: CommandInvocation) => void,
 ): CommandDefinition {
   return {
     name,
@@ -97,7 +98,14 @@ function buildDirectSpec(
       if (transformText) {
         const out = transformText(raw, getDeps(), invocation)
         if (typeof out !== 'string') return out
-        return dispatchUserTurn(invocation, out, true)
+        try {
+          const res = dispatchUserTurn(invocation, out, true)
+          if (res.kind !== 'success') onDispatchFailed?.(invocation)
+          return res
+        } catch (e) {
+          onDispatchFailed?.(invocation)
+          throw e
+        }
       }
       const line = raw !== '' ? `/${targetCmd} ${raw}` : `/${targetCmd}`
       return dispatchUserTurn(invocation, line, true)
@@ -172,8 +180,10 @@ export function agySlashCommandDefinitions(opts: AgySlashCommandsOpts): CommandD
       const sid = inv?.agent?.id ? String(inv.agent.id) : ''
       if (sid !== '') armForcedPlan(sid)
       try { if (inv?.agent) planMode?.()?.enter?.(inv.agent) } catch { /* host optional */ }
-      if (typeof agent.followup !== 'function' && sid !== '') clearForcedPlan?.(sid)
       return raw !== '' ? `/plan ${raw}` : '/plan'
+    }, (inv) => {
+      const sid = (inv?.agent as FollowupAgentLike | undefined)?.id
+      if (sid !== undefined && String(sid) !== '') clearForcedPlan?.(String(sid))
     }),
     {
       name: 'agoal',

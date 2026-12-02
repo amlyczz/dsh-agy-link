@@ -37,11 +37,21 @@ export function computeQuotaPacing(
   resetTimeIso: string | undefined,
   windowMs: number,
   now = Date.now(),
+  options?: { unactivated?: boolean },
 ): QuotaPacing {
   if (typeof remainingFraction !== 'number' || !Number.isFinite(remainingFraction) || windowMs <= 0) {
     return { status: 'unknown', timeRemainingFraction: 1, elapsedFraction: 0, surplus: 0, burnMultiplier: 1 }
   }
   const clampedQuota = Math.max(0, Math.min(1, remainingFraction))
+  if (options?.unactivated && clampedQuota >= 0.999) {
+    return {
+      status: 'unactivated',
+      timeRemainingFraction: 1,
+      elapsedFraction: 0,
+      surplus: 0,
+      burnMultiplier: 1,
+    }
+  }
   if (!resetTimeIso) {
     return {
       status: clampedQuota >= 0.999 ? 'unactivated' : 'unknown',

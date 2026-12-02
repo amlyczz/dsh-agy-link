@@ -26,7 +26,7 @@ import { agyNotInstalledMessage } from './provider/call-context.ts'
 import { sweepDir } from './host/media.ts'
 import { sweepMediaCache } from './host/media-transcode.ts'
 import { stateDir } from './common/config.ts'
-import { mcpRegistryTargets, pruneDeadBridgeEntries, registerBridgeMcpConfig, sanitizeShimPath, startMcpBridge, syncStandaloneSchemaDoctor, teardownBridgeState, type ToolsServiceLike } from './host/mcp-bridge.ts'
+import { mcpRegistryTargets, pruneBridgeRegistryTargets, registerBridgeMcpConfig, sanitizeShimPath, startMcpBridge, syncStandaloneSchemaDoctor, teardownBridgeState, type ToolsServiceLike } from './host/mcp-bridge.ts'
 import { observeBridgeAssemblies } from './host/bridge-steps.ts'
 import type { GoalServiceLike } from './host/commands/shared.ts'
 import { runBootHygiene } from './host/boot-hygiene.ts'
@@ -322,6 +322,7 @@ export function apply(ctx: Context, entryConfig: Record<string, unknown> = {}): 
           bin,
           pool: () => pool,
           agyVersion: version,
+          resolveAgyVersion: services.resolveVersion,
           acquire: (sig) => services.semaphore.acquire(sig),
           log,
           catalog: () => catalog.get(),
@@ -514,23 +515,25 @@ export function apply(ctx: Context, entryConfig: Record<string, unknown> = {}): 
   const syncMcpBridge = (): void => {
     const cfg = getConfig()
     const targets = cfg.enabled ? registryTargets(cfg) : []
-    // Prune dead bridge entries even when mcpBridge is off (#243).
-    for (const file of targets) {
-      try {
-        pruneDeadBridgeEntries(file, log)
-      } catch (err) {
-        log('mcp: could not prune ' + file + ': ' + String(err))
-      }
-    }
+    pruneBridgeRegistryTargets(targets, log)
     const want = cfg.mcpBridge && cfg.enabled
     const bridgeScript = fileURLToPath(new URL('./bridge.mjs', import.meta.url))
-    syncStandaloneSchemaDoctor(bridgeState, !want ? targets : [], {
-      enabled: cfg.enabled && cfg.mcpSchemaDoctor && !want,
-      shimScript: sanitizeShimPath(bridgeScript),
-      nodeBin: process.execPath,
-      isElectron: process.versions.electron !== undefined,
-      log,
-    })
+    const applyStandaloneDoctor = () => {
+      const cur = getConfig()
+      const curWant = cur.mcpBridge && cur.enabled
+      syncStandaloneSchemaDoctor(bridgeState, !curWant && cur.enabled ? registryTargets(cur) : [], {
+        enabled: cur.enabled && cur.mcpSchemaDoctor && !curWant,
+        shimScript: sanitizeShimPath(bridgeScript),
+        nodeBin: process.execPath,
+        isElectron: process.versions.electron !== undefined,
+        log,
+      })
+    }
+    if (!want && bridgeState.bridge !== null) {
+      void teardownBridgeState(bridgeState).then(() => { if (!bridgeDisposed) applyStandaloneDoctor() })
+    } else {
+      applyStandaloneDoctor()
+    }
     if (want && bridgeState.bridge === null && !bridgeStarting) {
       bridgeStarting = true
       void (async () => {
@@ -567,8 +570,6 @@ export function apply(ctx: Context, entryConfig: Record<string, unknown> = {}): 
       })()
     } else if (want && bridgeState.bridge !== null) {
       for (const file of targets) registerBridgeMcpConfig(bridgeState, file, cfg.mcpSchemaDoctor)
-    } else if (!want && bridgeState.bridge !== null) {
-      void teardownBridgeState(bridgeState)
     }
   }
   syncMcpBridge()

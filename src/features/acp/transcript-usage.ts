@@ -190,3 +190,34 @@ export class AcpTranscriptUsageTailer {
     }
   }
 }
+
+/** Poll unseen usage samples and forward each one to the recording and instrumentation. */
+export function flushTranscriptUsageSamples(
+  tailer: AcpTranscriptUsageTailer | null,
+  append: (ev: {
+    kind: 'step'
+    stepKey: string
+    stepKind: 'text'
+    text: string
+    state: 'DONE'
+    usage: RawUsage
+    raw: { source: 'acp-transcript' }
+  }) => void,
+  onSample: (sample: TranscriptUsageSample) => void,
+): number {
+  if (!tailer) return 0
+  const samples = tailer.poll()
+  for (const s of samples) {
+    append({
+      kind: 'step',
+      stepKey: s.stepKey,
+      stepKind: 'text',
+      text: '',
+      state: 'DONE',
+      usage: s.usage,
+      raw: { source: 'acp-transcript' },
+    })
+    onSample(s)
+  }
+  return samples.length
+}

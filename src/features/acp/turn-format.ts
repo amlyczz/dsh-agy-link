@@ -76,6 +76,37 @@ export function bindAcpPermissionBridge(
   })
 }
 
+/** Compute per-turn idle, long-tool, max-turn, and schedule-release budgets. */
+export function resolveAcpPromptBudgets(
+  cfg: Pick<AttemptInput['cfg'], 'timeoutMs' | 'longToolIdleMinutes' | 'maxTurnMinutes' | 'backgroundWakeup' | 'scheduleReleaseSeconds'>,
+  input: Pick<AttemptInput, 'isAux' | 'isBackgroundAux'>,
+): { idleMs: number; longToolIdleMs: number; maxTurnMs: number; scheduleReleaseMs: number } {
+  // Align ACP's generation idle floor with the CLI watchdog (15m minimum when
+  // configured timeout >= 60s) so large tool-argument generation never trips a
+  // premature 600s idle timeout (#183).
+  const idleMs = !input.isAux && cfg.timeoutMs >= 60_000 ? Math.max(cfg.timeoutMs, 15 * 60_000) : cfg.timeoutMs
+  const longToolIdleMs = input.isBackgroundAux === true ? 0 : (cfg.longToolIdleMinutes > 0 ? cfg.longToolIdleMinutes * 60_000 : 0)
+  const maxTurnMs = input.isBackgroundAux === true
+    ? Math.min(cfg.timeoutMs > 0 ? cfg.timeoutMs : 180_000, 180_000)
+    : (cfg.maxTurnMinutes > 0 ? cfg.maxTurnMinutes * 60_000 : 0)
+  // Issue #225: only release for one-shot schedules when backgroundWakeup is on.
+  const scheduleReleaseMs = !input.isAux && cfg.backgroundWakeup && cfg.scheduleReleaseSeconds > 0
+    ? cfg.scheduleReleaseSeconds * 1000
+    : 0
+  return { idleMs, longToolIdleMs, maxTurnMs, scheduleReleaseMs }
+}
+
+/** Bilingual timeline notice emitted when a turn yields for a one-shot schedule. */
+export function formatScheduleReleaseNotice(delayMs: number): { secs: number; text: string } {
+  const secs = Math.round(delayMs / 1000)
+  return {
+    secs,
+    text:
+      `[定时巡检] 已设置 ${secs}s 后的一次性定时器，本轮提前结束以释放会话（用户消息可立即发送）；到点由后台唤醒自动开启新回合汇报。\n` +
+      `[Schedule release] A one-shot timer (${secs}s) is armed and this turn is released so the session is free; the background wakeup opens a new turn when it fires.\n`,
+  }
+}
+
 /** Read staged image files into ACP inline base64 blocks under `maxBytes`. */
 export async function loadInlineAcpImages(
   supported: boolean,

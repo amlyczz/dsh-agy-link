@@ -23,9 +23,11 @@ import {
   type PrimaryCredential,
 } from './docs.ts'
 import {
+  assertDismissedPrimarySlotSafe,
   assertPrimarySlotSafeToReassert,
   installSlotTracked,
   restorePrimarySlotRespectingExternal,
+  validateSecondaryCredential,
 } from './external-guard.ts'
 import { AbortedWaitError, SlotUnavailableError, WaitTimeoutError } from './errors.ts'
 import { acquireCrossProcessSlotLock } from './lock.ts'
@@ -394,7 +396,11 @@ class SlotAcquire {
       const accountFile = accountTokenFilePath(this.account, this.homeDir)
       const accountRaw = readTokenFileRaw(accountFile)
 
-      if (!primary) {
+      const accounts = this.pool?.getAccounts() ?? []
+      const hasPoolPrimary = accounts.some((a) => a.systemHome || a.id === 'acc_primary')
+      const primaryDismissed = this.pool !== undefined && accounts.length > 0 && !hasPoolPrimary
+
+      if (!primary && (this.isPrimarySlot || !primaryDismissed)) {
         this.done()
         throw new SlotUnavailableError(
           'Cannot verify the primary Antigravity credential, so the Windows credential slot cannot be ' +
@@ -403,10 +409,10 @@ class SlotAcquire {
         )
       }
 
-      if (this.isPrimarySlot) return await this.primaryLease(primary)
+      if (this.isPrimarySlot && primary) return await this.primaryLease(primary)
 
       await this.drainPrimaryFastRuns()
-      const checked = this.validateSecondary(primary, accountRaw)
+      const checked = validateSecondaryCredential(this.account.alias || this.account.id, primary?.raw, accountRaw)
       return await this.secondaryLease(primary, checked.accountRaw, accountFile, checked.fingerprint)
     } catch (err) {
       this.done()
@@ -480,39 +486,9 @@ class SlotAcquire {
     }
   }
 
-  private validateSecondary(
-    primary: PrimaryCredential,
-    accountRaw: string | null,
-  ): { accountRaw: string; fingerprint: string } {
-    if (!accountRaw) {
-      this.done()
-      throw new SlotUnavailableError(
-        `Account ${this.account.alias || this.account.id} has no stored credential. Sign it in again before using it.`,
-      )
-    }
-    const accountFingerprint = credentialFingerprint(accountRaw)
-    if (!accountFingerprint) {
-      this.done()
-      throw new SlotUnavailableError(
-        `Account ${this.account.alias || this.account.id} has an unreadable credential file. Sign it in again.`,
-      )
-    }
-    // Guard against the historical corruption: a secondary whose file was
-    // overwritten with the primary's credential would otherwise run as the
-    // primary and quietly spend the primary's quota.
-    if (sameCredentialGrant(accountRaw, primary.raw)) {
-      this.done()
-      throw new SlotUnavailableError(
-        `Account ${this.account.alias || this.account.id} holds the SAME credential as the primary account — ` +
-          'its login was overwritten. Sign this account in again to restore its own token.',
-      )
-    }
-    return { accountRaw, fingerprint: accountFingerprint }
-  }
-
   /** Secondary run: identity SWITCH, then a refcounted installed identity. */
   private async secondaryLease(
-    primary: PrimaryCredential,
+    primary: PrimaryCredential | null,
     accountRaw: string,
     accountFile: string,
     accountFingerprint: string,
@@ -520,10 +496,21 @@ class SlotAcquire {
     await this.acquireFileLock()
     if (this.signal?.aborted) throw new AbortedWaitError('aborted after acquiring cross-process slot lock')
     const label = this.account.alias || this.account.id
-    assertPrimarySlotSafeToReassert({
-      liveSlotRaw: this.readSlotFresh(), primaryRaw: primary.raw, baseDir: this.baseDir,
-      log: this.log, respectExternalSignIn: this.respectExternalSignIn, actionLabel: `switching the slot to ${label}`,
-    })
+    if (primary !== null) {
+      assertPrimarySlotSafeToReassert({
+        liveSlotRaw: this.readSlotFresh(), primaryRaw: primary.raw, baseDir: this.baseDir,
+        log: this.log, respectExternalSignIn: this.respectExternalSignIn, actionLabel: `switching the slot to ${label}`,
+      })
+    } else {
+      assertDismissedPrimarySlotSafe({
+        liveSlotRaw: this.readSlotFresh(),
+        accountRaw,
+        baseDir: this.baseDir,
+        homeDir: this.homeDir,
+        accounts: this.pool?.getAccounts() ?? [],
+        respectExternalSignIn: this.respectExternalSignIn,
+      })
+    }
     installSlotTracked(this.io, accountRaw, this.baseDir, this.log, label)
     if (!this.slotEmailMatches(this.account.email)) {
       installSlotTracked(this.io, accountRaw, this.baseDir, this.log, label)
@@ -559,14 +546,16 @@ class SlotAcquire {
           }
         } finally {
           try {
-            restorePrimarySlotRespectingExternal({
-              io: this.io,
-              primaryRaw: primary.raw,
-              baseDir: this.baseDir,
-              log: this.log,
-              respectExternalSignIn: this.respectExternalSignIn,
-              contextLabel: `after ${this.account.alias || this.account.id}'s run`,
-            })
+            if (primary !== null) {
+              restorePrimarySlotRespectingExternal({
+                io: this.io,
+                primaryRaw: primary.raw,
+                baseDir: this.baseDir,
+                log: this.log,
+                respectExternalSignIn: this.respectExternalSignIn,
+                contextLabel: `after ${this.account.alias || this.account.id}'s run`,
+              })
+            }
           } finally {
             this.done()
           }

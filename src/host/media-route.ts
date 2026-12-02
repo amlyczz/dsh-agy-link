@@ -201,7 +201,7 @@ function parseRawMediaUri(raw: string): string | null {
         if (/^\/[A-Za-z]:/.test(p)) p = p.slice(1);
         else if (p.startsWith('wsl.localhost/')) p = '\\\\' + p.replace(/\//g, '\\');
         else if (p.startsWith('/wsl.localhost/')) p = '\\\\' + p.slice(1).replace(/\//g, '\\');
-      } else if (!p.startsWith('/') && (existsSync('/' + p) || /^(Users|home|private|tmp|var|opt|Applications)\//.test(p))) {
+      } else if (!p.startsWith('/') && /^(Users|home|private|tmp|var|opt|Applications)\//.test(p)) {
         p = '/' + p;
       }
     }

@@ -9,9 +9,11 @@ import {
   isNonConsumableResultError,
   isTransientBurstRateLimit,
   isTransientUpstreamBanner,
+  isTransportFailure,
   looksLikeAuthFailure,
   looksLikeEligibilityFailure,
   looksLikeHardRateLimit,
+  looksLikeNetworkError,
   isModelScopedQuotaFailure,
   looksLikeTosViolation,
   parseResetDurationMs,
@@ -122,6 +124,18 @@ export function settleRunFailure(
         pool.advanceAccount(account.id, family, model)
       }
       return { kind: 'auth', error: NOT_SIGNED_IN_ERROR }
+    }
+    if (
+      isTransportFailure({
+        rawErrText: rawErr,
+        authFailureText: '',
+        stderrTail: rawErr,
+        stdoutHead: '',
+        runLogText: '',
+      })
+      || looksLikeNetworkError(rawErr)
+    ) {
+      return { kind: 'transient', error: rawErr || resultError || resultText || 'network/transport error' }
     }
     if (nonConsumable) {
       const msg = trailingBanner ?? (rawErr || resultText)

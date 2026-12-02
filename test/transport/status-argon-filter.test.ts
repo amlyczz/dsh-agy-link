@@ -141,7 +141,7 @@ test('issue #131: status offers quota-derived models and echoes the selectedMode
   })
   pool.setActiveAccount(acc.id)
 
-  services.setOverride('selectedModels', ['gemini-3.8-flash'])
+  services.setOverride('selectedModels', ['gemini-4-hydrogen'])
 
   const res = mockRes()
   routes.get('/plugins/agy-link/status')!({ method: 'GET' }, res)
@@ -151,10 +151,10 @@ test('issue #131: status offers quota-derived models and echoes the selectedMode
   const ids = (body.catalogModels as Array<{ id: string }>).map((m) => m.id)
   assert.ok(ids.includes('gemini-9-quota-only'), 'a quota-only model must be selectable in the panel')
   assert.ok(ids.includes('gemini-4-neon'), 'effort variants fold into one selectable row')
-  assert.deepEqual(body.selectedModels, ['gemini-3.8-flash'], 'the panel needs the current whitelist')
+  assert.deepEqual(body.selectedModels, ['gemini-4-hydrogen'], 'the panel needs the current whitelist')
   // The panel list is the full selectable set on purpose: a deselected model
   // must stay clickable or the user could never re-enable it.
-  assert.ok(ids.includes('gemini-3.8-flash'), 'the whitelisted model is present')
+  assert.ok(ids.includes('gemini-4-hydrogen'), 'the whitelisted model is present')
   assert.equal(ids.length >= 3, true)
 })
 

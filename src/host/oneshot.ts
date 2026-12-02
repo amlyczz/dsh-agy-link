@@ -1,7 +1,7 @@
 // One-shot text runner shared by the agy_ask tool: spawn agy, collect the
 // final response text (streamed text steps, else the result envelope), and
 // surface the conversation id so the caller can continue later.
-import type { PluginConfig } from '../common/types.ts'
+import { sleepWithAbort, transientRetryDelayMs, type PluginConfig } from '../common/types.ts'
 import { modelFamilyOf, type ManagedAccount, type ModelFamily } from '../common/pool-types.ts'
 import type { AccountPoolManager } from './pool.ts'
 import {
@@ -149,6 +149,7 @@ export interface OneShotDeps {
   bin: () => string | null
   pool?: () => AccountPoolManager | undefined
   agyVersion?: () => string | null
+  resolveAgyVersion?: () => Promise<string | null>
   acquire?: (signal?: AbortSignal) => Promise<() => void>
   /** Test seam; defaults to the real `acquireCredentialSlot` outside node:test. */
   acquireSlot?: typeof acquireCredentialSlot
@@ -216,6 +217,10 @@ async function runSingleOneShotAttempt(opts: {
       const slotAcquirer =
         deps.acquireSlot
         ?? (process.env.NODE_TEST_CONTEXT === undefined ? acquireCredentialSlot : undefined)
+      let agyVer = deps.agyVersion?.() ?? null
+      if (process.platform === 'win32' && account?.dir && !account.systemHome && agyVer === null && deps.resolveAgyVersion) {
+        agyVer = await deps.resolveAgyVersion().catch(() => null)
+      }
       if (
         slotAcquirer
         && pool
@@ -223,7 +228,7 @@ async function runSingleOneShotAttempt(opts: {
         && shouldAcquireOneShotSlot({
           platform: process.platform,
           account,
-          agyVersion: deps.agyVersion?.() ?? null,
+          agyVersion: agyVer,
         })
       ) {
         slotLease = await slotAcquirer(account, pool, {
@@ -533,9 +538,18 @@ export async function runAgyOnce(
         lastError = out.error
         if (transientRetries < 2) {
           transientRetries += 1
+          await sleepWithAbort(transientRetryDelayMs(transientRetries), req.signal)
+          if (req.signal?.aborted) {
+            return { ok: false, text: '', conversationId: null, error: 'aborted', durationMs: totalDurationMs }
+          }
           if (account) triedAccounts.delete(account.id)
           attempt--
           continue
+        }
+        if (pool && account && attempt + 1 < maxAttempts) {
+          pool.advanceAccount(account.id, family, effectiveModel || undefined)
+          const next = pool.selectAccount(family, effectiveModel || undefined)
+          if (next && !triedAccounts.has(next.id)) continue
         }
         return {
           ok: false,
