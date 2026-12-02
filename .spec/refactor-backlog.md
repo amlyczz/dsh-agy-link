@@ -43,6 +43,50 @@
 - 两边一致且都不含 Claude/Argon ⇒ 是全局退役，按本节的差异清单更新 `src/common/model-lineup.ts`，并补一条 `lineup:check` 的同步断言；
 - 另一台机器仍列出 Claude/Argon ⇒ 是账号可见范围，**不要**改清单；把 `lineup:check` 改成只在 CI 的固定夹具上比对，避免被本机账号状态误导。
 
+## 2026-12-02 五日体检（origin/main @ 0.6.125）
+
+**结论：无高 ROI、低风险的重构债项。本轮只记录，不为重构发版。** 唯一落地的改动是一处文档漂移（见末尾）。
+
+### 规模与结构
+
+| 指标 | 11-28 | 12-02 | 说明 |
+| --- | --- | --- | --- |
+| 模块 | 402 | **425** | +23 |
+| 源码行 | 77,889 | **84,177** | +8% |
+| 测试行 | 57,778 | **65,491** | +13%，快于源码 |
+| 贴线文件（≥580 行） | 18 | **19** | 增速放缓，但 `run-attempt.ts`、`admin.ts` 仍停在 599 |
+| 依赖环 / 方向违规 | 0 / 0 | **0 / 0** | — |
+
+新增两条分层规则（`domain` 只能引用 `common/*`；`runtime` 只能引用 `common/*` 与 `domain/*`）。**已用三种违规探针验证规则确实生效**（domain→host、runtime→host、domain→features 均被拒）。注意：`node:` 内建模块不在依赖图里，所以"domain 引用 `node:os`"不会被这条规则拦——那是打包关注点，不是分层。
+
+### 覆盖率
+
+| 指标 | 11-28 | 12-02 | 阈值 |
+| --- | --- | --- | --- |
+| 行 | 90.90 | **90.97** | 85 |
+| 分支 | 81.52 | **81.43** | 80 |
+| 函数 | 82.71 | **82.95** | 80 |
+
+期间新增 6,300 行源码而覆盖率持平——新代码带着测试进来。**最薄弱的模块几乎全是客户端**（`useAccounts` 39%、`useAuthFlow` 52%、`mermaid-loader` 26%、`markdown` 58%、`btw-command` 32%）：React 组件与渲染器需要真实 DOM，jsdom 覆盖有限，是结构性原因而非新债。宿主侧上轮已补（`process-table.ts` 25% → 82%）。
+
+**跑法提醒（再次）**：覆盖率必须 `build` 之后跑，否则 5 个客户端套件与 `bridge.mjs` 测试因 `dist/` 缺失而假失败。
+
+### 性能与内存
+
+- 同步 IO 分布与 11-28 一致，无新热点（`ecosystem/inventory`、`media-transcode`、`brain-poll` 仍居前，均为启动 / 后台路径）。
+- 逐个核对了全部模块级 `Map` / `Set`：**全部有界**。本轮专门确认了 `probeCache`（上限 512）、`gitRootCache`（有上限）、`context-window.windows`（按模型名累积，数量有限）。
+
+### 一致性：发现并修正 1 处文档漂移
+
+`respectExternalSignIn` 的默认值在 v0.6.124 从 `false` 翻为 `true`，但 `docs/CONFIGURATION.md` 仍写 `false`——用户照文档会得出**相反**的行为预期。**版本说明里也没有提到这次默认值变更。**
+
+已修正文档，并新增 `test/common/config-docs-consistency.test.ts`：把 `CONFIGURATION.md` 里每个带环境变量的默认值与 `defaultConfig()` 比对，防止再漂移。比对器理解两种合法写法（平台相关默认值 `` `true` on Windows, `false` elsewhere ``；字符串用单引号），只对真实漂移报错。
+
+### 下一步（供参考，不急）
+
+- `run-attempt.ts` 与 `admin.ts` 停在 599：下次动它们时先抽一块，别删注释。
+- 客户端覆盖率：若要提升，需要 Playwright 级的真实浏览器测试，投入较大，建议只在改到对应组件时补。
+
 ## 2026-11-30 覆盖率基线（origin/main @ 0.6.119）
 
 `npm run test:coverage` 的阈值是**行 85 / 分支 80 / 函数 80**。实测：
