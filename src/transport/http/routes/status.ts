@@ -4,6 +4,7 @@ import { sanitizeCatalogEntries } from '../../../host/models.ts'
 import { mergeCatalogWithQuotaModels, quotaCatalogForAccount } from '../../../domain/models/quota-catalog.ts'
 import type { ManagedAccount } from '../../../common/pool-types.ts'
 import { maskPoolProxyCredentials } from '../../../common/proxy-validate.ts'
+import { isOrchestratorModel } from '../../../common/orchestrator.ts'
 import { redactLine } from '../../../host/diagnostics.ts'
 import { cacheMetrics } from '../../../host/cache-metrics.ts'
 import { snapshotSubagents } from '../../../features/subagent/live.ts'
@@ -30,6 +31,8 @@ function uiAndCommandFlags(cfg: ReturnType<HostServices['getConfig']>) {
   return {
     showHeaderBadge: cfg.showHeaderBadge,
     showTranslateAction: cfg.showTranslateAction,
+    showOrchestration: cfg.showOrchestration,
+    nativeSubagents: cfg.nativeSubagents,
     builtInMediaPreviewOnly: cfg.builtInMediaPreviewOnly,
     poolWideCatalog: cfg.poolWideCatalog,
     btwEnabled: cfg.btwEnabled,
@@ -81,7 +84,10 @@ function handleStatus(services: HostServices, req: unknown, res: unknown): void 
         // the picker never disagree about which models exist.
         const allAccounts = typeof pool?.getAccounts === 'function' ? pool.getAccounts() : []
         const quotaScope = cfg.poolWideCatalog ? allAccounts : (activeAcc ? [activeAcc] : allAccounts.slice(0, 1))
-        const sanitizedCatalogModels = selectableModels(supportedModels, quotaScope)
+        const rawCatalogModels = selectableModels(supportedModels, quotaScope)
+        const sanitizedCatalogModels = cfg.showOrchestration
+          ? rawCatalogModels
+          : rawCatalogModels.filter((m) => !isOrchestratorModel(m.id))
         const activeCat = (!cfg.poolWideCatalog && activeAcc && typeof catalog.getAccountCatalog === 'function')
           ? (catalog.getAccountCatalog(activeAcc.id) ?? cat)
           : cat

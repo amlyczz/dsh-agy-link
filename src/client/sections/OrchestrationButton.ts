@@ -12,6 +12,7 @@
 
 import { h } from '../react.ts'
 import { Button } from '../ui/Button.ts'
+import { isUiVisible, useAgyStatus } from '../status.ts'
 import { useOrchestration } from '../orchestration/data.ts'
 import { canOpenOrchestrationTab, openOrchestrationTab } from '../orchestration/tab.ts'
 
@@ -34,9 +35,10 @@ export interface OrchestrationButtonProps {
  * fact is a control nobody finds.
  */
 export function OrchestrationButton(props: OrchestrationButtonProps): unknown {
+  const { status } = useAgyStatus()
   const sessionId = typeof props.sessionId === 'string' ? props.sessionId : ''
   const { snapshot, unavailable } = useOrchestration(sessionId)
-  if (!canOpenOrchestrationTab()) return null
+  if (!isUiVisible(status, 'showOrchestration') || !canOpenOrchestrationTab(status)) return null
   const liveRunning = Math.max(0, Math.floor(props.liveRunning ?? 0))
   const style = { padding: '2px 8px', fontSize: '11px', gap: '4px' } as const
   const open = (): void => {

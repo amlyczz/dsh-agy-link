@@ -12,7 +12,7 @@ import { fakeReq, invoke, poolDouble, setup } from './http-contract-helpers.ts'
 test('/pool/add publishes the bridge MCP config into the account home when a bridge is active', async (t) => {
   const dir = mkdtempSync(join(tmpdir(), 'agy-contract-add-'))
   t.after(() => rmSync(dir, { recursive: true, force: true }))
-  const bridge = { port: 4321, bridgeScript: '/tmp/bridge.mjs', url: 'http://127.0.0.1:4321', token: 'secret', close: async () => undefined }
+  const bridge = { port: 4321, bridgeScript: '/tmp/bridge.mjs', url: 'http://127.0.0.1:4321', token: 'secret', close: async () => undefined, noteToolsChanged: () => undefined, toolsEpoch: () => 0 }
   const pool = poolDouble({ createAccountSlot: () => ({ id: 'acc-x', dir }) })
   const s = setup({
     pool: pool.pool,

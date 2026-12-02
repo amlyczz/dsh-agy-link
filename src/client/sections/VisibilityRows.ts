@@ -13,7 +13,7 @@ interface VisibilityRowOptions {
 	t: Translator;
 	label: Parameters<Translator>[0];
 	desc: Parameters<Translator>[0];
-	key: 'showHeaderBadge' | 'showTranslateAction';
+	key: 'showHeaderBadge' | 'showTranslateAction' | 'showOrchestration' | 'nativeSubagents';
 	visible: boolean;
 	loadingAction: string | null;
 	setCfg: (key: string, value: unknown) => Promise<void>;
@@ -100,6 +100,32 @@ export function renderHeaderBadgeRow(args: {
 		key: 'showHeaderBadge',
 		visible: args.status.showHeaderBadge !== false,
 	});
+}
+
+/** Orchestration & native subagent switches (#258). */
+export function renderOrchestrationVisibilityRows(args: {
+	t: Translator;
+	status: StatusPayload;
+	loadingAction: string | null;
+	setCfg: (key: string, value: unknown) => Promise<void>;
+}): unknown[] {
+	const common = { t: args.t, loadingAction: args.loadingAction, setCfg: args.setCfg };
+	return [
+		visibilityRow({
+			...common,
+			label: 'config.showOrchestration',
+			desc: 'config.showOrchestrationDesc',
+			key: 'showOrchestration',
+			visible: args.status.showOrchestration !== false,
+		}),
+		visibilityRow({
+			...common,
+			label: 'config.nativeSubagents',
+			desc: 'config.nativeSubagentsDesc',
+			key: 'nativeSubagents',
+			visible: args.status.nativeSubagents !== false,
+		}),
+	];
 }
 
 /** Returns the display rows; React flattens the array inside the parent's children. */

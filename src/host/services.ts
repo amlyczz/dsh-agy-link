@@ -435,7 +435,22 @@ export function createHostServices(ctx: Context, entryConfig: Record<string, unk
   let mirrorToolCheck: ((sessionId?: string) => boolean) | undefined = undefined
 
   adapter = new AgyAdapter({
-    enterBridgeStep: options => bridgeState.bridge ? enterHostStep(ctx, bridgeSteps, options, mcpServerKey(bridgeState.bridge.port)) : undefined,
+    enterBridgeStep: options => {
+      const bridge = bridgeState.bridge
+      if (!bridge) return undefined
+      // A new model step changes the admitted tool set; wake the bridge's
+      // list_changed loop before agy asks for tools (issue #257).
+      bridge.noteToolsChanged()
+      const lease = enterHostStep(ctx, bridgeSteps, options, mcpServerKey(bridge.port))
+      if (!lease) return undefined
+      const close = lease.close
+      return {
+        ...lease,
+        close: () => {
+          try { close() } finally { bridge.noteToolsChanged() }
+        },
+      }
+    },
     getConfig,
     catalog,
     store,

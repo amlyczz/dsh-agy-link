@@ -262,6 +262,47 @@ test('mcp bridge script speaks JSON-RPC over stdio end to end', async () => {
   }
 })
 
+test('issue #257: bridge.mjs forwards notifications/tools/list_changed after a host bump', async () => {
+  const bridge = await startMcpBridge({
+    bridgeScript: resolve(here, '../../dist/bridge.mjs'),
+    tools: () => fakeTools,
+    allowlist: () => '',
+  })
+  const child = spawn(process.execPath, [bridge.bridgeScript], {
+    env: { ...process.env, DSH_MCP_URL: bridge.url, DSH_MCP_TOKEN: bridge.token },
+    stdio: ['pipe', 'pipe', 'inherit'],
+  })
+  const lines: string[] = []
+  child.stdout!.setEncoding('utf8')
+  child.stdout!.on('data', (d: string) => { for (const l of d.split('\n')) if (l.trim() !== '') lines.push(l) })
+  const send = (obj: unknown): void => { child.stdin!.write(JSON.stringify(obj) + '\n') }
+  const waitFor = async (pred: (msg: Record<string, unknown>) => boolean, ms = 5000): Promise<Record<string, unknown>> => {
+    const deadline = Date.now() + ms
+    for (;;) {
+      const idx = lines.findIndex((l) => { try { return pred(JSON.parse(l) as Record<string, unknown>) } catch { return false } })
+      if (idx >= 0) return JSON.parse(lines[idx]!) as Record<string, unknown>
+      if (Date.now() > deadline) throw new Error('timeout waiting for bridge notification; got: ' + lines.join(' | '))
+      await new Promise((r) => setTimeout(r, 25))
+    }
+  }
+  try {
+    send({ jsonrpc: '2.0', id: 1, method: 'initialize', params: {} })
+    await waitFor((m) => m.id === 1)
+    send({ jsonrpc: '2.0', method: 'notifications/initialized' })
+    send({ jsonrpc: '2.0', id: 2, method: 'tools/list' })
+    await waitFor((m) => m.id === 2)
+    // Let the bridge's watcher establish its baseline epoch first: the bump is
+    // only meaningful once the connected snapshot has been recorded.
+    await new Promise((r) => setTimeout(r, 250))
+    bridge.noteToolsChanged()
+    const note = await waitFor((m) => m.method === 'notifications/tools/list_changed')
+    assert.equal(note.jsonrpc, '2.0')
+  } finally {
+    child.kill()
+    await bridge.close()
+  }
+})
+
 test('writeMcpConfig merges and restores the MCP registry', async () => {
   const dir = await mkdtemp(join(tmpdir(), 'mcp-cfg-'))
   // The registry is a plain file path: production points it at the agy global

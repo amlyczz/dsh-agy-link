@@ -319,6 +319,18 @@ export interface PluginConfig {
    */
   showTranslateAction: boolean
   /**
+   * Show multi-agent Orchestration UI & orchestrator models/controls (default: true).
+   * Set false to hide the header 编排 button, right sidebar Orchestration tab,
+   * orchestrator model settings, and `gemini-pro-orchestrator*` picker entries (#258).
+   */
+  showOrchestration: boolean
+  /**
+   * Allow AGY's native subagent tools and header counter (default: true).
+   * Set false to prohibit native subagents (`invoke_subagent`, `define_subagent`,
+   * `manage_subagents`, `browser_subagent`) and hide the header subagent pill (#258).
+   */
+  nativeSubagents: boolean
+  /**
    * Show the union of models supported by every enabled pool account in the
    * picker (default: false = strict single-account isolation). Opt-in so a
    * multi-account user can pick a model owned by another account and let
@@ -527,6 +539,8 @@ export function defaultConfig(): PluginConfig {
     translateMinIntervalMs: 3_000,
     showHeaderBadge: true,
     showTranslateAction: true,
+    showOrchestration: true,
+    nativeSubagents: true,
     poolWideCatalog: false,
     imageModel: '',
     imageEffort: 'medium',

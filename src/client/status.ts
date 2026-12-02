@@ -109,6 +109,8 @@ export interface StatusPayload {
 	translateEffort?: string;
 	showHeaderBadge?: boolean;
 	showTranslateAction?: boolean;
+	showOrchestration?: boolean;
+	nativeSubagents?: boolean;
 	builtInMediaPreviewOnly?: boolean;
 	poolWideCatalog?: boolean;
 	imageModel?: string;
@@ -271,7 +273,7 @@ function isStatusEqual(a: StatusPayload | null, b: StatusPayload | null): boolea
  */
 export function isUiVisible(
 	status: StatusPayload | null | undefined,
-	key: 'showHeaderBadge' | 'showTranslateAction',
+	key: 'showHeaderBadge' | 'showTranslateAction' | 'showOrchestration' | 'nativeSubagents',
 ): boolean {
 	return status?.[key] !== false
 }

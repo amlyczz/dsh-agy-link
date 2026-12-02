@@ -1,6 +1,8 @@
 // Small pure formatting and staging helpers for one ACP turn.
 import { readFile } from 'node:fs/promises'
+import { formatRestrictedSubagentWarning, isRestrictedNativeSubagentTool } from '../../common/subagent-policy.ts'
 import type { AttemptDeps, AttemptInput } from '../../provider/attempt.ts'
+import type { RunRecording } from '../../host/recording.ts'
 import type { AcpProcess } from './client.ts'
 import { describePermissionRequest, resolvePermissionOutcome } from './protocol.ts'
 
@@ -36,44 +38,72 @@ export function mergeAddDirs(...lists: ReadonlyArray<readonly string[] | undefin
 
 /**
  * Wire ACP `session/request_permission` callbacks into DSH's user-approval
- * service when running in interactive modes (`auto` / `accept-edits`).
- * Returns a cleanup callback to detach the handler once the turn ends.
+ * service when running in interactive modes (`auto` / `accept-edits`), and
+ * enforce restricted-tool denial across all modes when `nativeSubagents` is off.
+ * Returns a cleanup callback to detach the handlers once the turn ends.
  */
 export function bindAcpPermissionBridge(
   proc: AcpProcess,
   sid: string,
-  input: Pick<AttemptInput, 'permissionMode' | 'sessionKey' | 'signal' | 'isAux'>,
+  input: Pick<AttemptInput, 'permissionMode' | 'sessionKey' | 'signal' | 'isAux'> & { cfg?: Pick<AttemptInput['cfg'], 'nativeSubagents'> },
   deps: Pick<AttemptDeps, 'requestApproval' | 'log'>,
 ): () => void {
-  if (
-    input.isAux
-    || !deps.requestApproval
-    || (input.permissionMode !== 'auto' && input.permissionMode !== 'accept-edits')
-    || input.sessionKey === ''
-  ) {
-    return () => {}
+  const cleanups: Array<() => void> = []
+  if (!input.isAux && input.cfg?.nativeSubagents === false && typeof proc.setPermissionDenier === 'function') {
+    cleanups.push(proc.setPermissionDenier(sid, (toolName) => isRestrictedNativeSubagentTool(toolName)))
   }
-  const requestApproval = deps.requestApproval
-  return proc.setPermissionHandler(sid, async (params) => {
-    const desc = describePermissionRequest(params)
-    try {
-      const outcome = await requestApproval({
-        sessionKey: input.sessionKey,
-        toolName: desc.toolName,
-        ...(desc.callId ? { callId: desc.callId } : {}),
-        ...(desc.reason ? { reason: desc.reason } : {}),
-        ...(input.signal ? { signal: input.signal } : {}),
-      })
-      if (outcome === 'allowed-once') return resolvePermissionOutcome(params, 'allow')
-      if (outcome === 'rejected') return resolvePermissionOutcome(params, 'deny')
-      if (outcome === 'cancelled') return { outcome: 'cancelled' }
-      // Headless / unavailable: defer to ACP client's synchronous fallback policy.
-      return null
-    } catch (e) {
-      deps.log?.('acp approval bridge error: ' + String(e))
-      return resolvePermissionOutcome(params, 'deny')
-    }
+  if (
+    !input.isAux
+    && deps.requestApproval
+    && (input.permissionMode === 'auto' || input.permissionMode === 'accept-edits')
+    && input.sessionKey !== ''
+  ) {
+    const requestApproval = deps.requestApproval
+    cleanups.push(proc.setPermissionHandler(sid, async (params) => {
+      const desc = describePermissionRequest(params)
+      try {
+        const outcome = await requestApproval({
+          sessionKey: input.sessionKey,
+          toolName: desc.toolName,
+          ...(desc.callId ? { callId: desc.callId } : {}),
+          ...(desc.reason ? { reason: desc.reason } : {}),
+          ...(input.signal ? { signal: input.signal } : {}),
+        })
+        if (outcome === 'allowed-once') return resolvePermissionOutcome(params, 'allow')
+        if (outcome === 'rejected') return resolvePermissionOutcome(params, 'deny')
+        if (outcome === 'cancelled') return { outcome: 'cancelled' }
+        // Headless / unavailable: defer to ACP client's synchronous fallback policy.
+        return null
+      } catch (e) {
+        deps.log?.('acp approval bridge error: ' + String(e))
+        return resolvePermissionOutcome(params, 'deny')
+      }
+    }))
+  }
+  return () => {
+    for (const fn of cleanups) fn()
+  }
+}
+
+/** Record one visible warning if agy emits a restricted native subagent tool call. */
+export function maybeWarnRestrictedSubagent(
+  toolName: string | undefined,
+  rec: Pick<RunRecording, 'append'>,
+  alreadyWarned: boolean,
+  log?: (msg: string) => void,
+): boolean {
+  if (alreadyWarned || !toolName || !isRestrictedNativeSubagentTool(toolName)) return alreadyWarned
+  const text = formatRestrictedSubagentWarning(toolName)
+  rec.append({
+    kind: 'step',
+    stepKey: 'acp-native-subagent-disabled',
+    stepKind: 'subagent',
+    text,
+    state: 'ERROR',
+    raw: { tool: toolName },
   })
+  log?.(`acp: ${text}`)
+  return true
 }
 
 /** Compute per-turn idle, long-tool, max-turn, and schedule-release budgets. */

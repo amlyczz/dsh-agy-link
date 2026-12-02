@@ -13,7 +13,7 @@ const BOOLEAN_KEYS = new Set([
   'mcpBridge', 'mcpSchemaDoctor', 'btwEnabled', 'slashCommandsEnabled', 'tslEnabled', 'cloakSystemPrompt',
   'respectExternalSignIn', 'macFileAuthOnly', 'auxNeutralWorkspace', 'builtInMediaPreviewOnly',
   'autoWarmup', 'autoTranslate', 'translateSkipSameModel', 'translateBindConversation',
-  'showHeaderBadge', 'showTranslateAction', 'poolWideCatalog',
+  'showHeaderBadge', 'showTranslateAction', 'showOrchestration', 'nativeSubagents', 'poolWideCatalog',
 ])
 
 const STRING_KEYS = new Set([
@@ -128,7 +128,7 @@ function handleConfig(services: HostServices, req: unknown, res: unknown): void 
           'autoTranslate', 'translateDisplay', 'translateModel', 'translateEffort', 'translateTargetLanguage', 'translateMaxChars', 'translateSkipSameModel', 'translateBindConversation', 'translateMinIntervalMs',
           'imageModel', 'imageEffort', 'imageTimeoutMs', 'imageMaxBytes', 'imageOutputDir', 'imageRetries',
           'btwModel', 'btwEffort',
-          'showHeaderBadge', 'showTranslateAction', 'poolWideCatalog', 'selectedModels',
+          'showHeaderBadge', 'showTranslateAction', 'showOrchestration', 'nativeSubagents', 'poolWideCatalog', 'selectedModels',
           'quotaPollIntervalMs', 'promptMaxBytes', 'builtInMediaPreviewOnly', 'scheduleReleaseSeconds',
         ]
         if (!allowed.includes(key)) {
@@ -148,6 +148,7 @@ function handleConfig(services: HostServices, req: unknown, res: unknown): void 
           key === 'hiddenModels'
           || key === 'selectedModels'
           || key === 'poolWideCatalog'
+          || key === 'showOrchestration'
           || key === 'enabled'
         ) {
           notifyPicker()

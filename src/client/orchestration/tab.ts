@@ -7,6 +7,7 @@
 
 import { NS } from '../locales.ts'
 import { currentSessionId, serviceOf, servicesContext } from '../services.ts'
+import { getStatusSnapshot, isUiVisible, type StatusPayload } from '../status.ts'
 import { OrchestrationPanel, OrchestrationTabTitle } from './Panel.ts'
 
 /** The tab type's kind: what `openTab` names. */
@@ -93,6 +94,7 @@ function scheduleRetry(ctx: unknown): void {
  * @returns false when this host has no Sidebar to open it in.
  */
 export function openOrchestrationTab(): boolean {
+  if (!canOpenOrchestrationTab()) return false
   const ctx = servicesContext()
   const sidebar = serviceOf<SidebarLike>(ctx, 'sidebarRight')
   if (sidebar === undefined) return false
@@ -111,6 +113,7 @@ export function openOrchestrationTab(): boolean {
 }
 
 /** Whether this host can show the page at all (drives the header button). */
-export function canOpenOrchestrationTab(): boolean {
+export function canOpenOrchestrationTab(status?: StatusPayload | null): boolean {
+  if (!isUiVisible(status ?? getStatusSnapshot(), 'showOrchestration')) return false
   return serviceOf<SidebarLike>(servicesContext(), 'sidebarRight') !== undefined
 }

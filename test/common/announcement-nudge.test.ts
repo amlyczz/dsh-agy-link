@@ -74,8 +74,29 @@ describe('in-progress announcement detector', () => {
   test('a real report, a long answer and an empty tail are never announcements', () => {
     assert.equal(isInProgressAnnouncement('已经全部修好并通过验证：145/145 全绿。'), false)
     assert.equal(isInProgressAnnouncement('### 结论\n\n- 测试通过\n- 已提交'), false)
+    assert.equal(isInProgressAnnouncement('## Summary\n\n- Fixed the race while tests are running\n- All tests passed'), false)
+    assert.equal(isInProgressAnnouncement('- Step 1: 正在运行测试\n- 已经全部完成'), false)
+    assert.equal(isInProgressAnnouncement('### 当前状态\n```sh\n# 正在运行 pytest\n```\n完成后立即汇报。'), false, 'fenced code blocks stay excluded')
     assert.equal(isInProgressAnnouncement(''), false)
     assert.equal(isInProgressAnnouncement(ANNOUNCEMENT.repeat(8)), false, 'a long answer is a report, never a status line')
+    assert.equal(isInProgressAnnouncement('### 进度\n- ' + '详细背景描述。'.repeat(130) + '\n\n完成后立即汇报。'), false, 'oversized structured answer is not nudged')
+  })
+
+  test('bounded structured status announcements with a pending tail qualify (#256)', () => {
+    const zhStructured = [
+      '### 当前进展',
+      '- 已完成依赖构建',
+      '- 正在运行 `pytest` 全量套件',
+      '',
+      '完成后立即汇报结果。',
+    ].join('\n')
+    assert.equal(isInProgressAnnouncement(zhStructured), true)
+
+    const enStructured = [
+      '- Checked logs and config',
+      '- Currently running end-to-end benchmarks; will report once it finishes.',
+    ].join('\n')
+    assert.equal(isInProgressAnnouncement(enStructured), true)
   })
 
   test('the nudge quotes the announcement and demands the real result', () => {
@@ -204,6 +225,30 @@ describe('announcement nudge', () => {
         await new Promise((r) => setTimeout(r, 30))
       }
       assert.equal(delivered.length, 3, 'the per-session cap is three')
+    } finally {
+      watcher.dispose()
+    }
+  })
+
+  test('a structured status announcement with tool activity is nudged once (#256)', async () => {
+    const delivered: string[] = []
+    const watcher = watcherFor(delivered)
+    try {
+      const rec = new RunRecording()
+      toolStep(rec)
+      textStep(rec, '### 当前进展\n- 已触发构建\n- 正在运行集成测试\n\n完成后立即汇报。')
+      rec.settle(null)
+      watcher.onAttemptSettled({
+        sessionKey: 'sess-structured-ann',
+        conversationId: 'conv',
+        transport: 'cli',
+        recording: rec,
+        failure: null,
+        superseded: false,
+      })
+      await new Promise((r) => setTimeout(r, 80))
+      assert.equal(delivered.length, 1, 'structured pending status announcement gets one nudge')
+      assert.equal(watcher.status().announcementNudges, 1)
     } finally {
       watcher.dispose()
     }

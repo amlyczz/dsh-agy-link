@@ -258,6 +258,8 @@ export function resolveConfig(
     translateMinIntervalMs: asNum(get('translateMinIntervalMs')) ?? base.translateMinIntervalMs,
     showHeaderBadge: asBool(get('showHeaderBadge')) ?? base.showHeaderBadge,
     showTranslateAction: asBool(get('showTranslateAction')) ?? base.showTranslateAction,
+    showOrchestration: asBool(get('showOrchestration')) ?? base.showOrchestration,
+    nativeSubagents: asBool(get('nativeSubagents')) ?? base.nativeSubagents,
     poolWideCatalog: asBool(get('poolWideCatalog')) ?? base.poolWideCatalog,
     imageModel: asString(get('imageModel')) ?? base.imageModel,
     imageEffort: asString(get('imageEffort')) ?? base.imageEffort,
@@ -459,6 +461,14 @@ export function resolveConfig(
   if (env.DSH_AGY_SHOW_TRANSLATE_ACTION !== undefined) {
     const sta = asBool(env.DSH_AGY_SHOW_TRANSLATE_ACTION)
     if (sta !== undefined) cfg.showTranslateAction = sta
+  }
+  if (env.DSH_AGY_SHOW_ORCHESTRATION !== undefined) {
+    const so = asBool(env.DSH_AGY_SHOW_ORCHESTRATION)
+    if (so !== undefined) cfg.showOrchestration = so
+  }
+  if (env.DSH_AGY_NATIVE_SUBAGENTS !== undefined) {
+    const ns = asBool(env.DSH_AGY_NATIVE_SUBAGENTS)
+    if (ns !== undefined) cfg.nativeSubagents = ns
   }
   if (env.DSH_AGY_POOL_WIDE_CATALOG !== undefined) {
     const pwc = asBool(env.DSH_AGY_POOL_WIDE_CATALOG)

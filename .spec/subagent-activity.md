@@ -28,6 +28,7 @@ createAttemptRecorder(deps, cfg, account, initialConversationId)   src/provider/
 - **编排页加载失败要说出原因，不能永久转圈**：`useOrchestration` 连续 `UNAVAILABLE_AFTER_FAILURES`（3）次读不到快照且从未成功过时置 `unavailable`，面板改为显示「宿主未提供 `/plugins/agy-link/orchestration` 路由（前端新、宿主旧），请重启 DSH 或重新加载插件」并提供「重试」；成功一次即清除。典型成因是 DSH 宿主进程在插件更新前启动（前端 bundle 已更新、宿主仍是旧 bundle）。锚点：`test/client/orchestration-header.test.ts`。
 - 面板只列运行中的行；**不再有「已结束 N / 展开已结束」**。agy 的子代理描述符会长期保留且状态永远是 `SUBAGENT_STATE_ALIVE`，按描述符做历史列表会让空闲会话永久挂着一个「已结束 45」的面板。
 - 计数格式与 DSH 自带后台任务对齐：`● N`（仅运行数，不含历史总数）；面板标题 `子代理 · N`。
+- **后台任务与子代理严格分离（issue #258）**：`snapshotSessionSubagents()` 与 `snapshotSubagents()` 在合并多 tracker 时按 `conversationId` 去重（优先保留运行态，否则取最新 `lastAt`），保证计数不翻倍；头部 `SubagentControl` 与 `SessionStatus` 仅计入真实子代理，过滤掉 `typeName === 'Background Task'` 或 `conversationId.startsWith('task:')` 的后台任务行。关闭 `nativeSubagents` 时，非 `mcp_*` 前缀的原生子代理工具在提示词、`session/request_permission`（含 `skip` 模式）及运行期告警三处统一阻断，将调度权完全交回 DSH。
 - 为什么不直接注册成 DSH job：job registry 的 `running + stopping` 上限与 bash 后台任务共享（默认 10），每次结算还会通知 owner（这里是 agy），会注入 agy 从未发起的「后台任务完成」。agy 一轮可起 10+ 子代理，注册会撞 `JOB_LIMIT_REACHED` 并污染模型上下文；因此只复用观感，不共用账本。
 
 ## 2. 不变式

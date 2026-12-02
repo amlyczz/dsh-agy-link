@@ -52,7 +52,7 @@ import {
 export { isAgyFailureBanner, shouldSelfHealAcpResult } from './settle.ts'
 import { AcpTranscriptUsageTailer, flushTranscriptUsageSamples } from './transcript-usage.ts'
 import { reportAcpCacheTurn } from './cache-turn.ts'
-import { bindAcpPermissionBridge, FIRST_OUTPUT_GATE_MS, firstLine, formatScheduleReleaseNotice, loadInlineAcpImages, mergeAddDirs, resolveAcpPromptBudgets } from './turn-format.ts'
+import { bindAcpPermissionBridge, FIRST_OUTPUT_GATE_MS, firstLine, formatScheduleReleaseNotice, loadInlineAcpImages, maybeWarnRestrictedSubagent, mergeAddDirs, resolveAcpPromptBudgets } from './turn-format.ts'
 import { createBackgroundWaitMonitor, persistInterimAcpBinding } from './bg-wait-notice.ts'
 import { healAcpAuthOnce, isAcpPreStreamAuthError } from './auth-heal.ts'
 
@@ -138,6 +138,7 @@ async function runAcpPrompt(opts: {
     )
 
   const unbindPermission = bindAcpPermissionBridge(proc, sid, input, deps)
+  let warnedRestrictedSubagent = false
   try {
     subTracker?.start()
     bgWait?.start()
@@ -156,7 +157,12 @@ async function runAcpPrompt(opts: {
       if (ev.kind === 'step') {
         if (ev.stepKind === 'text' && ev.text.trim() !== '') sawText = true
         else if (ev.stepKind === 'thinking' && ev.text.trim() !== '') sawThinking = true
-        else if (ev.stepKind === 'tool') sawTools = true
+        else if (ev.stepKind === 'tool') {
+          sawTools = true
+          if (!cfg.nativeSubagents && !input.isAux) {
+            warnedRestrictedSubagent = maybeWarnRestrictedSubagent(ev.tool?.name, recorder.rec, warnedRestrictedSubagent, deps.log)
+          }
+        }
       }
       recorder.rec.append(ev)
       bgWait?.noteEvent(ev)

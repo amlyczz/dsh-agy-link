@@ -10,6 +10,8 @@
 | --- | --- | --- | --- |
 | `showHeaderBadge` | `true` | `conversation.session.header.actions` 里的 AGY 状态徽标 | 徽标不渲染；控制台弹窗 portal 仍保留 |
 | `showTranslateAction` | `true` | `conversation.chat.assistant-actions` 里的单条「译成人话」按钮 | 按钮不渲染；已生成的译文卡片不受影响 |
+| `showOrchestration` | `true` | 会话头部「编排」按钮、右侧「编排」tab 入口、编排角色设置与 `gemini-pro-orchestrator*` 模型 | 隐藏上述 UI 入口与选择器条目；直传显式 ID 解析（`resolveModel`）仍保留 |
+| `nativeSubagents` | `true` | 会话头部原生子代理计数胶囊，以及 AGY 原生 `invoke_subagent` / `define_subagent` / `manage_subagents` / `browser_subagent` 权限放行 | 隐藏头部计数胶囊；非辅路回合注入禁用指令、ACP 侧（含 `skip` 模式）拒绝上述未带 `mcp_` 前缀的权限请求，并在首次出现时记一条可见警告 |
 | `translateDisplay` | `card` | 已生成译文的呈现方式 | `replace`：界面上用译文代替被翻译的回复，脚注「查看原文 / 显示译文」可切回 |
 
 `translateDisplay = replace` 只改显示：会话里的原文不动（模型上下文仍是原话）。DSH 把译文节点排在被翻译回复之后（`anchorSeq + 0.1`），

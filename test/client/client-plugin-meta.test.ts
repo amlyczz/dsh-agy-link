@@ -66,6 +66,8 @@ test('console dictionary keys exist in every shipped language', () => {
     'config.imageCopyFailed',
     'config.showHeaderBadge', 'config.showHeaderBadgeDesc',
     'config.showTranslateAction', 'config.showTranslateActionDesc',
+    'config.showOrchestration', 'config.showOrchestrationDesc',
+    'config.nativeSubagents', 'config.nativeSubagentsDesc',
     'config.translateDisplay', 'config.translateDisplayDesc', 'config.translateDisplayCard', 'config.translateDisplayReplace',
     'tsl.showTranslation',
     'config.poolWideCatalog', 'config.poolWideCatalogDesc',

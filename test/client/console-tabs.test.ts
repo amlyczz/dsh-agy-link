@@ -130,6 +130,14 @@ test('console tabs separate accounts, models/orchestrator, features, and runtime
 	assert.ok(modelsHtml.includes(zh['config.orchestratorPlanner']))
 	assert.equal(modelsHtml.includes(zh['config.autoTranslate']), false)
 
+	// 2b. showOrchestration=false hides Orchestrator models & planner/executor rows (#258)
+	const hiddenOrchProps = baseTabProps('models')
+	hiddenOrchProps.status = { ...hiddenOrchProps.status, showOrchestration: false }
+	const hiddenOrchHtml = renderToStaticMarkup(createElement('div', null, renderConsoleTabContent(hiddenOrchProps)))
+	assert.equal(hiddenOrchHtml.includes('Orchestrator (Neon)'), false)
+	assert.equal(hiddenOrchHtml.includes(zh['config.orchestratorPlanner']), false)
+	assert.ok(hiddenOrchHtml.includes('Gemini 4 Neon'))
+
 	// 3. Features tab: groups translation + image + UI display together
 	const featuresHtml = renderToStaticMarkup(createElement('div', null, renderConsoleTabContent(baseTabProps('features'))))
 	assert.ok(featuresHtml.includes(zh['section.translation']))
@@ -142,6 +150,8 @@ test('console tabs separate accounts, models/orchestrator, features, and runtime
 	assert.ok(featuresHtml.includes(zh['config.btw']))
 	assert.ok(featuresHtml.includes(zh['section.uiDisplay']))
 	assert.ok(featuresHtml.includes(zh['config.showHeaderBadge']))
+	assert.ok(featuresHtml.includes(zh['config.showOrchestration']))
+	assert.ok(featuresHtml.includes(zh['config.nativeSubagents']))
 
 	// 4. Runtime tab: execution controls + ecosystem sync + EcosystemPanel (no duplicate imageTool)
 	const runtimeHtml = renderToStaticMarkup(createElement('div', null, renderConsoleTabContent(baseTabProps('runtime'))))

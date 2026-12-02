@@ -1,7 +1,13 @@
 import test from 'node:test'
 import assert from 'node:assert/strict'
 
-import { attachSubagentTracker, detachSubagentTracker, snapshotSubagents, type SubagentTrackable } from '../../../src/features/subagent/live.ts'
+import {
+  attachSubagentTracker,
+  detachSubagentTracker,
+  snapshotSessionSubagents,
+  snapshotSubagents,
+  type SubagentTrackable,
+} from '../../../src/features/subagent/live.ts'
 import { SubagentTracker } from '../../../src/features/subagent/tracker.ts'
 
 function fake(running: number, total: number): SubagentTrackable {
@@ -55,4 +61,52 @@ test('SubagentTracker.snapshot() is empty before any subagent is discovered', ()
   const tracker = new SubagentTracker({ onEvent: () => {} })
   const snap = tracker.snapshot()
   assert.deepEqual(snap, { total: 0, running: 0, items: [] })
+})
+
+test('live registry deduplicates shared conversationId across multiple trackers in the same session', () => {
+  const stale: SubagentTrackable = {
+    snapshot: () => ({
+      total: 1,
+      running: 0,
+      items: [{
+        conversationId: 'shared-conv',
+        role: 'Scout',
+        typeName: 'research',
+        running: false,
+        lastAction: 'done',
+        startedAt: 10,
+        lastAt: 20,
+      }],
+    }),
+  }
+  const active: SubagentTrackable = {
+    snapshot: () => ({
+      total: 1,
+      running: 1,
+      items: [{
+        conversationId: 'shared-conv',
+        role: 'Scout',
+        typeName: 'research',
+        running: true,
+        lastAction: 'reading',
+        startedAt: 10,
+        lastAt: 30,
+      }],
+    }),
+  }
+  attachSubagentTracker('sess-dedupe', stale)
+  attachSubagentTracker('sess-dedupe', active)
+  try {
+    const bySess = snapshotSessionSubagents('sess-dedupe')
+    assert.equal(bySess.length, 1)
+    assert.equal(bySess[0]?.running, true)
+    assert.equal(bySess[0]?.lastAction, 'reading')
+
+    const all = snapshotSubagents().find((s) => s.session === 'sess-dedupe')
+    assert.equal(all?.total, 1)
+    assert.equal(all?.running, 1)
+  } finally {
+    detachSubagentTracker('sess-dedupe', stale)
+    detachSubagentTracker('sess-dedupe', active)
+  }
 })

@@ -227,3 +227,18 @@ test('stream error provides unsupported hint when no account has access to the r
     },
   )
 })
+
+test('listModels hides orchestrator entries when showOrchestration=false while resolveModel keeps working (#258)', async () => {
+  const { adapter } = makeAdapter({
+    showOrchestration: false,
+    fallbackModels: [
+      { id: 'gemini-4-hydrogen', name: 'Gemini 4 Hydrogen' },
+      { id: 'gemini-pro-orchestrator', name: 'Orchestrator' },
+      { id: 'gemini-pro-orchestrator-neon', name: 'Orchestrator (Neon)' },
+    ],
+  })
+  const ids = (await adapter.listModels('antigravity')).map((m) => m.id)
+  assert.deepEqual(ids, ['gemini-4-hydrogen'])
+  const resolved = await adapter.resolveModel('antigravity', 'gemini-pro-orchestrator-neon')
+  assert.equal(resolved.id, 'gemini-pro-orchestrator-neon')
+})

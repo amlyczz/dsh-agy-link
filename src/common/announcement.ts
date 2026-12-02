@@ -39,22 +39,47 @@ const IN_PROGRESS_PATTERNS: readonly RegExp[] = [
 ]
 
 /**
- * A markdown-shaped answer (headings, lists, fenced code) is a report even when
- * it happens to mention something still running — never nudge those.
+ * Bounded ceiling for structured markdown status announcements (#256): long
+ * multi-section reports remain excluded even if they mention ongoing work.
  */
+const MAX_STRUCTURED_ANNOUNCEMENT_CHARS = 800
+
+/** Markdown structural markers (headings, bullets, numbered lists, fenced code). */
 const REPORT_SHAPE_RE = /(?:^|\n)\s*(?:#{1,6}\s|[-*]\s|```|\d+\.\s)/
+
+/** Explicit concluding report headings never represent an unfinished promise. */
+const CONCLUDING_HEADING_RE = /(?:^|\n)\s*#{1,6}\s*(?:结论|总结|验收结果|修复完成|summary|conclusion|results?|final\s+report)\b/i
+
+/** Explicit completion statements at the end of a structured answer. */
+const STRUCTURED_COMPLETION_RE = /(?:全部(?:修好|完成|通过)|均已(?:完成|修复|通过)|已(?:提交|推送|发布)|tests?\s+passed|all\s+(?:done|fixed|passed|completed))/i
+
+/** Strip markdown heading / list prefixes to inspect plain line prose. */
+function stripMarkdownLine(line: string): string {
+  return line.trim().replace(/^(?:#{1,6}\s+|[-*+]\s+|\d+\.\s+|>\s+)/, '').trim()
+}
 
 /**
  * True when `text` looks like "I am still doing X and will report later" and is
- * therefore NOT a finished turn's answer.
+ * therefore NOT a finished turn's answer. Bounded structured status updates
+ * (headings/lists without concluding verdicts or code blocks whose tail still
+ * commits to reporting pending work) qualify alongside single-paragraph lines (#256).
  */
 export function isInProgressAnnouncement(text: string): boolean {
   const trimmed = text.trim()
   if (trimmed === '') return false
-  if (trimmed.length > MAX_ANNOUNCEMENT_CHARS) return false
-  if (REPORT_SHAPE_RE.test(trimmed)) return false
   if (trimmed.includes('```')) return false
-  return IN_PROGRESS_PATTERNS.some((re) => re.test(trimmed))
+  if (!REPORT_SHAPE_RE.test(trimmed)) {
+    if (trimmed.length > MAX_ANNOUNCEMENT_CHARS) return false
+    return IN_PROGRESS_PATTERNS.some((re) => re.test(trimmed))
+  }
+  if (trimmed.length > MAX_STRUCTURED_ANNOUNCEMENT_CHARS) return false
+  if (CONCLUDING_HEADING_RE.test(trimmed)) return false
+  const lines = trimmed.split(/\r?\n/).map(stripMarkdownLine).filter((l) => l !== '')
+  if (lines.length === 0) return false
+  const lastLine = lines[lines.length - 1]!
+  if (STRUCTURED_COMPLETION_RE.test(lastLine)) return false
+  const tail = lines.slice(-2).join(' ')
+  return IN_PROGRESS_PATTERNS.some((re) => re.test(tail))
 }
 
 /**

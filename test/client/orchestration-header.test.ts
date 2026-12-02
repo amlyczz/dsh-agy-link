@@ -17,8 +17,9 @@ const ReactDOMClient = nodeRequire('react-dom/client') as any
 const testUtils = nodeRequire('react-dom/test-utils') as any
 
 import { setServicesContext } from '../../src/client/services.ts'
+import { disposeStatusPolling, publishStatusSnapshot } from '../../src/client/status.ts'
 import { OrchestrationButton } from '../../src/client/sections/OrchestrationButton.ts'
-import { SubagentControl, type SubagentItem } from '../../src/client/sections/SubagentPanel.ts'
+import { isRealSubagentItem, SubagentControl, type SubagentItem } from '../../src/client/sections/SubagentPanel.ts'
 import { OrchestrationPanel } from '../../src/client/orchestration/Panel.ts'
 import { resetOrchestrationDataForTests, UNAVAILABLE_AFTER_FAILURES } from '../../src/client/orchestration/data.ts'
 import type { OrchestrationSnapshot } from '../../src/client/orchestration/types.ts'
@@ -213,4 +214,47 @@ test('page: a host that answers renders the snapshot at once', async () => {
   assert.equal(text.includes('正在读取编排状态'), false)
   assert.match(text, /orchestrator neon/)
   await view.unmount()
+})
+
+test('issue #258: Background Task items do not count as subagents, and showOrchestration / nativeSubagents opt-outs hide controls live', async () => {
+  installDom()
+  setServicesContext({ sidebarRight: { openTab: () => {} } })
+  stubFetch(() => ({ ok: false, status: 404, json: async () => ({}) }))
+  const bgTask: SubagentItem = {
+    conversationId: 'task:bg-1', role: 'Background Task', typeName: 'Background Task',
+    running: true, lastAction: 'running cmd', startedAt: 1_000, lastAt: 2_000,
+  }
+  assert.equal(isRealSubagentItem(bgTask), false)
+  assert.equal(isRealSubagentItem(running('sub-1')), true)
+
+  try {
+    publishStatusSnapshot({ showHeaderBadge: true, showTranslateAction: true, showOrchestration: true, nativeSubagents: true })
+    const view = await mount(h('div', null,
+      h(OrchestrationButton, { t: ((k: string) => k) as never, sessionId: 's1', liveRunning: 1 }),
+      h(SubagentControl, { t: ((k: string) => k) as never, items: [bgTask, running('sub-1')] }),
+    ))
+    assert.ok(view.container.querySelector('.agy-orchestration-btn'), 'orchestration button visible when enabled')
+    assert.equal(view.container.querySelector('.agy-subagent-chain'), null, 'pill stays hidden while orchestration button owns header')
+
+    // Hide orchestration: 编排 button disappears and SubagentControl counts ONLY real subagent (1, excluding Background Task).
+    await act(async () => {
+      publishStatusSnapshot({ showHeaderBadge: true, showTranslateAction: true, showOrchestration: false, nativeSubagents: true })
+      await Promise.resolve()
+    })
+    assert.equal(view.container.querySelector('.agy-orchestration-btn'), null, 'showOrchestration=false hides 编排 button')
+    const pill = view.container.querySelector('.agy-subagent-chain') as HTMLElement | null
+    assert.ok(pill, 'real subagent pill appears when orchestration UI is hidden')
+    assert.match(pill!.textContent ?? '', /^●1$/)
+
+    // Disable nativeSubagents: subagent pill disappears too.
+    await act(async () => {
+      publishStatusSnapshot({ showHeaderBadge: true, showTranslateAction: true, showOrchestration: false, nativeSubagents: false })
+      await Promise.resolve()
+    })
+    assert.equal(view.container.querySelector('.agy-subagent-chain'), null, 'nativeSubagents=false hides subagent pill')
+    await view.unmount()
+  } finally {
+    publishStatusSnapshot({ showHeaderBadge: true, showTranslateAction: true, showOrchestration: true, nativeSubagents: true })
+    disposeStatusPolling()
+  }
 })

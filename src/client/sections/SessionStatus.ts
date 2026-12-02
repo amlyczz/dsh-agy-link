@@ -21,7 +21,7 @@ import { h, useEffect, useRef, useState } from '../react.ts';
 import { useSessionView } from '../session-view.ts';
 import { isUiVisible, useAgyStatus } from '../status.ts';
 import { Button } from '../ui/Button.ts';
-import { SubagentControl } from './SubagentPanel.ts';
+import { isRealSubagentItem, SubagentControl, type SubagentItem } from './SubagentPanel.ts';
 import { OrchestrationButton } from './OrchestrationButton.ts';
 import { accountDisplayAlias, type AliasTranslator } from './account-alias.ts';
 import { agyModalStore, modalHostManager, Modal, portalToBody } from '../ui/Modal.ts';
@@ -142,9 +142,10 @@ function HeaderBadge({ hostId, sessionId, t }: { hostId: string; sessionId: stri
 
 	const pool = status?.pool;
 	// Live agy-internal subagents for THIS session (injected by the header slot).
-	const subSessions = (status as unknown as { subagents?: Array<{ session: string; total: number; running: number; items: Array<{ role: string; lastAction: string; running: boolean }> }> })?.subagents ?? [];
+	const subSessions = (status as unknown as { subagents?: Array<{ session: string; total: number; running: number; items: SubagentItem[] }> })?.subagents ?? [];
 	const mySubs = sessionId !== '' ? subSessions.find((s) => s.session === sessionId) : undefined;
 	const subItems = mySubs?.items ?? [];
+	const realSubItems = subItems.filter(isRealSubagentItem);
 	const accounts = pool?.accounts ?? [];
 	const now = Date.now();
 	const readout = resolveBadgeReadout({ pool, accounts, view, sessionScoped: sessionId !== '', now });
@@ -195,7 +196,7 @@ function HeaderBadge({ hostId, sessionId, t }: { hostId: string; sessionId: stri
 	return h('div', { style: { display: 'inline-flex', alignItems: 'center', gap: '6px' } },
 		badge,
 		h(OrchestrationButton, { t, sessionId, liveRunning: subItems.filter((i) => i.running).length }),
-		h(SubagentControl, { t, items: subItems }),
+		h(SubagentControl, { t, items: realSubItems }),
 	);
 }
 

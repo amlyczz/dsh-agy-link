@@ -84,20 +84,37 @@ test('selectedModels accepts string arrays, drops junk, and env wins as a comma 
   assert.deepEqual(resolveConfig({ selectedModels: ['entry-model'] }, { DSH_AGY_SELECTED_MODELS: ' , ' }, {}).selectedModels, ['entry-model'])
 })
 
-test('showHeaderBadge and showTranslateAction default to true, accept overrides and env (issue #105)', () => {
+test('showHeaderBadge, showTranslateAction, showOrchestration, nativeSubagents default to true, accept overrides and env', () => {
   assert.equal(defaultConfig().showHeaderBadge, true)
   assert.equal(defaultConfig().showTranslateAction, true)
+  assert.equal(defaultConfig().showOrchestration, true)
+  assert.equal(defaultConfig().nativeSubagents, true)
 
-  const hiddenBoth = resolveConfig({ showHeaderBadge: false, showTranslateAction: false }, {}, {})
-  assert.equal(hiddenBoth.showHeaderBadge, false)
-  assert.equal(hiddenBoth.showTranslateAction, false)
+  const hiddenAll = resolveConfig({
+    showHeaderBadge: false,
+    showTranslateAction: false,
+    showOrchestration: false,
+    nativeSubagents: false,
+  }, {}, {})
+  assert.equal(hiddenAll.showHeaderBadge, false)
+  assert.equal(hiddenAll.showTranslateAction, false)
+  assert.equal(hiddenAll.showOrchestration, false)
+  assert.equal(hiddenAll.nativeSubagents, false)
 
-  const envOverride = resolveConfig({}, { DSH_AGY_SHOW_HEADER_BADGE: 'off', DSH_AGY_SHOW_TRANSLATE_ACTION: 'false' }, {})
+  const envOverride = resolveConfig({}, {
+    DSH_AGY_SHOW_HEADER_BADGE: 'off',
+    DSH_AGY_SHOW_TRANSLATE_ACTION: 'false',
+    DSH_AGY_SHOW_ORCHESTRATION: '0',
+    DSH_AGY_NATIVE_SUBAGENTS: 'no',
+  }, {})
   assert.equal(envOverride.showHeaderBadge, false)
   assert.equal(envOverride.showTranslateAction, false)
+  assert.equal(envOverride.showOrchestration, false)
+  assert.equal(envOverride.nativeSubagents, false)
 
-  const overrideWins = resolveConfig({ showHeaderBadge: false }, {}, { showHeaderBadge: true })
+  const overrideWins = resolveConfig({ showHeaderBadge: false, showOrchestration: false }, {}, { showHeaderBadge: true, showOrchestration: true })
   assert.equal(overrideWins.showHeaderBadge, true)
+  assert.equal(overrideWins.showOrchestration, true)
 })
 
 test('translateDisplay defaults to card; every layer can choose replace; junk keeps the default', () => {

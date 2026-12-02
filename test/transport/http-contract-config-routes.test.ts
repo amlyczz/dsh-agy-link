@@ -72,9 +72,8 @@ test('/config is POST-only and validates keys before writing', async () => {
   assert.equal(warmup.status(), 200)
   assert.equal(pickerEvents, 1, 'warmupModels writes must not announce the picker update')
 
-  // issue #105: both visibility switches are settable through the same guarded
-  // endpoint; neither is a picker event.
-  for (const [key, value] of [['showHeaderBadge', false], ['showTranslateAction', false], ['translateDisplay', 'replace'], ['btwModel', 'gemini-4-hydrogen'], ['btwEffort', 'medium']] as const) {
+  // issue #105 / #258: UI visibility switches are settable through the guarded endpoint.
+  for (const [key, value] of [['showHeaderBadge', false], ['showTranslateAction', false], ['nativeSubagents', false], ['translateDisplay', 'replace'], ['btwModel', 'gemini-4-hydrogen'], ['btwEffort', 'medium']] as const) {
     const res = await invoke(route, fakeReq('POST', '/', { key, value }))
     assert.equal(res.status(), 200, key + ' must be an allowed config key')
     assert.deepEqual(res.json(), { ok: true, key, value })
@@ -95,6 +94,12 @@ test('/config is POST-only and validates keys before writing', async () => {
   assert.equal(selected.status(), 200)
   assert.deepEqual(writes.at(-1), ['selectedModels', ['gemini-3.7-flash']])
   assert.equal(pickerEvents, 3, 'selectedModels writes must announce the picker update')
+
+  // issue #258: hiding Orchestration hides orchestrator models from the picker too.
+  const hideOrch = await invoke(route, fakeReq('POST', '/', { key: 'showOrchestration', value: false }))
+  assert.equal(hideOrch.status(), 200)
+  assert.deepEqual(writes.at(-1), ['showOrchestration', false])
+  assert.equal(pickerEvents, 4, 'showOrchestration writes must refresh the model picker')
 })
 
 test('/config treats malformed and oversized bodies as empty (non-strict read)', async () => {

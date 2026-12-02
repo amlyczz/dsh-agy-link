@@ -85,9 +85,48 @@ function send(msg) {
   process.stdout.write(JSON.stringify(msg) + '\n')
 }
 
+// MCP `notifications/tools/list_changed` (issue #257).
+//
+// `initialize` advertises `tools.listChanged: true`, but the tool set is
+// computed per DSH model step. Without this loop agy keeps the snapshot it saw
+// at connect time and never discovers tools that appear later. The host parks
+// `/tools/wait` until its epoch advances, so this is event-driven (no polling
+// while nothing changes), and only the epoch change is forwarded.
+let toolsEpoch = -1
+let watchingTools = false
+let bridgeStopped = false
+
+async function watchTools() {
+  while (!bridgeStopped) {
+    try {
+      const res = await post('/tools/wait?epoch=' + toolsEpoch, {})
+      if (bridgeStopped) break
+      if (res.status === 200 && res.body && typeof res.body.epoch === 'number') {
+        const next = res.body.epoch
+        if (toolsEpoch !== -1 && next !== toolsEpoch) {
+          send({ jsonrpc: '2.0', method: 'notifications/tools/list_changed' })
+        }
+        toolsEpoch = next
+        continue
+      }
+    } catch {
+      // Host restarting or shutting down; retry after a bounded pause.
+    }
+    if (bridgeStopped) break
+    await new Promise((resolve) => {
+      const t = setTimeout(resolve, 2_000)
+      t.unref?.()
+    })
+  }
+}
+
 async function handle(id, method, params) {
   if (method === 'initialize') {
     send({ jsonrpc: '2.0', id, result: { protocolVersion: PROTOCOL, capabilities: { tools: { listChanged: true } }, serverInfo: { name: 'dsh-agy-link-bridge', version: '0.3.0' } } })
+    if (!watchingTools) {
+      watchingTools = true
+      void watchTools()
+    }
     return;
   }
   if (method.startsWith('notifications/')) return;
@@ -146,4 +185,7 @@ rl.on('line', (line) => {
     send({ jsonrpc: '2.0', id: msg.id, error: { code: -32603, message: String(e) } })
   })
 })
-process.stdin.on('end', () => process.exit(0))
+process.stdin.on('end', () => {
+  bridgeStopped = true
+  process.exit(0)
+})

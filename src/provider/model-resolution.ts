@@ -10,6 +10,7 @@ import { accountSupportsModel, modelMatches, type ManagedAccount } from '../comm
 import type { AccountPoolManager } from '../host/pool.ts'
 import { defaultEffortFor, findEntry, sanitizeCatalogEntries, type CatalogEntry, type ModelCatalog } from '../host/models.ts'
 import { effortLabel, normalizeEfforts } from '../common/reasoning.ts'
+import { isOrchestratorModel } from '../common/orchestrator.ts'
 import { mergeCatalogWithQuotaModels, quotaCatalogForAccount } from '../domain/models/quota-catalog.ts'
 import { learnedContextWindow } from '../features/acp/context-window.ts'
 
@@ -118,7 +119,11 @@ function visibleEntries(
   const merged = mergeCatalogWithQuotaModels(entries, quota)
   const selected = cfg.selectedModels.map((s) => s.trim()).filter((s) => s !== '')
   const hidden = new Set(cfg.hiddenModels.map((s) => s.trim()))
-  return merged.filter((m) => (selected.length === 0 || isSelected(m.id, selected)) && !hidden.has(m.id))
+  return merged.filter((m) =>
+    (cfg.showOrchestration || !isOrchestratorModel(m.id)) &&
+    (selected.length === 0 || isSelected(m.id, selected)) &&
+    !hidden.has(m.id),
+  )
 }
 
 /**

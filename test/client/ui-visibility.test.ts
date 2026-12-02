@@ -15,7 +15,7 @@ import {
 	type StatusPayload,
 } from '../../src/client/status.ts';
 import { createSessionStatus } from '../../src/client/sections/SessionStatus.ts';
-import { renderVisibilityRows } from '../../src/client/sections/VisibilityRows.ts';
+import { renderOrchestrationVisibilityRows, renderVisibilityRows } from '../../src/client/sections/VisibilityRows.ts';
 
 const createElement = (React as { createElement: (type: unknown, props?: unknown, ...children: unknown[]) => unknown }).createElement;
 
@@ -38,8 +38,33 @@ test('isUiVisible is opt-out: only an explicit false hides an affordance', () =>
 	assert.equal(isUiVisible({ showTranslateAction: true }, 'showTranslateAction'), true)
 	assert.equal(isUiVisible({ showTranslateAction: false }, 'showTranslateAction'), false)
 	assert.equal(isUiVisible({ showHeaderBadge: false }, 'showHeaderBadge'), false)
-	// The two switches are independent.
+	// The switches are independent and cover showOrchestration / nativeSubagents (#258).
 	assert.equal(isUiVisible({ showHeaderBadge: false }, 'showTranslateAction'), true)
+	assert.equal(isUiVisible(null, 'showOrchestration'), true)
+	assert.equal(isUiVisible({ showOrchestration: false }, 'showOrchestration'), false)
+	assert.equal(isUiVisible(undefined, 'nativeSubagents'), true)
+	assert.equal(isUiVisible({ nativeSubagents: false }, 'nativeSubagents'), false)
+})
+
+test('orchestration visibility rows render showOrchestration and nativeSubagents switches (#258)', () => {
+	const written: Array<[string, unknown]> = []
+	const rows = renderOrchestrationVisibilityRows({
+		t: ((key: string) => key) as never,
+		status: { showOrchestration: false, nativeSubagents: true },
+		loadingAction: 'config:showOrchestration',
+		setCfg: async (key, value) => { written.push([key, value]) },
+	}) as Array<{ props: { right: { props: { children: Array<{ props: { onClick: () => void; disabled: boolean; variant: string } }> } } } }>
+	assert.equal(rows.length, 2)
+	const html = renderToStaticMarkup(createElement('div', null, ...rows))
+	assert.match(html, /config\.showOrchestration/)
+	assert.match(html, /config\.nativeSubagents/)
+	for (const row of rows) {
+		for (const button of row.props.right.props.children) button.props.onClick()
+	}
+	assert.deepEqual(written, [
+		['showOrchestration', true], ['showOrchestration', false],
+		['nativeSubagents', true], ['nativeSubagents', false],
+	])
 })
 
 test('visibility rows: both switches render and write the correct config keys', () => {

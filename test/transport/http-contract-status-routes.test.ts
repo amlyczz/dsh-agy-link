@@ -33,12 +33,14 @@ test('/status answers 200 with the client-visible shape', async () => {
     'autoWarmup', 'warmupModels', 'autoTranslate', 'translateModel', 'translateEffort',
     'translateTargetLanguage', 'imageModel', 'imageEffort', 'imageOutputDir',
     'btwModel', 'btwEffort', 'mcpSchemaDoctor',
-    'showHeaderBadge', 'showTranslateAction', 'poolWideCatalog',
+    'showHeaderBadge', 'showTranslateAction', 'showOrchestration', 'nativeSubagents', 'poolWideCatalog',
   ]) {
     assert.ok(key in body, 'status must keep field ' + key)
   }
   assert.equal(body.showHeaderBadge, true)
   assert.equal(body.showTranslateAction, true)
+  assert.equal(body.showOrchestration, true)
+  assert.equal(body.nativeSubagents, true)
   assert.equal(body.poolWideCatalog, false)
 })
 
@@ -96,14 +98,16 @@ test('/session-view answers for the family of the model this session selected', 
   assert.equal(fallbackBody.accountId, null)
 })
 
-test('/status forwards an explicit UI visibility opt-out (issue #105)', async () => {
+test('/status forwards an explicit UI visibility opt-out (issue #105, #258)', async () => {
   const webServer = fakeWebServer()
-  registerRoutes(webServer, fakeServices({}, { showHeaderBadge: false, showTranslateAction: false }))
+  registerRoutes(webServer, fakeServices({}, { showHeaderBadge: false, showTranslateAction: false, showOrchestration: false, nativeSubagents: false }))
   const captured = await invoke(routeFor(webServer.routes, '/plugins/agy-link/status'), fakeReq('GET'))
   assert.equal(captured.status(), 200)
   const body = captured.json() as Record<string, unknown>
   assert.equal(body.showHeaderBadge, false, 'an explicit false must reach the client unchanged')
   assert.equal(body.showTranslateAction, false)
+  assert.equal(body.showOrchestration, false)
+  assert.equal(body.nativeSubagents, false)
 })
 
 test('issue #107: /status catalogModels follows the pool-wide switch', async () => {

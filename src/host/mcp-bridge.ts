@@ -27,6 +27,7 @@ import { extractMcpContentBlocks, prepareMcpTools } from './mcp-schema.ts'
 import { agyConfigHome, agyMcpConfigPath, mcpRegistryTargets, mcpServerKey } from './mcp-registry.ts'
 export { agyConfigHome, agyMcpConfigPath, mcpRegistryTargets, mcpServerKey } from './mcp-registry.ts'
 import { pruneBridgeEntries, pruneDeadBridgeEntries } from './mcp-registry-prune.ts'
+import { handleToolChangeRoute, ToolChangeHub } from './tool-change-hub.ts'
 /**
  * Every agy MCP registry file this plugin writes to: the global registry (plus
  * each pool account's isolated home, which needs its own copy) and/or the
@@ -102,6 +103,15 @@ export interface McpBridge {
   /** Base URL of the loopback endpoint. */
   url: string
   port: number
+  /**
+   * Announce that the tool set this bridge can expose may have changed
+   * (issue #257). Waiting `bridge.mjs` loops wake up and forward MCP
+   * `notifications/tools/list_changed` to agy, which otherwise keeps the
+   * snapshot it saw when the MCP server was connected.
+   */
+  noteToolsChanged(): void
+  /** Current change counter (tests/diagnostics). */
+  toolsEpoch(): number
   close(): Promise<void>
 }
 
@@ -190,14 +200,18 @@ export function startMcpBridge(opts: {
     return agent
   }
   const token = randomBytes(24).toString('hex')
+  const toolChanges = new ToolChangeHub()
+  const noteToolsChanged = (): void => toolChanges.noteChanged()
   const server: Server = createServer((req, res) => {
     void (async () => {
-      const url = (req.url ?? '').split('?')[0]
+      const parsedUrl = new URL(req.url ?? '/', 'http://127.0.0.1')
+      const url = parsedUrl.pathname
       const auth = String(req.headers['authorization'] ?? '')
       if (!bearerMatches(auth, 'Bearer ' + token)) {
         sendJson(res, 401, { error: 'unauthorized' })
         return
       }
+      if (await handleToolChangeRoute(toolChanges, req, res, parsedUrl, sendJson)) return
       const step = opts.resolveStep?.(String(req.headers['x-dsh-route'] ?? ''))
       const noStep = !!opts.resolveStep && !step
       if ((req.method === 'GET' || req.method === 'POST') && (url === '/tools' || url === '/mcp/tools')) {
@@ -216,7 +230,10 @@ export function startMcpBridge(opts: {
             inputSchema: { type: 'object', ...tool.parameters },
           }))
         const tools = prepareMcpTools(rawTools, undefined, opts.alwaysLoadMaxBytes?.() ?? 0)
-        sendJson(res, 200, { tools })
+        // An empty list with no step binding is a capability state, not "every
+        // tool was filtered": say so, so a client can tell the two apart
+        // (issue #257). MCP clients ignore unknown fields.
+        sendJson(res, 200, { tools, ...(noStep ? { reason: 'no-step-binding' } : {}) })
         return;
       }
       if (req.method === 'POST' && (url === '/call' || url === '/mcp/call')) {
@@ -410,29 +427,16 @@ export function startMcpBridge(opts: {
         token,
         url: 'http://127.0.0.1:' + port,
         port,
-        close: () => new Promise<void>((done) => server.close(() => done())),
+        noteToolsChanged,
+        toolsEpoch: () => toolChanges.current(),
+        close: () => new Promise<void>((done) => {
+          toolChanges.releaseAll()
+          server.close(() => done())
+        }),
       })
     })
   })
 }
-
-/** `agy` home the CLI reads its configs from (mirrors the runner's isolated-home rule). */
-
-/**
- * Absolute path of the MCP server registry `agy` 1.4+ actually loads.
- * `override` wins so callers can target a specific file.
- * Correctly distinguishes between a home dir (`/path/to/home`) and a
- * direct .gemini dir (`/path/to/home/.gemini`).
- */
-
-/** Registry key for one bridge instance: unique per port so two DSH hosts sharing a global file never clobber each other. */
-
-/**
- * Merge our server entry into the MCP registry file at `file` (`agy` 1.4+
- * reads the global one; a workspace `.mcp.json` is ignored, see issue #55).
- * Returns a restore function that puts the previous content back (or deletes
- * the file we created). Never throws.
- */
 
 /**
  * The `mcpServers` entry that points Antigravity at our stdio bridge.
@@ -489,6 +493,8 @@ export function registerBridgeMcpConfig(state: BridgeRegistryState, file: string
   if (files.get(file) === schemaDoctor) return
   files.set(file, schemaDoctor)
   state.restores.push(writeMcpConfig(file, bridge, state.log, schemaDoctor))
+  // Registering a registry target changes what agy can see on its next spawn.
+  bridge.noteToolsChanged()
 }
 
 /** Prune dead bridge entries across `targets` without throwing on unreadable files. */

@@ -10,9 +10,15 @@
 // LOOK, not the job ledger: no notices, no cap, no cross-session leakage.
 import { h, useEffect, useRef, useState } from '../react.ts';
 import { win } from '../api.ts';
+import { isUiVisible, useAgyStatus } from '../status.ts';
 import { Button } from '../ui/Button.ts';
 import { portalToBody } from '../ui/Modal.ts';
 import { canOpenOrchestrationTab, openOrchestrationTab } from '../orchestration/tab.ts';
+
+/** Background tasks share the status snapshot transport (`task:*` / `Background Task`) but must not appear as native subagents (#258). */
+export function isRealSubagentItem(item: Pick<SubagentItem, 'conversationId' | 'typeName'>): boolean {
+	return item.typeName !== 'Background Task' && !item.conversationId.startsWith('task:');
+}
 
 export interface SubagentItem {
 	conversationId: string
@@ -134,6 +140,7 @@ export function SubagentControl(props: {
 	items: readonly SubagentItem[]
 }): unknown {
 	const { t, items } = props
+	const { status } = useAgyStatus()
 	const [open, setOpen] = useState(false)
 	const [, setTick] = useState(0)
 	const triggerRef = useRef<HTMLElement | null>(null)
@@ -166,15 +173,18 @@ export function SubagentControl(props: {
 		}
 	}, [open])
 
+	if (!isUiVisible(status, 'nativeSubagents')) return null
+
 	// One door per header: on a host that can open the 编排 page, that page's own
 	// chip already carries the live count (`OrchestrationButton`), so this pill
 	// would only be a second button leading to the same place (v0.6.107 showed
 	// both). The popover stays for hosts without a right Sidebar.
-	if (canOpenOrchestrationTab()) return null
+	if (canOpenOrchestrationTab(status)) return null
 
 	// Idle sessions must not show a count pill at all: agy's descriptor files
 	// outlive the run, so "finished" history is not a reason to occupy the header.
-	const runningItems = items.filter((i) => i.running)
+	// Background Task rows are excluded here so only real native subagents count (#258).
+	const runningItems = items.filter((i) => i.running && isRealSubagentItem(i))
 	if (runningItems.length === 0) return null
 	const runningCount = runningItems.length
 	const tint = '#8b5cf6'

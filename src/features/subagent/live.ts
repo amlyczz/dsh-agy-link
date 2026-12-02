@@ -59,21 +59,35 @@ export function detachSubagentTracker(sessionKey: string, tracker: SubagentTrack
   else live.set(sessionKey, next)
 }
 
+function mergeTrackerItems(trackers: Iterable<SubagentTrackable>): SubagentSnapshotItem[] {
+  const byId = new Map<string, SubagentSnapshotItem>()
+  for (const tr of trackers) {
+    for (const item of tr.snapshot().items) {
+      const prev = byId.get(item.conversationId)
+      if (
+        prev === undefined ||
+        (item.running && !prev.running) ||
+        (item.running === prev.running && item.lastAt >= prev.lastAt)
+      ) {
+        byId.set(item.conversationId, item)
+      }
+    }
+  }
+  return Array.from(byId.values())
+}
+
 /** One session's tracked subagents (the Orchestration panel merges these). */
 export function snapshotSessionSubagents(session: string): SubagentSnapshotItem[] {
   const trackers = live.get(session)
   if (trackers === undefined) return []
-  const items: SubagentSnapshotItem[] = []
-  for (const tr of trackers) items.push(...tr.snapshot().items)
-  return items
+  return mergeTrackerItems(trackers)
 }
 
 /** Every session that currently has at least one tracked subagent. */
 export function snapshotSubagents(): SessionSubagentSnapshot[] {
   const out: SessionSubagentSnapshot[] = []
   for (const [session, trackers] of live) {
-    const items: SubagentSnapshotItem[] = []
-    for (const tr of trackers) items.push(...tr.snapshot().items)
+    const items = mergeTrackerItems(trackers)
     if (items.length === 0) continue
     out.push({
       session,

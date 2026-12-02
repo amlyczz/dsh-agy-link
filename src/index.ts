@@ -402,14 +402,14 @@ export function apply(ctx: Context, entryConfig: Record<string, unknown> = {}): 
 
   // The /config route is module-owning, so it calls back through this hook to
   // re-sync the ask/mirror tools after a config write (same as the old inline route).
-  services.onConfigWritten = (key, value) => {
-    void key
-    void value
+  services.onConfigWritten = (_key, _value) => {
     syncAdapterRegistration()
     syncAskTool()
     syncImageTool()
     syncMirrorTool()
     syncMcpBridge()
+    // Scope / allowlist / always-load changes alter visible tools (#257).
+    bridgeState.bridge?.noteToolsChanged()
   }
 
   // ---- HTTP surface for the client half ----

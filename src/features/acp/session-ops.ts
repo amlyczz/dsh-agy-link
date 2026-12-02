@@ -1,5 +1,35 @@
 // Session restore & mode/model/effort configuration helpers for AcpProcess.
 import { looksLikeAuthFailure, sleepWithAbort, type PermissionMode } from '../../common/types.ts'
+import type { AccountPlanTier } from '../../common/pool-types.ts'
+
+/** Spawn/configuration options for one resident `agy acp` process. */
+export interface AcpProcessOptions {
+  bin: string
+  cwd: string
+  env?: NodeJS.ProcessEnv
+  permissionMode: PermissionMode
+  sandbox?: boolean
+  agent?: string
+  addDirs?: readonly string[]
+  preemptAutoUpdate?: boolean
+  log?: (msg: string) => void
+  /** Directory for the per-process `acp-*.log` (default: <state>/logs). */
+  logDir?: string
+  /** Explicit log file path (tests / diagnostics); overrides `logDir`. */
+  logFile?: string
+  /** Account this process is SUPPOSED to authenticate as (identity gate). */
+  expectedEmail?: string
+  /** Account has its own isolated HOME; a keyring fallback means the wrong account. */
+  expectedIsolated?: boolean
+}
+
+export interface AcpOpenSessionResult {
+  sessionId: string
+  status: AcpSessionOpenStatus
+  /** True when resume/load failed to prove restoration. */
+  resumeFailed: boolean
+  planTier?: AccountPlanTier
+}
 
 /** How a requested session id was resolved when the session was opened. */
 export type AcpSessionOpenStatus = 'cached' | 'resumed' | 'loaded' | 'created'

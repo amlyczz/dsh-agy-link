@@ -1,5 +1,27 @@
 # Changelog
 
+## 0.6.124 (2026-12-02)
+
+### English
+
+- **Feat(visibility, subagents): add independent `showOrchestration` and `nativeSubagents` opt-outs, dedupe snapshots, and keep background tasks out of the subagent counter (issue #258).**
+  - `showOrchestration` (default `true`, env `DSH_AGY_SHOW_ORCHESTRATION`) hides the header Orchestration chip (`编排`), orchestrator planner/executor rows, and `gemini-pro-orchestrator*` picker entries (via `/status` & `/config` picker refresh) while direct `resolveModel()` lookups remain intact.
+  - `nativeSubagents` (default `true`, env `DSH_AGY_NATIVE_SUBAGENTS`) hides the standalone header subagent counter pill, injects a foreground prompt notice prohibiting AGY's built-in subagent tools (`invoke_subagent`, `define_subagent`, `manage_subagents`, `browser_subagent` while never restricting bridged `mcp_*` tools), denies those tools in ACP `session/request_permission` even under `skip` mode, and emits one visible warning step if attempted.
+  - `snapshotSessionSubagents()` and `snapshotSubagents()` now deduplicate items by `conversationId`, and `SubagentControl` filters out `Background Task` / `task:*` entries so background commands no longer masquerade as live native subagents.
+- **Fix(mcp): advertise and emit MCP `notifications/tools/list_changed` when step-bound tools update, and clarify `no-step-binding` on `/tools` (issue #257).** `bridge.mjs` watches a long-poll `ToolChangeHub` after `initialize` and pushes `notifications/tools/list_changed` whenever `enterBridgeStep` binds or releases a step or `/config` updates bridge settings; empty `/tools` responses now explain `reason: 'no-step-binding'`.
+- **Fix(background): recognize bounded structured markdown status announcements for the single continuation nudge (issue #256).** Multi-line status updates with headings or bullet lists (<= 800 chars, without code blocks or conclusion verdicts, whose trailing lines end on an explicit pending-work commitment) now qualify for the single bounded wakeup alongside single-paragraph lines.
+- **Fix(acp, provider, quota, warmup, client): harden retry gating, banner holding, slot/MCP hygiene, and warmup UI.** Hold potential transient `⚠` banners in `AcpBannerGate` until complete, classify retryable network/404/capacity failures across CLI & ACP without misreporting 401/auth, guard external system-HOME slots and orphan MCP cleanup, update cached model lineup alignment (`agy 1.5.21`), and surface unactivated / per-card warmup status cleanly in the console.
+
+### 中文
+
+- **新增(可见性 / 子代理)：独立提供 `showOrchestration` 与 `nativeSubagents` 开关、快照按 ID 去重，且后台任务不再冒充子代理计数（issue #258）。**
+  - `showOrchestration`（默认 `true`，环境变量 `DSH_AGY_SHOW_ORCHESTRATION`）可关闭头部「编排」按钮、模型设置页的编排角色行与选择器里的 `gemini-pro-orchestrator*` 入口，同时保留显式 model ID 的 `resolveModel()` 解析并在切换时即时刷新选择器。
+  - `nativeSubagents`（默认 `true`，环境变量 `DSH_AGY_NATIVE_SUBAGENTS`）可隐藏头部独立子代理计数胶囊，在非辅路回合注入禁用 AGY 原生子代理工具（`invoke_subagent` / `define_subagent` / `manage_subagents` / `browser_subagent`，绝不影响 `mcp_*` 桥接工具）的指令，在 ACP `session/request_permission` 中（即使处于 `skip` 模式）直接拒绝这些原生工具，并在首次触发时记录一条可见告警。
+  - `snapshotSessionSubagents()` 与 `snapshotSubagents()` 按 `conversationId` 去重，`SubagentControl` 与 `SessionStatus` 过滤 `Background Task` / `task:*` 条目，防止后台命令充当子代理计数。
+- **修复(mcp)：当步骤绑定工具变化时主动推送 `notifications/tools/list_changed`，并在 `/tools` 空返回时给出 `reason: 'no-step-binding'`（issue #257）。** `bridge.mjs` 在 `initialize` 后挂载长轮询监听 `ToolChangeHub`，当 `enterBridgeStep` 绑定/释放步骤或 `/config` 修改桥接配置时实时通知 DSH 刷新工具清单。
+- **修复(后台)：支持有界结构化 Markdown 进度宣告的单次续接唤醒（issue #256）。** 当回复为 800 字以内、含标题或列表但无代码块与总结性结论词、且末尾明确承诺「完成后立即汇报/继续」的状态更新时，触发一次有界续跑，真正完成的报告与代码块继续严格排除。
+- **修复(acp / 配额 / 预热 / 客户端)：加固重试分类、瞬态横幅缓冲、凭据槽与 MCP 清理及预热界面展示。** 通过 `AcpBannerGate` 缓冲多块 `⚠` 瞬态横幅，统一 CLI/ACP 侧 404/网络/容量错误的可重试分类而不误报鉴权失败，强化外部系统 HOME 凭据保护与孤儿 MCP 清理，对齐 `agy 1.5.21` 线上目录并完善控制台每张账号卡的预热状态展示。
+
 ## 0.6.123 (2026-12-02)
 
 ### English

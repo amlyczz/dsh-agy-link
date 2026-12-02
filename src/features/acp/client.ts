@@ -9,56 +9,28 @@ import { killTree } from '../../runtime/agy/process.ts'
 import { consoleOutputEncoding, makeLineDecoder } from '../../runtime/agy/console.ts'
 import { withAgyQuietEnv } from '../../runtime/agy/env.ts'
 import { awaitAuthEvidence, classifyIdentity, readAuthEmailFromLog, type AuthEvidence } from './identity.ts'
-import { extractAvailableCommands, pickPermissionOption, type AcpPermissionOutcome, type AvailableCommand, type JsonRpcResponse } from './protocol.ts'
+import {
+  describePermissionRequest,
+  extractAvailableCommands,
+  pickPermissionOption,
+  resolvePermissionOutcome,
+  type AcpPermissionOutcome,
+  type AvailableCommand,
+  type JsonRpcResponse,
+} from './protocol.ts'
 import { runAcpTurn, type AcpPromptOptions } from './turn.ts'
 import { collectAdvertisedModelIds } from './session-models.ts'
 import {
   applyAcpSessionConfig,
   restoreAcpSession,
+  type AcpOpenSessionResult,
+  type AcpProcessOptions,
   type AcpSessionConfigState,
   type AcpSessionOpenStatus,
   type AcpSessionOpsHost,
 } from './session-ops.ts'
-export type { AcpSessionOpenStatus } from './session-ops.ts'
+export type { AcpOpenSessionResult, AcpProcessOptions, AcpSessionOpenStatus } from './session-ops.ts'
 import { buildAcpSpawnArgs, resolveAcpLogFile, spawnAcpChild } from './spawn.ts'
-
-export interface AcpProcessOptions {
-  bin: string
-  cwd: string
-  env?: NodeJS.ProcessEnv
-  permissionMode: PermissionMode
-  sandbox?: boolean
-  agent?: string
-  addDirs?: readonly string[]
-  preemptAutoUpdate?: boolean
-  log?: (msg: string) => void
-  /** Directory for the per-process `acp-*.log` (default: <state>/logs). */
-  logDir?: string
-  /** Explicit log file path (tests / diagnostics); overrides `logDir`. */
-  logFile?: string
-  /**
-   * Account this process is SUPPOSED to authenticate as. When set, the identity
-   * agy reports in its own log (`applyAuthResult: email=...`) is compared after
-   * the first session is opened: the machine-wide credential slot can be
-   * refreshed by another agy at its own hourly mark, and a mismatch means this
-   * process is silently spending someone else's quota.
-   */
-  expectedEmail?: string
-  /** Account has its own isolated HOME; a keyring fallback means the wrong account. */
-  expectedIsolated?: boolean
-}
-
-export interface AcpOpenSessionResult {
-  sessionId: string
-  status: AcpSessionOpenStatus
-  /**
-   * True when a resume/load was requested but the server could not prove it
-   * restored anything (a stale id or a foreign account). The caller must then
-   * rebuild the context instead of silently continuing on an empty session.
-   */
-  resumeFailed: boolean
-  planTier?: AccountPlanTier
-}
 
 /** Absolute stderr kept per process; older bytes are dropped from the front. */
 const STDERR_MAX_CHARS = 256 * 1024
@@ -81,6 +53,7 @@ export class AcpProcess extends EventEmitter {
   private readonly pending = new Map<number, PendingRpc>()
   private readonly sessionListeners = new Map<string, Set<(u: Record<string, unknown>) => void>>()
   private readonly permissionHandlers = new Map<string, (params: Record<string, unknown>) => Promise<AcpPermissionOutcome | null>>()
+  private readonly permissionDeniers = new Map<string, (toolName: string) => boolean>()
   private readonly openSessions = new Set<string>()
   // Last mode/model/effort actually applied per session. `set_config_option` is
   // not idempotent on agy's side: every call logs `Switching model in session
@@ -336,9 +309,23 @@ export class AcpProcess extends EventEmitter {
     }
   }
 
+  /** Register a synchronous per-session tool-denial predicate evaluated across all permission modes. */
+  setPermissionDenier(sessionId: string, deny: (toolName: string) => boolean): () => void {
+    this.permissionDeniers.set(sessionId, deny)
+    return () => {
+      if (this.permissionDeniers.get(sessionId) === deny) {
+        this.permissionDeniers.delete(sessionId)
+      }
+    }
+  }
+
   private handleServerRequest(id: number | string, method: string, params: Record<string, unknown>): void {
     if (method === 'session/request_permission') {
       const sid = typeof params.sessionId === 'string' ? params.sessionId : ''
+      if (sid !== '' && this.permissionDeniers.get(sid)?.(describePermissionRequest(params).toolName)) {
+        this.writeLine({ jsonrpc: '2.0', id, result: { outcome: resolvePermissionOutcome(params, 'deny') } })
+        return
+      }
       const handler = sid !== '' ? this.permissionHandlers.get(sid) : undefined
       if (handler && this.opts.permissionMode !== 'skip' && this.opts.permissionMode !== 'plan') {
         void handler(params)
@@ -559,6 +546,8 @@ export class AcpProcess extends EventEmitter {
     this.sessionModels.delete(sessionId)
     this.rebuiltSessions.delete(sessionId)
     this.sessionListeners.delete(sessionId)
+    this.permissionHandlers.delete(sessionId)
+    this.permissionDeniers.delete(sessionId)
     if (!this.isAlive()) return
     await this.request('session/close', { sessionId }, 10_000).catch(() => undefined)
   }

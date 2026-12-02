@@ -3,6 +3,7 @@
 // translation/image assistants, and low-frequency runtime/ecosystem settings.
 import type { AccountPoolData, ManagedAccount } from '../../common/pool-types.ts';
 import type { QuotaFamily } from '../../common/quota-bench.ts';
+import { isOrchestratorModel } from '../../common/orchestrator.ts';
 import { modelMatches } from '../../common/pool-types.ts';
 import {
 	catalogEfforts,
@@ -13,7 +14,7 @@ import {
 } from '../config-options.ts';
 import type { Translator } from '../hooks/useTranslation.ts';
 import { h } from '../react.ts';
-import type { CatalogModelView, StatusPayload } from '../status.ts';
+import { isUiVisible, type CatalogModelView, type StatusPayload } from '../status.ts';
 import { S } from '../styles.ts';
 import { Button } from '../ui/Button.ts';
 import { Row, rowCaption } from '../ui/Row.ts';
@@ -32,7 +33,7 @@ import {
 	renderImageToolRow,
 	renderSyncCustomizationsRow,
 } from './RuntimeControlsRows.ts';
-import { renderHeaderBadgeRow, renderTranslateVisibilityRows } from './VisibilityRows.ts';
+import { renderHeaderBadgeRow, renderOrchestrationVisibilityRows, renderTranslateVisibilityRows } from './VisibilityRows.ts';
 import { warmupConfigRows } from './WarmupConfigRows.ts';
 import { WarmupStatusBar } from './WarmupStatusBar.ts';
 
@@ -231,19 +232,21 @@ function renderDefaultEffortRow(p: ConsoleTabsProps): unknown {
 
 function renderModelsTab(p: ConsoleTabsProps): unknown {
 	const { t, status, catalogModels, hiddenModelSet, selectedModelSet, loadingAction, setCfg } = p;
+	const showOrch = isUiVisible(status, 'showOrchestration');
+	const visibleCatalog = showOrch ? catalogModels : catalogModels.filter((m) => !isOrchestratorModel(m.id));
 	return h('div', { style: { display: 'flex', flexDirection: 'column', gap: '10px' } },
 		sectionCard('model-catalog', t('section.modelCatalog'), [
 			renderPoolWideCatalogRow({ t, status, loadingAction, setCfg }),
 			h('div', { key: 'div', style: { borderTop: '1px solid var(--agy-border-divider)', paddingTop: '8px' } },
 				h(ModelsPanel, {
-					t, catalogModels, hiddenModelSet, selectedModelSet, loadingAction,
+					t, catalogModels: visibleCatalog, hiddenModelSet, selectedModelSet, loadingAction,
 					setSelectedModels: p.setSelectedModels, setHiddenModels: p.setHiddenModels,
 				}),
 			),
 		]),
 		sectionCard('thinking-orch', t('section.thinkingOrchestrator'), [
 			renderDefaultEffortRow(p),
-			...renderOrchestratorRows(t, status, catalogModels, loadingAction, setCfg, p.effortLabels),
+			...(showOrch ? renderOrchestratorRows(t, status, visibleCatalog, loadingAction, setCfg, p.effortLabels) : []),
 		]),
 	);
 }
@@ -311,6 +314,7 @@ function renderFeaturesTab(p: ConsoleTabsProps): unknown {
 		]),
 		sectionCard('ui-display', t('section.uiDisplay'), [
 			renderHeaderBadgeRow({ t, status, loadingAction, setCfg }),
+			...renderOrchestrationVisibilityRows({ t, status, loadingAction, setCfg }),
 		]),
 	);
 }
