@@ -79,8 +79,14 @@ export interface QuotaRefreshDeps {
   summaryFailure?(): QuotaSummaryFailure | null
   /** Raw CLI `/usage` groups from the most recent readCliUsageFamilies call. */
   lastCliUsageGroups?(): readonly PlanTierGroupLike[] | undefined
-  /** Active ACP tier probe for manual sync or first-time paid verification. */
+  /** Active ACP tier probe for manual sync, first-time paid verification, and periodic re-verification. */
   readCliPlanTier?(account: ManagedAccount): Promise<AccountPlanTier | null>
+  /**
+   * True when an ACP-verified tier should be checked again (its re-verify
+   * window has elapsed — issue #250). Absent, a verified tier is final until a
+   * manual sync.
+   */
+  planTierReverifyDue?(account: ManagedAccount): boolean
 }
 
 /** Map the HTTP verdict onto the account-level marker. */
@@ -226,7 +232,9 @@ export async function refreshAccountQuotaPipeline(
       const shouldProbeAcpTier =
         deps.readCliPlanTier !== undefined
         && account.planTierOverride === undefined
-        && (force || (account.planTierSource !== 'acp' && cliTier === 'pro'))
+        && (force
+          || (account.planTierSource !== 'acp' && cliTier === 'pro')
+          || (account.planTierSource === 'acp' && deps.planTierReverifyDue?.(account) === true))
       const acpTier = shouldProbeAcpTier
         ? await deps.readCliPlanTier!(account).catch(() => null)
         : null

@@ -52,15 +52,7 @@ import {
 export { isAgyFailureBanner, shouldSelfHealAcpResult } from './settle.ts'
 import { AcpTranscriptUsageTailer, flushTranscriptUsageSamples } from './transcript-usage.ts'
 import { reportAcpCacheTurn } from './cache-turn.ts'
-import {
-  bindAcpPermissionBridge,
-  FIRST_OUTPUT_GATE_MS,
-  firstLine,
-  formatScheduleReleaseNotice,
-  loadInlineAcpImages,
-  mergeAddDirs,
-  resolveAcpPromptBudgets,
-} from './turn-format.ts'
+import { bindAcpPermissionBridge, FIRST_OUTPUT_GATE_MS, firstLine, formatScheduleReleaseNotice, loadInlineAcpImages, mergeAddDirs, resolveAcpPromptBudgets } from './turn-format.ts'
 import { createBackgroundWaitMonitor, persistInterimAcpBinding } from './bg-wait-notice.ts'
 import { healAcpAuthOnce, isAcpPreStreamAuthError } from './auth-heal.ts'
 
@@ -73,9 +65,10 @@ async function runAcpPrompt(opts: {
   sid: string
   prompt: string
   onFirstOutput?: () => void
+  hasBackgroundWork?: boolean
   sessionStatus: 'created' | 'resumed' | 'loaded' | 'cached' | 'rebuilt'
 }): Promise<AcpPromptOutcome> {
-  const { deps, input, recorder, proc, sid, prompt, onFirstOutput, sessionStatus } = opts
+  const { deps, input, recorder, proc, sid, prompt, onFirstOutput, hasBackgroundWork, sessionStatus } = opts
   const { cfg, account } = input
   const startedAt = Date.now()
   const streamState = createAcpStreamState()
@@ -184,6 +177,7 @@ async function runAcpPrompt(opts: {
         longToolIdleMs,
         maxTurnMs,
         onKeepaliveReady: (trigger) => { keepaliveTurn = trigger },
+        ...(hasBackgroundWork ? { hasBackgroundWork: true } : {}),
         ...(scheduleReleaseMs > 0 ? { scheduleReleaseMs } : {}),
         onScheduleRelease: ({ delayMs }) => {
           const { secs, text } = formatScheduleReleaseNotice(delayMs)
@@ -524,6 +518,7 @@ export async function runAcpAttempt(
     proc,
     sid,
     prompt,
+    hasBackgroundWork: pool.isSessionProtected(sid),
     sessionStatus: openedStatus,
     onFirstOutput: () => {
       persistInterimAcpBinding({ deps, input, recorder, sid })
@@ -577,7 +572,7 @@ export async function runAcpAttempt(
     }
     handoff?.onFirstEvent()
     retirePoisonedProc(result)
-    await finishAcpAttempt({ deps, input, recorder, slot, proc, sid, result })
+    await finishAcpAttempt({ pool, deps, input, recorder, slot, proc, sid, result })
     return recorder.rec
   }
 
@@ -585,7 +580,7 @@ export async function runAcpAttempt(
   void promptPromise
     .then((result) => {
       retirePoisonedProc(result)
-      return finishAcpAttempt({ deps, input, recorder, slot, proc, sid, result })
+      return finishAcpAttempt({ pool, deps, input, recorder, slot, proc, sid, result })
     })
     .catch((e: unknown) => {
       recorder.stop()

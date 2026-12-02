@@ -85,6 +85,7 @@ export const zh = {
   'aria.aliasInput': '账号别名', 'aria.proxyInput': '专属代理 URL', 'aria.authCodeInput': '授权码或回调 URL', 'aria.closeToast': '关闭提示',
   'account.details': '明细', 'account.collapse': '收起',
   'account.expandOthers': '展开查看 Claude & GPT-OSS 模型额度', 'account.collapseOthers': '收起 Claude & GPT-OSS 模型额度', 'account.otherModels': 'Claude / GPT 额度',
+  'account.expandModels': '展开查看模型明细', 'account.collapseModels': '收起模型明细',
   'account.sync': '同步', 'account.syncing': '同步中', 'account.syncTitle': '刷新此账号（换号后立即同步 email / 额度 / 模型）',
   'account.models': '单模型明细：', 'account.clearCooldown': '清除冷却', 'account.clearCooldownDone': '已清除冷却限制',
   'account.collapsedCoolingHint': '（{families} 冷却中）', 'account.poolHeading': '账号池 ({count})',

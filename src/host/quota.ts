@@ -11,12 +11,7 @@
 // I/O bodies live in features/quota/http.ts + features/quota/token.ts; this
 // class keeps the public methods and the overridable seams as thin delegates.
 import { homedir } from 'node:os'
-import {
-  type AccountPlanTier,
-  type FamilyQuotaInfo,
-  type ManagedAccount,
-  type ModelFamily,
-} from '../common/pool-types.ts'
+import { type AccountPlanTier, type FamilyQuotaInfo, type ManagedAccount, type ModelFamily } from '../common/pool-types.ts'
 import type { AccountPoolManager } from './pool.ts'
 import {
   acquireCrossProcessSlotLock,
@@ -28,6 +23,7 @@ import {
 } from './credential-slot.ts'
 import { readAgyUsage, usageGroupsToFamilies, type AgyUsageGroup } from './agy-usage.ts'
 import { probeCliPlanTierWithGate } from './agy-acp-tier.ts'
+import { createPlanTierReverify, type PlanTierReverify } from './plan-tier-reverify.ts'
 import { supportsSshIsolation } from '../runtime/agy/env.ts'
 import { buildAgyEnvWithProxy, pickProxy } from '../runtime/net/account-env.ts'
 import { CLI_USAGE_TIMEOUT_RETRY_MS } from '../common/timeouts.ts'
@@ -123,6 +119,7 @@ export class QuotaService {
   private readonly cliUsageSkipUntil = new Map<string, number>()
   /** accountId -> don't spawn `agy acp` tier probe again before this time. */
   private readonly acpTierSkipUntil = new Map<string, number>()
+  private readonly planTierReverify: PlanTierReverify = createPlanTierReverify() // ACP-verified tiers: when last verified (issue #250)
 
   /**
    * @param globalProxy resolves the plugin-wide proxy URL; used when the
@@ -288,6 +285,8 @@ export class QuotaService {
 
   /** Probe authoritative plan tier via `agy acp` under the same slot/SSH gates. */
   private readCliPlanTier(account: ManagedAccount): Promise<AccountPlanTier | null> {
+    // Only a real answer restarts the re-verify window: a failed probe is
+    // retried by the gate's own back-off, never counted as a fresh verification.
     return probeCliPlanTierWithGate({
       account,
       bin: this.cliDeps.bin?.(),
@@ -298,6 +297,9 @@ export class QuotaService {
       poolDir: this.pool.dir,
       cliSlotHoldsAccount: (a) => this.cliSlotHoldsAccount(a),
       prepareCliToken: (a, sync) => this.prepareCliToken(a, sync),
+    }).then((tier) => {
+      if (tier !== null) this.planTierReverify.markVerified(account.id)
+      return tier
     })
   }
 
@@ -535,6 +537,7 @@ export class QuotaService {
       summaryFailure: () => this.summaryFailures.get(account.id) ?? null,
       lastCliUsageGroups: () => this.lastCliUsageGroups.get(account.id),
       readCliPlanTier: (a) => this.readCliPlanTier(a),
+      planTierReverifyDue: (a) => this.planTierReverify(a.id),
     }
     return refreshAccountQuotaPipeline(deps, account, force)
   }

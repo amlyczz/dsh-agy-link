@@ -24,6 +24,25 @@
 
 **为什么记下来而不是一次全抽**：这几处分别属于 ACP、凭证、宿主调度三条高风险链路；一次性大改会让回归范围失控。按上表逐个推进，每次只动一个概念。
 
+## 2026-12-01 模型清单漂移：agy 1.5.21（留待人工确认，未改动）
+
+`npm run lineup:check` 在 agy 1.5.21 上报告 **`DEFAULT_FALLBACK_MODELS` 与 `agy models` 漂移**（v0.6.120 只跟了 3.8 Flash 的退役）：
+
+- 仍提供、但 1.5.21 不再列出：`gemini-4-argon-{low,medium,high}`、`gemini-3.8-flash-*`、`gemini-3.7-flash-*`、`gemini-3.6-flash-*`、`gemini-3.1-pro-*`、`claude-opus-5-5-*`、`claude-sonnet-5-5-*`
+- 1.5.21 新列出、清单未提供：`gemini-4-hydrogen-xhigh`、`gemini-pro-orchestrator-neon`、`gemini-pro-orchestrator-argon`
+
+**为什么没有照单全收**——证据指向"可见范围变化"而非"全局退役"：
+
+1. agy 1.5.21 于 2026-12-01 16:21 才安装，**没有内嵌版本说明**；其历史说明里模型是否出现**一直取决于登录身份与账号类型**（"Claude 只在项目可用时出现"、"Argon 在 `GEMINI_API_KEY` 下不显示"）。
+2. 同一台机器上，运行中的宿主用 **1.5.20** 发现的清单**仍含 Claude 两个模型**。
+3. 1.5.20 → 1.5.21 之间 **Claude、Argon、全部 3.x Flash、3.1 Pro 同时消失**，四大家族一次性下线却不见于任何发布说明。
+
+若把这份清单当成真相写进兜底数组，会**删掉用户仍能使用的模型**，属于高风险；按规则留待人工确认。影响面有限：该数组只在**未登录 / 离线**、发现无法运行时才被读取。
+
+**如何确认（给维护者）**：在另一台已登录其它账号的机器上跑 `agy models | cut -f1 | sort`，与本机结果对比——
+- 两边一致且都不含 Claude/Argon ⇒ 是全局退役，按本节的差异清单更新 `src/common/model-lineup.ts`，并补一条 `lineup:check` 的同步断言；
+- 另一台机器仍列出 Claude/Argon ⇒ 是账号可见范围，**不要**改清单；把 `lineup:check` 改成只在 CI 的固定夹具上比对，避免被本机账号状态误导。
+
 ## 2026-11-30 覆盖率基线（origin/main @ 0.6.119）
 
 `npm run test:coverage` 的阈值是**行 85 / 分支 80 / 函数 80**。实测：

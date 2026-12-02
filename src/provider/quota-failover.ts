@@ -99,6 +99,7 @@ export interface LiveQuotaController {
 
 export function createLiveQuotaController(ctx: LiveQuotaContext): LiveQuotaController {
   const cooled = new Set<ModelFamily>()
+  const cooledModels = new Set<string>()
   let state: LiveQuotaFailoverState | null = null
   let triggeredKill = false
 
@@ -112,23 +113,30 @@ export function createLiveQuotaController(ctx: LiveQuotaContext): LiveQuotaContr
     const resetMs = info.resetMs ?? parseResetDurationMs(raw)
     const resetTime = resetMs && resetMs > 0 ? new Date(Date.now() + resetMs).toISOString() : undefined
 
+    if (modelScoped) {
+      // One model's own bucket ran out. Never pollute family `cooled` and never
+      // cancel/rotate the session — repeated model-scoped 429s in the same turn
+      // must stay strictly scoped to that model.
+      const bucket = detectedModel ?? info.model ?? ''
+      const key = bucket || 'model'
+      if (!cooledModels.has(key)) {
+        cooledModels.add(key)
+        if (ctx.account && ctx.pool && bucket !== '') {
+          ctx.pool.recordModelFailure(ctx.account.id, bucket, raw, resetTime)
+        }
+        ctx.emitNotice(
+          `live-quota-model-${ctx.account?.id ?? 'none'}-${key}`,
+          `[agy] ${bucket || '当前模型'} 的额度已耗尽，仅该模型暂停，其他模型与账号不受影响。\n`,
+        )
+      }
+      return
+    }
+
     let cooledNow = false
     if (ctx.account && ctx.pool && !cooled.has(targetFamily)) {
       cooled.add(targetFamily)
-      const peer = !modelScoped ? sharedArgonPeerFamily(ctx.account, targetFamily) : undefined
+      const peer = sharedArgonPeerFamily(ctx.account, targetFamily)
       if (peer) cooled.add(peer)
-      if (modelScoped) {
-        // One model's own bucket ran out. Record it ONLY on that model and keep
-        // the turn on this account: switching the family pointer here is what
-        // made image quota exhaustion interrupt unrelated text work.
-        const bucket = detectedModel ?? info.model ?? ''
-        if (bucket !== '') ctx.pool.recordModelFailure(ctx.account.id, bucket, raw, resetTime)
-        ctx.emitNotice(
-          `live-quota-model-${ctx.account.id}-${bucket || 'model'}`,
-          `[agy] ${bucket || '当前模型'} 的额度已耗尽，仅该模型暂停，其他模型与账号不受影响。\n`,
-        )
-        return
-      }
       ctx.pool.recordFailure(ctx.account.id, targetFamily, raw, resetTime)
       cooledNow = true
     }

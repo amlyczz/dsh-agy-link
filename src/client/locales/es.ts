@@ -85,6 +85,7 @@ export const es: AgyDictionary = {
   'aria.aliasInput': 'Alias de la cuenta', 'aria.proxyInput': 'URL de proxy exclusivo', 'aria.authCodeInput': 'Código de autorización o URL de devolución', 'aria.closeToast': 'Cerrar notificación',
   'account.details': 'Detalles', 'account.collapse': 'Contraer',
   'account.expandOthers': 'Expandir cuotas Claude y GPT-OSS', 'account.collapseOthers': 'Contraer cuotas Claude y GPT-OSS', 'account.otherModels': 'Cuotas Claude / GPT',
+  'account.expandModels': 'Expandir detalles de modelos', 'account.collapseModels': 'Contraer detalles de modelos',
   'account.sync': 'Sincronizar', 'account.syncing': 'Sincronizando...', 'account.syncTitle': 'Actualizar esta cuenta (sincroniza correo, cuota y modelos tras cambiar de cuenta)',
   'account.models': 'Detalles por modelo:', 'account.clearCooldown': 'Borrar espera', 'account.clearCooldownDone': 'Espera borrada',
   'account.collapsedCoolingHint': ' ({families} en espera)', 'account.poolHeading': 'Pool de cuentas ({count})',

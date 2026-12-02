@@ -18,6 +18,8 @@ const COMPONENT_TEST_MAP = {
   'src/index.ts': ['test/integration/lifecycle.test.ts', 'test/host/services.test.ts'],
   'src/host/services.ts': ['test/host/services.test.ts', 'test/host/config-cache.test.ts', 'test/transport/http-contract-*.test.ts'],
   'src/host/adapter.ts': ['test/provider/adapter-*.test.ts', 'test/host/session-view.test.ts'],
+  'src/host/plan-tier-reverify.ts': ['test/features/quota/plan-tier-reverify.test.ts'],
+  'src/features/quota/refresh.ts': ['test/features/quota/plan-tier-reverify.test.ts', 'test/features/acp/acp-plan-tier.test.ts'],
   'src/host/dsh-goal.ts': ['test/integration/dsh-goal.test.ts', 'test/provider/adapter-stream.test.ts', 'test/host/host-tools.test.ts'],
   'src/host/dsh-ask.ts': ['test/host/dsh-ask.test.ts', 'test/provider/mapper-ask.test.ts', 'test/provider/adapter-ask.test.ts'],
   'src/host/host-tools.ts': ['test/host/host-tools.test.ts', 'test/integration/dsh-goal.test.ts'],

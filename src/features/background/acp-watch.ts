@@ -10,7 +10,7 @@
 // Split out of watcher.ts to keep both files inside the module size budget. The
 // watcher supplies the shared plumbing through `AcpWatchHost`.
 import type { BackgroundAttemptSettledInfo } from '../../common/background-types.ts'
-import type { SessionWatchState } from './watch-state.ts'
+import { hasStandingBackgroundWork, type SessionWatchState } from './watch-state.ts'
 import type { WakeNoticeItem } from './schedule-parse.ts'
 
 const TERMINAL_TOOL_STATUS = new Set(['completed', 'failed', 'error', 'cancelled', 'canceled'])
@@ -125,7 +125,7 @@ export function armAcpIdleRelease(host: AcpWatchHost, st: SessionWatchState, tur
   st.acpIdleTimer = setTimeout(() => {
     st.acpIdleTimer = null
     if (host.disposed || st.generation !== turnGen) return
-    if (st.acpOutstanding.size > 0 || st.schedules.size > 0 || st.acpReportTimer !== null) return
+    if (st.acpOutstanding.size > 0 || st.schedules.size > 0 || st.acpReportTimer !== null || hasStandingBackgroundWork(st)) return
     st.hasActiveTasks = false
     host.releaseAcp(st)
   }, host.acpReportWindowMs)
@@ -192,7 +192,7 @@ export async function flushAcpReport(host: AcpWatchHost, st: SessionWatchState):
       })
       // A direct presentation spends no wake, so it must release the watch
       // itself once nothing else is still running.
-      if (st.schedules.size === 0 && st.acpOutstanding.size === 0) {
+      if (st.schedules.size === 0 && st.acpOutstanding.size === 0 && !hasStandingBackgroundWork(st)) {
         st.hasActiveTasks = false
         host.releaseAcp(st)
       }

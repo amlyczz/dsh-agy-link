@@ -21,13 +21,13 @@ import type { AttemptFailure } from '../../provider/failure.ts'
 import { finalizeAttempt } from '../../provider/finalize.ts'
 import type { LiveQuotaFailoverState } from '../../provider/quota-failover.ts'
 import type { AcpProcess } from './client.ts'
+import type { AcpSessionPool } from './pool.ts'
 import type { acpPromptResultToAgyEvent } from './protocol.ts'
 import { firstLine } from './turn-format.ts'
 
 export { extractAgyFailureBanner, failureBannerAfter, isAgyFailureBanner, isTransientUpstreamBanner, sleepWithAbort, TrailingBannerTracker }
 
 const INVALID_OUTPUT_RE = /model produced invalid output/i
-
 export interface AcpPromptFlags {
   sawText: boolean
   sawThinking: boolean
@@ -218,6 +218,7 @@ export async function settleAcpOutcome(opts: {
 
 /** Settle the attempt and release everything the ACP path borrowed. */
 export async function finishAcpAttempt(opts: {
+  pool?: AcpSessionPool
   deps: AttemptDeps
   input: AttemptInput
   recorder: ReturnType<typeof createAttemptRecorder>
@@ -226,7 +227,7 @@ export async function finishAcpAttempt(opts: {
   sid: string
   result: AcpPromptOutcome
 }): Promise<void> {
-  const { deps, input, recorder, slot, proc, sid, result } = opts
+  const { pool, deps, input, recorder, slot, proc, sid, result } = opts
   const { sessionKey } = input
   try {
     await settleAcpOutcome({
@@ -258,6 +259,10 @@ export async function finishAcpAttempt(opts: {
       void proc.closeSession(sid)
     }
     if (!input.isAux && sessionKey !== '') {
+      const superseded = deps.isSuperseded(sessionKey, recorder.rec)
+      if (!superseded) {
+        pool?.noteAttemptSettled(sid, sessionKey, recorder.rec, recorder.rec.accountHome)
+      }
       deps.backgroundObserver?.onAttemptSettled?.({
         sessionKey,
         conversationId: sid,
@@ -265,7 +270,7 @@ export async function finishAcpAttempt(opts: {
         transport: 'acp',
         recording: recorder.rec,
         failure: result.failure,
-        superseded: deps.isSuperseded(sessionKey, recorder.rec),
+        superseded,
         acpProcess: proc,
         acpSessionId: sid,
       })

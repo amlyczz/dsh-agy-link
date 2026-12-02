@@ -1,5 +1,49 @@
 # Changelog
 
+## 0.6.123 (2026-12-02)
+
+### English
+
+- **Fix(acp, background): a session with live background work is no longer evicted while idle (merges PR #253 by @franksong2702).** An idle `agy acp` process was retired on a timer that only asked whether a prompt was running — not whether the process was still doing anything for the user. A backgrounded `run_command` (a daemon, or one that outlived its wait), a recurring `schedule({ CronExpression })`, a pending one-shot timer or an alive subagent therefore lost their host mid-flight, and recurring crons were dropped outright. A new `ActiveWorkGuard` now checks, before any idle eviction, whether the process has direct non-MCP worker children (read off the event loop, as in #229) or standing session work, and keeps it; each entry is re-verified against agy's own records every time, so nothing is retained after the work is really over. This is independent of `backgroundWakeup`, whose default stays off.
+- **Fix(acp): releasing a turn for a one-shot timer no longer kills its background work (merges PR #253 by @franksong2702).** The release of #225 sends `session/cancel`, and agy answers that by stopping the whole cascade tree — so a turn that armed a timer next to a daemon, a cron or a subagent took them all down. The release is now skipped whenever the turn or the session owns such work; the turn simply stays open, as it did before #225.
+- **Fix(quota): a repeated model-scoped 429 no longer cancels the whole session (merges PR #252 by @franksong2702).** The first model-scoped failure recorded its family in the live controller's "cooled" set before returning, so the second one fell through to the family path: the session was cancelled and, on ACP, every running background task with it. A model-scoped failure now returns before it touches that set and is de-duplicated per model, so an image model that runs out stays an image-model problem.
+- **Fix(acp): a transient upstream `NOT_FOUND (code 404)` is recognised as a status banner (merges PR #254 by @Ronnoc).** agy reports it as one or two lines of assistant text and a normal end of turn, which settled as a green reply carrying the error. It is now handled like the 401 / 503 / 504 banners: a banner-only turn discards the process and falls back, a trailing one fails cleanly and stays retryable. The rule is anchored on the status glyph, so a tool's own "not found" is never mistaken for it.
+
+### 中文
+
+- **修复(acp / 后台)：有活后台工作的会话不再被当作空闲淘汰（合并 PR #253，作者 @franksong2702）。** 空闲的 `agy acp` 进程此前按一个只问"有没有提示在跑"的定时器退役——不问这个进程是否还在为用户干活。于是转后台的 `run_command`（守护进程，或超过等待时间仍在运行的命令）、周期性的 `schedule({ CronExpression })`、待触发的一次性定时器、以及存活的子代理，都会在半途失去宿主；周期性 cron 更是被直接丢弃。新增的 `ActiveWorkGuard` 在任何空闲淘汰前检查该进程是否有**非 MCP 的直系工作子进程**（在事件循环之外读取，与 #229 一致）或持久的会话工作，有则保留；每个条目在每次评估时都对照 agy 自己的记录重新核实，工作真正结束后不会被继续保留。它独立于 `backgroundWakeup`，后者默认仍为关闭。
+- **修复(acp)：为一次性定时器释放回合时，不再连带杀掉后台工作（合并 PR #253，作者 @franksong2702）。** #225 的释放会发送 `session/cancel`，而 agy 以"停止整棵级联树"来回应——于是回合在守护进程、cron 或子代理旁边上了定时器，就把它们一起带走了。现在只要回合或会话拥有这类工作，就跳过释放；回合保持打开，与 #225 之前一致。
+- **修复(配额)：重复的模型级 429 不再取消整个会话（合并 PR #252，作者 @franksong2702）。** 第一次模型级失败在返回前把自己的家族记进了实时控制器的"已冷却"集合，于是第二次落到了家族路径上：会话被取消，在 ACP 上还会连带取消所有正在运行的后台任务。模型级失败现在在触碰该集合之前就返回，并按模型去重——图像模型额度用完，只是图像模型的问题。
+- **修复(acp)：上游临时的 `NOT_FOUND (code 404)` 被识别为状态横幅（合并 PR #254，作者 @Ronnoc）。** agy 把它当作一两行助手文本加正常结束发回来，此前会落成一条带着错误文字的绿色回复。现在它与 401 / 503 / 504 横幅同样处理：仅横幅的回合丢弃进程并回退，尾部横幅则干净失败且保持可重试。规则锚定在状态图标上，工具自己的"未找到"不会被误认。
+
+## 0.6.122 (2026-12-02)
+
+### English
+
+- **Fix(accounts): a plan upgrade shows up within a day, without a manual sync (issue #250).** The background quota refresh skipped the `agy acp` tier probe for every account whose tier was already ACP-verified, so it only ran again on a manual sync — an account upgraded from Pro to Ultra kept its Pro badge indefinitely, because the quota summary cannot tell the two plans apart. A verified tier is now re-checked once its re-verify window has elapsed (24 hours): the badge follows the subscription within a day, and no poll starts an `agy acp` child more often than that. Only a real answer restarts the window; a failed probe falls back to the existing back-off and never counts as a fresh verification.
+- **Fix(accounts): the discovered model catalog outranks stale quota buckets for Claude / GPT-OSS access (merges PR #251 by @Ronnoc).** Quota buckets only ever merge, so an account that lost third-party access kept showing Claude and GPT-OSS bars — and an active cooldown for a family it can no longer use — as long as old buckets lingered. When the account's own `agy models` catalog is available it is now authoritative, matching how the per-model rows already decide; the cached buckets and cooldowns remain the fallback when discovery has not answered.
+- **Fix(accounts): a Gemini-only account keeps its expand control (merges PR #251 by @Ronnoc).** Hiding the "Claude & GPT-OSS" toggle for accounts without those families also hid the per-model breakdown of their Gemini models. The toggle stays whenever there are model details to show, labelled "expand models" when neither secondary family is available, and the collapsed cooling hint no longer lists a family the account cannot use.
+
+### 中文
+
+- **修复(账号)：套餐升级后一天内徽标自动更新，无需手动同步（issue #250）。** 后台配额刷新会跳过所有“已由 ACP 验证过档位”的账号，探测只在手动同步时才再跑——于是从 Pro 升级到 Ultra 的账号会无限期显示 Pro，因为配额摘要根本分不出这两个套餐。现在已验证的档位在复核窗口（24 小时）到期后会被重新检查：徽标在一天内跟上订阅，且任何轮询起 `agy acp` 子进程的频率都不会高于此。只有真实应答才会重置窗口；探测失败走既有的退避重试，绝不会被算作一次新的验证。
+- **修复(账号)：判定 Claude / GPT-OSS 权限时，按账号发现的模型清单优先于过期的配额桶（合并 PR #251，作者 @Ronnoc）。** 配额桶只会合并、不会清除，所以失去第三方权限的账号只要旧桶还在，就会一直显示 Claude 与 GPT-OSS 的配额条——甚至是一个它已无法使用的家族的生效中冷却。现在只要该账号自己的 `agy models` 清单可用，就以它为准（与每模型行的判定方式一致）；发现尚未回答时，仍回退到缓存的配额桶与冷却。
+- **修复(账号)：纯 Gemini 账号保留展开控件（合并 PR #251，作者 @Ronnoc）。** 为没有这两个家族的账号隐藏“展开 Claude 与 GPT-OSS”开关时，把 Gemini 模型的逐模型明细也一并藏掉了。现在只要有可展示的模型明细，开关就保留；两个次级家族都不可用时标签改为“展开模型”，折叠态的冷却提示也不再列出账号无法使用的家族。
+
+## 0.6.121 (2026-12-02)
+
+### English
+
+- **Fix(accounts): the "Expand Claude & GPT-OSS quotas" section appears only for accounts that can use those families (merges PR #249 by @Ronnoc).** A Gemini-only account no longer shows an expand toggle that leads to two empty quota bars. Access is read from the account's cached quota bucket, an active cooldown, or its discovered per-account catalog — the same evidence the panel already lists — and each bar renders only for a family the account actually has.
+- **Fix(accounts): an account nobody has asked about yet keeps its expand entry.** As merged, the check answered "no access" whenever it found none of that evidence — which is the normal state of a freshly added account until its first quota poll and model discovery have run. The control would have vanished for exactly the user who had just added an account, then come back on its own. "No access" now needs evidence that the account was ever asked (a stored quota bucket, a cooldown it once served, or an answer from discovery); once any of them lands the behaviour is the PR's.
+- **Docs: the agy 1.5.21 model lineup drift is recorded, not applied.** `agy models` on 1.5.21 stops listing the whole Argon family, every 3.x Flash, 3.1 Pro and both Claude families, and adds `gemini-4-hydrogen-xhigh` plus two Orchestrator tiers, while v0.6.120 only followed the 3.8 Flash retirement. The evidence points at account-scoped visibility rather than a global retirement — 1.5.21 shipped without release notes, model visibility has always depended on sign-in and account type, the same machine's 1.5.20 discovery still lists Claude, and four families leaving at once appears in no changelog — so the offline fallback lineup is left as it is rather than removing models users may still be able to run. The backlog records both outcomes and how to tell them apart.
+
+### 中文
+
+- **修复(账号)：只有能使用 Claude / GPT-OSS 的账号才显示“展开 Claude 与 GPT-OSS 配额”（合并 PR #249，作者 @Ronnoc）。** 纯 Gemini 账号不再出现一个点开后只有两条空配额条的开关。权限依据与面板已有的信息同源——账号缓存的配额桶、生效中的冷却、或其按账号发现的模型清单——并且每个家族的配额条只在账号确实拥有该家族时渲染。
+- **修复(账号)：尚未被询问过的账号保留展开入口。** 按合并时的写法，只要找不到上述任何依据就判为“无权限”——而这对刚添加的账号是常态，要到首次配额轮询和模型发现跑过为止。于是这个控件恰好在用户刚添加账号后消失，之后又自己回来。现在“无权限”需要账号**曾被询问过**的证据（已存的配额桶、曾服务过的冷却、或发现给出的答案）；其中任一落地后，行为与 PR 完全一致。
+- **文档：记录 agy 1.5.21 的型号清单漂移，但不照单应用。** 1.5.21 的 `agy models` 不再列出整个 Argon 家族、所有 3.x Flash、3.1 Pro 与两个 Claude 家族，新增 `gemini-4-hydrogen-xhigh` 与两个 Orchestrator 档位；而 v0.6.120 只跟随了 3.8 Flash 的退役。证据指向**账号可见范围**而非全局退役——1.5.21 没有发布说明、模型可见性一直取决于登录身份与账号类型、同一台机器上 1.5.20 的发现结果仍含 Claude、四大家族同时消失不见于任何版本说明——因此离线兜底清单保持原样，不去删除用户可能仍能运行的模型。待办里记录了两种结论及区分方法。
+
 ## 0.6.120 (2026-12-01)
 
 ### English
