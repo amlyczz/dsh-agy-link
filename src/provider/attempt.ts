@@ -580,9 +580,11 @@ export function persistBindingOnResult(
       ? [...new Set([...(input.binding?.sentImageIds ?? []), ...input.newlySentImageIds])]
       : undefined
   const resolvedCwd = input.binding?.cwd || input.workspaceRoot
+  // Same high-water rule as finalize.writeSuccessBinding (issue #273).
+  const watermarkBaseline = input.binding === undefined || input.binding.conversationId === finalId ? prevCount : 0
   deps.store.set(input.sessionAccountKey, {
     conversationId: finalId,
-    lastMessageCount: input.messages.length,
+    lastMessageCount: Math.max(watermarkBaseline, input.messages.length),
     updatedAt: Date.now(),
     model: input.activeModel,
     ...confirmedPrefix(input.binding, finalId),

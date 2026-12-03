@@ -161,3 +161,15 @@ test('issue #262: an empty purpose is ordinary chat, not a host-aux call', () =>
   assert.equal(context.isCustomAux, false)
   assert.equal(context.isAux, false)
 })
+
+test('issue #263: unresolved hashed sessionId warns that third-party middleware likely rewrote options.sessionId', () => {
+  const hashed = ctx({ sessionId: 'h:session:deadbeef' as never })
+  assert.equal(hashed.context.workspaceRoot, '/proc-cwd')
+  assert.equal(hashed.warnings.length, 1)
+  assert.match(hashed.warnings[0]!, /rewrote options\.sessionId/i)
+  assert.match(hashed.warnings[0]!, /workspaceRoot/)
+
+  const plain = ctx({ sessionId: 'session-1234' as never })
+  assert.equal(plain.warnings.length, 1)
+  assert.doesNotMatch(plain.warnings[0]!, /rewrote options\.sessionId/i)
+})

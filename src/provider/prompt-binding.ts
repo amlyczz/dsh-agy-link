@@ -69,6 +69,10 @@ export interface ResolveBindingInput {
  */
 export function resolvePromptBinding(input: ResolveBindingInput): ResolvedPromptBinding {
   const { cfg, ctx, account, activeModel, currentModel, persistBinding, bindingKey, sessionAccountKey, messages, lastAssistantIdx, deps } = input
+  // Non-persisting calls (aux helpers, one-shot translation) never resume the
+  // main agy conversation, so reading or shrinking the main session's binding
+  // would slice their prompt to a delta or corrupt the main watermark.
+  if (!persistBinding) return { binding: undefined, compactionNotice: undefined }
   const { sessionKey, isAux } = ctx
 
   let binding = sessionAccountKey !== '' ? deps.store.get(sessionAccountKey) : undefined
@@ -172,8 +176,11 @@ export function resolvePromptBinding(input: ResolveBindingInput): ResolvedPrompt
     }
     binding = undefined
   } else if (binding !== undefined && messages.length < binding.lastMessageCount) {
-    binding.lastMessageCount = messages.length
-    if (sessionAccountKey !== '') deps.store.set(sessionAccountKey, binding)
+    // High-water mark, never lowered (issue #273): this branch is a
+    // non-compaction shrink (telemetry pruning), and persisting the smaller
+    // count raises the compaction threshold forever — a 282k-token conversation
+    // then stays pinned and 403s every turn. The prompt slice clamps to
+    // `messages.length` anyway; a real compaction still trips `isCompacted`.
   }
 
   return { binding, compactionNotice }
