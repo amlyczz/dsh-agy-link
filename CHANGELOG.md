@@ -1,5 +1,17 @@
 # Changelog
 
+## 0.6.132 (2026-12-04)
+
+### English
+
+- **Fix(provider): a third-party one-shot that borrows the session id no longer destroys the session's agy conversation (issue #275).** `@xia-sc/dsh-git` asks for a commit message with the main `sessionId`, one hand-written user message (no `id`, no `source`), its own `options.system`, and no `purpose`. The adapter read that as a chat turn: it resumed the main conversation, saw one message against a watermark of 269, called it a compaction (deleting the binding and painting a "上下文已压缩" card), and then wrote the throwaway conversation back as the session's binding. Two guards now stop that. Compaction detection requires a **compaction artifact** — a non-user message or an explicit `<compacted-summary>` — so a user-only list can never delete a binding or emit a card. And a call that is a single hand-built user message against a binding at least four times deeper is treated as a **foreign one-shot**: the binding is ignored for that call (not deleted) and `persistBinding` drops to false, so the main `conversationId` is neither resumed nor overwritten. The one-shot still runs in its own agy conversation. Deliberately narrow: `options.system` is not part of the test, because legitimate chat turns carry it too (the system-budget suite does exactly that).
+- **Fix(provider): the conversation watermark is never lowered by a non-compaction shrink (issue #273 follow-up).** The dead "update the watermark downwards" branch is gone; a telemetry-pruning shrink keeps the high-water mark so a later real compaction still trips the heuristic.
+
+### 中文
+
+- **修复(provider)：借用 session id 的第三方一次性调用不再毁掉会话的 agy 对话（issue #275）。** `@xia-sc/dsh-git` 用主会话 `sessionId` 请求生成 commit message，只发一条手搓的 user 消息（无 `id`、无 `source`），带自己的 `options.system`，但没有 `purpose`。适配器把它当成 chat 回合：续用主会话、用 1 条消息对上 269 的水位、判定为压缩（删掉绑定并画出「上下文已压缩」卡片），最后还把那个一次性对话写回成该会话的绑定。现在两道护栏拦住它：压缩判定必须看到**压缩产物**——至少一条非 `user` 消息，或一条显式 `<compacted-summary>`——所以纯用户消息的列表永远不能删绑定或画卡片；而「单条手搓 user 消息 + 既有水位至少是其 4 倍」会被识别为**外来一次性调用**：本次调用忽略绑定（但不删除），并把 `persistBinding` 降为 false，主 `conversationId` 既不会被续用也不会被覆盖。该一次性调用仍在自己的 agy 对话里执行。判别刻意很窄：不把 `options.system` 当信号，因为合法 chat 回合同样会带它（system-budget 套件正是如此）。
+- **修复(provider)：非压缩收缩不再下调会话水位（issue #273 跟进）。** 删掉了已空转的「下调水位」分支；遥测裁剪造成的收缩保留高水位，后续真实压缩仍能触发判定。
+
 ## 0.6.131 (2026-12-04)
 
 ### English
