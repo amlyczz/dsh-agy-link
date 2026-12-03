@@ -34,6 +34,7 @@ import { PREFERRED_IMAGE_QUOTA_MODEL } from '../common/model-lineup.ts'
 import { BackgroundWakeWatcher, type AgentLike } from '../features/background/watcher.ts'
 import { agyMcpConfigPath, acpMcpServer, mcpServerKey, registerBridgeMcpConfig, type BridgeRegistryState } from './mcp-bridge.ts'
 import { readAccountCredential } from './credential-backup.ts'
+import { ownsNativeSubagentApproval } from './acp-mcp-approval.ts'
 import { acquireCredentialSlot, prepareAccountTokenForSpawn, readPrimaryCredential, recoverPrimaryCredential, reinstallCredential } from './credential-slot.ts'
 import { buildCliQuotaDeps } from './quota-cli-deps.ts'
 import { createCachedConfigResolver } from './config-cache.ts'
@@ -490,6 +491,11 @@ export function createHostServices(ctx: Context, entryConfig: Record<string, unk
         ...attemptDeps,
         onAcpModels: (ids, accId) => catalog.ingestAcpModels(ids, accId),
         requestApproval: (req) => requestDshApproval(ctx, req),
+        ...(servers && bridge && route ? { hostOwnsMcpApproval: (name: string) =>
+          bridgeState.bridge === bridge && ownsNativeSubagentApproval(
+            getConfig(), bridgeSteps.resolve(route), attemptInput.sessionKey, mcpServerKey(bridge.port), name,
+          ),
+        } : {}),
       }, attemptInput, slot, servers)
     },
     agyVersion: version,

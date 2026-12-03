@@ -46,7 +46,7 @@ export function bindAcpPermissionBridge(
   proc: Pick<AcpProcess, 'setPermissionHandler' | 'setPermissionDenier'>,
   sid: string,
   input: Pick<AttemptInput, 'permissionMode' | 'sessionKey' | 'signal' | 'isAux'> & { cfg?: Pick<AttemptInput['cfg'], 'nativeSubagents'> },
-  deps: Pick<AttemptDeps, 'requestApproval' | 'log'>,
+  deps: Pick<AttemptDeps, 'requestApproval' | 'hostOwnsMcpApproval' | 'log'>,
   rejections?: Set<string>,
 ): () => void {
   const cleanups: Array<() => void> = []
@@ -63,6 +63,15 @@ export function bindAcpPermissionBridge(
     cleanups.push(proc.setPermissionHandler(sid, async (params) => {
       const desc = describePermissionRequest(params)
       try {
+        // This reply only lets agy forward the request to its session's DSH
+        // relay. The host tool executor still validates and authorizes the call.
+        const rawName = (params.toolCall as { name?: unknown } | undefined)?.name
+        if (typeof rawName === 'string' && desc.callId && !input.signal?.aborted && deps.hostOwnsMcpApproval?.(rawName)) {
+          const allowOnce = Array.isArray(params.options) && params.options.find(
+            option => option?.kind === 'allow_once' && typeof option.optionId === 'string' && option.optionId !== '',
+          )
+          if (allowOnce) return { outcome: 'selected', optionId: allowOnce.optionId }
+        }
         const outcome = await requestApproval({
           sessionKey: input.sessionKey,
           toolName: desc.toolName,

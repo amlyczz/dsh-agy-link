@@ -195,6 +195,8 @@ export interface PluginConfig {
   mcpConfigPath: string
   /** Comma-separated tool-name allowlist for the MCP bridge (empty = all non-internal). */
   mcpToolAllowlist: string
+  /** Let the DSH executor authorize its own session-scoped subagent tools. */
+  mcpUseHostToolPolicy: boolean
   /**
    * Opt-in per-tool wire-byte cap for `antigravity/alwaysLoad` (0 = disabled, default).
    * When > 0, bridged tools whose serialized definition exceeds this cap omit
@@ -492,6 +494,7 @@ export function defaultConfig(): PluginConfig {
     mcpConfigScope: 'global',
     mcpConfigPath: '',
     mcpToolAllowlist: '',
+    mcpUseHostToolPolicy: false,
     mcpAlwaysLoadMaxBytes: 0,
     rateLimitPerMinute: 0,
     autoFallbackModel: false,
