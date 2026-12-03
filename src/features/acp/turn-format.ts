@@ -43,10 +43,11 @@ export function mergeAddDirs(...lists: ReadonlyArray<readonly string[] | undefin
  * Returns a cleanup callback to detach the handlers once the turn ends.
  */
 export function bindAcpPermissionBridge(
-  proc: AcpProcess,
+  proc: Pick<AcpProcess, 'setPermissionHandler' | 'setPermissionDenier'>,
   sid: string,
   input: Pick<AttemptInput, 'permissionMode' | 'sessionKey' | 'signal' | 'isAux'> & { cfg?: Pick<AttemptInput['cfg'], 'nativeSubagents'> },
   deps: Pick<AttemptDeps, 'requestApproval' | 'log'>,
+  rejections?: Set<string>,
 ): () => void {
   const cleanups: Array<() => void> = []
   if (!input.isAux && input.cfg?.nativeSubagents === false && typeof proc.setPermissionDenier === 'function') {
@@ -70,7 +71,10 @@ export function bindAcpPermissionBridge(
           ...(input.signal ? { signal: input.signal } : {}),
         })
         if (outcome === 'allowed-once') return resolvePermissionOutcome(params, 'allow')
-        if (outcome === 'rejected') return resolvePermissionOutcome(params, 'deny')
+        if (outcome === 'rejected') {
+          if (desc.callId) rejections?.add(desc.callId)
+          return resolvePermissionOutcome(params, 'deny')
+        }
         if (outcome === 'cancelled') return { outcome: 'cancelled' }
         // Headless / unavailable: defer to ACP client's synchronous fallback policy.
         return null

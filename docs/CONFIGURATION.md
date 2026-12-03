@@ -97,6 +97,10 @@ Scope selection takes effect when the bridge is enabled. It applies to discovery
 
 When a chat step includes host tools and either `mcpBridge` or `forwardSystemPrompt` is off, the host logs once per distinct set of tools and disabled settings. Both switches off produce an informational message. Exactly one switch off produces a warning. Each message explains how to enable the missing capability. `GET /plugins/agy-link/status` reports the most recent chat step's `bridgeDiagnostic.hostTools` and `bridgeDiagnostic.disabledSettings`. A healthy chat step clears it to `null`. In PTC the diagnostic identifies the projected `run_code` executor. Changing either setting remains an explicit user action.
 
+### ACP tool approvals in DSH Desktop
+
+In `auto` and `accept-edits` modes, agy can request DSH approval for an MCP call even when the tool was already advertised by the bridge. DSH's default Full access preset pairs an unrestricted file sandbox with `approval: never`. That policy automatically rejects tool requests that require approval. For an interactive session, select an approval-enabled preset such as Workspace Write (`/permission workspace-write`) and approve only the required calls. `mcpConfigScope: acp` changes registration and keeps the approval policy in effect.
+
 ## Network, quota and updates
 
 | Key | Environment | Default | Description |

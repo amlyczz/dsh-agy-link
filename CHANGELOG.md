@@ -1,5 +1,12 @@
 # Changelog
 
+## Unreleased
+
+- Allow `mcpConfigScope: acp` to register the DSH tool bridge on each ACP session without reading or writing agy's MCP registries.
+- Identify DSH approval rejections on the ACP tool card and explain how the session's approval policy applies.
+- 支持 `mcpConfigScope: acp`，在 ACP 会话中直接注册 DSH 工具桥，无需读写 agy 的 MCP 注册文件。
+- 在 ACP 工具卡上标注 DSH 审批拒绝，并说明会话审批策略如何生效。
+
 ## 0.6.128 (2026-12-03)
 
 ### English

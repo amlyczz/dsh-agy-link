@@ -135,7 +135,7 @@ async function runAcpPrompt(opts: {
       (s) => wiring.noteTranscriptSample(s),
     )
 
-  const unbindPermission = bindAcpPermissionBridge(proc, sid, input, deps)
+  const unbindPermission = bindAcpPermissionBridge(proc, sid, input, deps, streamState.dshApprovalRejections)
   let warnedRestrictedSubagent = false
   try {
     subTracker?.start()
