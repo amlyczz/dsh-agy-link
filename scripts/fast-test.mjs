@@ -57,7 +57,7 @@ const COMPONENT_TEST_MAP = {
   'src/client/scroll-guard.ts': ['test/client/scroll-guard.test.ts', 'test/client/scroll-performance.test.ts', 'test/client/modal-overlay-isolation.test.ts'],
   'src/client/dom-observer.ts': ['test/client/scroll-performance.test.ts', 'test/client/client-dom.test.ts'],
   'src/client/embed.ts': ['test/client/extended-ui-and-embed.test.ts', 'test/client/scroll-performance.test.ts'],
-  'src/client/icons.ts': ['test/client/scroll-performance.test.ts', 'test/client/console-flicker-guard.test.ts'],
+  'src/client/icons.ts': ['test/client/nav-icon.test.ts', 'test/client/scroll-performance.test.ts', 'test/client/console-flicker-guard.test.ts'],
   'src/client/modal-css.ts': ['test/client/modal-overlay-isolation.test.ts', 'test/client/console-flicker-guard.test.ts'],
   'src/client/status.ts': ['test/client/scroll-performance.test.ts', 'test/client/status-consistency.test.ts', 'test/client/client-dom.test.ts'],
   'src/client/translate-state.ts': ['test/client/scroll-performance.test.ts', 'test/client/client-dom.test.ts', 'test/client/translation-client.test.ts'],
