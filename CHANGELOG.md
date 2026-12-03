@@ -1,5 +1,15 @@
 # Changelog
 
+## 0.6.129 (2026-12-03)
+
+### English
+
+- **Fix(client): the settings sidebar no longer paints the host's default gear next to the Antigravity logo (issue #266).** The nav icon is a `::before` logo injected on the section row while the host's own gear is hidden by stylesheet rules. Those rules were child combinators — `> svg` and `> [class*="icon"] > svg` — so they matched only the two DOM shapes the plugin had seen. Current DSH builds wrap the gear in a container whose class carries no `icon` token, one level deeper, and the gear survived: the row painted both glyphs side by side. The hide rule is now a descendant match (`[data-dsh-agy-nav-icon] svg`), which is safe because the row's label is text and the logo is a background image on `::before` — nothing inline-SVG in that row is meant to stay painted. Only the glyph is hidden, never the row or its label, so a future host that puts an unrelated icon there degrades to a cosmetic gap instead of an invisible menu entry. A new suite asserts this through jsdom's real stylesheet cascade at all three wrapper depths; asserting on the emitted CSS text would have passed the broken selectors.
+
+### 中文
+
+- **修复(客户端)：设置侧栏不再在 Antigravity 图标旁同时画出宿主默认齿轮（issue #266）。** 导航图标是注入到 section 行上的 `::before` logo，宿主自带的齿轮由样式表规则隐藏。那两条规则是子代选择器——`> svg` 与 `> [class*="icon"] > svg`——只覆盖插件见过的两种 DOM 形状。当前 DSH 构建把齿轮包在一个类名不含 `icon` 的容器里（深了一层），齿轮因此幸存，该行同时画出两个图标。现在隐藏规则改为后代匹配（`[data-dsh-agy-nav-icon] svg`）：这是安全的，因为该行的标题是文本、我们的 logo 是 `::before` 上的背景图，行内没有任何应当继续绘制的内联 SVG。只隐藏图形，绝不隐藏整行或标题，因此未来宿主若在此处放入无关图标，最坏也只是留出一点空隙，而不会让菜单项变成隐形。新增测试套件通过 jsdom 真实层叠在三种包裹深度上断言；若只断言 CSS 文本，坏选择器同样会通过。
+
 ## 0.6.128 (2026-12-03)
 
 ### English
