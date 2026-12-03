@@ -46,6 +46,31 @@ export interface PromptPlanDeps {
 export interface ResolvedPromptBinding {
   binding: SessionBinding | undefined
   compactionNotice: CompactionNotice | undefined
+  /**
+   * The call borrowed the sessionId but cannot be a continuation of it (a
+   * third-party one-shot). The caller must not persist a binding for it.
+   */
+  foreignOneShot?: boolean
+}
+
+/**
+ * A plugin one-shot that borrowed the main `sessionId` (`@xia-sc/dsh-git`
+ * asking for a commit message): ONE hand-built user message — no `id`, no
+ * `source`, which every loop-produced message carries — against a binding that
+ * recorded far more messages. It must not resume, compact or overwrite that
+ * binding; it gets its own agy conversation and leaves `sessions.json` alone
+ * (issue #275).
+ *
+ * Deliberately narrow: a real chat turn after a compaction is handled by the
+ * artifact check above, and a genuine first turn has no binding to compare
+ * with. `options.system` is NOT part of the test — legitimate chat turns carry
+ * it too (see test/provider/system-budget.test.ts).
+ */
+function isForeignOneShot(messages: readonly Message[], binding: SessionBinding): boolean {
+  if (messages.length !== 1) return false
+  if (binding.lastMessageCount < messages.length * 4) return false
+  const only = messages[0] as { role?: unknown; id?: unknown; source?: unknown } | undefined
+  return only !== undefined && only.role === 'user' && only.id === undefined && only.source === undefined
 }
 
 export interface ResolveBindingInput {
@@ -60,6 +85,29 @@ export interface ResolveBindingInput {
   messages: readonly Message[]
   lastAssistantIdx: number
   deps: PromptPlanDeps
+}
+
+/** Flatten one message's blocks to text (compaction-artifact sniffing only). */
+function messageText(m: unknown): string {
+  const content = (m as { content?: unknown }).content
+  if (typeof content === 'string') return content
+  if (!Array.isArray(content)) return ''
+  return content
+    .map((b) => (b && typeof b === 'object' && typeof (b as { text?: unknown }).text === 'string' ? (b as { text: string }).text : ''))
+    .join('')
+}
+
+/**
+ * Whether the list carries evidence of a real compaction: a non-user message or
+ * an explicit `<compacted-summary>` block. A bare user list never qualifies —
+ * it is a one-shot caller that borrowed the sessionId, not a compacted history
+ * (issue #275).
+ */
+function hasCompactionArtifact(messages: readonly Message[]): boolean {
+  return messages.some((m) => {
+    const role = (m as { role?: string }).role
+    return (role !== undefined && role !== 'user') || /<compacted-summary>/i.test(messageText(m))
+  })
 }
 
 /**
@@ -86,6 +134,11 @@ export function resolvePromptBinding(input: ResolveBindingInput): ResolvedPrompt
         }
       }
     }
+  }
+
+  if (binding !== undefined && isForeignOneShot(messages, binding)) {
+    // Ignore, never delete: the main conversation stays bound for its own turns.
+    return { binding: undefined, compactionNotice: undefined, foreignOneShot: true }
   }
 
   // If a live run already owns this session and has named an agy conversation,
@@ -131,7 +184,8 @@ export function resolvePromptBinding(input: ResolveBindingInput): ResolvedPrompt
   // binding, but simply update the watermark.
   const lastCompactedAt = sessionKey ? deps.recentlyCompactedSessions.get(sessionKey) : undefined
   const now = Date.now()
-  const isCompacted = binding !== undefined && (!lastCompactedAt || now - lastCompactedAt > 60_000) && (
+  // Every branch requires the artifact, not just a short list (issue #275).
+  const isCompacted = binding !== undefined && hasCompactionArtifact(messages) && (!lastCompactedAt || now - lastCompactedAt > 60_000) && (
     (messages.length <= 4 && binding.lastMessageCount >= 5) ||
     (binding.lastMessageCount > 10 && messages.length < Math.floor(binding.lastMessageCount * 0.8)) ||
     (binding.lastMessageCount <= 10 && messages.length < binding.lastMessageCount - 2)
@@ -175,13 +229,9 @@ export function resolvePromptBinding(input: ResolveBindingInput): ResolvedPrompt
       deps.store.delete(sessionAccountKey)
     }
     binding = undefined
-  } else if (binding !== undefined && messages.length < binding.lastMessageCount) {
-    // High-water mark, never lowered (issue #273): this branch is a
-    // non-compaction shrink (telemetry pruning), and persisting the smaller
-    // count raises the compaction threshold forever — a 282k-token conversation
-    // then stays pinned and 403s every turn. The prompt slice clamps to
-    // `messages.length` anyway; a real compaction still trips `isCompacted`.
   }
+  // No watermark update on a non-compaction shrink (issue #273): lowering it
+  // raises the compaction threshold forever and pins an oversized conversation.
 
   return { binding, compactionNotice }
 }

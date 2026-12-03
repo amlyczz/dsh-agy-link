@@ -122,14 +122,20 @@ export async function buildPromptPlan(input: PromptPlanInput, freshConversation 
   const messages = options.messages
   const { lastAssistantIdx, trailingUser } = trailingSpanOf(messages)
   const bindingKey = isTranslateSession && sessionKey !== '' ? `${sessionKey}#tsl` : sessionKey
-  const persistBinding = policy.persistBinding(isTranslateSession)
+  let persistBinding = policy.persistBinding(isTranslateSession)
   const sessionAccountKey = account ? `${bindingKey}:${account.id}` : bindingKey
   const currentModel = activeModel === '' ? cfg.defaultModel : activeModel
 
-  const { binding, compactionNotice } = freshConversation || !persistBinding ? { binding: undefined, compactionNotice: undefined } : resolvePromptBinding({
-    cfg, ctx, account, activeModel, currentModel, persistBinding,
-    bindingKey, sessionAccountKey, messages, lastAssistantIdx, deps,
-  })
+  const resolvedBinding = freshConversation || !persistBinding
+    ? { binding: undefined, compactionNotice: undefined, foreignOneShot: false }
+    : resolvePromptBinding({
+      cfg, ctx, account, activeModel, currentModel, persistBinding,
+      bindingKey, sessionAccountKey, messages, lastAssistantIdx, deps,
+    })
+  const { binding, compactionNotice } = resolvedBinding
+  // A one-shot that borrowed the sessionId must not write its throwaway
+  // conversation back over the session's binding (issue #275).
+  if (resolvedBinding.foreignOneShot === true) persistBinding = false
   const stagedDirs: string[] = []
   const branch = buildBranchPrompt({
     options, cfg, ctx, translateSession, isTranslateSession, isImage, binding, lastAssistantIdx, messages,

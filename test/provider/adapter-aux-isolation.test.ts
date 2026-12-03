@@ -164,3 +164,44 @@ test('isCustomAux gets bounded isBackgroundAux watchdog and rejects whitespace-o
     delete process.env.FAKE_AGY_ARGS_FILE
   }
 })
+
+test('issue #275: a plugin one-shot never destroys the main binding and emits no compaction card', async () => {
+  const { adapter, store } = makeAdapter({ cloakSystemPrompt: false })
+  process.env.FAKE_AGY_MODE = 'ok'
+  const argsFile = join(workDir, 'args-275-oneshot.json')
+  process.env.FAKE_AGY_ARGS_FILE = argsFile
+
+  const sid = 'sess-275'
+  store.set(sid, {
+    conversationId: 'conv-main-big',
+    lastMessageCount: 269,
+    updatedAt: Date.now(),
+    model: 'gemini-3.8-flash',
+    lastInputTokens: 110_057,
+  })
+
+  // Exactly the @xia-sc/dsh-git shape: one hand-written user message (no id, no
+  // source), its own instructions in options.system, the main sessionId, no purpose.
+  const handBuilt = { role: 'user', content: [{ type: 'text', text: 'diff --git a/x b/x\n+const a = 1' }] } as never
+  const chunks = await collect(adapter.stream(opts([handBuilt], {
+    sessionId: sid as never,
+    system: 'You write conventional commit messages. Reply with the subject only.',
+  })))
+
+  const text = chunks.filter((c) => c.type === 'text-delta').map((c) => (c as { text: string }).text).join('')
+  assert.equal(text.includes('agy-compaction-card'), false, 'a plugin one-shot must not paint a compaction card')
+
+  // The main session's binding is untouched — not deleted, not overwritten.
+  const binding = store.get(sid)
+  assert.equal(binding?.conversationId, 'conv-main-big', 'the main conversation must survive')
+  assert.equal(binding?.lastMessageCount, 269)
+  assert.equal(binding?.lastInputTokens, 110_057)
+
+  // The one-shot gets its own agy conversation: it must not be appended to the
+  // main conversation (which would pollute it and could 403 on its size).
+  const argv = JSON.parse(readFileSync(argsFile, 'utf8')) as string[]
+  assert.equal(argv.includes('--conversation'), false, 'a one-shot must start its own agy conversation')
+  const prompt = argv[argv.indexOf('-p') + 1] ?? ''
+  assert.ok(prompt.includes('diff --git a/x b/x'), 'the diff is the prompt')
+  assert.ok(!prompt.includes('[conversation so far]'), 'a one-shot does not pay the main history digest')
+})

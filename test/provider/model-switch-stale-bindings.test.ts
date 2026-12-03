@@ -28,13 +28,13 @@ test('same-family model switch clears older stale bindings in that family while 
     })
     store.set('sess-x:acc_dao', {
       conversationId: 'cid-dao',
-      lastMessageCount: 20,
+      lastMessageCount: 2,
       updatedAt: now - 20_000,
       model: 'gemini-4-neon',
     })
     store.set('sess-x:acc_god', {
       conversationId: 'cid-god',
-      lastMessageCount: 30,
+      lastMessageCount: 3,
       updatedAt: now - 10_000,
       model: 'gemini-4-neon',
     })
@@ -48,7 +48,9 @@ test('same-family model switch clears older stale bindings in that family while 
     const cfg = defaultConfig()
     const options = {
       model: 'gemini-pro-orchestrator-neon',
-      messages: [msg('user', 'switch model')],
+      // A real continuation carries the history; a single hand-built message
+      // against a long binding is a foreign one-shot (issue #275).
+      messages: [msg('user', 'earlier'), msg('assistant', 'answer'), msg('user', 'switch model')],
       sessionId: 'sess-x',
     } as never
     const ctx = resolveCallContext({ options, cfg, bin: '/usr/bin/agy', warnOnce: () => undefined })
