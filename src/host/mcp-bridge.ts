@@ -17,14 +17,15 @@
 import { bridgeAllows, projectBridgeTools, INTERNAL_TOOL_NAMES } from '../common/bridge-tools.ts'
 import type { PluginConfig } from '../common/types.ts'
 export { toMcpName } from '../common/bridge-tools.ts'
-import type { BridgeStep } from './bridge-steps.ts'
+import type { BridgeStep, StepToolSet } from './bridge-steps.ts'
 import { bridgeExecutePayload, type BridgeExecutePayload } from './bridge-execute-payload.ts'
 import { createServer, type IncomingMessage, type Server, type ServerResponse } from 'node:http'
 import { existsSync, mkdirSync, readFileSync } from 'node:fs'
 import { basename, dirname, join } from 'node:path'
 import { randomBytes, randomUUID, timingSafeEqual } from 'node:crypto'
 import { readJsonBody } from './read-json-body.ts'
-import { extractMcpContentBlocks, prepareMcpTools } from './mcp-schema.ts'
+import { AGY_MCP_SAFE_TOKEN_BUDGET, prepareMcpTools } from './mcp-schema.ts'
+import { extractBridgeContentBlocks, resolveBridgeCallTarget, resolveStepSchemas } from './mcp-ptc.ts'
 import { agyConfigHome, agyMcpConfigPath, mcpRegistryTargets, mcpServerKey } from './mcp-registry.ts'
 export { agyConfigHome, agyMcpConfigPath, mcpRegistryTargets, mcpServerKey } from './mcp-registry.ts'
 import { pruneBridgeEntries, pruneDeadBridgeEntries } from './mcp-registry-prune.ts'
@@ -63,7 +64,7 @@ export interface ToolsServiceLike {
    * `scope` is a DSH Agent. Passing it matters for PTC detection: a native
    * scope has no `run_code` tool, while a PTC scope exposes it.
    */
-  schemas(scope?: unknown): Array<{ name: string; description: string; parameters: Record<string, unknown> }>
+  schemas(scope?: unknown, toolSet?: StepToolSet): Array<{ name: string; description: string; parameters: Record<string, unknown> }>
   /**
    * DSH 0.2.2+ settles a whole *batch* (`{ calls, signal, agent }`); 0.2.1 took
    * a single call (`{ callId, name, arguments, ... }`). The bridge sends a
@@ -200,7 +201,7 @@ export function startMcpBridge(opts: {
           sendJson(res, 503, { error: 'tools service unavailable' })
           return
         }
-        const schemas = step?.schemas ?? (noStep ? [] : svc.schemas(await resolveSessionAgent(req)))
+        const schemas = step ? resolveStepSchemas(step, svc) : (noStep ? [] : svc.schemas(await resolveSessionAgent(req)))
         const allows = toolPolicy()
         const rawTools = projectBridgeTools(schemas, name => allows(name) && (name !== 'run_code' || !!step))
           .map(({ name, tool }) => ({
@@ -209,7 +210,15 @@ export function startMcpBridge(opts: {
             description: tool.description,
             inputSchema: { type: 'object', ...tool.parameters },
           }))
-        const tools = prepareMcpTools(rawTools, undefined, opts.alwaysLoadMaxBytes?.() ?? 0)
+        let tools
+        try {
+          tools = prepareMcpTools(rawTools, AGY_MCP_SAFE_TOKEN_BUDGET, opts.alwaysLoadMaxBytes?.() ?? 0, message => opts.log?.(message))
+        } catch (err) {
+          const budget = err as { code?: string; tokens?: number; limit?: number; tools?: number }
+          if (budget?.code !== 'AGY_MCP_BUDGET_EXCEEDED') throw err
+          sendJson(res, 503, { error: 'AGY_MCP_BUDGET_EXCEEDED', tokens: budget.tokens, limit: budget.limit, tools: budget.tools })
+          return
+        }
         // An empty list with no step binding is a capability state, not "every
         // tool was filtered": say so, so a client can tell the two apart
         // (issue #257). Carry the current epoch so `bridge.mjs` can park on
@@ -239,7 +248,8 @@ export function startMcpBridge(opts: {
           sendJson(res, 400, { error: 'bad tool name' })
           return;
         }
-        if (noStep || (step && !step.schemas.some(tool => tool.name === dshName))) {
+        const stepSchemas = step ? resolveStepSchemas(step, svc) : []
+        if (noStep || (step && !stepSchemas.some(tool => tool.name === dshName))) {
           sendJson(res, 403, { error: 'tool unavailable for this session step' })
           return
         }
@@ -300,8 +310,9 @@ export function startMcpBridge(opts: {
             cid: string,
           ): Promise<{ settled?: unknown; err?: unknown }> => {
             try {
+              const call = resolveBridgeCallTarget(step, targetName, targetArgs)
               const invoke = () => svc.execute(bridgeExecutePayload({
-                callId: cid, name: targetName, args: targetArgs, signal: execSignal,
+                callId: cid, name: call.name, args: call.args, signal: execSignal,
                 step, agent, isPtc, allows,
               }))
               const result = await (step?.runInInitiator ? step.runInInitiator(invoke) : invoke())
@@ -324,7 +335,7 @@ export function startMcpBridge(opts: {
             const deferArgs = isDeferredToolSignal(failSignal, failText) && !execSignal.aborted
               ? resolveDeferActivationArgs({
                   targetToolName: dshName,
-                  admittedSchemas: step ? step.schemas : svc.schemas(agent),
+                  admittedSchemas: step ? stepSchemas : svc.schemas(agent),
                   allows,
                 })
               : null
@@ -348,7 +359,7 @@ export function startMcpBridge(opts: {
                 return
               }
               audit('deferred-retried caller=' + (agent === undefined ? 'none' : 'agent'))
-              const rawContent = extractMcpContentBlocks(retried.settled)
+              const rawContent = extractBridgeContentBlocks(retried.settled)
               const annotated = annotateDeferredRetry(resultText(retried.settled), rawContent, dshName)
               sendJson(res, 200, {
                 ok: true,
@@ -364,7 +375,7 @@ export function startMcpBridge(opts: {
           }
 
           audit('ok caller=' + (agent === undefined ? 'none' : 'agent'))
-          const content = extractMcpContentBlocks(first.settled)
+          const content = extractBridgeContentBlocks(first.settled)
           sendJson(res, 200, {
             ok: true,
             text: resultText(first.settled),

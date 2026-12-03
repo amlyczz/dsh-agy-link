@@ -21,7 +21,7 @@ const STRING_KEYS = new Set([
   'agent', 'defaultModel', 'workspaceRoot', 'warmupTimezone',
   'orchestratorPlannerModel', 'orchestratorExecutorModel',
   'translateModel', 'translateTargetLanguage',
-  'imageModel', 'imageOutputDir', 'btwModel', 'printTimeout',
+  'imageModel', 'imageOutputDir', 'btwModel', 'printTimeout', 'cloudCodeUrl',
 ])
 
 const EFFORT_KEYS = new Set([
@@ -135,6 +135,7 @@ function handleConfig(services: HostServices, req: unknown, res: unknown): void 
           'btwModel', 'btwEffort',
           'showHeaderBadge', 'showTranslateAction', 'showOrchestration', 'nativeSubagents', 'poolWideCatalog', 'selectedModels',
           'quotaPollIntervalMs', 'promptMaxBytes', 'builtInMediaPreviewOnly', 'scheduleReleaseSeconds', 'reapStrayAcp',
+          'printTimeout', 'printTimeoutMs', 'agyIdleKillMs', 'agyReaper', 'cloudCodeUrl',
         ]
         if (!allowed.includes(key)) {
           sendJson(res as RawRes, 400, { error: 'key not settable' })

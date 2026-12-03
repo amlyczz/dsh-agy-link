@@ -51,6 +51,8 @@ export interface BuildAgyEnvWithProxyInput {
   proxy?: string
   base?: NodeJS.ProcessEnv
   sessionId?: string
+  /** Opt-in CloudCode endpoint override (issue #265); empty = agy's upstream. */
+  cloudCodeUrl?: string
 }
 
 /** Same assembly when the caller already resolved the proxy (quota/oneshot). */
@@ -60,6 +62,12 @@ export function buildAgyEnvWithProxy(input: BuildAgyEnvWithProxyInput): NodeJS.P
   if (input.account?.dir !== undefined && input.account.dir !== '') {
     Object.assign(env, isolatedHomeEnv(input.account.dir))
   }
+  // Applied before the proxy vars so it composes with `proxyUrl`. `agy` reads
+  // this as `Overriding CloudCodeServerURL`; it is the only wire-level seam.
+  // Empty = inherit whatever the launching environment exported (the documented
+  // workaround for issue #265), never delete it.
+  const cloudCode = input.cloudCodeUrl?.trim()
+  if (cloudCode !== undefined && cloudCode !== '') env.CLOUD_CODE_URL = cloudCode
   const proxy = input.proxy?.trim()
   if (proxy !== undefined && proxy !== '') {
     Object.assign(env, proxyEnvFor(proxy))
@@ -76,6 +84,7 @@ export function buildAgyEnv(input: BuildAgyEnvInput): NodeJS.ProcessEnv {
   const env = buildAgyEnvWithProxy({
     ...(input.account === undefined ? {} : { account: input.account }),
     proxy: resolveProxy(input.account, input.cfg),
+    cloudCodeUrl: input.cfg.cloudCodeUrl,
     ...(input.base === undefined ? {} : { base: input.base }),
     ...(input.sessionId === undefined ? {} : { sessionId: input.sessionId }),
   })

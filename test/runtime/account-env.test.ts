@@ -64,3 +64,16 @@ test('buildAgyEnvWithProxy accepts an already resolved proxy', () => {
   assert.equal(env.ALL_PROXY, 'socks5://127.0.0.1:1080')
   assert.equal(env.HOME, process.env.HOME)
 })
+
+test('issue #265: cloudCodeUrl becomes CLOUD_CODE_URL and an empty value keeps the inherited one', () => {
+  const cfg = { ...defaultConfig(), cloudCodeUrl: ' https://bili.example/bili ' }
+  assert.equal(buildAgyEnv({ cfg }).CLOUD_CODE_URL, 'https://bili.example/bili')
+
+  // Empty config must NOT delete a CLOUD_CODE_URL exported by the launcher:
+  // that is the documented passthrough the issue relies on.
+  const inherited = buildAgyEnvWithProxy({ base: { CLOUD_CODE_URL: 'https://env.example/bili' }, cloudCodeUrl: '' })
+  assert.equal(inherited.CLOUD_CODE_URL, 'https://env.example/bili')
+  // Config wins over the inherited value when set.
+  const overridden = buildAgyEnvWithProxy({ base: { CLOUD_CODE_URL: 'https://env.example/bili' }, cloudCodeUrl: 'https://cfg.example/bili' })
+  assert.equal(overridden.CLOUD_CODE_URL, 'https://cfg.example/bili')
+})

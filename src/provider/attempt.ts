@@ -436,6 +436,12 @@ export function createAttemptRecorder(
         noteActivity: () => watchdog.markEvent(),
       })
     : undefined
+  // A `result` event closes the request (the CLI child becomes reapable) and may
+  // carry the newest conversation binding.
+  const noteResult = (ev: { conversationId: string }): void => {
+    if (cfg.agyReaper) markRequestDone(attachedProc?.child.pid)
+    if (ev.conversationId !== '') { state.streamCid = ev.conversationId; tracker?.setConversationId(ev.conversationId) }
+  }
   const loggedAmbiguousCid = { done: false }
   const state: AttemptRecorder = {
     rec,
@@ -466,13 +472,7 @@ export function createAttemptRecorder(
           state.streamCid = ev.conversationId
           tracker?.setConversationId(ev.conversationId)
         }
-        if (ev.kind === 'result') {
-          if (cfg.agyReaper) markRequestDone(attachedProc?.child.pid)
-          if (ev.conversationId !== '') {
-            state.streamCid = ev.conversationId
-            tracker?.setConversationId(ev.conversationId)
-          }
-        }
+        if (ev.kind === 'result') noteResult(ev)
         watchdog.trackStep(ev)
         rec.append(ev)
         reportDirectToolQuota(quotaCtrl, ev)
@@ -487,13 +487,7 @@ export function createAttemptRecorder(
     },
     drain: (onEvent) => {
       for (const ev of parser.flush()) {
-        if (ev.kind === 'result') {
-          if (cfg.agyReaper) markRequestDone(attachedProc?.child.pid)
-          if (ev.conversationId !== '') {
-            state.streamCid = ev.conversationId
-            tracker?.setConversationId(ev.conversationId)
-          }
-        }
+        if (ev.kind === 'result') noteResult(ev)
         rec.append(ev)
         if (typeof onEvent === 'function') {
           try {

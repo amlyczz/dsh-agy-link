@@ -43,6 +43,9 @@ function toolKey(tool: ToolLike): string {
 }
 
 const CORE_MCP_TOOL_NAMES = new Set([
+  // The PTC entry point: with a collapsed schema this is the ONLY tool agy sees,
+  // so dropping it would leave the bridge with no way to call anything.
+  'run_code',
   'list_agents',
   'wait_agent',
   'send_message',
@@ -78,6 +81,7 @@ const CORE_MCP_TOOL_NAMES = new Set([
 const CORE_MCP_TOOL_PREFIXES = ['sws_', 'team_task_', 'subagent', 'grill_', 'job_', 'terminal_', 'schedule_']
 
 const ESSENTIAL_MCP_TOOL_NAMES = new Set([
+  'run_code',
   'sws_team_dispatch',
   'sws_subagent',
   'sws_selfcheck',

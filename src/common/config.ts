@@ -96,45 +96,8 @@ function asNum(v: unknown): number | undefined {
   return undefined
 }
 
-/**
- * Parse an agy `--print-timeout` value (`60m`, `2h`, `3600s`, `500ms`,
- * or a bare minute number) into rounded-up minutes, falling back to `fallbackMs`.
- */
-export function parsePrintTimeoutMinutes(
-  raw: string | undefined,
-  fallbackMs = 3_600_000,
-  defaultMinutes = 60,
-): number {
-  if (typeof raw === 'string') {
-    const s = raw.trim().toLowerCase()
-    if (s !== '') {
-      if (/^\d+(?:\.\d+)?$/.test(s)) {
-        const mins = Number(s)
-        if (Number.isFinite(mins) && mins > 0) return Math.max(1, Math.ceil(mins))
-      }
-      const tokenRe = /(\d+(?:\.\d+)?)(ms|h|m|s)/g
-      let totalMs = 0
-      let matchedLen = 0
-      for (const m of s.matchAll(tokenRe)) {
-        matchedLen += m[0].length
-        const n = Number(m[1])
-        const u = m[2]
-        if (!Number.isFinite(n)) continue
-        if (u === 'h') totalMs += n * 3_600_000
-        else if (u === 'm') totalMs += n * 60_000
-        else if (u === 's') totalMs += n * 1_000
-        else if (u === 'ms') totalMs += n
-      }
-      if (matchedLen === s.length && totalMs > 0) {
-        return Math.max(1, Math.ceil(totalMs / 60_000))
-      }
-    }
-  }
-  if (Number.isFinite(fallbackMs) && fallbackMs > 0) {
-    return Math.max(1, Math.ceil(fallbackMs / 60_000))
-  }
-  return defaultMinutes
-}
+import { parsePrintTimeoutMinutes } from './timeout-parse.ts'
+export { parsePrintTimeoutMinutes } from './timeout-parse.ts'
 
 /** Trimmed, de-duplicated string list; non-string / blank entries are dropped. */
 function asStringArray(v: unknown): string[] | undefined {
@@ -281,6 +244,7 @@ export function resolveConfig(
     poolResetWaitMs: asNum(get('poolResetWaitMs')) ?? base.poolResetWaitMs,
     quotaViaCli: asBool(get('quotaViaCli')) ?? base.quotaViaCli,
     proxyUrl: asString(get('proxyUrl')) ?? base.proxyUrl,
+    cloudCodeUrl: asString(get('cloudCodeUrl')) ?? base.cloudCodeUrl,
     suppressAgyAutoUpdate: asBool(get('suppressAgyAutoUpdate')) ?? base.suppressAgyAutoUpdate,
     autoWarmup: asBool(get('autoWarmup')) ?? base.autoWarmup,
     warmupModels: asStringArray(get('warmupModels')) ?? base.warmupModels,
@@ -480,6 +444,7 @@ export function resolveConfig(
     if (qvc !== undefined) cfg.quotaViaCli = qvc
   }
   if (env.DSH_AGY_PROXY_URL) cfg.proxyUrl = env.DSH_AGY_PROXY_URL
+  if (env.DSH_AGY_CLOUD_CODE_URL !== undefined) cfg.cloudCodeUrl = env.DSH_AGY_CLOUD_CODE_URL.trim()
   if (env.DSH_AGY_SUPPRESS_AUTOUPDATE !== undefined) {
     const sa = asBool(env.DSH_AGY_SUPPRESS_AUTOUPDATE)
     if (sa !== undefined) cfg.suppressAgyAutoUpdate = sa

@@ -75,7 +75,7 @@ export interface PluginConfig {
   idleGraceMinutes: number
   /** `--print-timeout` duration passed to the agy CLI (e.g. "60m"). Decoupled from `longToolIdleMinutes`. */
   printTimeout: string
-  /** Numeric `--print-timeout` budget in ms when `printTimeout` is omitted or unparseable (default 60 min). */
+  /** Numeric `--print-timeout` budget in ms when `printTimeout` is omitted or unparseable (default 4 h). */
   printTimeoutMs: number
   /** Reap tracked silent CLI `agy` children after this many ms of zero stdio activity (0 disables the idle reap). */
   agyIdleKillMs: number
@@ -251,6 +251,13 @@ export interface PluginConfig {
    * desktop installs need this (or per-account proxies) to reach Google.
    */
   proxyUrl: string
+  /**
+   * Optional CloudCode endpoint override passed to agy as `CLOUD_CODE_URL`
+   * (issue #265). Empty = agy's built-in upstream. Opt-in: it redirects model
+   * traffic carrying account OAuth material to whatever endpoint is named, so
+   * it is not enabled by default and never applies to quota probes.
+   */
+  cloudCodeUrl: string
   /**
    * Pre-empt agy's built-in auto-updater before every spawn (issue #49).
    *
@@ -453,8 +460,10 @@ export function defaultConfig(): PluginConfig {
     longToolIdleMinutes: 240,
     maxTurnMinutes: 0,
     idleGraceMinutes: 10,
-    printTimeout: '60m',
-    printTimeoutMs: 3_600_000,
+    // 4h preserves the pre-0.6.135 effective --print-timeout (it used to equal
+    // `longToolIdleMinutes: 240`). A shorter budget is opt-in.
+    printTimeout: '4h',
+    printTimeoutMs: 14_400_000,
     agyIdleKillMs: 1_200_000,
     agyReaper: true,
     /**
@@ -532,6 +541,7 @@ export function defaultConfig(): PluginConfig {
     poolResetWaitMs: 15 * 60_000,
     quotaViaCli: true,
     proxyUrl: '',
+    cloudCodeUrl: '',
     // Windows is where agy's `--bg-updater` grandchild flashes a console
     // window; other platforms keep agy's own update behaviour by default.
     suppressAgyAutoUpdate: process.platform === 'win32',

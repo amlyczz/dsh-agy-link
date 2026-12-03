@@ -167,11 +167,7 @@ export function apply(ctx: Context, entryConfig: Record<string, unknown> = {}): 
     void catalog.refreshIfNeeded(activeId).catch(() => undefined)
   }, 30 * 60_000)
   catalogPollTimer.unref?.()
-  ctx.effect(() => () => clearInterval(catalogPollTimer))
-
-  // The idle/post-request agy CLI reaper runs one shared interval; stop it with
-  // the plugin so a reload does not leave a timer behind.
-  ctx.effect(() => () => stopAgyReaper())
+  ctx.effect(() => () => { clearInterval(catalogPollTimer); stopAgyReaper() }) // no timer outlives a reload
 
   // ---- llm registration (dormant-safe + runtime toggleable) ----
   let adapterHandle: { replace?: (providers: string[]) => void; dispose?: () => void } | null = null

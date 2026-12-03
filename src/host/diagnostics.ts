@@ -97,11 +97,18 @@ export function writeDoctorReport(deps: DoctorDeps): string {
     '- agy auto-updater: ' +
       (cfg.suppressAgyAutoUpdate ? describeAgyAutoUpdate() : 'not suppressed (suppressAgyAutoUpdate=false)'),
   )
+  // Issue #265: name the effective CloudCode endpoint so a typo (which would
+  // silently redirect model traffic) is visible instead of invisible.
+  const cloudCode = (cfg.cloudCodeUrl || process.env.CLOUD_CODE_URL || '').trim()
+  lines.push('- cloudcode endpoint: ' + (cloudCode === '' ? 'default upstream' : redactProxyUrl(cloudCode)))
   // The full config is dumped for support: scrub values that can carry
   // credentials (proxyUrl, agySettings) instead of emitting them into a 0644 file.
   const cfgDump: Record<string, unknown> = { ...cfg, extraArgs: cfg.extraArgs.length }
   if (typeof cfgDump.proxyUrl === 'string' && cfgDump.proxyUrl !== '') {
     cfgDump.proxyUrl = redactProxyUrl(cfgDump.proxyUrl as string)
+  }
+  if (typeof cfgDump.cloudCodeUrl === 'string' && cfgDump.cloudCodeUrl !== '') {
+    cfgDump.cloudCodeUrl = redactProxyUrl(cfgDump.cloudCodeUrl as string)
   }
   if (typeof cfgDump.agySettings === 'string' && cfgDump.agySettings !== '') {
     cfgDump.agySettings = redactLine(cfgDump.agySettings)

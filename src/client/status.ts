@@ -278,6 +278,12 @@ export function isUiVisible(
 	return status?.[key] !== false
 }
 
+/** Subscribe a non-React consumer (a slot effect, a tab registry) to snapshot updates. */
+export function subscribeStatusSnapshot(listener: (s: StatusPayload) => void): () => void {
+	statusListeners.add(listener)
+	return () => { statusListeners.delete(listener) }
+}
+
 /**
  * A poll that lands mid-scroll used to re-render the whole console (every panel,
  * every quota bar) while the compositor was already repainting a moving

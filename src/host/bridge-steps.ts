@@ -2,6 +2,7 @@ import type { BridgeLease } from '../common/protocol.ts'
 import { randomBytes } from 'node:crypto'
 import type { Context } from '@deepseek-ai/cordis'
 import type { GenerateOptions } from '@deepseek-ai/dsh-llm'
+import { isPtcCollapsedSchemas, resolveStepSchemas, type PtcToolsServiceView } from './mcp-ptc.ts'
 
 export type StepSchemas = NonNullable<GenerateOptions['tools']>
 export interface StepToolSet {
@@ -211,6 +212,11 @@ export class BridgeSteps {
     const step = this.active.get(token)
     return step && !step.signal.aborted ? step : undefined
   }
+
+  /** The live tool set captured for `agent` (used to expand PTC-collapsed schemas). */
+  toolSetOf(agent: object): StepToolSet | undefined {
+    return this.assemblies.get(agent)?.toolSet
+  }
 }
 
 export function observeBridgeAssemblies(ctx: Context, steps: BridgeSteps, enabled: () => boolean): void {
@@ -279,7 +285,21 @@ export function enterHostStep(
   // a live capability token captured inside the agent's own active driver.
   const runInInitiator = agent !== undefined ? boundaryFor(agents, agent, options.sessionId) : undefined
   const lease = steps.enter(agent, options, runInInitiator, onChange)
-  return lease && { ...lease, serverName }
+  if (!lease) return
+  // Under Programmatic Tool Calling the step's `schemas` list is folded down to
+  // `run_code` alone (issue #271). Passing that through leaves agy blind to the
+  // real toolbox and `/call` admits only `run_code`, so expand it back through
+  // the live tool set for this agent. Non-PTC steps pass their declared list
+  // through untouched.
+  let bridgeTools: StepSchemas | undefined = options.tools
+  if (agent && options.tools && isPtcCollapsedSchemas(options.tools)) {
+    const toolsSvc = ctx.get('tools') as PtcToolsServiceView | undefined
+    const toolSet = steps.toolSetOf(agent)
+    if (toolsSvc && toolSet) {
+      bridgeTools = resolveStepSchemas({ agent, toolSet, schemas: options.tools }, toolsSvc)
+    }
+  }
+  return { ...lease, serverName, ...(bridgeTools ? { bridgeTools } : {}) }
 }
 
 export async function* withBridgeStep<T>(lease: BridgeLease | undefined, run: (lease?: BridgeLease) => AsyncIterable<T>) {

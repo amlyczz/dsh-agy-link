@@ -103,6 +103,11 @@ When a chat step includes host tools and either `mcpBridge` or `forwardSystemPro
 | Key | Environment | Default | Description |
 | --- | --- | --- | --- |
 | `proxyUrl` | `DSH_AGY_PROXY_URL` | `''` | Global proxy for agy processes; per-account proxies take precedence |
+| `cloudCodeUrl` | `DSH_AGY_CLOUD_CODE_URL` | `''` | Opt-in `CLOUD_CODE_URL` override for model traffic (e.g. a billion-context `/bili/` endpoint). Empty = agy's built-in upstream; an inherited `CLOUD_CODE_URL` is never deleted. Quota probes keep the default upstream |
+| `printTimeout` | `DSH_AGY_PRINT_TIMEOUT` | `'4h'` | agy CLI `--print-timeout` budget (`60m` / `2h` / `3600s` / bare minutes), independent of `longToolIdleMinutes`; clamped by `maxTurnMinutes` |
+| `printTimeoutMs` | `DSH_AGY_PRINT_TIMEOUT_MS` | `14400000` | Numeric fallback for `printTimeout` when it is empty or unparseable |
+| `agyReaper` | `DSH_AGY_REAPER` | `true` | Reap settled/idle CLI `agy` children after a grace window; an active turn is never reclaimed |
+| `agyIdleKillMs` | `DSH_AGY_IDLE_KILL_MS` | `1200000` | Idle reap budget for a silent tracked CLI child (`0` disables only the idle half; `agyReaper: false` disables the sweep) |
 | `quotaPollIntervalMs` | `DSH_AGY_QUOTA_POLL_INTERVAL_MS` | `3600000` | Background quota poll interval (minimum 60 s) |
 | `poolResetWaitMs` | `—` | `900000` | Upper bound on waiting for a temporarily drained pool's next quota/cooldown reset before picking an account again. The wait is abortable (Stop) and streamed into the session; a reset further away still fails the call with the real state and earliest-reset time. `0` restores the old fail-fast behavior. Auxiliary calls (title / compaction / translation) never wait |
 | `quotaViaCli` | `DSH_AGY_QUOTA_VIA_CLI` | `true` | Prefer the agy CLI path for quota queries. The CLI is only spawned once the account's access token has at least two minutes of life left (refreshed up front when it does not); otherwise that round falls back to the REST quota endpoint |
