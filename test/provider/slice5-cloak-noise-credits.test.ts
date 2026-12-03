@@ -109,5 +109,28 @@ describe('Slice 5: prompt cloak, dirty text stripping, AI credits & ACP self-hea
       ),
       false,
     )
+    // Post-tool span that ended cleanly on thinking + whitespace-only text must self-heal.
+    assert.equal(
+      shouldSelfHealAcpResult(
+        { kind: 'result', ok: true, conversationId: 's1', response: 'pre-tool text\n', usage: {}, raw: {} },
+        { sawText: true, sawThinking: true, sawTools: true, trailingSawText: false, trailingSawThinking: true },
+      ),
+      true,
+    )
+    // Post-tool span with visible reply or without trailing thinking (tool-only / scheduleRelease) must NOT self-heal.
+    assert.equal(
+      shouldSelfHealAcpResult(
+        { kind: 'result', ok: true, conversationId: 's1', response: 'Done!', usage: {}, raw: {} },
+        { sawText: true, sawThinking: true, sawTools: true, trailingSawText: true, trailingSawThinking: true },
+      ),
+      false,
+    )
+    assert.equal(
+      shouldSelfHealAcpResult(
+        { kind: 'result', ok: true, conversationId: 's1', response: '', usage: {}, raw: {} },
+        { sawText: false, sawThinking: false, sawTools: true, trailingSawText: false, trailingSawThinking: false },
+      ),
+      false,
+    )
   })
 })

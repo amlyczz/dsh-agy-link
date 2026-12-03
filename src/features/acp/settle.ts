@@ -14,6 +14,7 @@ import {
   TrailingBannerTracker,
   transientRetryDelayMs,
 } from '../../common/types.ts'
+import type { AgyEvent } from '../../common/types.ts'
 import type { RunRecording } from '../../host/recording.ts'
 import type { RunOutcome } from '../../host/runner.ts'
 import { createAttemptRecorder, type AttemptDeps, type AttemptInput, type AttemptSlot } from '../../provider/attempt.ts'
@@ -33,21 +34,71 @@ export interface AcpPromptFlags {
   sawThinking: boolean
   sawTools: boolean
   sawRealOutput: boolean
+  trailingSawText?: boolean
+  trailingSawThinking?: boolean
 }
+
+export const THINKING_ONLY_NO_REPLY_NOTICE =
+  '⚠️ 模型本轮仅输出了思考过程，未返回正文答复或下一步工具调用（已自动尝试续写一次仍无正文）；请发送「继续」让其接着输出。\n'
+  + '⚠️ The model ended after thinking without a visible reply or tool call (even after an automatic continue nudge) — send "Continue" to resume.\n'
 
 /**
  * True when an ACP prompt ended with either an empty thinking-only turn (no
- * visible text and no tool calls) or agy's transient `⚠ Model produced invalid
- * output.` error, making a single same-session warm nudge worthwhile.
+ * visible text and no tool calls), a post-tool trailing span that only thought
+ * without emitting visible text/tools, or agy's transient `⚠ Model produced
+ * invalid output.` error, making a single same-session warm nudge worthwhile.
  */
 export function shouldSelfHealAcpResult(
   resEv: ReturnType<typeof acpPromptResultToAgyEvent>,
-  flags: { sawText: boolean; sawThinking: boolean; sawTools: boolean },
+  flags: {
+    sawText: boolean
+    sawThinking: boolean
+    sawTools: boolean
+    trailingSawText?: boolean
+    trailingSawThinking?: boolean
+  },
 ): boolean {
   if (resEv.kind !== 'result') return false
-  if (flags.sawTools) return false
+  if (flags.sawTools) {
+    return resEv.ok && flags.trailingSawThinking === true && flags.trailingSawText === false
+  }
   if (INVALID_OUTPUT_RE.test(resEv.error ?? '') || INVALID_OUTPUT_RE.test(resEv.response)) return true
   return resEv.ok && !flags.sawText && flags.sawThinking && resEv.response.trim() === ''
+}
+
+/**
+ * If a non-aux turn still ends cleanly (`ok: true`) after thinking with no
+ * visible text in its trailing span, emit a visible notice so the user never
+ * sees a silent `completed` turn.
+ */
+export function applyThinkingOnlyNoReplyFallback(
+  rec: RunRecording,
+  resEv: AgyEvent,
+  opts: {
+    sid: string
+    isAux?: boolean
+    cancelled?: boolean
+    quotaCancelled?: boolean
+    scheduleReleased?: boolean
+    flags: AcpPromptFlags
+    onEvent?: (ev: AgyEvent) => void
+  },
+): AgyEvent {
+  if (opts.isAux || opts.cancelled || opts.quotaCancelled || opts.scheduleReleased) return resEv
+  if (resEv.kind !== 'result' || !resEv.ok) return resEv
+  if (opts.flags.trailingSawThinking !== true || opts.flags.trailingSawText !== false) return resEv
+  const stepEv: AgyEvent = {
+    kind: 'step',
+    stepKey: 'acp-thinking-only-notice',
+    stepKind: 'text',
+    text: THINKING_ONLY_NO_REPLY_NOTICE,
+    state: 'DONE',
+    conversationId: opts.sid,
+    raw: {},
+  }
+  rec.append(stepEv)
+  opts.onEvent?.(stepEv)
+  return resEv.response.trim() === '' ? { ...resEv, response: THINKING_ONLY_NO_REPLY_NOTICE } : resEv
 }
 
 export const MAX_ACP_MID_TURN_TRANSIENT_RETRIES = 2
@@ -130,6 +181,25 @@ export interface AcpPromptOutcome {
    * handoff, so this one is surfaced instead of retried.
    */
   keyringJitter?: boolean
+}
+
+/**
+ * True when an ACP prompt failed before producing any model output and is safe
+ * to retire and re-run over the CLI `-p` transport on the same account.
+ */
+export function shouldRetryAcpOnCli(result: AcpPromptOutcome, signalAborted: boolean | undefined): boolean {
+  const failure = result.failure
+  return (
+    failure !== null &&
+    result.empty &&
+    failure.kind !== 'aborted' &&
+    failure.code !== Err.TIMEOUT &&
+    failure.code !== Err.AUTH &&
+    failure.code !== Err.RATE_LIMIT &&
+    failure.code !== Err.ELIGIBILITY &&
+    result.keyringJitter !== true &&
+    !signalAborted
+  )
 }
 
 export function buildAcpPromptOutcome(

@@ -121,6 +121,7 @@ export class EventMapper {
   // file:// → / rewrite sees a complete link instead of half of one.
   private pendingLinkFrag = ''
   private pendingWarnFrag = ''
+  private pendingLeadingWs = ''
   private readonly toolCallStates = new Map<string, ToolCallState>()
   private emittedCompactionNotice = false
   /** The span's last tool step: a trailing `ask_question` becomes the host's question card. */
@@ -145,28 +146,28 @@ export class EventMapper {
     const raw = this.pendingWarnFrag
     this.pendingWarnFrag = ''
     if (dropQuotaBanner && (isAgyQuotaBannerLine(raw) || isAgyFailureBanner(raw))) return
+    const text = this.pendingLeadingWs + raw
+    this.pendingLeadingWs = ''
     this.sawTextStep = true
     yield* this.ensureBlock('text')
-    const d = this.appendDelta(formatAssistantText(raw, this.opts.mediaBaseUrl))
+    const d = this.appendDelta(formatAssistantText(text, this.opts.mediaBaseUrl))
     if (d) yield d
   }
 
   private *flushPendingEmbed(): Generator<StreamChunk> {
     yield* this.flushPendingWarn(true)
-    if (this.pendingLinkFrag !== '') {
-      // No more chunks are coming: emit the held link tail so nothing is lost.
-      const tail = this.pendingLinkFrag
-      this.pendingLinkFrag = ''
+    for (const tail of [this.pendingLinkFrag, this.pendingEmbedFrag]) {
+      if (tail === '') continue
+      const text = this.pendingLeadingWs + tail
+      this.pendingLeadingWs = ''
+      this.sawTextStep = true
       yield* this.ensureBlock('text')
-      const d = this.appendDelta(formatAssistantText(tail, this.opts.mediaBaseUrl))
+      const d = this.appendDelta(formatAssistantText(text, this.opts.mediaBaseUrl))
       if (d) yield d
     }
-    if (this.pendingEmbedFrag === '') return
-    const raw = this.pendingEmbedFrag
+    this.pendingLinkFrag = ''
     this.pendingEmbedFrag = ''
-    yield* this.ensureBlock('text')
-    const d = this.appendDelta(formatAssistantText(raw, this.opts.mediaBaseUrl))
-    if (d) yield d
+    this.pendingLeadingWs = ''
   }
 
   private *ensureBlock(type: 'text' | 'reasoning'): Generator<StreamChunk> {
@@ -315,6 +316,7 @@ export class EventMapper {
           yield* this.emitThinking(ev.stepKey, absIndex, thoughtTokens, true)
         }
         let d: StreamChunk | null = null
+        const atSpanTextStart = this.openType !== 'text' && this.totalTextOutput === ''
         if (ev.fragment === true) {
           // Sequential fragment (text_delta): hold incomplete `⚠` quota banners
           // and `<agent-embed>` tags across chunk boundaries.
@@ -327,18 +329,24 @@ export class EventMapper {
             const linkSplit = splitPendingMarkdownLink(this.pendingLinkFrag + embedSplit.ready)
             this.pendingLinkFrag = linkSplit.pending
             if (linkSplit.ready !== '') {
-              this.sawTextStep = true
-              yield* this.ensureBlock('text')
-              const processedText = formatAssistantText(linkSplit.ready, this.opts.mediaBaseUrl)
-              const acc = (this.emittedByKey.get(ev.stepKey) ?? '') + processedText
-              this.emittedByKey.set(ev.stepKey, acc)
-              d = this.appendDelta(processedText)
+              if (atSpanTextStart && linkSplit.ready.trim() === '') {
+                if (this.pendingLeadingWs.length < 256) this.pendingLeadingWs += linkSplit.ready
+              } else {
+                const rawText = this.pendingLeadingWs + linkSplit.ready
+                this.pendingLeadingWs = ''
+                this.sawTextStep = true
+                yield* this.ensureBlock('text')
+                const processedText = formatAssistantText(rawText, this.opts.mediaBaseUrl)
+                const acc = (this.emittedByKey.get(ev.stepKey) ?? '') + processedText
+                this.emittedByKey.set(ev.stepKey, acc)
+                d = this.appendDelta(processedText)
+              }
             }
           }
         } else {
           // Cumulative snapshot: emit only the grown suffix (without agy quota banners).
           const cleaned = stripQuotaBannerLines(ev.text)
-          if (cleaned !== '') {
+          if (cleaned !== '' && !(atSpanTextStart && cleaned.trim() === '')) {
             this.sawTextStep = true
             yield* this.ensureBlock('text')
             const processedText = formatAssistantText(cleaned, this.opts.mediaBaseUrl)

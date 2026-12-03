@@ -39,6 +39,7 @@ import { buildPromptFailure } from './prompt-failure.ts'
 import { acpPromptResultToAgyEvent, acpUpdateToAgyEvents, createAcpStreamState } from './protocol.ts'
 import { rebuildAcpSession } from './rebuild.ts'
 import {
+  applyThinkingOnlyNoReplyFallback,
   buildAcpPromptOutcome,
   finishAcpAttempt,
   identityFailureKind,
@@ -46,6 +47,8 @@ import {
   recoverAcpPromptResult,
   settleEarlyAbort,
   settleIdentityFailure,
+  shouldRetryAcpOnCli,
+  type AcpPromptFlags,
   type AcpPromptOutcome,
   TrailingBannerTracker,
 } from './settle.ts'
@@ -79,6 +82,8 @@ async function runAcpPrompt(opts: {
   let sawText = false
   let sawThinking = false
   let sawTools = false
+  let trailingSawText = false
+  let trailingSawThinking = false
   const banners = new TrailingBannerTracker()
   const bannerGate = new AcpBannerGate(banners)
   let failedBanner: string | undefined
@@ -145,9 +150,11 @@ async function runAcpPrompt(opts: {
     const { idleMs, longToolIdleMs, maxTurnMs, scheduleReleaseMs } = resolveAcpPromptBudgets(cfg, input)
     const inlineImages = await loadInlineAcpImages(proc.supportsImageBlocks, input.stagedImages, cfg.mediaMaxBytes)
     const emitEvent = (ev: AgyEvent, update: Record<string, unknown>) => {
+      const isWsOnlyText = ev.kind === 'step' && ev.stepKind === 'text' && streamState.accumulatedText.trim() === ''
       if (
         !sawRealOutput &&
         ev.kind !== 'init' &&
+        !isWsOnlyText &&
         !isAgyFailureBanner(streamState.accumulatedText) &&
         extractAgyQuotaBanner(streamState.accumulatedText) === undefined
       ) {
@@ -155,10 +162,16 @@ async function runAcpPrompt(opts: {
         onFirstOutput?.()
       }
       if (ev.kind === 'step') {
-        if (ev.stepKind === 'text' && ev.text.trim() !== '') sawText = true
-        else if (ev.stepKind === 'thinking' && ev.text.trim() !== '') sawThinking = true
-        else if (ev.stepKind === 'tool') {
+        if (ev.stepKind === 'text' && ev.text.trim() !== '') {
+          sawText = true
+          trailingSawText = true
+        } else if (ev.stepKind === 'thinking' && ev.text.trim() !== '') {
+          sawThinking = true
+          trailingSawThinking = true
+        } else if (ev.stepKind === 'tool') {
           sawTools = true
+          trailingSawText = false
+          trailingSawThinking = false
           if (!cfg.nativeSubagents && !input.isAux) {
             warnedRestrictedSubagent = maybeWarnRestrictedSubagent(ev.tool?.name, recorder.rec, warnedRestrictedSubagent, deps.log)
           }
@@ -219,17 +232,18 @@ async function runAcpPrompt(opts: {
       throw new Error(liveQf.rawErrorText)
     }
     const isCancelled = () => recorder.rec.isAbortRequested || result.stopReason === 'cancelled' || result.stopReason === 'canceled'
-    const canRetryTurn = () => !input.isAux && !input.signal?.aborted && !quotaCancelled && !isCancelled()
+    const canRetryTurn = () => !input.isAux && !input.signal?.aborted && !quotaCancelled && !isCancelled() && result._agyScheduleRelease !== true
+    const readFlags = (): AcpPromptFlags => ({ sawText, sawThinking, sawTools, sawRealOutput, trailingSawText, trailingSawThinking })
     const { resEv, selfHealed, danglingBanner } = await recoverAcpPromptResult({
-      deps,
-      input,
-      sid,
+      deps, input, sid,
       initialResEv: acpPromptResultToAgyEvent(sid, result, streamState.accumulatedText, streamState.lastContextUsed),
       banners,
-      flags: () => ({ sawText, sawThinking, sawTools, sawRealOutput }),
+      flags: readFlags,
       canRetryTurn,
       nudgeAndRefresh: async () => {
         streamState.accumulatedText = ''
+        trailingSawText = false
+        trailingSawThinking = false
         banners.reset()
         bannerGate.reset()
         result = await runOnePrompt('Continue and provide your response.', false)
@@ -243,20 +257,12 @@ async function runAcpPrompt(opts: {
     })
     if (!input.isAux) {
       reportAcpCacheTurn({
-        deps,
-        input,
-        sessionStatus,
-        lastUsage: recorder.rec.lastUsage,
-        envelopeUsage: resEv.kind === 'result' ? resEv.usage : undefined,
-        selfHealed,
+        deps, input, sessionStatus, lastUsage: recorder.rec.lastUsage,
+        envelopeUsage: resEv.kind === 'result' ? resEv.usage : undefined, selfHealed,
       })
     }
-    const quotaBanner = resEv.kind === 'result'
-      ? (extractAgyQuotaBanner(resEv.response) ?? extractAgyQuotaBanner(resEv.error))
-      : undefined
-    if (quotaBanner !== undefined) {
-      throw new Error(quotaBanner)
-    }
+    const quotaBanner = resEv.kind === 'result' ? (extractAgyQuotaBanner(resEv.response) ?? extractAgyQuotaBanner(resEv.error)) : undefined
+    if (quotaBanner !== undefined) throw new Error(quotaBanner)
     if (!quotaCancelled && isCancelled()) {
       return buildAcpPromptOutcome({ kind: 'aborted', code: Err.AGY_ERROR, message: 'ACP prompt cancelled' }, startedAt, roundStderr(), quotaCtrl.cooledFamilies())
     }
@@ -267,8 +273,13 @@ async function runAcpPrompt(opts: {
       failedBanner = danglingBanner
       throw new Error(`ACP prompt ended with upstream error banner: ${firstLine(danglingBanner)}`)
     }
-    recorder.rec.append(resEv)
-    input.agyOnEvent?.(resEv)
+    const finalResEv = applyThinkingOnlyNoReplyFallback(recorder.rec, resEv, {
+      sid, isAux: input.isAux, cancelled: isCancelled(), quotaCancelled,
+      scheduleReleased: result._agyScheduleRelease === true, flags: readFlags(),
+      ...(input.agyOnEvent ? { onEvent: input.agyOnEvent } : {}),
+    })
+    recorder.rec.append(finalResEv)
+    input.agyOnEvent?.(finalResEv)
     // An empty end_turn (or failure banner only) is not a valid reply; a
     // tool-only turn still succeeds. Check agy logs for transport/auth causes.
     const textOnly = streamState.accumulatedText.trim()
@@ -548,32 +559,13 @@ export async function runAcpAttempt(
   const started = await gate
   if (started === 'done') {
     const result = await promptPromise
-    // A turn that never emitted anything and then failed is a dead transport,
-    // not a model answer. Drop the bad process and let the caller re-run the
-    // same prompt over the CLI instead of surfacing a fake empty reply.
-    const failure = result.failure
-    const retryOnCli =
-      failure !== null &&
-      result.empty &&
-      failure.kind !== 'aborted' &&
-      failure.code !== Err.TIMEOUT &&
-      // AUTH / RATE_LIMIT / ELIGIBILITY are account-scoped: CLI fallback runs the
-      // same account without settling cooldown/rotation, so let finishAcpAttempt handle it.
-      failure.code !== Err.AUTH &&
-      failure.code !== Err.RATE_LIMIT &&
-      failure.code !== Err.ELIGIBILITY &&
-      // A keyring blip would simply repeat on the other transport, and the retry
-      // would pay a second credential hand-off for nothing.
-      result.keyringJitter !== true &&
-      !input.signal?.aborted
-    if (failure !== null && retryOnCli) {
-      deps.log?.(`acp turn produced no output (${failure.code}) — retiring process and retrying over CLI -p`)
+    // Drop dead pre-output processes and let the caller re-run over CLI -p.
+    if (result.failure !== null && shouldRetryAcpOnCli(result, input.signal?.aborted)) {
+      deps.log?.(`acp turn produced no output (${result.failure.code}) — retiring process and retrying over CLI -p`)
       recorder.stop()
       deps.unregisterActiveRun(sessionKey, recorder.rec)
-      recorder.rec.settle(failure)
+      result.failure && recorder.rec.settle(result.failure)
       pool.retireProcess(proc, 'empty-fallback')
-      // Keep the slot held: the CLI re-run is the same turn and must read the
-      // same account. releaseOnce() below is the single release point.
       return null
     }
     handoff?.onFirstEvent()
