@@ -32,6 +32,12 @@ let currentSession = ''
 let timer: ReturnType<typeof setTimeout> | null = null
 let inFlight = false
 let failures = 0
+/**
+ * The host answered `disabled`: `showOrchestration` is off, so every poll would
+ * rebuild a snapshot nobody can render. Set once, cleared on session change and
+ * on a manual refresh (the toggle may have been flipped back on).
+ */
+let disabledByHost = false
 let lastEtag: string | null = null
 let lastSnapshotJson: string | null = null
 let pendingEmit = false
@@ -129,6 +135,18 @@ async function poll(): Promise<void> {
     }
     const payload = (await res.json?.()) as OrchestrationResponse | null | undefined
     if (currentSession !== session) return
+    if (payload?.disabled === true) {
+      // Not a failure: stop the loop and leave the panel on its empty state.
+      disabledByHost = true
+      failures = 0
+      if (timer !== null) {
+        clearTimeout(timer)
+        timer = null
+      }
+      state = { snapshot: null, loaded: true, unavailable: false }
+      scheduleEmit()
+      return
+    }
     if (payload && payload.orchestration !== undefined) {
       failures = 0
       const etag = res.headers?.get?.('etag') ?? res.headers?.get?.('ETag') ?? null
@@ -152,7 +170,7 @@ async function poll(): Promise<void> {
     noteFailure()
   } finally {
     inFlight = false
-    if (currentSession !== '' && listeners.size > 0) {
+    if (!disabledByHost && currentSession !== '' && listeners.size > 0) {
       schedule(state.snapshot?.live === true ? LIVE_POLL_MS : IDLE_POLL_MS)
     }
   }
@@ -164,7 +182,7 @@ async function poll(): Promise<void> {
  * @returns the snapshot (null until the first answer), whether the first load
  *   has given up, and a manual refresh.
  */
-export function useOrchestration(sessionId: string): {
+export function useOrchestration(sessionId: string, enabled = true): {
   snapshot: OrchestrationSnapshot | null
   loaded: boolean
   unavailable: boolean
@@ -172,11 +190,16 @@ export function useOrchestration(sessionId: string): {
 } {
   const [, setTick] = useState(0)
   useEffect(() => {
+    // A caller that knows the feature is switched off must not poll at all: the
+    // chip used to run this hook before its visibility check, so a disabled
+    // orchestration page still cost the host a snapshot every 1.2s (issue #269).
+    if (enabled === false) return undefined
     const listener = (): void => setTick((n) => n + 1)
     listeners.add(listener)
     if (sessionId !== '' && sessionId !== currentSession) {
       currentSession = sessionId
       failures = 0
+      disabledByHost = false
       lastEtag = null
       lastSnapshotJson = null
       clearDeferredEmit()
@@ -199,7 +222,7 @@ export function useOrchestration(sessionId: string): {
         state = { snapshot: null, loaded: false, unavailable: false }
       }
     }
-  }, [sessionId])
+  }, [sessionId, enabled])
   return {
     snapshot: state.snapshot,
     loaded: state.loaded,
@@ -207,6 +230,7 @@ export function useOrchestration(sessionId: string): {
     refresh: () => {
       failures = 0
       lastEtag = null
+      disabledByHost = false
       if (state.unavailable) {
         state = { ...state, unavailable: false }
         emit()
@@ -221,6 +245,7 @@ export function resetOrchestrationDataForTests(): void {
   state = { snapshot: null, loaded: false, unavailable: false }
   currentSession = ''
   failures = 0
+  disabledByHost = false
   lastEtag = null
   lastSnapshotJson = null
   clearDeferredEmit()

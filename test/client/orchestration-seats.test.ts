@@ -14,6 +14,7 @@ const settle = (): Promise<void> => new Promise((resolve) => setTimeout(resolve,
 
 async function withSeatFetch(
   run: (fetches: Map<string, number>) => Promise<void>,
+  answer: () => unknown = () => ({ ok: true, seats: { 1: { seat: 'executor' } } }),
 ): Promise<void> {
   const fetches = new Map<string, number>()
   const prev = Object.getOwnPropertyDescriptor(globalThis, 'fetch')
@@ -23,7 +24,7 @@ async function withSeatFetch(
     value: async (url: string) => {
       const run = new URL(url, 'http://dsh.local').searchParams.get('run') ?? ''
       fetches.set(run, (fetches.get(run) ?? 0) + 1)
-      return { ok: true, status: 200, json: async () => ({ ok: true, seats: { 1: { seat: 'executor' } } }) }
+      return { ok: true, status: 200, json: async () => answer() }
     },
   })
   resetToolSeatsClientForTests()
@@ -53,4 +54,21 @@ test('the seat cache keeps the most recent runs and refetches an evicted one on 
     assert.equal(toolSeatFor('run-4', 1)?.seat, 'executor')
     assert.equal(fetches.get('run-20'), 1, 'a cached run is served from memory, never refetched')
   })
+})
+
+test('issue #269: a host with orchestration disabled is asked once, not every empty-table TTL', async () => {
+  await withSeatFetch(async (fetches) => {
+    toolSeatFor('run-disabled', 1)
+    await settle()
+    assert.equal(fetches.get('run-disabled'), 1)
+    assert.equal(toolSeatFor('run-disabled', 1), undefined, 'no badge without attribution')
+
+    // The empty table must not be re-fetched on the empty-TTL path: the answer
+    // is a configuration state, not "the run has not started yet".
+    for (let i = 0; i < 3; i++) {
+      toolSeatFor('run-disabled', 1)
+      await settle()
+    }
+    assert.equal(fetches.get('run-disabled'), 1, 'disabled is cached for the session')
+  }, () => ({ ok: true, disabled: true, seats: {} }))
 })

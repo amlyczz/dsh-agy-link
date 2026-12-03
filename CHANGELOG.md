@@ -1,5 +1,15 @@
 # Changelog
 
+## 0.6.130 (2026-12-03)
+
+### English
+
+- **Fix(client,transport): `showOrchestration: false` now switches the data path off, not just the entry points (issue #269).** The toggle hid the header chip and the sidebar tab, but `/orchestration` and `/tool-seats` kept answering, and — because the chip called `useOrchestration()` *before* its visibility check — a disabled session still polled `/orchestration` every 1.2s (5s idle) while the host rebuilt the whole snapshot each time for a page that could never open. Both read routes now short-circuit with `{ ok: true, disabled: true }` (no ETag, no snapshot/tool-seat builder call), `useOrchestration(sessionId, enabled)` takes the visibility decision as a hook dependency so the poll starts and stops with the toggle, and a `disabled` answer stops the loop while staying a state rather than a failure (the panel no longer degrades to the "读取编排状态失败" copy). The tool-card seat cache treats `disabled` as terminal, so an empty table is fetched once instead of on every empty-table TTL. Covered by a route contract suite plus client tests asserting the hidden chip issues **zero** requests, the panel stops after one answer, and the seat cache is asked once.
+
+### 中文
+
+- **修复(客户端/传输)：`showOrchestration: false` 现在连数据通路一起关闭，而不只是隐藏入口（issue #269）。** 该开关原本只隐藏头部 chip 与侧栏 tab，`/orchestration` 与 `/tool-seats` 仍照常应答；而且 chip 是在可见性判断**之前**调用 `useOrchestration()` 的，所以禁用状态下仍每 1.2s（空闲 5s）轮询一次，宿主每次都为一个永远打不开的页面重建整份快照。现在两个只读路由在禁用时直接回 `{ ok: true, disabled: true }`（不产出 ETag，也不调用快照/席位构建器）；`useOrchestration(sessionId, enabled)` 把可见性决定变成 hook 依赖，轮询随开关启停；收到 `disabled` 时停止轮询，并把它当作**状态**而非失败（面板不会再退化成「读取编排状态失败」文案）。工具卡席位缓存把 `disabled` 记为终态，空表只取一次，而不是按空表 TTL 反复请求。新增路由契约套件与客户端测试：隐藏的 chip 发出**零**次请求、面板收到一次应答后停止、席位缓存只被问一次。
+
 ## 0.6.129 (2026-12-03)
 
 ### English
