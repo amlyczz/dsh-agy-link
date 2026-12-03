@@ -32,7 +32,7 @@ import { AcpSessionPool, runAcpAttempt } from '../features/acp/index.ts'
 import { createPoolQuotaHooks } from '../provider/quota-failover.ts'
 import { PREFERRED_IMAGE_QUOTA_MODEL } from '../common/model-lineup.ts'
 import { BackgroundWakeWatcher, type AgentLike } from '../features/background/watcher.ts'
-import { agyMcpConfigPath, mcpServerKey, registerBridgeMcpConfig, type BridgeRegistryState } from './mcp-bridge.ts'
+import { agyMcpConfigPath, acpMcpServer, mcpServerKey, registerBridgeMcpConfig, type BridgeRegistryState } from './mcp-bridge.ts'
 import { readAccountCredential } from './credential-backup.ts'
 import { acquireCredentialSlot, prepareAccountTokenForSpawn, readPrimaryCredential, recoverPrimaryCredential, reinstallCredential } from './credential-slot.ts'
 import { buildCliQuotaDeps } from './quota-cli-deps.ts'
@@ -481,12 +481,17 @@ export function createHostServices(ctx: Context, entryConfig: Record<string, unk
     onRun: (info) => { lastRun = info },
     onParser: (p) => { lastParser = p },
     readImage: (ref) => readSessionImage(ctx, dshHome(), ref),
-    runAcp: (attemptDeps, attemptInput, slot) =>
-      runAcpAttempt(acpPool, {
+    runAcp: (attemptDeps, attemptInput, slot) => {
+      const bridge = bridgeState.bridge
+      const route = attemptInput.bridgeRoute
+      const servers = attemptInput.cfg.mcpConfigScope === 'acp' && bridge && route && bridgeSteps.resolve(route)
+        ? [acpMcpServer(bridge, route)] : undefined
+      return runAcpAttempt(acpPool, {
         ...attemptDeps,
         onAcpModels: (ids, accId) => catalog.ingestAcpModels(ids, accId),
         requestApproval: (req) => requestDshApproval(ctx, req),
-      }, attemptInput, slot),
+      }, attemptInput, slot, servers)
+    },
     agyVersion: version,
     resolveAgyVersion: resolveVersion,
     backgroundObserver: backgroundWakeup,

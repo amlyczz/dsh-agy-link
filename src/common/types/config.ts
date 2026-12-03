@@ -189,8 +189,8 @@ export interface PluginConfig {
   /** Protect third-party MCP servers by auto-wrapping invalid array JSON Schemas (independent of mcpBridge, default: true). */
   mcpSchemaDoctor: boolean
   mcpBridgeScope: 'all' | 'host-only'
-  /** Where the bridge publishes its MCP entry. `agy` 1.4+ only reads the global registry. */
-  mcpConfigScope: 'global' | 'workspace' | 'both'
+  /** Registry destination, or `acp` to publish directly to each ACP session. */
+  mcpConfigScope: 'global' | 'workspace' | 'both' | 'acp'
   /** Absolute override for the agy MCP registry file. Empty = <agy home>/.gemini/config/mcp_config.json */
   mcpConfigPath: string
   /** Comma-separated tool-name allowlist for the MCP bridge (empty = all non-internal). */

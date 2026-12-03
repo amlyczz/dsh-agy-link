@@ -23,6 +23,13 @@ export interface AcpProcessOptions {
   expectedIsolated?: boolean
 }
 
+export interface AcpStdioMcpServer {
+  name: string
+  command: string
+  args: string[]
+  env: Array<{ name: string; value: string }>
+}
+
 export interface AcpOpenSessionResult {
   sessionId: string
   status: AcpSessionOpenStatus
@@ -64,12 +71,13 @@ export async function restoreAcpSession(
   cwd: string,
   addDirs?: readonly string[],
   signal?: AbortSignal,
+  mcpServers: readonly AcpStdioMcpServer[] = [],
 ): Promise<{ sessionId: string; status: AcpSessionOpenStatus } | null> {
   if (signal?.aborted) throw new Error('ACP session restore aborted')
   const baseParams: Record<string, unknown> = {
     sessionId,
     cwd,
-    mcpServers: [],
+    mcpServers,
     ...(addDirs && addDirs.length > 0 ? { additionalDirectories: [...addDirs] } : {}),
   }
   try {

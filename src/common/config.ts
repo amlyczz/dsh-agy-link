@@ -75,7 +75,7 @@ function asString(v: unknown): string | undefined {
 
 /** `mcpConfigScope` is a closed enum: unknown values fall back to the default. */
 function asMcpConfigScope(v: unknown): PluginConfig['mcpConfigScope'] | undefined {
-  return v === 'global' || v === 'workspace' || v === 'both' ? v : undefined
+  return v === 'global' || v === 'workspace' || v === 'both' || v === 'acp' ? v : undefined
 }
 
 function asBool(v: unknown): boolean | undefined {
