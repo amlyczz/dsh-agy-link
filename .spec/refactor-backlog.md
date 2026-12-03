@@ -7,6 +7,13 @@
 - 抽取顺序按"纯函数 → 无状态分支 → 有状态协作"进行，避免一次动多个概念。
 - 每次抽取后 `check`/`lint:budget`/`build`/`test` 必须全绿，行为不变（已有测试即回归网）。
 
+## 2026-12-03 扫描（428 模块 / 79,507 行 / 0 环 / 0 方向违规；测试 247 文件 / 59,543 行）
+
+- 门禁：`check` / `lint:arch` / `lint:budget` / `build` 全绿；串行全量 **2242 项，2240 pass，2 skipped**。
+- 模块：无 >600 行；最高 `features/acp/run-attempt.ts` 582、`provider/attempt.ts` 575、`index.ts` 569、`provider/mapper/event-mapper.ts` 568。
+- 唯一发现：`media-route` 的四斜杠 `file:////C:/…` 在 Windows 返回 null（Linux CI 覆盖不到）→ 已修复并随 0.6.128 发布。
+- 结论：除上述修复外无高 ROI 低风险重构债项；本轮不做结构性改动。下次扫描 2026-12-08。
+
 ## 2026-11-24 扫描（342 模块 / 67,894 行 / 0 环 / 0 方向违规）
 
 | 模块 | 行数（抽取前） | 可抽出的职责 | 状态 |

@@ -223,6 +223,11 @@ function parseRawMediaUri(raw: string): string | null {
     }
   }
 
+  // `file:////C:/…` is rejected by fileURLToPath on Windows and reaches the
+  // fallback as `//C:/…`; the drive letter is the root, so the leading slashes
+  // are not a path. UNC (`//server/share`) has no drive letter and is untouched.
+  if (IS_WIN) p = p.replace(/^\/+([A-Za-z]:)/, '$1')
+
   if (IS_WIN) {
     const mntMatch = p.match(/^\/mnt\/([a-zA-Z])\/(.*)$/);
     if (mntMatch) p = `${mntMatch[1]!.toUpperCase()}:\\${mntMatch[2]!.replace(/\//g, '\\')}`;

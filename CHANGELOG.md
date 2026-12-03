@@ -1,5 +1,15 @@
 # Changelog
 
+## 0.6.128 (2026-12-03)
+
+### English
+
+- **Fix(media): a four-slash `file:////C:/…` URL now resolves on Windows too.** `fileURLToPath()` rejects that legacy form on Windows, and the manual fallback kept the path as `//C:/…`; `existsSync()` then failed, so a media reference in that shape returned nothing. The drive letter is the root, so the fallback now strips leading slashes before a drive letter while leaving UNC (`//server/share`) untouched. Found by the 2026-12-03 review: the existing suite already asserted "every platform", but CI only runs Linux, so the Windows branch had never executed.
+
+### 中文
+
+- **修复(媒体)：四斜杠 `file:////C:/…` 在 Windows 上也能解析。** `fileURLToPath()` 在 Windows 会拒绝这种遗留形式，手动兜底又把路径保留成 `//C:/…`；`existsSync()` 因此失败，这种形态的媒体引用会返回空。盘符就是根，兜底现在会在盘符前去掉多余的前导斜杠，同时保持 UNC（`//server/share`）不变。该问题由 2026-12-03 的全面体检发现：既有测试早已断言「每个平台」，但 CI 只在 Linux 上跑，Windows 分支从未真正执行。
+
 ## 0.6.127 (2026-12-02)
 
 ### English
