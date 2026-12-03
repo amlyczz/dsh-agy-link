@@ -73,6 +73,14 @@ export interface PluginConfig {
    * activity watchdog and `maxTurnMinutes` then bound the turn alone.
    */
   idleGraceMinutes: number
+  /** `--print-timeout` duration passed to the agy CLI (e.g. "60m"). Decoupled from `longToolIdleMinutes`. */
+  printTimeout: string
+  /** Numeric `--print-timeout` budget in ms when `printTimeout` is omitted or unparseable (default 60 min). */
+  printTimeoutMs: number
+  /** Reap tracked silent CLI `agy` children after this many ms of zero stdio activity (0 disables the idle reap). */
+  agyIdleKillMs: number
+  /** Enable background & post-request CLI `agy` process reaping. */
+  agyReaper: boolean
   /** Hard cap (minutes) on the credential-slot wait before release+retry; 0 = unlimited. */
   dispatchTimeoutMinutes: number
   /** Extra dispatch attempts after a credential-slot hard-cap timeout. */
@@ -445,6 +453,10 @@ export function defaultConfig(): PluginConfig {
     longToolIdleMinutes: 240,
     maxTurnMinutes: 0,
     idleGraceMinutes: 10,
+    printTimeout: '60m',
+    printTimeoutMs: 3_600_000,
+    agyIdleKillMs: 1_200_000,
+    agyReaper: true,
     /**
      * Hard cap (minutes) on waiting for the Windows credential slot before the
      * dispatch releases, backs off and retries (dispatchRetries). Each attempt

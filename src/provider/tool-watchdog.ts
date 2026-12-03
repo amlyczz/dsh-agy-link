@@ -2,6 +2,7 @@
 // is genuinely working (#33), keeps a bounded floor for bare generation, and
 // suspends the `root agent idle` reaper while a subagent wake-up is pending
 // (#124). Extracted from attempt.ts so that file stays a coherent recorder.
+import { parsePrintTimeoutMinutes } from '../common/config.ts'
 import type { AgyEvent, PluginConfig } from '../common/types.ts'
 import type { RunningProcess } from '../host/runner.ts'
 
@@ -57,10 +58,10 @@ function resolveWatchdogBudgets(cfg: PluginConfig, isBackgroundAux = false) {
     }
   }
   const longToolIdleMinutes = cfg.longToolIdleMinutes > 0 ? cfg.longToolIdleMinutes : 0
-  let printTimeoutMinutes = Math.max(
-    longToolIdleMinutes > 0 ? longToolIdleMinutes : Math.ceil(cfg.timeoutMs / 60_000),
-    Math.ceil(cfg.timeoutMs / 60_000),
-  )
+  // The CLI's own --print-timeout is independent of the in-process idle budget:
+  // longToolIdleMinutes only governs the tool-step watchdog, not how long agy
+  // itself is allowed to stream.
+  let printTimeoutMinutes = parsePrintTimeoutMinutes(cfg.printTimeout, cfg.printTimeoutMs, 60)
   if (cfg.maxTurnMinutes > 0 && printTimeoutMinutes > cfg.maxTurnMinutes) {
     printTimeoutMinutes = cfg.maxTurnMinutes
   }

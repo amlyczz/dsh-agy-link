@@ -12,6 +12,7 @@ import { isCmdShim, windowsQuote } from './bin.ts'
 import { backgroundTasksFrom } from './idle-line.ts'
 import { makeLineDecoder, consoleOutputEncoding } from './console.ts'
 import { nodeScriptEnv, withAgyQuietEnv } from './env.ts'
+import { touchAgyProcess, trackAgyProcess, untrackAgyProcess } from './reaper.ts'
 
 const IS_WIN = process.platform === 'win32'
 
@@ -72,6 +73,10 @@ export interface RunOptions {
    * Defaults to IDLE_BACKGROUND_GRACE_MS; tests shrink it to stay fast.
    */
   idleGraceMs?: number
+  /** Register this CLI child with the idle & post-request agyReaper. */
+  reaper?: boolean
+  /** Override idle reap budget (ms) when `reaper` is true (0 disables idle reap). */
+  idleKillMs?: number
 }
 
 export interface RunningProcess {
@@ -380,6 +385,7 @@ function attachOutputStreams(
   const stderrDecoder = makeLineDecoder(consoleOutputEncoding())
   child.stdout?.on('data', (chunk: Buffer) => {
     refreshWatchdog()
+    if (opts.reaper && child.pid !== undefined) touchAgyProcess(child.pid)
     // Any new output means agy woke up: a pending idle-grace kill is stale and
     // must not fire mid-turn (issue #124, subagent wake-up race).
     clearIdleGrace(state)
@@ -409,6 +415,7 @@ function attachOutputStreams(
       armIdleGrace(child, opts, state)
     } else if (opts.stderrKeepalive && !isBackgroundStderrNoise(line)) {
       refreshWatchdog()
+      if (opts.reaper && child.pid !== undefined) touchAgyProcess(child.pid)
     }
   }
   child.stderr?.on('data', (chunk: Buffer) => {
@@ -453,6 +460,7 @@ function awaitOutcome(
     const finish = (code: number | null, signal: NodeJS.Signals | null) => {
       if (state.settled) return
       state.settled = true
+      if (opts.reaper && child.pid !== undefined) untrackAgyProcess(child.pid)
       if (exitFallback) {
         clearTimeout(exitFallback)
         exitFallback = null
@@ -520,6 +528,9 @@ export function startAgyProcess(opts: RunOptions): RunningProcess {
   // (crash: WriteWrap.onWriteComplete write EPIPE). Swallow it — a dead child
   // is handled by the exit/close handlers below.
   const child = spawnAgyChild(opts, env, viaCmd, isNode)
+  if (opts.reaper && child.pid !== undefined) {
+    trackAgyProcess({ pid: child.pid, ...(opts.idleKillMs !== undefined ? { idleKillMs: opts.idleKillMs } : {}), kill: () => killTree(child) })
+  }
   const state = createRunState(opts)
   child.stdin?.on('error', () => {})
   writeInitialStdin(opts, child)

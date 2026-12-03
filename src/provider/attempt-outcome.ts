@@ -29,6 +29,8 @@ import { IDLE_GRACE_NO_REPLY_NOTICE, recoverFinalReply } from './idle-grace-repl
 import type { RunRecording } from '../host/recording.ts'
 import type { StreamJsonParser } from '../host/parser.ts'
 import type { RunningProcess } from '../host/runner.ts'
+import { killTree } from '../runtime/agy/process.ts'
+import { markRequestDone, untrackAgyProcess } from '../runtime/agy/reaper.ts'
 import {
   AbortedWaitError,
   WaitTimeoutError,
@@ -490,6 +492,14 @@ export async function handleAttemptOutcome(
     // stops showing the pre-turn snapshot (throttled host-side).
     if (input.account !== undefined) deps.onAccountUsed?.(input.account.id, input.family)
   } finally {
+    // Post-request reap: the CLI child may outlive the result (daemons it
+    // spawned keep stdout open). Mark the request done so the reaper can take
+    // it after the grace window instead of waiting out the idle budget.
+    if (cfg.agyReaper && ctx.proc?.child?.pid !== undefined) {
+      markRequestDone(ctx.proc.child.pid)
+      if (ctx.proc.child.exitCode === null && ctx.proc.child.signalCode === null) killTree(ctx.proc.child)
+      untrackAgyProcess(ctx.proc.child.pid)
+    }
     rec.settle(failure)
     if (!input.isAux && sessionKey !== '') {
       deps.backgroundObserver?.onAttemptSettled?.({

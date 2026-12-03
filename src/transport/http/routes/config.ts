@@ -14,14 +14,14 @@ const BOOLEAN_KEYS = new Set([
   'respectExternalSignIn', 'macFileAuthOnly', 'auxNeutralWorkspace', 'builtInMediaPreviewOnly',
   'autoWarmup', 'autoTranslate', 'translateSkipSameModel', 'translateBindConversation',
   'showHeaderBadge', 'showTranslateAction', 'showOrchestration', 'nativeSubagents', 'poolWideCatalog',
-  'reapStrayAcp',
+  'reapStrayAcp', 'agyReaper',
 ])
 
 const STRING_KEYS = new Set([
   'agent', 'defaultModel', 'workspaceRoot', 'warmupTimezone',
   'orchestratorPlannerModel', 'orchestratorExecutorModel',
   'translateModel', 'translateTargetLanguage',
-  'imageModel', 'imageOutputDir', 'btwModel',
+  'imageModel', 'imageOutputDir', 'btwModel', 'printTimeout',
 ])
 
 const EFFORT_KEYS = new Set([
@@ -45,6 +45,8 @@ const INT_BOUNDS: Record<string, [number, number, string]> = {
   imageTimeoutMs: [5_000, 600_000, 'imageTimeoutMs must be an integer between 5000 and 600000'],
   imageMaxBytes: [1024, 100 * 1024 * 1024, 'imageMaxBytes must be an integer between 1024 and 104857600'],
   imageRetries: [0, 5, 'imageRetries must be an integer between 0 and 5'],
+  printTimeoutMs: [60_000, 24 * 3_600_000, 'printTimeoutMs must be an integer between 60000 and 86400000'],
+  agyIdleKillMs: [0, 24 * 3_600_000, 'agyIdleKillMs must be an integer between 0 and 86400000 (0 disables the idle reap)'],
 }
 
 export function validateConfigValue(key: string, value: unknown): string | null {
