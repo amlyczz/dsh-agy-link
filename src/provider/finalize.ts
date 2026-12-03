@@ -173,6 +173,13 @@ function writeSuccessBinding(input: FinalizeInput): void {
     messages: input.messages,
   })
   const previous = input.binding?.conversationId === finalId ? input.binding : undefined
+  // The watermark is a HIGH-WATER mark for THIS conversation (issue #273): a
+  // turn whose message list is momentarily shorter (telemetry pruning, an aux
+  // hop's borrowed prefix) must not move it down, or the compaction heuristic
+  // can never trip again and an oversized conversation is resumed forever. A
+  // conversation change starts from zero, because the old mark says nothing
+  // about the new one.
+  const watermarkBaseline = input.binding === undefined || input.binding.conversationId === finalId ? prevCount : 0
   const confirmed = input.rec.getResultEvent()?.ok && !input.outcome.idleGraceTerminated
   const inputTokens = confirmed ? resolveInputTokens(input, previous) : previous?.lastInputTokens
   const oldTokens = previous?.lastInputTokens ?? 0
@@ -182,7 +189,7 @@ function writeSuccessBinding(input: FinalizeInput): void {
   const resolvedCwd = input.binding?.cwd || input.cwd
   input.store.set(input.sessionAccountKey, {
     conversationId: finalId,
-    lastMessageCount: input.messages.length,
+    lastMessageCount: Math.max(watermarkBaseline, input.messages.length),
     updatedAt: Date.now(),
     model: input.activeModel,
     sentImageIds: mergeSentImageIds(input.binding?.sentImageIds, input.newlySentImageIds),

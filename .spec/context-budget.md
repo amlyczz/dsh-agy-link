@@ -48,6 +48,7 @@
 未发送过的媒体引用按水位去重后随回合投递（`collectUnsentMediaRefs` / `mergeSentImageIds`）；历史附件不会被重复附上，超量时按最新优先、`maxSentImageIds` 截断：
 
 - **时间线保真（历史附件 vs 本轮附件）**：触发首次换号（`first`）或外来增量（`foreign`）摘要时，摘要跨度内的历史用户附件同样落盘到 `media/` 并记入 `sentImageIds`，但以客观路径注释（`[earlier <kind> attachment: ...]`）**原位写回对应历史 `User:` 行**，不作为当前轮 `inlineImages` 塞入 ACP，避免新账号把早期参考图误判为本轮新指令；只有本轮 `trailingUser` 新发附件才附于当前请求与 ACP `inlineImages`。
+- **水位只升不降（issue #273）**：`binding.lastMessageCount` 是**同一 `conversationId` 的高水位**，任何「看起来不是压缩」的收缩都不得把它下调——包括遥测/插件消息被裁剪、以及非持久化辅助调用借用主会话历史前缀。下调会永久抬高压缩检测的门槛（例：曾经 40 条压缩到 9 条的会话，若水位被改成 9，此后必须跌破 7 才可能被识别），于是一个 28 万 token 的旧 `conversationId` 会被无限续用、每回合 403。`resolvePromptBinding` 的收缩分支只保留水位；`writeSuccessBinding` / `persistBindingOnResult` 以 `max(基线, 本轮条数)` 写入，且 `conversationId` 变化时基线归零（旧会话的水位对新会话没有意义）。
 - **失败水位不误前移**：`persistFailureBinding` 在已绑定会话失败且未实质消费本轮 prompt（非中途 Stop/超时中断，如 `PROCESS_EXIT` / `RATE_LIMIT` / `NETWORK`）时，必须保持原 `binding.lastMessageCount` 不前移，避免重试或切回时漏发 `foreign` 增量；若 `writeSuccessBinding` / `persistBindingOnResult` 观测到绑定水位从 `>= 5` 突降至 `<= 2`，记录 `[watermark-drop]` 诊断日志以供根因追踪。
 - 支持 `image/*`（走 `view_file`）、`application/pdf`、`audio/*`（自动剥离 `; codecs=...` 参数与常见别名）、`video/*`（三者均走 `read_file`）。
 - 体积上限隔离：图片受 `mediaMaxBytes`（默认 10 MiB）约束；PDF / 音频 / 视频受 `mediaMaxFileBytes`（`DSH_AGY_MEDIA_MAX_FILE_BYTES`，默认 20 MiB，对齐 `agy` 原生附件上限）约束。

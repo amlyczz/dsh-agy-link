@@ -1,5 +1,19 @@
 # Changelog
 
+## 0.6.131 (2026-12-04)
+
+### English
+
+- **Fix(provider): a background call can no longer corrupt the session's conversation watermark, and the watermark is now a high-water mark (issue #273).** `resolvePromptBinding()` resolved the session binding even when `persistBinding` was false, so a `session-title` / `compaction` / host-declared aux call that shares the main `sessionId` fell through to the shrink branch and wrote a **smaller** `lastMessageCount` back to `sessions.json` while keeping the old `conversationId`. The compaction heuristic then had a lowered goalpost: a session that once compacted from 40 messages to 9 could never trip it again, and the oversized conversation (observed at 282k input tokens) stayed pinned — every turn resumed it and failed with 403 even after repeated `/compact`. Non-persisting calls now return before touching the store at all, and the watermark is monotonic per conversation: the shrink branch no longer lowers it, and both write sites (`writeSuccessBinding`, `persistBindingOnResult`) store `max(baseline, messages.length)`, with the baseline reset to zero whenever the `conversationId` changes. A shrink that is not a compaction is telemetry pruning and must not move the goalposts; a real compaction still trips the heuristic against the original depth.
+- **Fix(provider,host): auxiliary calls are isolated from the main session (issue #262 follow-up).** Three gaps the #262 fix left behind: synthetic goal/plan/ask continuations, live goal/plan lookups and `RunRecording` replay were guarded by `!isCustomAux` instead of `!isAux`, so a known aux call carrying the main session's history could short-circuit or replay the main turn; host-declared purposes were missing from `isBackgroundAux`, so they ran without the bounded watchdog budget; and a whitespace-only `purpose` / `system` was treated as a real value. All aux calls now skip the continuation paths, keep the bounded background budgets (with the host's requested reasoning effort), and blank values are treated as absent.
+- **Fix(provider): an unresolved `h:session:<hash>` workspace says so (issue #263).** When the id does not resolve to a session, the one-time warning now names the likely cause — another plugin or middleware rewriting `options.sessionId` — and the `workspaceRoot` workaround. Ordinary unresolved ids keep the previous wording.
+
+### 中文
+
+- **修复(provider)：辅助调用不再破坏会话的 conversation 水位，且水位改为只升不降（issue #273）。** `resolvePromptBinding()` 即使在 `persistBinding` 为 false 时也会解析会话绑定，于是共享主会话 `sessionId` 的 `session-title` / `compaction` / 宿主自定义 purpose 调用会落进收缩分支，把**更小**的 `lastMessageCount` 写回 `sessions.json`，同时保留旧的 `conversationId`。压缩检测的门槛因此被永久抬高：曾经 40 条压缩到 9 条的会话再也无法触发判定，那个超大会话（实测 282k input tokens）被一直续用——每回合都续上它并 403，反复 `/compact` 也无效。现在非持久化调用在触碰存储之前就直接返回；水位对同一会话**只升不降**：收缩分支不再下调，两处写入（`writeSuccessBinding`、`persistBindingOnResult`）都写 `max(基线, 本轮条数)`，且 `conversationId` 变化时基线归零。非压缩的收缩只是遥测裁剪，不该移动门槛；真实压缩仍按原始深度触发判定。
+- **修复(provider/host)：辅助调用与主会话彻底隔离（issue #262 跟进）。** #262 的修复留下三处缺口：goal/plan/ask 合成续跑、live goal/plan 查询与 `RunRecording` 回放用的是 `!isCustomAux` 而不是 `!isAux`，携带主会话历史的已知辅助调用仍可能短路或回放主回合；宿主自定义 purpose 未纳入 `isBackgroundAux`，跑起来没有有界看门狗预算；纯空白的 `purpose` / `system` 被当成真实值。现在所有辅助调用都跳过续跑路径、保留有界后台预算（同时保留宿主请求的推理档位），空白值按缺省处理。
+- **修复(provider)：`h:session:<hash>` 解析不到工作区时给出原因（issue #263）。** 当该 id 解析不到会话时，一次性告警现在会点明可能的原因——另一个插件或中间件改写了 `options.sessionId`——以及 `workspaceRoot` 兜底方案；普通解析失败的告警文案保持不变。
+
 ## 0.6.130 (2026-12-03)
 
 ### English
