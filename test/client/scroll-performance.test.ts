@@ -419,7 +419,12 @@ test('perf P0-5: tool-seats scopes notifications per run and defers mid-scroll f
 test('perf P2: /orchestration emits ETag/304 and orchestration client skips unchanged payloads', async (t) => {
 	// 1. Server route ETag + 304 check
 	const routes = new Map<string, Route['handler']>();
-	registerOrchestration((r) => routes.set(r.path, r.handler), {} as never);
+	// The route consults `showOrchestration` (issue #269), so the fixture must
+	// answer `getConfig()` like the real HostServices does.
+	registerOrchestration(
+		(r) => routes.set(r.path, r.handler),
+		{ getConfig: () => ({ showOrchestration: true }) } as never,
+	);
 	const handler = routes.get('/plugins/agy-link/orchestration')!;
 
 	const invokeRoute = async (headers: Record<string, string> = {}) => {

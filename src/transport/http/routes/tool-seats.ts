@@ -8,8 +8,15 @@ import type { HostServices } from '../../../host/services.ts'
 import { toolSeatsForRun } from '../../../features/orchestration/tool-seats.ts'
 import { queryParam, runRoute, sendJson, type RawRes, type RouteRegistrar } from '../respond.ts'
 
-function handleToolSeats(_services: HostServices, req: unknown, res: unknown): void {
+function handleToolSeats(services: HostServices, req: unknown, res: unknown): void {
   runRoute(res, async () => {
+    // Same contract as `/orchestration` (issue #269): the seat badges are part
+    // of the orchestration UI, so a disabled feature answers empty instead of
+    // resolving attribution for cards nobody can read.
+    if (services.getConfig().showOrchestration === false) {
+      sendJson(res as RawRes, 200, { ok: true, disabled: true, seats: {} })
+      return
+    }
     const run = queryParam(req, 'run')
     sendJson(res as RawRes, 200, { ok: true, seats: toolSeatsForRun(run) })
   })

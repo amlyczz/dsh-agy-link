@@ -37,8 +37,13 @@ export interface OrchestrationButtonProps {
 export function OrchestrationButton(props: OrchestrationButtonProps): unknown {
   const { status } = useAgyStatus()
   const sessionId = typeof props.sessionId === 'string' ? props.sessionId : ''
-  const { snapshot, unavailable } = useOrchestration(sessionId)
-  if (!isUiVisible(status, 'showOrchestration') || !canOpenOrchestrationTab(status)) return null
+  // Pass the visibility decision INTO the hook: calling it unconditionally kept
+  // a 1.2s/5s `/orchestration` poll alive while the chip itself was hidden
+  // (issue #269). `enabled` is a hook dependency, so flipping the toggle starts
+  // or stops the loop without remounting.
+  const visible = isUiVisible(status, 'showOrchestration') && canOpenOrchestrationTab(status)
+  const { snapshot, unavailable } = useOrchestration(sessionId, visible)
+  if (!visible) return null
   const liveRunning = Math.max(0, Math.floor(props.liveRunning ?? 0))
   const style = { padding: '2px 8px', fontSize: '11px', gap: '4px' } as const
   const open = (): void => {

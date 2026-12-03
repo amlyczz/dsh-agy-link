@@ -79,6 +79,8 @@ export interface OrchestrationSnapshot {
 
 export interface OrchestrationResponse {
   ok?: boolean
+  /** The host runs with `showOrchestration: false`; there is nothing to poll for. */
+  disabled?: boolean
   orchestration: OrchestrationSnapshot | null
 }
 
@@ -92,5 +94,7 @@ export interface ToolSeatEntry {
 
 export interface ToolSeatsResponse {
   ok?: boolean
+  /** The host runs with `showOrchestration: false`: no attribution to fetch. */
+  disabled?: boolean
   seats: Record<string, ToolSeatEntry>
 }

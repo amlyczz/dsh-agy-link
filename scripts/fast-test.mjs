@@ -94,6 +94,8 @@ const PREFIX_TEST_MAP = [
   ['src/client/toolview/', ['test/client/toolview.test.ts', 'test/client/run-code-view.test.ts']],
   ['src/client/sections/', ['test/client/client-render.test.ts', 'test/client/client-account-card-style.test.ts', 'test/client/catalog-rows.test.ts', 'test/client/orchestration-header.test.ts', 'test/client/subagent-panel.test.ts', 'test/client/session-badge.test.ts']],
   ['src/client/orchestration/', ['test/client/orchestration-header.test.ts', 'test/client/orchestration-seats.test.ts']],
+  ['src/transport/http/routes/orchestration.ts', ['test/transport/http-contract-orchestration-toggle.test.ts', 'test/transport/http-contract-surface.test.ts']],
+  ['src/transport/http/routes/tool-seats.ts', ['test/transport/http-contract-orchestration-toggle.test.ts', 'test/client/orchestration-seats.test.ts']],
   ['src/client/hooks/', ['test/client/client-api.test.ts', 'test/client/client-render.test.ts']],
   ['src/client/ui/', ['test/client/modal-overlay-isolation.test.ts', 'test/client/client-render.test.ts']],
 ]
