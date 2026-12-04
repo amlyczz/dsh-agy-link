@@ -438,18 +438,9 @@ export function createHostServices(ctx: Context, entryConfig: Record<string, unk
     enterBridgeStep: options => {
       const bridge = bridgeState.bridge
       if (!bridge) return undefined
-      // A new model step changes the admitted tool set; wake the bridge's
-      // list_changed loop before agy asks for tools (issue #257).
-      bridge.noteToolsChanged()
-      const lease = enterHostStep(ctx, bridgeSteps, options, mcpServerKey(bridge.port))
-      if (!lease) return undefined
-      const close = lease.close
-      return {
-        ...lease,
-        close: () => {
-          try { close() } finally { bridge.noteToolsChanged() }
-        },
-      }
+      // Notify `bridge.mjs` when a step actually binds or releases (issue #257)
+      // instead of firing before bind or during a held `agy_tool` replay cut.
+      return enterHostStep(ctx, bridgeSteps, options, mcpServerKey(bridge.port), () => bridge.noteToolsChanged())
     },
     getConfig,
     catalog,

@@ -212,8 +212,10 @@ export function startMcpBridge(opts: {
         const tools = prepareMcpTools(rawTools, undefined, opts.alwaysLoadMaxBytes?.() ?? 0)
         // An empty list with no step binding is a capability state, not "every
         // tool was filtered": say so, so a client can tell the two apart
-        // (issue #257). MCP clients ignore unknown fields.
-        sendJson(res, 200, { tools, ...(noStep ? { reason: 'no-step-binding' } : {}) })
+        // (issue #257). Carry the current epoch so `bridge.mjs` can park on
+        // `/tools/wait` without racing a concurrent rebind. MCP clients ignore
+        // unknown fields.
+        sendJson(res, 200, { tools, ...(noStep ? { reason: 'no-step-binding', epoch: toolChanges.current() } : {}) })
         return;
       }
       if (req.method === 'POST' && (url === '/call' || url === '/mcp/call')) {

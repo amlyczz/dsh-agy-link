@@ -60,11 +60,36 @@ function stepToolsOf(context: {
   }
 }
 
+/**
+ * Compare two captured tool selections without mistaking a freshly wrapped
+ * DSH 0.2.3 `toolStep` adapter object for a real tool-set change.
+ */
+function sameAdmittedTools(
+  prev: AssemblyStep | undefined,
+  next: { toolSet: StepToolSet; toolStep?: StepToolSelection },
+): boolean {
+  if (!prev) return false
+  if (prev.toolSet === next.toolSet) return true
+  if (prev.toolStep && next.toolStep) {
+    const a = prev.toolStep.declarations
+    const b = next.toolStep.declarations
+    return a.length === b.length && a.every((entry, idx) => entry.name === b[idx]?.name)
+  }
+  return false
+}
+
+interface LeaseEntry {
+  readonly stop: AbortController
+  readonly signal: AbortSignal
+  held: boolean
+  readonly release: () => void
+}
+
 // The host owns the admitted set. Only an active generation may borrow it.
 export class BridgeSteps {
   private readonly assemblies = new WeakMap<object, AssemblyStep>()
   private readonly owners = new WeakMap<object, { key: string; token: string }>()
-  private readonly leases = new WeakMap<object, AbortController>()
+  private readonly leases = new WeakMap<object, LeaseEntry>()
   private readonly active = new Map<string, BridgeStep & { stop: AbortController }>()
 
   private revoke(token: string): void {
@@ -76,8 +101,11 @@ export class BridgeSteps {
     const { agent, signal } = context
     const tools = stepToolsOf(context)
     if (agent && signal && tools) {
+      const prevAssembly = this.assemblies.get(agent)
       const previous = this.owners.get(agent)
-      if (previous && this.assemblies.get(agent)?.toolSet !== tools.toolSet) this.revoke(previous.token)
+      if (previous && (prevAssembly?.signal !== signal || !sameAdmittedTools(prevAssembly, tools))) {
+        this.revoke(previous.token)
+      }
       this.assemblies.set(agent, { agent, signal, ...tools })
     }
   }
@@ -86,14 +114,24 @@ export class BridgeSteps {
     agent: object | undefined,
     options: Pick<GenerateOptions, 'tools' | 'signal'> & { sessionId?: string; purpose?: string },
     runInInitiator?: <T>(fn: () => T) => T,
+    onChange?: () => void,
   ) {
     const assembly = agent && this.assemblies.get(agent)
     if (!agent || !assembly || assembly.signal.aborted || !options.signal ||
       options.signal !== assembly.signal || String(options.sessionId) !== String(assembly.agent.session.id) ||
       (options.purpose && options.purpose !== 'chat')) return
-    this.leases.get(agent)?.abort()
+    const prevLease = this.leases.get(agent)
+    // Preserve a held continuation lease until this step atomically binds or
+    // exits, eliminating the `no-step-binding` window during `agy_tool` replay.
+    let handoff: LeaseEntry | undefined
+    if (prevLease) {
+      if (prevLease.held && !prevLease.stop.signal.aborted && prevLease.signal === assembly.signal) {
+        handoff = prevLease
+      } else {
+        prevLease.release()
+      }
+    }
     const stop = new AbortController()
-    this.leases.set(agent, stop)
     const signal = AbortSignal.any([assembly.signal, stop.signal])
     const step: BridgeStep & { stop: AbortController } = {
       ...assembly,
@@ -105,13 +143,48 @@ export class BridgeSteps {
         : {}),
     }
     let token: string | undefined
-    const close = () => {
+    let heldUntil: Promise<void> | undefined
+    let released = false
+    const releaseHandoff = () => {
+      if (!handoff) return
+      const prev = handoff
+      handoff = undefined
+      prev.release()
+    }
+    const release = () => {
+      if (released) return
+      released = true
+      assembly.signal.removeEventListener('abort', release)
+      const wasActive = token !== undefined && this.active.get(token) === step
       stop.abort()
-      if (token && this.active.get(token) === step) this.revoke(token)
+      if (wasActive && token !== undefined) this.revoke(token)
+      releaseHandoff()
+      if (wasActive) onChange?.()
+    }
+    const entry: LeaseEntry = { stop, signal: assembly.signal, held: false, release }
+    this.leases.set(agent, entry)
+    assembly.signal.addEventListener('abort', release, { once: true })
+    const hold = (until: Promise<void>) => {
+      if (token === undefined || released || stop.signal.aborted || assembly.signal.aborted) return
+      heldUntil = until
+      entry.held = true
+    }
+    const close = () => {
+      if (released) return
+      if (heldUntil === undefined || assembly.signal.aborted || this.leases.get(agent) !== entry) {
+        release()
+        return
+      }
+      const pending = heldUntil
+      heldUntil = undefined
+      void pending.finally(() => {
+        release()
+      })
     }
     const bind = (key: string) => {
       step.signal.throwIfAborted()
       if (this.assemblies.get(agent) !== assembly) throw new Error('The host step has ended')
+      if (this.leases.get(agent) !== entry) throw new Error('The host step has been superseded')
       let owner = this.owners.get(agent)
       if (!owner || owner.key !== key) {
         if (owner) this.revoke(owner.token)
@@ -119,11 +192,16 @@ export class BridgeSteps {
         this.owners.set(agent, owner)
       }
       token = owner.token
-      if (this.active.get(token) !== step) this.revoke(token)
+      const prevActive = this.active.get(token)
+      // Install the new step before releasing the handed-off lease so a
+      // concurrent /tools or /call request never observes an unbound gap.
       this.active.set(token, step)
+      if (prevActive && prevActive !== step) prevActive.stop.abort()
+      releaseHandoff()
+      onChange?.()
       return token
     }
-    return { bind, close, resume: () => {
+    return { bind, hold, close, resume: () => {
       const owner = this.owners.get(agent)
       if (owner) bind(owner.key)
     } }
@@ -187,14 +265,20 @@ function boundaryFor<T>(agents: AgentsWithInitiator | undefined, agent: object, 
   return <R>(fn: () => R): R => (stillTheSameLiveAgent() ? agents.withInitiator!(agent, fn) : fn())
 }
 
-export function enterHostStep(ctx: Context, steps: BridgeSteps, options: Parameters<BridgeSteps['enter']>[1], serverName = '') {
+export function enterHostStep(
+  ctx: Context,
+  steps: BridgeSteps,
+  options: Parameters<BridgeSteps['enter']>[1],
+  serverName = '',
+  onChange?: () => void,
+) {
   if (!options.sessionId) return
   const agents = ctx.get('agents') as AgentsWithInitiator | undefined
   const agent = agents?.get(options.sessionId)
   // Only re-enter DSH's initiator AsyncLocalStorage boundary for calls backed by
   // a live capability token captured inside the agent's own active driver.
   const runInInitiator = agent !== undefined ? boundaryFor(agents, agent, options.sessionId) : undefined
-  const lease = steps.enter(agent, options, runInInitiator)
+  const lease = steps.enter(agent, options, runInInitiator, onChange)
   return lease && { ...lease, serverName }
 }
 
