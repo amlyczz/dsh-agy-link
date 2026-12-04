@@ -141,6 +141,8 @@ export function mcpRegistryTargets(
   isolatedHome: (dir: string) => NodeJS.ProcessEnv,
   cwd: string,
 ): string[] {
+  // Session-only ACP registration must never touch agy's on-disk registries.
+  if (cfg.mcpConfigScope === 'acp') return []
   const targets: string[] = []
   if (cfg.mcpConfigScope === 'global' || cfg.mcpConfigScope === 'both') {
     targets.push(agyMcpConfigPath(cfg.mcpConfigPath))

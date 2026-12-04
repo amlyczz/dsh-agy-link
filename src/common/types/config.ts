@@ -210,12 +210,14 @@ export interface PluginConfig {
   /** Protect third-party MCP servers by auto-wrapping invalid array JSON Schemas (independent of mcpBridge, default: true). */
   mcpSchemaDoctor: boolean
   mcpBridgeScope: 'all' | 'host-only'
-  /** Where the bridge publishes its MCP entry. `agy` 1.4+ only reads the global registry. */
-  mcpConfigScope: 'global' | 'workspace' | 'both'
+  /** Registry destination, or `acp` to publish directly to each ACP session. */
+  mcpConfigScope: 'global' | 'workspace' | 'both' | 'acp'
   /** Absolute override for the agy MCP registry file. Empty = <agy home>/.gemini/config/mcp_config.json */
   mcpConfigPath: string
   /** Comma-separated tool-name allowlist for the MCP bridge (empty = all non-internal). */
   mcpToolAllowlist: string
+  /** Let the DSH executor authorize its own session-scoped subagent tools. */
+  mcpUseHostToolPolicy: boolean
   /**
    * Opt-in per-tool wire-byte cap for `antigravity/alwaysLoad` (0 = disabled, default).
    * When > 0, bridged tools whose serialized definition exceeds this cap omit
@@ -252,10 +254,8 @@ export interface PluginConfig {
    */
   proxyUrl: string
   /**
-   * Optional CloudCode endpoint override passed to agy as `CLOUD_CODE_URL`
-   * (issue #265). Empty = agy's built-in upstream. Opt-in: it redirects model
-   * traffic carrying account OAuth material to whatever endpoint is named, so
-   * it is not enabled by default and never applies to quota probes.
+   * Opt-in `CLOUD_CODE_URL` override for model traffic (issue #265). Empty =
+   * agy's upstream; never deletes an inherited value; quota probes ignore it.
    */
   cloudCodeUrl: string
   /**
@@ -527,6 +527,7 @@ export function defaultConfig(): PluginConfig {
     mcpConfigScope: 'global',
     mcpConfigPath: '',
     mcpToolAllowlist: '',
+    mcpUseHostToolPolicy: false,
     mcpAlwaysLoadMaxBytes: 0,
     rateLimitPerMinute: 0,
     autoFallbackModel: false,

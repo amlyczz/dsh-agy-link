@@ -132,3 +132,9 @@ agy 在等待自己派发的工作时会打印 `root agent idle; waiting for N b
   - `buildDigest()`（`src/provider/prompt-text.ts`）将历史中的 `Error: unknown tool "agy_tool"` 工具结果改写为中性提示，避免下一轮 `agy` 被误导去排查 `"agy_tool"`；
   - 客户端 `AgyMirrorToolView`（`src/client/toolview/`）与服务端 `presentMirrorResult()`（`src/provider/mirror/present.ts`）将该错误识别为非工具失败（`data-state="ok"` / 不置 `exitCode: 1`），展示「插件重载期间跳过结果回放」提示，真实工具报错保持原样标红。
 - **锚点**：`test/provider/mirror-tool-unavailable.test.ts`、`test/integration/inject-race.test.ts`。
+
+## agy CLI 子进程回收与 `--print-timeout` 解耦（2026-12-05）
+
+- **回收器**（`src/runtime/agy/reaper.ts`）：`startAgyProcess` 在 spawn 后登记 `{pid, idleKillMs, kill: killTree}`；stdout / stderr keepalive 调 `touchAgyProcess`；解析到 `result` 事件与 attempt `finally` 调 `markRequestDone`；子进程退出时 `untrackAgyProcess`。一个 120s `unref()` 的共享扫描只处理「已结束请求且静默 >5s」或「静默 > idleKillMs（默认 20 分钟）」的进程。**绝不在 attempt `finally` 里立刻 kill**：后台任务可能正在写完成通知，提前杀会破坏跨轮唤醒。
+- **关闭开关**：`agyReaper: false` / `DSH_AGY_REAPER=0` 整体关闭；`agyIdleKillMs: 0` 只关闭 idle 半区。`stopAgyReaper()` 挂在插件 reload 的 `ctx.effect` 上。
+- **`--print-timeout` 独立**：`printTimeout`（默认 `4h`，即历史生效值 240m）/ `printTimeoutMs` 只决定 agy 自身可流式输出多久；`longToolIdleMinutes` 只治理进程内工具步骤看门狗。aux/背景分支仍 ≤10 分钟，`maxTurnMinutes` 仍是硬上限。锚点：`test/runtime/agy-reaper.test.ts`、`test/provider/compaction-resilience.test.ts`。

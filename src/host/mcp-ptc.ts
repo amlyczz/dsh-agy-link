@@ -28,7 +28,9 @@ export interface PtcToolsServiceView {
 }
 
 export function isPtcCollapsedSchemas(schemas: readonly { name: string }[] | undefined): boolean {
-  return Boolean(schemas && schemas.some(tool => tool.name === 'run_code'))
+  // Only the FOLDED shape counts: `[run_code]` and nothing else. A normal step
+  // that happens to include `run_code` alongside its real tools is not PTC.
+  return Boolean(schemas && schemas.length === 1 && schemas[0]?.name === 'run_code')
 }
 
 export function resolveStepSchemas(
@@ -39,7 +41,13 @@ export function resolveStepSchemas(
   if (!isPtcCollapsedSchemas(step.schemas) || !svc) return step.schemas
   try {
     const unfolded = svc.schemas(step.agent, step.toolSet)
-    if (Array.isArray(unfolded) && unfolded.length > 0) return unfolded
+    if (Array.isArray(unfolded) && unfolded.length > 0) {
+      // Never widen past what this step admits: `run_code` is an executor, not
+      // a licence to call a tool the step did not declare.
+      const admitted = new Set(step.toolSet.view(step.agent).keys())
+      const filtered = unfolded.filter(tool => admitted.has(tool.name))
+      if (filtered.length > 0) return filtered
+    }
   } catch {
     // Host tools service may not accept (agent, toolSet) in older versions or mocks.
   }

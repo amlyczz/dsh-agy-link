@@ -1,9 +1,6 @@
-// Execute one AttemptInput over the persistent `agy acp` session pool,
-// populating the same RunRecording + finalizeAttempt lifecycle as the CLI path.
-// Failure evidence is per-turn: the process outlives a single prompt, so its
-// stderr ring and its --log-file are sliced from the offsets captured before the
-// prompt. Feeding the whole tail into classifyFailure made an old proxy blip
-// blame a later healthy turn.
+// Run an attempt through the persistent ACP pool and share the CLI recording lifecycle.
+// Slice stderr and logs at the offsets captured before the prompt so a prior
+// turn's errors cannot affect the current turn's failure classification.
 import {
   Err,
   extractAgyQuotaBanner,
@@ -35,6 +32,7 @@ import { noteContextWindow } from './context-window.ts'
 import { AcpBannerGate } from './banner-gate.ts'
 import type { AcpProcess } from './client.ts'
 import type { AcpSessionPool } from './pool.ts'
+import type { AcpStdioMcpServer } from './session-ops.ts'
 import { buildPromptFailure } from './prompt-failure.ts'
 import { acpPromptResultToAgyEvent, acpUpdateToAgyEvents, createAcpStreamState } from './protocol.ts'
 import { rebuildAcpSession } from './rebuild.ts'
@@ -137,7 +135,7 @@ async function runAcpPrompt(opts: {
       (s) => wiring.noteTranscriptSample(s),
     )
 
-  const unbindPermission = bindAcpPermissionBridge(proc, sid, input, deps)
+  const unbindPermission = bindAcpPermissionBridge(proc, sid, input, deps, streamState.dshApprovalRejections)
   let warnedRestrictedSubagent = false
   try {
     subTracker?.start()
@@ -339,6 +337,7 @@ export async function runAcpAttempt(
   deps: AttemptDeps,
   input: AttemptInput,
   slot: AttemptSlot,
+  mcpServers?: readonly AcpStdioMcpServer[],
 ): Promise<RunRecording | null> {
   const { cfg, account, sessionKey, workspaceRoot } = input
   if (input.signal?.aborted) {
@@ -420,6 +419,7 @@ export async function runAcpAttempt(
         cwd: sessionCwd,
         ...(resumeId ? { resumeId } : {}),
         addDirs: mergedSessionDirs,
+        ...(mcpServers ? { mcpServers } : {}),
         model: resolveModelSlug(input.activeModel || cfg.defaultModel),
         ...(input.effort ? { effort: input.effort } : {}),
         mode: input.permissionMode,
@@ -429,7 +429,7 @@ export async function runAcpAttempt(
       sid = opened.sessionId
       openedStatus = opened.resumeFailed ? 'rebuilt' : opened.status
       if (opened.resumeFailed) {
-        const rebuilt = await rebuildAcpSession({ deps, input, proc, previousSid: sid, workspaceRoot })
+        const rebuilt = await rebuildAcpSession({ deps, input, proc, previousSid: sid, workspaceRoot, ...(mcpServers ? { mcpServers } : {}) })
         sid = rebuilt.sid
         prompt = rebuilt.prompt
       }

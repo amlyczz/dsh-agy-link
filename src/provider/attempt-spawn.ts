@@ -95,7 +95,7 @@ export async function startAttemptProcess(
     ...(sessionKey === '' ? {} : { sessionId: sessionKey }),
     telemetryFlags: cfg.disableTelemetry,
   })
-  if (input.bridgeRoute) env.DSH_MCP_ROUTE = input.bridgeRoute
+  if (input.bridgeRoute && cfg.mcpConfigScope !== 'acp') env.DSH_MCP_ROUTE = input.bridgeRoute
   else delete env.DSH_MCP_ROUTE
 
   let proc: RunningProcess

@@ -117,10 +117,9 @@ export interface AttemptDeps {
    * credential), which turns an identity mismatch into a hard failure.
    */
   reinstallCredentialSlot?: (account: ManagedAccount) => boolean
-  /**
-   * Bridge ACP `session/request_permission` prompts to DSH's user-approval
-   * service when permissionMode is `'auto'` or `'accept-edits'`.
-   */
+  /** True for a call relayed to the live DSH executor for authorization. */
+  hostOwnsMcpApproval?: (name: string) => boolean
+  /** Bridge ACP permission prompts to DSH's interactive approval service. */
   requestApproval?: (req: {
     sessionKey: string
     toolName: string

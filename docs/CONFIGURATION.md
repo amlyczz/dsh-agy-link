@@ -89,14 +89,21 @@ Resolution order (highest first): `DSH_AGY_*` environment variable → runtime o
 | `askTool` | `—` | `false` | Expose the `agy_ask` delegation tool |
 | `mcpBridge` | `DSH_AGY_MCP_BRIDGE` | `false` | Expose the current DSH model step’s tools to agy. Requires a host that supplies the 0.2.2 step tool set. Without a bound step the bridge advertises no tools. |
 | `mcpBridgeScope` | `DSH_AGY_MCP_BRIDGE_SCOPE` | `all` | `all` exposes the admitted tools. `host-only` omits basic file and terminal tools such as `read`, `edit` and `bash`. Both respect `mcpToolAllowlist` and keep the host-projected PTC executor `run_code` if allowed. Set the scope in Settings → Runtime controls or the plugin config. |
-| `mcpConfigScope` | `DSH_AGY_MCP_CONFIG_SCOPE` | `global` | `global` / `workspace` / `both` |
+| `mcpConfigScope` | `DSH_AGY_MCP_CONFIG_SCOPE` | `global` | `global` / `workspace` / `both` / `acp`. In `acp` mode, pass the bridge directly to each ACP session and leave on-disk MCP registries untouched. CLI fallback does not expose this bridge. |
 | `mcpConfigPath` | `DSH_AGY_MCP_CONFIG_PATH` | `''` | Explicit agy MCP config path |
 | `mcpToolAllowlist` | `DSH_AGY_MCP_TOOL_ALLOWLIST` | `''` | Only expose these MCP tools (comma separated) |
+| `mcpUseHostToolPolicy` | `—` | `false` | In `acp` + `host-only` bridge mode, let the live DSH step authorize its five native subagent tools. |
 | `mcpAlwaysLoadMaxBytes` | `DSH_AGY_MCP_ALWAYS_LOAD_MAX_BYTES` | `0` (disabled) | Opt-in per-tool serialized byte cap for `antigravity/alwaysLoad`. When `0`, every bridged tool is marked `alwaysLoad: true`. When positive (e.g. `600`), larger tools omit `alwaysLoad` so `agy` keeps them lazy (`call_mcp_tool`) instead of dropping them in setups that hit an ACP eager-tool limit |
 
 Scope selection takes effect when the bridge is enabled. It applies to discovery, direct calls and the inner tools available to PTC. With an explicit allowlist, include both `run_code` and the inner tools you need. For bridged tools that share an AGY built-in name, the prompt names the session's MCP server and requires that route.
 
 When a chat step includes host tools and either `mcpBridge` or `forwardSystemPrompt` is off, the host logs once per distinct set of tools and disabled settings. Both switches off produce an informational message. Exactly one switch off produces a warning. Each message explains how to enable the missing capability. `GET /plugins/agy-link/status` reports the most recent chat step's `bridgeDiagnostic.hostTools` and `bridgeDiagnostic.disabledSettings`. A healthy chat step clears it to `null`. In PTC the diagnostic identifies the projected `run_code` executor. Changing either setting remains an explicit user action.
+
+### ACP tool approvals in DSH Desktop
+
+In `auto` and `accept-edits` modes, agy can request DSH approval for an MCP call even when the bridge has advertised it. DSH's default Full access preset pairs an unrestricted file sandbox with `approval: never`, so actions that require user approval are automatically declined.
+
+With `mcpUseHostToolPolicy: true`, agy can forward `subagent`, `send_message`, `wait_agent`, `list_agents`, and `list_subagent_models` from the current ACP server to DSH using a one-time relay permission. The bridge still checks its allowlist and the live step's admitted tools. The DSH executor applies its normal tool guards and approval policy before the tool runs. Other ACP tool requests follow their usual approval path. For interactive review, select an approval-enabled preset such as Workspace Write (`/permission workspace-write`).
 
 ## Network, quota and updates
 

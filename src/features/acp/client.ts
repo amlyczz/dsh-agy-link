@@ -28,6 +28,7 @@ import {
   type AcpSessionConfigState,
   type AcpSessionOpenStatus,
   type AcpSessionOpsHost,
+  type AcpStdioMcpServer,
 } from './session-ops.ts'
 export type { AcpOpenSessionResult, AcpProcessOptions, AcpSessionOpenStatus } from './session-ops.ts'
 import { buildAcpSpawnArgs, resolveAcpLogFile, spawnAcpChild } from './spawn.ts'
@@ -442,6 +443,7 @@ export class AcpProcess extends EventEmitter {
     mode?: PermissionMode
     systemPromptAppend?: string
     signal?: AbortSignal
+    mcpServers?: readonly AcpStdioMcpServer[]
   }): Promise<AcpOpenSessionResult> {
     if (opts.signal?.aborted) throw new Error('ACP openSession aborted')
     await this.ensureInitialized(opts.signal)
@@ -453,7 +455,7 @@ export class AcpProcess extends EventEmitter {
         sid = opts.resumeId
         status = 'cached'
       } else {
-        const restored = await restoreAcpSession(this.sessionOpsHost(), opts.resumeId, opts.cwd, opts.addDirs, opts.signal)
+        const restored = await restoreAcpSession(this.sessionOpsHost(), opts.resumeId, opts.cwd, opts.addDirs, opts.signal, opts.mcpServers)
         if (restored !== null) {
           sid = restored.sessionId
           status = restored.status
@@ -463,7 +465,7 @@ export class AcpProcess extends EventEmitter {
       }
     }
     if (sid === '') {
-      const params: Record<string, unknown> = { cwd: opts.cwd, mcpServers: [] }
+      const params: Record<string, unknown> = { cwd: opts.cwd, mcpServers: opts.mcpServers ?? [] }
       if (opts.addDirs && opts.addDirs.length > 0) params.additionalDirectories = [...opts.addDirs]
       if (this.supportsSysPromptAppend && opts.systemPromptAppend && opts.systemPromptAppend.trim() !== '') {
         params._meta = { antigravity: { systemPrompt: { append: opts.systemPromptAppend } } }

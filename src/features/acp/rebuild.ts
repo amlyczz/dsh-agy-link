@@ -11,6 +11,7 @@ import type { AttemptDeps, AttemptInput } from '../../provider/attempt.ts'
 import { deliverContext } from '../../provider/context-delivery.ts'
 import { buildDigest, utf8Bytes, wrapLiveRequest } from '../../provider/prompt-text.ts'
 import type { AcpProcess } from './client.ts'
+import type { AcpStdioMcpServer } from './session-ops.ts'
 
 /**
  * Rebuild the ACP session from the conversation history.
@@ -25,6 +26,7 @@ export async function rebuildAcpSession(opts: {
   proc: AcpProcess
   previousSid: string
   workspaceRoot: string
+  mcpServers?: readonly AcpStdioMcpServer[]
 }): Promise<{ sid: string; prompt: string }> {
   const { deps, input, proc, previousSid, workspaceRoot } = opts
   deps.log?.(`acp session ${previousSid} could not be restored — rebuilding with a full history digest`)
@@ -59,6 +61,7 @@ export async function rebuildAcpSession(opts: {
     const reopened = await proc.openSession({
       cwd: workspaceRoot,
       addDirs: input.addDirs,
+      ...(opts.mcpServers ? { mcpServers: opts.mcpServers } : {}),
       model: resolveModelSlug(input.activeModel || input.cfg.defaultModel),
       ...(input.effort ? { effort: input.effort } : {}),
       mode: input.permissionMode,

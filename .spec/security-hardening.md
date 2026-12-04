@@ -230,3 +230,9 @@ Windows 的 `explorer.exe /select,<路径>` 对**不存在的路径不报错**�
 - `executeOpenInSystem()` 必须先 `existsSync(targetPath)`，缺失就直接返回 `{ ok:false, error:'target does not exist: …' }`，绝不下发打开请求。
 - 打开器（`spawnDetachedOpener`）必须可通过参数注入：测试只能用假打开器，**不得**在开发者机器上真的启动 Explorer/Finder/xdg-open（历史测试因为临时目录在 `finally` 被删，导致每次跑测试都会弹出窗口）。
 - 锚点：`test/transport/media-route.test.ts`（缺失目标不下发、注入假打开器）。
+
+## ACP 审批委派与 CloudCode 端点覆盖（2026-12-05）
+
+- **`mcpUseHostToolPolicy`（默认 false）**：仅在 `mcpBridge && mcpConfigScope === 'acp' && mcpBridgeScope === 'host-only'` 时生效；对当前存活且未中止的 step、匹配的 session、以及 `step.toolSet.view(agent)` 中真实声明的 5 个 DSH 原生子代理工具，向 agy 返回一次 `allow_once`，把执行授权交给 DSH executor（其工具守卫、审批策略与沙箱仍是权威）。文件/终端/第三方 MCP 工具仍走原 ACP 审批路径。拒绝会被归因到对应工具卡并保留原始 AGY 错误。
+- **`cloudCodeUrl`（默认空）**：作为 `CLOUD_CODE_URL` 注入 agy 子进程（模型流量，含 oneshot），用于把请求指向 bili 等兼容端点。空值**不删除**启动环境已有的 `CLOUD_CODE_URL`（那是文档化的透传用法）；quota 探测不注入该变量，避免把配额读取也重定向。`/agy doctor` 会打印生效端点（凭据脱敏）。
+- 锚点：`test/features/acp/host-tool-approval.test.ts`、`test/features/acp/session-mcp.test.ts`、`test/runtime/account-env.test.ts`。

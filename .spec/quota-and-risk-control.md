@@ -300,3 +300,9 @@ agy 1.5.x 的 `session/update`（`usage_update`）**只带 `{ used, size }`**—
 - 契约：每个账号维护 `cliUsageSkipUntil`；`readAgyUsage` 返回 `null`（超时/失败）后，**10 分钟内**跳过 CLI 直接走 REST（`CLI_USAGE_TIMEOUT_RETRY_MS`）。一次超时之后，后续同步 ~1-2s。
 - 不要把超时预算调大来「修」慢：探针没有返回，加大预算只会让每次点击更慢；CLI 是防封首选，但连续超时的探针必须暂时让位给 REST。
 - 锚点：`test/features/quota/model-scoped-quota.test.ts` 的「CLI usage negative cache」用例。
+
+## Argon 退役后的幽灵配额行清理（2026-12-05）
+
+- 背景：`agy` 当前目录已无 `gemini-4-argon-*`，但历史 `cooldowns.argon` 可能残留（例如 Free 账号跑过一次 Orchestrator (Argon) 角色模型）。`explainIneligibility` 对 Argon 先判 `accountHasArgon`，所以这种冷却**不影响调度**，却会让账号卡渲染「Argon · — · 冷却中」并污染 `accountKnownFamilies` / `isAccountFullyCooling`。
+- 契约：**只有真实 Argon 证据才算一个 family**——独立的 `quotas.argon` 桶，或 `quotas.google` 的 description/models 明确包含 Argon。单独的 `cooldowns.argon` 不是证据。`AccountsPanel` 的 Argon 行与 `accountKnownFamilies('argon')` 都按此判断。
+- 清理：`shouldReleaseOrphanedCooldown` 增加 `familyImpossible`；quota refresh 在权威快照确认没有 Argon 组、且 `accountHasArgon(account, pool, catalog)` 为假时释放该冷却（CLI 与 REST 两条路径都传）。锚点：`test/features/quota/quota-bench-and-cooldown.test.ts`、`test/client/phase2-client.test.ts`。

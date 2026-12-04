@@ -442,6 +442,17 @@ export function mcpServerEntry(
   }
 }
 
+/** ACP uses a list of environment variables instead of the registry's env object. */
+export function acpMcpServer(bridge: McpBridge, route: string) {
+  const { command, args, env } = mcpServerEntry(bridge, process.execPath, process.versions.electron !== undefined)
+  return {
+    name: mcpServerKey(bridge.port),
+    command,
+    args,
+    env: Object.entries({ ...env, DSH_MCP_ROUTE: route }).map(([name, value]) => ({ name, value })),
+  }
+}
+
 export interface BridgeRegistryState {
   bridge: McpBridge | null
   restores: Array<() => void>

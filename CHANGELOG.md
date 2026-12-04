@@ -1,5 +1,27 @@
 # Changelog
 
+## 0.6.135 (2026-12-05)
+
+### English
+
+- **Fix(client, quota): a retired Argon book no longer renders a phantom quota row (reported 2026-12-04).** A Free-tier card showed "Argon · — · 冷却中" forever because a leftover `cooldowns.argon` entry (from a role model the account can never serve) was treated as proof of the family. The card and `accountKnownFamilies()` now require real Argon evidence (its own quota bucket or an explicit Argon model group), and a quota refresh releases an orphaned Argon cooldown when the account provably has no Argon access (CLI and REST paths).
+- **Feat(mcp): guard an over-budget toolbox before `agy` drops the host's own tools (issue #271 item 1).** After the existing schema-trimming stages, the bridge now prunes the largest non-core tools, degrades to the essential set, and fails closed with a structured `AGY_MCP_BUDGET_EXCEEDED` (HTTP 503) instead of letting `agy`'s 20k ceiling silently drop `run_code` / `read` / `pwsh`. The estimator matches `ceil(utf8Bytes / 3)`; every stage is logged.
+- **Fix(mcp): a PTC step's `run_code`-only schema list is expanded back to its admitted tools (issue #271 item 2).** `/tools`, `/call` admission and the deferred-tool args see the real toolbox, filtered strictly to `step.toolSet.view(agent)` so `run_code` never becomes a licence to call an undeclared tool; PTC targets are wrapped into a `run_code` program.
+- **Fix(acp): bounded `|scope:` peers are evicted at `max(4, maxProcesses)` instead of growing to `maxProcesses * 4` (issue #271 item 3).** Least-recently-used idle, unretained peers are reclaimed; busy peers, peers with live worker children and protected sessions are never touched, and the idle TTL follows `agyIdleKillMs`.
+- **Feat(process): reap settled/idle CLI `agy` children and decouple `--print-timeout` from `longToolIdleMinutes` (issue #270).** A shared unref'd sweep reclaims a child only after a request has finished and stayed silent for 5 s (or after `agyIdleKillMs`), never inside the attempt's `finally`; `printTimeout` (default `4h`, the historical effective value) now owns the CLI budget while `longToolIdleMinutes` governs only the tool-step watchdog.
+- **Feat(config): opt-in `cloudCodeUrl` for model traffic (issue #265).** Sets `CLOUD_CODE_URL` for agy model spawns (including one-shots), composes with proxies, never deletes an inherited value, leaves quota probes on the default upstream, and shows the effective endpoint in `/agy doctor` with credentials redacted.
+- **Feat(acp): `mcpConfigScope: acp` + `mcpUseHostToolPolicy` (PR #267, thanks @CaFeZn).** The step-bound stdio bridge can be passed directly to each ACP session (no on-disk registry), and an opt-in policy lets the live DSH step authorize its five native subagent tools while DSH's executor remains the authority. The trust boundary is documented in `docs/SECURITY-NOTES.md`; defaults stay `global` / `false`.
+
+### 中文
+
+- **修复(客户端 / 配额)：退役的 Argon 配额簿不再渲染幽灵行（2026-12-04 反馈）。** Free 账号卡长期显示「Argon · — · 冷却中」：历史 `cooldowns.argon`（来自账号永远无权使用的角色模型）被当成了 family 存在的证据。现在账号卡与 `accountKnownFamilies()` 只认真实 Argon 证据（独立配额桶或明确的 Argon 模型组）；配额刷新在确认账号无 Argon 权限时释放孤儿冷却（CLI 与 REST 两条路径）。
+- **新增(mcp)：工具集超预算时先保护宿主核心工具，再降级，最后结构化失败（issue #271 第 1 项）。** 现有 schema 裁剪之后，桥接会先按体积裁剪非核心工具、再降级到 essential 集，仍超预算则返回 `AGY_MCP_BUDGET_EXCEEDED`（HTTP 503），不再让 agy 的 20k 上限静默丢掉 `run_code` / `read` / `pwsh`。估算器与 `ceil(utf8Bytes / 3)` 对齐，每个阶段都有日志。
+- **修复(mcp)：PTC 步骤折叠成 `run_code` 的 schema 列表会展开回真实工具（issue #271 第 2 项）。** `/tools`、`/call` 准入与延迟工具参数都能看到真实工具箱，并严格按 `step.toolSet.view(agent)` 过滤，`run_code` 不会变成调用未声明工具的通行证；PTC 目标调用会包进 `run_code` 程序。
+- **修复(acp)：`|scope:` 对等进程上限改为 `max(4, maxProcesses)`，不再膨胀到 `maxProcesses * 4`（issue #271 第 3 项）。** 按 LRU 回收空闲且未保留的 peer；忙碌、有活跃子进程、受保护会话永不被驱逐；空闲 TTL 跟随 `agyIdleKillMs`。
+- **新增(进程)：回收已结束/空闲的 CLI `agy` 子进程，并把 `--print-timeout` 与 `longToolIdleMinutes` 解耦（issue #270）。** 共享的 unref 扫描只在请求结束且静默 5 秒后（或超过 `agyIdleKillMs`）回收，绝不在 attempt 的 `finally` 里立即杀；`printTimeout`（默认 `4h`，即历史生效值）负责 CLI 预算，`longToolIdleMinutes` 只治理工具步骤看门狗。
+- **新增(config)：模型流量可选 `cloudCodeUrl`（issue #265）。** 为 agy 模型进程（含一次性调用）设置 `CLOUD_CODE_URL`，可与代理叠加，空值不删除已继承的值，配额探测保持默认上游，`/agy doctor` 显示生效端点并脱敏凭据。
+- **新增(acp)：`mcpConfigScope: acp` + `mcpUseHostToolPolicy`（PR #267，感谢 @CaFeZn）。** 步骤绑定的 stdio 桥可直接传给每个 ACP 会话（不写磁盘注册表）；可选策略让存活的 DSH step 授权其 5 个原生子代理工具，DSH executor 仍是权威。信任边界写入 `docs/SECURITY-NOTES.md`；默认仍为 `global` / `false`。
+
 ## 0.6.134 (2026-12-04)
 
 ### English
