@@ -22,6 +22,14 @@ interface AssemblyStep {
   toolSet: StepToolSet
   /** Present on 0.2.3+; forwarded so `tools.execute` admits the exact step. */
   toolStep?: StepToolSelection
+  /**
+   * The admitted tool names, sorted, snapshotted while the set is still open.
+   * DSH 0.2.2 disposes its `ResolvedToolSet` at `step/end`, so comparing the
+   * objects (or calling `view()`) later cannot tell "same step tools" from
+   * "closed set" (issue #282). Optional only for hand-built test doubles;
+   * `capture()` always fills it.
+   */
+  admittedNames?: readonly string[]
 }
 export interface BridgeStep extends AssemblyStep {
   schemas: StepSchemas
@@ -40,16 +48,23 @@ function stepToolsOf(context: {
   agent?: { session: { id: string } }
   toolSet?: StepToolSet
   toolStep?: StepToolSelection
-}): { toolSet: StepToolSet; toolStep?: StepToolSelection } | undefined {
+}): { toolSet: StepToolSet; toolStep?: StepToolSelection; admittedNames: readonly string[] } | undefined {
   const declared = context.toolStep
   const toolStep = declared && Array.isArray(declared.declarations) ? declared : undefined
+  const agent = context.agent
   // A transitional host may carry both; keep the 0.2.2 view and still forward
   // the 0.2.3 selection rather than silently dropping one of them.
-  if (context.toolSet) return { toolSet: context.toolSet, ...(toolStep ? { toolStep } : {}) }
+  if (context.toolSet) {
+    return {
+      toolSet: context.toolSet,
+      ...(toolStep ? { toolStep } : {}),
+      admittedNames: admittedNamesOf(context.toolSet, agent, toolStep),
+    }
+  }
   if (!toolStep) return undefined
-  const agent = context.agent
   return {
     toolStep,
+    admittedNames: toolStep.declarations.map((definition) => definition.name).sort(),
     toolSet: {
       // 0.2.2 never admits another scope; keep that boundary when adapting.
       view: (scope?: unknown) => new Map(
@@ -61,29 +76,46 @@ function stepToolsOf(context: {
   }
 }
 
+/** Snapshot the admitted names while the set is open; a closed set reads as empty. */
+function admittedNamesOf(
+  toolSet: StepToolSet,
+  agent: { session: { id: string } } | undefined,
+  toolStep: StepToolSelection | undefined,
+): readonly string[] {
+  if (toolStep) return toolStep.declarations.map((definition) => definition.name).sort()
+  if (agent === undefined) return []
+  try {
+    return [...toolSet.view(agent).keys()].sort()
+  } catch {
+    return []
+  }
+}
+
 /**
  * Compare two captured tool selections without mistaking a freshly wrapped
  * DSH 0.2.3 `toolStep` adapter object for a real tool-set change.
  */
 function sameAdmittedTools(
   prev: AssemblyStep | undefined,
-  next: { toolSet: StepToolSet; toolStep?: StepToolSelection },
+  next: { toolSet: StepToolSet; toolStep?: StepToolSelection; admittedNames?: readonly string[] },
 ): boolean {
   if (!prev) return false
   if (prev.toolSet === next.toolSet) return true
-  if (prev.toolStep && next.toolStep) {
-    const a = prev.toolStep.declarations
-    const b = next.toolStep.declarations
-    return a.length === b.length && a.every((entry, idx) => entry.name === b[idx]?.name)
-  }
-  return false
+  // Names, not object identity: DSH 0.2.2 hands a fresh ResolvedToolSet on every
+  // step, and 0.2.3 re-wraps its toolStep (issue #282/#277).
+  return sameNames(prev.admittedNames ?? [], next.admittedNames ?? [])
+}
+
+function sameNames(a: readonly string[], b: readonly string[]): boolean {
+  return a.length === b.length && a.every((name, idx) => name === b[idx])
 }
 
 interface LeaseEntry {
   readonly stop: AbortController
   readonly signal: AbortSignal
   held: boolean
-  readonly release: () => void
+  /** `keepStepAlive` leaves the superseded step's execution signal intact. */
+  readonly release: (opts?: { keepStepAlive?: boolean }) => void
 }
 
 // The host owns the admitted set. Only an active generation may borrow it.
@@ -146,25 +178,28 @@ export class BridgeSteps {
     let token: string | undefined
     let heldUntil: Promise<void> | undefined
     let released = false
-    const releaseHandoff = () => {
+    const releaseHandoff = (keepStepAlive = false) => {
       if (!handoff) return
       const prev = handoff
       handoff = undefined
-      prev.release()
+      prev.release({ keepStepAlive })
     }
-    const release = () => {
+    const release = (opts?: { keepStepAlive?: boolean }) => {
       if (released) return
       released = true
-      assembly.signal.removeEventListener('abort', release)
+      assembly.signal.removeEventListener('abort', onTurnAbort)
       const wasActive = token !== undefined && this.active.get(token) === step
-      stop.abort()
+      // A clean continuation handoff hands in-flight calls to `assembly.signal`
+      // instead of killing them (issue #282); every other release still aborts.
+      if (opts?.keepStepAlive !== true) stop.abort()
       if (wasActive && token !== undefined) this.revoke(token)
       releaseHandoff()
       if (wasActive) onChange?.()
     }
+    const onTurnAbort = () => release()
     const entry: LeaseEntry = { stop, signal: assembly.signal, held: false, release }
     this.leases.set(agent, entry)
-    assembly.signal.addEventListener('abort', release, { once: true })
+    assembly.signal.addEventListener('abort', onTurnAbort, { once: true })
     const hold = (until: Promise<void>) => {
       if (token === undefined || released || stop.signal.aborted || assembly.signal.aborted) return
       heldUntil = until
@@ -197,8 +232,13 @@ export class BridgeSteps {
       // Install the new step before releasing the handed-off lease so a
       // concurrent /tools or /call request never observes an unbound gap.
       this.active.set(token, step)
-      if (prevActive && prevActive !== step) prevActive.stop.abort()
-      releaseHandoff()
+      // Abort the superseded step only when the admitted set really narrowed:
+      // `prevActive.stop` also drives in-flight `/call` execution signals, so a
+      // clean continuation handoff must let those calls finish (issue #282).
+      if (prevActive && prevActive !== step && !sameNames(prevActive.admittedNames ?? [], step.admittedNames ?? [])) {
+        prevActive.stop.abort()
+      }
+      releaseHandoff(true)
       onChange?.()
       return token
     }
@@ -210,7 +250,19 @@ export class BridgeSteps {
 
   resolve(token: string): BridgeStep | undefined {
     const step = this.active.get(token)
-    return step && !step.signal.aborted ? step : undefined
+    if (!step || step.signal.aborted) return undefined
+    // DSH 0.2.2 disposes the step's ResolvedToolSet at `step/end`, ~tens of ms
+    // before the next `preStep` captures a fresh one. Reporting the disposed
+    // step would serve a `run_code`-only toolbox WITHOUT `no-step-binding`, so
+    // `bridge.mjs` would skip `/tools/wait` and reject the call (issue #282).
+    if (step.toolStep === undefined && (step.admittedNames?.length ?? 0) > 0) {
+      try {
+        if (step.toolSet.view(step.agent).size === 0) return undefined
+      } catch {
+        return undefined
+      }
+    }
+    return step
   }
 
   /** The live tool set captured for `agent` (used to expand PTC-collapsed schemas). */
