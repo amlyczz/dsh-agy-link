@@ -5,6 +5,7 @@ import { test } from 'node:test'
 import assert from 'node:assert/strict'
 import { shouldReleaseOrphanedCooldown } from '../../../src/host/quota.ts'
 import { shouldPollAccount } from '../../../src/common/pool-types.ts'
+import { accountKnownFamilies, isAccountFullyCooling } from '../../../src/common/quota-bench.ts'
 import { makeTempPool } from './quota-fixtures.ts'
 
 test('shouldPollAccount skips restricted accounts in background polling', () => {
@@ -70,6 +71,58 @@ test('shouldReleaseOrphanedCooldown never fires for an account that never had an
   assert.equal(shouldReleaseOrphanedCooldown({
     summaryAuthoritative: false, groupPresent: false, groupSeenBefore: true, hasCooldown: true,
   }), false)
+
+  // A family the account can provably never serve is dead state even if the
+  // account never reported a dedicated bucket (2026-12-04: a Free-tier card
+  // kept a retired Argon cooldown and rendered a phantom row).
+  assert.equal(shouldReleaseOrphanedCooldown({
+    summaryAuthoritative: true,
+    groupPresent: false,
+    groupSeenBefore: false,
+    hasCooldown: true,
+    familyImpossible: true,
+  }), true)
+  // …but a live group still protects it.
+  assert.equal(shouldReleaseOrphanedCooldown({
+    summaryAuthoritative: true,
+    groupPresent: true,
+    groupSeenBefore: true,
+    hasCooldown: true,
+    familyImpossible: true,
+  }), false)
+})
+
+test('a cooldown-only Argon family is not a known family and never makes the account "fully cooling"', () => {
+  // Live 2026-12-04: `jack` (free tier, catalog = gemini-4-hydrogen only) had a
+  // leftover `cooldowns.argon` from a role model it can never serve. The card
+  // rendered "Argon · — · 冷却中" forever because a bare cooldown was treated
+  // as evidence of the family.
+  const { dir, pool } = makeTempPool('agy-argon-phantom-')
+  const acc = pool.createAccountSlot('free-phantom')
+  pool.updateAccountQuotas(acc.id, {
+    google: {
+      remainingFraction: 1,
+      resetTime: new Date(Date.now() + 3_600_000).toISOString(),
+      weeklyFraction: 1,
+      weeklyResetTime: new Date(Date.now() + 48 * 3_600_000).toISOString(),
+      description: 'Models within this group: Gemini 4 Hydrogen',
+      updatedAt: Date.now(),
+    },
+  })
+  pool.recordFailure(acc.id, 'argon', 'Individual quota reached. Please upgrade your subscription.', new Date(Date.now() + 48 * 3_600_000).toISOString())
+
+  const stored = pool.getAccount(acc.id)!
+  assert.ok(stored.cooldowns.argon, 'the stale cooldown exists (fixture precondition)')
+  assert.deepEqual(accountKnownFamilies(stored), ['google'], 'argon must not be a known family without an Argon book')
+  assert.equal(isAccountFullyCooling(stored, Date.now()), false, 'a phantom argon cooldown must not paint the whole account as cooling')
+
+  // Real Argon evidence keeps the family: a dedicated quota bucket is enough.
+  const pro = pool.createAccountSlot('pro-argon')
+  pool.updateAccountQuotas(pro.id, {
+    argon: { weeklyFraction: 0.5, weeklyResetTime: new Date(Date.now() + 48 * 3_600_000).toISOString(), updatedAt: Date.now() },
+  })
+  const proStored = pool.getAccount(pro.id)!
+  assert.ok(accountKnownFamilies(proStored).includes('argon'), 'an account with its own Argon book still tracks argon')
 })
 
 test('a drained Gemini pool must not bench Argon (separate quota books)', () => {

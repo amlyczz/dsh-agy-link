@@ -6,7 +6,7 @@
 // busy scoping and host-derived progress survive modal close/reopen.
 
 import { accountHasFamilyAccess, buildAccountModelRows, type AccountModelDisplayItem } from '../../common/account-models.ts';
-import { argonSharesGoogleGroup, type AccountPlanTier, type AccountPoolData, type ManagedAccount } from '../../common/pool-types.ts';
+import { accountHasArgon, argonSharesGoogleGroup, type AccountPlanTier, type AccountPoolData, type ManagedAccount } from '../../common/pool-types.ts';
 import { renderDuplicateBadge } from './duplicate-badge.ts';
 import { resolveFamilyActiveIds, resolveFamilyPinnedIds } from './active-account-ids.ts';
 import { accountDisplayAlias as aliasOf, type AliasTranslator } from './account-alias.ts';
@@ -16,7 +16,6 @@ import {
 	accountAuthState,
 	isAccountFullyCooling,
 	isFamilyCooling,
-	isFamilyInCooldown,
 	type AccountAuthState,
 	type QuotaFamily,
 } from '../../common/quota-bench.ts';
@@ -141,6 +140,16 @@ export function AccountsPanel(props: AccountsPanelProps): unknown {
 
 		const hasClaude = accountHasFamilyAccess(acc, 'anthropic', accountModels?.[acc.id], now);
 		const hasOpenAi = accountHasFamilyAccess(acc, 'openai', accountModels?.[acc.id], now);
+		// Argon is retired from the current line-up. A leftover `cooldowns.argon`
+		// entry from a role model the account can never serve must not materialise
+		// a phantom row (2026-12-04: Free card showed "Argon · — · 冷却中").
+		const hasArgon = accountHasArgon(
+			acc,
+			undefined,
+			accountModels?.[acc.id] !== undefined
+				? { source: 'discovered', models: accountModels[acc.id] }
+				: undefined,
+		);
 		const childModels = buildAccountModelRows(acc, accountModels?.[acc.id]);
 		const canExpand = hasClaude || hasOpenAi || childModels.length > 0;
 		const renderQuotaBar = (label: string, familyKey: QuotaFamily): unknown => {
@@ -181,7 +190,8 @@ export function AccountsPanel(props: AccountsPanelProps): unknown {
 				renderCardWarmupNote(t, accWarmup, inLastRun),
 				renderQuotaBar('Gemini', 'google'),
 				// Merged group: an extra argon row is not a second ledger (2026-11-25).
-				(!argonSharesGoogleGroup(acc) && (acc.quotas.argon !== undefined || isFamilyInCooldown(acc, 'argon', now))) ? renderQuotaBar('Argon', 'argon') : null,
+				// A stale cooldown alone is not evidence of an Argon book either (2026-12-04).
+				(!argonSharesGoogleGroup(acc) && hasArgon) ? renderQuotaBar('Argon', 'argon') : null,
 				canExpand ? h(Button, {
 					variant: 'dashed',
 					style: {

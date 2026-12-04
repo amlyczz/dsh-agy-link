@@ -74,11 +74,18 @@ export function shouldReleaseOrphanedCooldown(state: {
   groupPresent: boolean
   groupSeenBefore: boolean
   hasCooldown: boolean
+  /**
+   * The account provably cannot serve this family any more (e.g. Argon has no
+   * model/quota evidence at all on a Free-tier account). A cooldown for a
+   * family the account can never serve is dead state: eligibility already
+   * returns `unsupported` before it looks at the cooldown, so releasing it
+   * cannot change scheduling — it only stops the console rendering a phantom
+   * "Argon · — · 冷却中" row (reported 2026-12-04).
+   */
+  familyImpossible?: boolean
 }): boolean {
-  return state.summaryAuthoritative
-    && !state.groupPresent
-    && state.groupSeenBefore
-    && state.hasCooldown
+  if (!state.summaryAuthoritative || state.groupPresent || !state.hasCooldown) return false
+  return state.groupSeenBefore || state.familyImpossible === true
 }
 
 /**
