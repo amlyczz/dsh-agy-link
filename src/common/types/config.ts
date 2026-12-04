@@ -88,6 +88,19 @@ export interface PluginConfig {
    * kill them on exit). Only processes whose parent is already dead are killed.
    */
   reapOrphanMcp: boolean
+  /**
+   * Kill `agy acp` processes this plugin spawned but no longer tracks.
+   *
+   * The reaper only touches a process that PROVES it belongs to this plugin
+   * (its `--log-file` points into `<DSH_HOME>/agy-link/logs`), so a sibling
+   * plugin's `agy acp` in the same DSH host is never killed — that mis-kill
+   * made ds-harness-remote's Antigravity backend restart every few seconds
+   * until its budget ran out (2026-12-04).
+   *
+   * Default true: a forgotten `agy acp` holds the credential slot and its MCP
+   * children forever. Set false to disable the reaper entirely.
+   */
+  reapStrayAcp: boolean
   /** Preserve a newer external standalone AGY sign-in in the Windows credential slot instead of overwriting it (#145, default: true). */
   respectExternalSignIn: boolean
   /**
@@ -451,6 +464,7 @@ export function defaultConfig(): PluginConfig {
      */
     parallelSameAccount: true,
     reapOrphanMcp: true,
+    reapStrayAcp: true,
     respectExternalSignIn: true,
     macFileAuthOnly: false,
     /**

@@ -11,7 +11,17 @@
 // The reaper reconciles the process table against what the pool tracks. It only
 // ever looks at DIRECT children of this host, so a second DSH instance (or an
 // `agy` started from a terminal) is never a target.
+//
+// OWNERSHIP (2026-12-04): "direct child of this host" is NOT sufficient. Every
+// plugin inside the same host spawns its `agy acp` from that same host process,
+// so a sibling plugin's server matched the pattern and was reaped as a stray —
+// ds-harness-remote's Antigravity backend was killed every ~15 s / ~60 s and
+// restarted until its budget ran out. A candidate must therefore also PROVE
+// that this plugin spawned it (its `--log-file` points into our own log
+// directory). The marker only ever proves ownership; it never identifies
+// somebody else's process.
 import { readProcessTable, readProcessTableAsync, terminatePid, type ProcessRow } from '../../runtime/agy/process-table.ts'
+import { isOwnedAcpCommandLine } from './ownership.ts'
 
 /** `agy [.exe] acp <args>` — never a `-p` CLI run and never a `--log-file …/acp-…`. */
 const ACP_INVOCATION = /(?:^|[\s"'/\\])agy(?:\.exe)?["']?\s+acp(?:\s|"|$)/i
@@ -28,16 +38,30 @@ export interface StrayScanInput {
   parentPid: number
   /** pids the pool still owns (live or draining) — never touched. */
   trackedPids: ReadonlySet<number>
+  /**
+   * The log directory this plugin writes its own ACP logs into. A candidate
+   * must point its `--log-file` here to be considered ours.
+   */
+  ownedLogDir?: string
+  /**
+   * When false, ownership is not required (legacy behaviour). Only tests and
+   * the explicit `reapStrayAcp: false` escape hatch use this.
+   */
+  requireOwnership?: boolean
 }
 
 /** Direct `agy acp` children of `parentPid` that the pool no longer knows about. */
 export function selectStrayAcpProcesses(rows: readonly ProcessRow[], input: StrayScanInput): number[] {
   const out: number[] = []
+  const requireOwnership = input.requireOwnership !== false
   for (const row of rows) {
     if (row.pid <= 0 || row.pid === input.parentPid) continue
     if (row.parentPid !== input.parentPid) continue
     if (input.trackedPids.has(row.pid)) continue
     if (!isAcpCommandLine(row.commandLine)) continue
+    // A sibling plugin's `agy acp` is not ours to kill: it must prove it was
+    // spawned by this plugin before it counts as a stray.
+    if (requireOwnership && !isOwnedAcpCommandLine(row.commandLine, input.ownedLogDir)) continue
     out.push(row.pid)
   }
   return out
@@ -175,6 +199,12 @@ export class StraySweeper {
   constructor(
     private readonly deps: StrayDeps,
     private readonly log: (msg: string) => void,
+    /**
+     * Extra scan input that does not depend on the pool's tracked pids: the log
+     * directory that proves ownership, and whether ownership is required at all
+     * (`reapStrayAcp: false` turns the reaper off entirely).
+     */
+    private readonly ownership: { ownedLogDir?: string; requireOwnership?: boolean } = {},
   ) {}
 
   /** Strays seen by the last completed scan. */
@@ -221,7 +251,12 @@ export class StraySweeper {
   }
 
   private input = (tracked: () => Set<number>): (() => StrayScanInput) =>
-    () => ({ parentPid: process.pid, trackedPids: tracked() })
+    () => ({
+      parentPid: process.pid,
+      trackedPids: tracked(),
+      ownedLogDir: this.ownership.ownedLogDir,
+      requireOwnership: this.ownership.requireOwnership,
+    })
 
   private runSync(now: number, tracked: () => Set<number>, kill: boolean): number {
     const input = this.input(tracked)()

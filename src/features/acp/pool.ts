@@ -5,6 +5,7 @@ import { isWslUncPath } from '../../domain/credentials/docs.ts'
 import { slotGuardStats } from '../../domain/credentials/guards.ts'
 import { ActiveWorkGuard } from './active-work.ts'
 import { AcpProcess, type AcpProcessOptions } from './client.ts'
+import { ownedAcpLogDir } from './ownership.ts'
 import { realStrayDeps, StraySweeper, type StrayDeps } from './strays.ts'
 import type {
   AcpDrainClosedInfo,
@@ -48,8 +49,32 @@ export class AcpSessionPool {
     const strays: StrayDeps | null = opts.strays === undefined
       ? (process.env.NODE_TEST_CONTEXT === undefined ? realStrayDeps() : null)
       : opts.strays
-    this.straySweeper = strays === null ? null : new StraySweeper(strays, (m) => this.opts.log?.(m))
+    this.straySweeper = strays === null ? null : new StraySweeper(
+      strays,
+      (m) => this.opts.log?.(m),
+      {
+        // A candidate must PROVE this plugin spawned it (its `--log-file`
+        // points into our own log directory). A sibling plugin's `agy acp` in
+        // the same DSH host is never ours to kill.
+        ownedLogDir: ownedAcpLogDir(),
+        requireOwnership: this.reapStraysEnabled(),
+      },
+    )
     this.activeWork = new ActiveWorkGuard(strays, opts.isArchived, (m) => this.opts.log?.(m))
+  }
+
+  /**
+   * Whether the stray reaper may kill anything at all. `reapStrayAcp: false`
+   * is the escape hatch for a host where the reaper misbehaves; the default
+   * keeps the leak protection from 2026-11-23 (a forgotten `agy acp` holds the
+   * credential slot and six MCP children forever).
+   */
+  private reapStraysEnabled(): boolean {
+    try {
+      return this.opts.cfg().reapStrayAcp !== false
+    } catch {
+      return true
+    }
   }
 
   private ensureSweepTimer(): void {
