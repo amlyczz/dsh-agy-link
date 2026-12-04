@@ -187,6 +187,7 @@ export function resolveConfig(
     respectExternalSignIn: asBool(get('respectExternalSignIn')) ?? base.respectExternalSignIn,
     macFileAuthOnly: asBool(get('macFileAuthOnly')) ?? base.macFileAuthOnly,
     reapOrphanMcp: asBool(get('reapOrphanMcp')) ?? base.reapOrphanMcp,
+    reapStrayAcp: asBool(get('reapStrayAcp')) ?? base.reapStrayAcp,
     maxConcurrent: asNum(get('maxConcurrent')) ?? base.maxConcurrent,
     contextWindowDefault: asNum(get('contextWindowDefault')) ?? base.contextWindowDefault,
     maxTokensDefault: asNum(get('maxTokensDefault')) ?? base.maxTokensDefault,
