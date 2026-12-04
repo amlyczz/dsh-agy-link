@@ -280,6 +280,7 @@ export class AgyAdapter extends LlmAdapter {
       if (rec !== undefined && !deadNoResult && !deadRevivable && !(deadFailure !== null && this.claimFailover(sessionKey, deadFailure.code))) {
         lease?.resume()
         yield* driveSpanImpl(this.deps, rec, continuation.eventIndex + 1, policy.mirrorTools && hasToolSupport, isCodeMode, goalContext, bridgeTools, options.signal, undefined, false, sessionKey)
+        if (!rec.isSettled && !rec.isAbortRequested && !options.signal?.aborted) lease?.hold?.(rec.whenSettled())
         return
       }
       if (rec !== undefined) {
@@ -434,6 +435,7 @@ export class AgyAdapter extends LlmAdapter {
           this.activeSessionPrompts.set(sessionKey, { prompt: identity, startedAt: now, inFlight: true })
           lease?.resume()
           yield* driveSpanImpl(this.deps, liveRun, rescueFrom, policy.mirrorTools && hasToolSupport, isCodeMode, goalContext, bridgeTools, options.signal, undefined, false, sessionKey)
+          if (!liveRun.isSettled && !liveRun.isAbortRequested && !options.signal?.aborted) lease?.hold?.(liveRun.whenSettled())
           return
         }
         throw new LlmError(
@@ -579,6 +581,7 @@ export class AgyAdapter extends LlmAdapter {
       // First span of the run: stream recorded events until the first
       // completed tool step cuts it (or the result finishes it).
       yield* driveSpanImpl(this.deps, rec, 0, policy.mirrorTools && hasToolSupport, isCodeMode, goalContext, bridgeTools, options.signal, compactionNotice, false, sessionKey)
+      if (!rec.isSettled && !rec.isAbortRequested && !options.signal?.aborted) lease?.hold?.(rec.whenSettled())
     } finally {
       if (pendingToken !== undefined) this.activeRuns.clearPending(sessionKey, pendingToken)
     }
