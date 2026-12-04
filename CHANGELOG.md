@@ -1,5 +1,17 @@
 # Changelog
 
+## 0.6.136 (2026-12-05)
+
+### English
+
+- **Fix(mcp-bridge): a clean continuation handoff no longer kills a bridged call that is still running (issue #282).** `bind()` aborted the superseded step's `stop` controller, and that controller also drives every in-flight `/call`'s execution signal (`AbortSignal.any([controller.signal, step.signal])`). So a bridged MCP tool that started during the held `agy_tool` replay window and took longer than DSH's replay got aborted mid-flight, even though neither the user turn nor the HTTP client went away. The old step is still superseded for *new* requests by `active.set(token, step)`; its execution signal is now aborted only when the admitted tool set actually narrowed, and the handed-off lease releases with `keepStepAlive` (turn abort still revokes it through `assembly.signal`). Covered by an end-to-end test that starts a `/call`, performs the handoff while it is in flight, and asserts the call completes.
+- **Fix(mcp-bridge): DSH 0.2.2 step handoffs no longer revoke the held route, and a disposed `ResolvedToolSet` reads as transient `no-step-binding` (issue #282).** 0.2.2 hands a **fresh** `ResolvedToolSet` on every `preStep`, so comparing objects revoked the held route on every continuation step; `capture()` now snapshots the admitted tool names (sorted) while the set is open and compares those, for both 0.2.2 `toolSet` and 0.2.3 `toolStep`. Separately, 0.2.2 disposes the step's set at `step/end`, tens of milliseconds before the next `preStep`; `resolve()` used to return that disposed step, so `/tools` served a `run_code`-only list **without** `reason: "no-step-binding"`, `bridge.mjs` skipped `/tools/wait`, and the call failed with `unknown tool`. `resolve()` now reports such a step as unbound, so the client parks on `/tools/wait` until the next step binds.
+
+### 中文
+
+- **修复(mcp-bridge)：干净的续接接管不再掐断仍在执行的桥接调用（issue #282）。** `bind()` 会 abort 被取代步骤的 `stop`，而该控制器同时驱动所有在途 `/call` 的执行信号（`AbortSignal.any([controller.signal, step.signal])`）。于是一个在 `agy_tool` 回放持有窗口里发起、耗时超过 DSH 回放时间的 MCP 工具会被中途 abort——尽管用户回合和 HTTP 客户端都没有取消。现在旧 step 对新请求仍会被 `active.set(token, step)` 取代；只有准入工具集真正收窄时才 abort 它的执行信号，被交接的租约以 `keepStepAlive` 释放（回合 abort 仍通过 `assembly.signal` 立即吊销）。新增端到端测试：发起 `/call` → 在途时执行接管 → 断言调用正常完成。
+- **修复(mcp-bridge)：DSH 0.2.2 的步骤接管不再吊销持有中的路由，被 dispose 的 `ResolvedToolSet` 读作瞬态 `no-step-binding`（issue #282）。** 0.2.2 每个 `preStep` 都传**新的** `ResolvedToolSet`，按对象比较会让每个续接步骤都吊销租约；`capture()` 现在在集合仍打开时快照准入工具名（排序后）并按名字比较，同时覆盖 0.2.2 `toolSet` 与 0.2.3 `toolStep`。另外，0.2.2 在 `step/end` 就 dispose 步骤的集合，比下一个 `preStep` 早几十毫秒；`resolve()` 过去仍返回那个已 dispose 的步骤，`/tools` 于是给出只有 `run_code` 的列表却**不带** `reason: "no-step-binding"`，`bridge.mjs` 跳过 `/tools/wait`，调用以 `unknown tool` 失败。现在 `resolve()` 把这种步骤视为未绑定，客户端会在 `/tools/wait` 上等到下一步绑定。
+
 ## 0.6.135 (2026-12-05)
 
 ### English

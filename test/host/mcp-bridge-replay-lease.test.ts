@@ -103,7 +103,11 @@ test('0.2.3 re-assembly and continuation step handoff keep the route continuousl
   const step2 = steps.resolve(token)!
   assert.ok(step2, 'resume atomically installs step 2 under the same token')
   assert.notEqual(step2, step1)
-  assert.equal(step1.signal.aborted, true, 'old step signal is aborted once step 2 takes over')
+  // Issue #282: a clean continuation handoff must NOT abort the old step's
+  // execution signal. A bridged MCP call started during the held replay window
+  // is still running when step 2 binds; aborting here killed it mid-flight even
+  // though neither the user turn nor the HTTP client went away.
+  assert.equal(step1.signal.aborted, false, 'in-flight calls survive a clean handoff')
   assert.equal(step2.signal.aborted, false)
 
   // Settling the recording now must not tear down step 2 while step 2 is active.
@@ -222,6 +226,128 @@ test('bridge.mjs waits for transient no-step-binding rebind and surfaces reason 
       await closed
     }
   } finally {
+    await bridge.close()
+  }
+})
+
+/** A DSH 0.2.2-style ResolvedToolSet whose view() goes empty after dispose(). */
+function liveToolSet(names: string[]) {
+  let open = true
+  const entries = names.map((name) => [name, schema(name)] as const)
+  return {
+    view: () => (open ? new Map(entries) : new Map()),
+    dispose: () => { open = false },
+  }
+}
+
+test('issue #282: a 0.2.2 fresh toolSet with the same names keeps the held route', () => {
+  const steps = new BridgeSteps()
+  const agent = { session: { id: 'sess-022-same' } }
+  const turnAbort = new AbortController()
+  const names = ['mcp__github__list_commits', 'subagent']
+
+  steps.capture({ agent, signal: turnAbort.signal, toolSet: liveToolSet(names) })
+  const rec = new RunRecording('run-022-same')
+  const lease1 = steps.enter(agent, { sessionId: agent.session.id, signal: turnAbort.signal, tools: names.map(schema) })!
+  const token = lease1.bind('acc-1')
+  lease1.hold(rec.whenSettled())
+  lease1.close()
+  assert.ok(steps.resolve(token))
+
+  // 0.2.2's preStep hands a FRESH ResolvedToolSet object on every step; identity
+  // comparison alone therefore revoked the held route on every continuation.
+  steps.capture({ agent, signal: turnAbort.signal, toolSet: liveToolSet(names) })
+  assert.ok(steps.resolve(token), 'same admitted names must not revoke a held route')
+})
+
+test('issue #282: a disposed 0.2.2 toolSet resolves as transient no-step-binding', () => {
+  const steps = new BridgeSteps()
+  const agent = { session: { id: 'sess-022-disposed' } }
+  const turnAbort = new AbortController()
+  const names = ['mcp__github__list_commits']
+  const set = liveToolSet(names)
+
+  steps.capture({ agent, signal: turnAbort.signal, toolSet: set })
+  const lease = steps.enter(agent, { sessionId: agent.session.id, signal: turnAbort.signal, tools: names.map(schema) })!
+  const token = lease.bind('acc-1')
+  assert.ok(steps.resolve(token))
+
+  // step/end disposes the set ~20ms before the next preStep captures a new one.
+  set.dispose()
+  assert.equal(
+    steps.resolve(token),
+    undefined,
+    'a disposed toolSet must read as no-step-binding so /tools/wait can bridge the gap',
+  )
+})
+
+test('issue #282: narrowing the 0.2.2 admitted set still revokes immediately', () => {
+  const steps = new BridgeSteps()
+  const agent = { session: { id: 'sess-022-narrow' } }
+  const turnAbort = new AbortController()
+
+  steps.capture({ agent, signal: turnAbort.signal, toolSet: liveToolSet(['mcp__github__list_commits', 'subagent']) })
+  const rec = new RunRecording('run-022-narrow')
+  const lease = steps.enter(agent, { sessionId: agent.session.id, signal: turnAbort.signal, tools: [schema('mcp__github__list_commits'), schema('subagent')] })!
+  const token = lease.bind('acc-1')
+  lease.hold(rec.whenSettled())
+  lease.close()
+  assert.ok(steps.resolve(token))
+
+  steps.capture({ agent, signal: turnAbort.signal, toolSet: liveToolSet(['subagent']) })
+  assert.equal(steps.resolve(token), undefined, 'a genuinely narrower step must revoke the route')
+})
+
+test('issue #282: a bridged call started during the held window survives the continuation handoff', async () => {
+  const steps = new BridgeSteps()
+  const agent = { session: { id: 'sess-282-inflight' } }
+  const turnAbort = new AbortController()
+  const names = ['mcp__github__list_commits']
+  const schemas = names.map(schema)
+  steps.capture({ agent, signal: turnAbort.signal, toolStep: toolStepOf(names) } as never)
+
+  const rec = new RunRecording('run-282-inflight')
+  const lease1 = steps.enter(agent, { sessionId: agent.session.id, signal: turnAbort.signal, tools: schemas })!
+  const token = lease1.bind('acc-1')
+  lease1.hold(rec.whenSettled())
+  lease1.close()
+
+  const bridge = await startMcpBridge({
+    bridgeScript: BRIDGE_SCRIPT,
+    allowlist: () => '',
+    resolveStep: (t) => steps.resolve(t),
+    tools: () => ({
+      schemas: () => schemas,
+      execute: async (payload) => {
+        // Longer than the handoff below, like a real MCP server round-trip.
+        await new Promise((r) => setTimeout(r, 180))
+        if (payload.signal.aborted) throw new Error('aborted mid-flight')
+        const call = payload.calls[0]!
+        return { results: [{ callId: call.id, result: { content: [{ type: 'text', text: 'commits-ok' }] } }] }
+      },
+    }),
+  })
+  try {
+    const inFlight = fetch(bridge.url + '/call', {
+      method: 'POST',
+      headers: { authorization: 'Bearer ' + bridge.token, 'x-dsh-route': token },
+      body: JSON.stringify({ dshName: 'mcp__github__list_commits', arguments: {} }),
+    })
+    // Let the call reach `svc.execute`, then hand the route to step 2 exactly
+    // as DSH does when the agy_tool replay finishes and the next span binds.
+    await new Promise((r) => setTimeout(r, 60))
+    steps.capture({ agent, signal: turnAbort.signal, toolStep: toolStepOf(names) } as never)
+    const lease2 = steps.enter(agent, { sessionId: agent.session.id, signal: turnAbort.signal, tools: schemas })!
+    lease2.resume()
+
+    const res = await inFlight
+    const body = (await res.json()) as { ok?: boolean; text?: string; error?: string }
+    assert.equal(res.status, 200, 'the in-flight call must not be killed by a clean handoff: ' + JSON.stringify(body))
+    assert.equal(body.ok, true)
+
+    lease2.close()
+  } finally {
+    rec.settle(null)
     await bridge.close()
   }
 })
