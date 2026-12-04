@@ -1,5 +1,15 @@
 # Changelog
 
+## 0.6.133 (2026-12-04)
+
+### English
+
+- **Fix(mcp-bridge): the reverse bridge keeps its step route bound across `agy_tool` replay cuts, and `bridge.mjs` waits out a transient rebind (PR #277, thanks @Kanade-Tachibana2525).** During a multi-step turn the agy child keeps running while DSH replays each mirrored tool as its own `stream()` span. Each span's `finally` revoked the `DSH_MCP_ROUTE` token immediately, so for the seconds DSH spent executing the replay the child's own MCP calls answered `{ tools: [], reason: "no-step-binding" }` and `bridge.mjs` turned that into a misleading `unknown tool: <name>`. DSH 0.2.3 made it worse by re-wrapping `toolStep` into a fresh `toolSet` object on every step, which revoked the token a second time. `BridgeLease` gains `hold(until)` so a cut keeps the route alive until the recording settles, the turn aborts, or the next step hands off atomically (installing the new step before releasing the old one); re-wrapped `toolStep` declarations are compared by name so an identical re-wrap no longer revokes; `onChange` now fires when a step actually binds or releases instead of before `bind()`; and `/tools` carries an `epoch` that `bridge.mjs` uses to park on `/tools/wait` for up to `DSH_MCP_STEP_WAIT_MS` (default 1500 ms) before reporting `unknown tool: <name> (no-step-binding)`. Bounded on every exit path: recording settlement, host abort, superseded step, or the wait deadline.
+
+### 中文
+
+- **修复(mcp-bridge)：反向桥在 `agy_tool` 回放切口期间保持步骤路由绑定，`bridge.mjs` 会等一次短暂的重新绑定（PR #277，感谢 @Kanade-Tachibana2525）。** 多步回合里 agy 子进程一直在跑，而 DSH 会把每个镜像工具当作独立的 `stream()` 片段回放。每个片段的 `finally` 会立刻吊销 `DSH_MCP_ROUTE` 令牌，于是 DSH 执行回放的那几秒里，子进程自己的 MCP 调用拿到 `{ tools: [], reason: "no-step-binding" }`，`bridge.mjs` 又把它变成误导性的 `unknown tool: <name>`。DSH 0.2.3 让情况更糟：它每一步都把 `toolStep` 重新包成新的 `toolSet` 对象，于是令牌被二次吊销。现在 `BridgeLease` 新增 `hold(until)`：切口期间路由保持存活，直到 recording settle、回合中止，或下一步原子接管（先装新步骤再释放旧租约）；重新包裹但声明相同的 `toolStep` 按名字比较，不再误吊销；`onChange` 改为在步骤真正绑定/释放时触发，而不是 `bind()` 之前；`/tools` 返回 `epoch`，`bridge.mjs` 据此在 `/tools/wait` 上最多等待 `DSH_MCP_STEP_WAIT_MS`（默认 1500ms）再报 `unknown tool: <name> (no-step-binding)`。所有退出路径都有界：recording settle、宿主中止、步骤被取代、或等待超时。
+
 ## 0.6.132 (2026-12-04)
 
 ### English
