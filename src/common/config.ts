@@ -503,6 +503,17 @@ export function resolveConfig(
     const anw = asBool(env.DSH_AGY_AUX_NEUTRAL_WORKSPACE)
     if (anw !== undefined) cfg.auxNeutralWorkspace = anw
   }
+  // Both reapers were documented with an env var that no code read; wire them
+  // here so `docs/CONFIGURATION.md` tells the truth (the docs-consistency test
+  // only compares defaults, so the drift went unnoticed).
+  if (env.DSH_AGY_REAP_ORPHAN_MCP !== undefined) {
+    const rom = asBool(env.DSH_AGY_REAP_ORPHAN_MCP)
+    if (rom !== undefined) cfg.reapOrphanMcp = rom
+  }
+  if (env.DSH_AGY_REAP_STRAY_ACP !== undefined) {
+    const rsa = asBool(env.DSH_AGY_REAP_STRAY_ACP)
+    if (rsa !== undefined) cfg.reapStrayAcp = rsa
+  }
   if (env.DSH_AGY_BACKGROUND_WAKEUP !== undefined) {
     const bw = asBool(env.DSH_AGY_BACKGROUND_WAKEUP)
     if (bw !== undefined) cfg.backgroundWakeup = bw

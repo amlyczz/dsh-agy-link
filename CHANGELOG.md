@@ -1,5 +1,17 @@
 # Changelog
 
+## 0.6.134 (2026-12-04)
+
+### English
+
+- **Fix(acp): the stray reaper only kills `agy acp` servers this plugin spawned (PR #280, thanks @raj601822-debug).** The reaper treated every `agy acp` that was a direct child of the DSH host as "ours", but every plugin inside the host spawns from that same process, so a sibling plugin's Antigravity backend was killed every ~15 s (the status observe window) and ~60 s (the idle sweep) until its restart budget ran out. A candidate must now **prove** ownership: its `--log-file` argument must point inside this plugin's own log directory, parsed as an argument (quoted or bare) rather than substring-matched. The marker only ever proves ownership — it never identifies somebody else's process, so a sibling's server, a hand-started `agy acp` and a second DSH instance are all left alone. The 2026-11-23 leak protection is unchanged for real strays, and `reapStrayAcp: false` (or `DSH_AGY_REAP_STRAY_ACP=0`) disables the reaper for a host where it misbehaves.
+- **Fix(config): the two documented reaper env vars now exist.** `docs/CONFIGURATION.md` advertised `DSH_AGY_REAP_ORPHAN_MCP` but nothing read it, and the new `reapStrayAcp` needed its own. Both are wired, with an unparseable value keeping the default instead of silently disabling a reaper. The duplicated `validateConfigValue` blocks that PR #280 added (they shadowed the existing `BOOLEAN_KEYS` / single-line rules and left four statements unreachable) are removed; `reapStrayAcp` joins `BOOLEAN_KEYS`.
+
+### 中文
+
+- **修复(acp)：杂散进程回收器只杀本插件自己启动的 `agy acp`（PR #280，感谢 @raj601822-debug）。** 回收器把「DSH 宿主的直接子进程」一律当作「我们的」，但同一个宿主里每个插件都从同一进程派生，于是兄弟插件的 Antigravity 后端每 ~15 秒（状态观测窗口）和 ~60 秒（空闲清扫）被杀一次，直到重启预算耗尽。现在候选进程必须**自证归属**：它的 `--log-file` 参数必须指向本插件自己的日志目录，且按「参数」解析（带引号或不带）而不是做子串匹配。该标记只用于证明「这是我的」，从不用于识别别人的进程，因此兄弟插件的服务、手工在终端启动的 `agy acp`、以及第二个 DSH 实例都不会被碰。2026-11-23 的防泄漏保护对真正的杂散进程保持不变；`reapStrayAcp: false`（或 `DSH_AGY_REAP_STRAY_ACP=0`）可在回收器行为异常的主机上整体关闭。
+- **修复(config)：两个已在文档里声明的回收器环境变量现在真的生效。** `docs/CONFIGURATION.md` 一直写着 `DSH_AGY_REAP_ORPHAN_MCP`，但代码从未读取；新增的 `reapStrayAcp` 也需要自己的变量。两者都已接线，且无法解析的值保持默认，而不是静默关闭回收器。同时删除了 PR #280 在 `validateConfigValue` 里重复添加的校验块（它们遮蔽了既有的 `BOOLEAN_KEYS` 与单行规则，留下四条不可达语句）；`reapStrayAcp` 改为加入 `BOOLEAN_KEYS`。
+
 ## 0.6.133 (2026-12-04)
 
 ### English

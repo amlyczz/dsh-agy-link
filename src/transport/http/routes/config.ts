@@ -14,6 +14,7 @@ const BOOLEAN_KEYS = new Set([
   'respectExternalSignIn', 'macFileAuthOnly', 'auxNeutralWorkspace', 'builtInMediaPreviewOnly',
   'autoWarmup', 'autoTranslate', 'translateSkipSameModel', 'translateBindConversation',
   'showHeaderBadge', 'showTranslateAction', 'showOrchestration', 'nativeSubagents', 'poolWideCatalog',
+  'reapStrayAcp',
 ])
 
 const STRING_KEYS = new Set([
@@ -76,27 +77,6 @@ export function validateConfigValue(key: string, value: unknown): string | null 
     return typeof value === 'string' && PERMISSION_MODES.has(value)
       ? null
       : 'permissionMode must be skip, auto, plan, or accept-edits'
-  }
-  if (key === 'mcpBridgeScope') {
-    return value === 'all' || value === 'host-only' ? null : 'mcpBridgeScope must be all or host-only'
-  }
-  if (key === 'transport') {
-    return typeof value === 'string' && TRANSPORTS.has(value)
-      ? null
-      : 'transport must be cli or acp'
-  }
-  if (key === 'translateDisplay') {
-    return typeof value === 'string' && TRANSLATE_DISPLAYS.has(value)
-      ? null
-      : 'translateDisplay must be card or replace'
-  }
-  if (key === 'sandbox' || key === 'imageTool' || key === 'syncAccountCustomizations' || key === 'backgroundWakeup' || key === 'mcpBridge' || key === 'btwEnabled' || key === 'slashCommandsEnabled' || key === 'tslEnabled' || key === 'cloakSystemPrompt' || key === 'respectExternalSignIn' || key === 'auxNeutralWorkspace' || key === 'builtInMediaPreviewOnly' || key === 'reapStrayAcp') {
-    return typeof value === 'boolean' ? null : `${key} must be a boolean`
-  }
-  if (key === 'warmupWindows') {
-    return typeof value === 'string' && WARMUP_WINDOWS.has(value)
-      ? null
-      : 'warmupWindows must be weekly, 5h, or both'
   }
   if (key === 'mcpBridgeScope') return value === 'all' || value === 'host-only' ? null : 'mcpBridgeScope must be all or host-only'
   if (key === 'transport') return typeof value === 'string' && TRANSPORTS.has(value) ? null : 'transport must be cli or acp'
