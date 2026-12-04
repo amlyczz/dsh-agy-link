@@ -26,6 +26,17 @@ test('boolean env vars are case-insensitive and accept yes/on/off', () => {
   assert.equal(resolveConfig({}, { DSH_AGY_MCP_BRIDGE: 'garbage' }, {}).mcpBridge, false, 'unknown falls back to base default')
 })
 
+test('issue #280: both reapers are documented with an env var, so the env var must actually work', () => {
+  assert.equal(defaultConfig().reapStrayAcp, true)
+  assert.equal(defaultConfig().reapOrphanMcp, true)
+  assert.equal(resolveConfig({}, { DSH_AGY_REAP_STRAY_ACP: 'off' }, {}).reapStrayAcp, false)
+  assert.equal(resolveConfig({}, { DSH_AGY_REAP_STRAY_ACP: 'on' }, {}).reapStrayAcp, true)
+  assert.equal(resolveConfig({}, { DSH_AGY_REAP_ORPHAN_MCP: '0' }, {}).reapOrphanMcp, false)
+  assert.equal(resolveConfig({}, { DSH_AGY_REAP_ORPHAN_MCP: 'true' }, {}).reapOrphanMcp, true)
+  // An unparseable value keeps the default instead of silently disabling a reaper.
+  assert.equal(resolveConfig({}, { DSH_AGY_REAP_STRAY_ACP: 'garbage' }, {}).reapStrayAcp, true)
+})
+
 test('maxTurnMinutes defaults to 0 (off) and reads the env override (issue #92)', () => {
   assert.equal(defaultConfig().maxTurnMinutes, 0)
   assert.equal(resolveConfig({ maxTurnMinutes: 30 }, {}, {}).maxTurnMinutes, 30)
