@@ -1,5 +1,15 @@
 # Changelog
 
+## 0.6.137 (2026-12-05)
+
+### English
+
+- **Fix(warmup,quota): stop probing retired GPT-OSS from mirrored 3P quota buckets (PR #284, thanks @Ronnoc).** Upstream retired `gpt-oss-120b-medium`, and the third-party quota group now enumerates only Claude models, but warmup still probed the retired model on Pro/Ultra and legacy accounts through three compounding issues. Both `usageGroupsToFamilies` and `ingestSummaryGroups` unconditionally mapped any 3P group onto `['anthropic', 'openai']`; `planWarmupTargets` iterated `account.quotas` keys without checking the account's discovered catalog or whether `openai` merely mirrored the shared 3P `anthropic` bucket; and `account-state.ts` still reported `openai` windows as unactivated and kept flagging accounts `failed` from historical `openai:parked` entries. Third-party family resolution now honours explicit `Models within this group: ...` member lists, warmup accepts per-account `catalogModels` and prefers live catalog models over retired `warmupModels` entries, stale persisted `quotas.openai` is cleared on authoritative refreshes, and unactivated/`failed` derivation skips families that are no longer active. Regression coverage added in `test/features/warmup/warmup-retired-gpt-oss.test.ts`, `test/host/agy-usage.test.ts`, and `test/domain/domain-quota.test.ts`.
+
+### 中文
+
+- **修复(warmup/quota)：不再从镜像的 3P 配额桶探测退役的 GPT-OSS（PR #284，感谢 @Ronnoc）。** 上游退役了 `gpt-oss-120b-medium`，第三方配额组现在只列出 Claude 模型，但 warmup 仍在 Pro/Ultra 与 legacy 账号上探测退役模型，由三个叠加问题造成：`usageGroupsToFamilies` 与 `ingestSummaryGroups` 无条件把任何 3P 组映射到 `['anthropic', 'openai']`；`planWarmupTargets` 遍历 `account.quotas` 键时不检查账号已发现的 catalog，也不检查 `openai` 是否只是镜像了共享 3P `anthropic` 桶；`account-state.ts` 仍把 `openai` 窗口读作未激活，并继续从历史 `openai:parked` 条目把账号标记为 `failed`。现在第三方 family 解析尊重显式的 `Models within this group: ...` 成员列表，warmup 接受按账号的 `catalogModels` 并优先使用实时 catalog 模型而非退役的 `warmupModels` 条目，权威刷新时清除陈旧的持久化 `quotas.openai`，未激活/`failed` 推导跳过已不活跃的 family。新增回归覆盖于 `test/features/warmup/warmup-retired-gpt-oss.test.ts`、`test/host/agy-usage.test.ts`、`test/domain/domain-quota.test.ts`。
+
 ## 0.6.136 (2026-12-05)
 
 ### English
