@@ -4,6 +4,7 @@ import assert from 'node:assert/strict'
 import { test } from 'node:test'
 import { EventEmitter } from 'node:events'
 import { AcpSessionPool } from '../../../src/features/acp/pool.ts'
+import { ownedAcpLogDir } from '../../../src/features/acp/ownership.ts'
 import type { AcpProcess } from '../../../src/features/acp/client.ts'
 import type { StrayDeps } from '../../../src/features/acp/strays.ts'
 import type { ProcessRow } from '../../../src/runtime/agy/process-table.ts'
@@ -24,7 +25,8 @@ function fakeProc(pid: number): AcpProcess {
 }
 
 function row(pid: number, parentPid: number): ProcessRow {
-  return { pid, parentPid, startedAtMs: 1, commandLine: '/usr/local/bin/agy acp --disable-telemetry' }
+  // The `--log-file` marker is what proves this plugin spawned the process.
+  return { pid, parentPid, startedAtMs: 1, commandLine: '/usr/local/bin/agy acp --disable-telemetry --log-file ' + ownedAcpLogDir() + '/acp-test.log' }
 }
 
 test('status() counts tracked + draining + stray servers instead of only the pool map', () => {
@@ -103,6 +105,34 @@ test('an idle pool may reap in status(): nothing legitimate can own the child th
     assert.deepEqual(killed, [11_500])
     assert.equal(status.strayProcesses, 0)
     assert.equal(status.reapedStrays, 1)
+  } finally {
+    pool.dispose()
+  }
+})
+
+test('a sibling plugin\'s agy acp is never reaped, even when the pool is idle', () => {
+  // Regression (2026-12-04): ds-harness-remote's Antigravity backend lives in
+  // the same DSH host, so it is a direct child of the host too. The reaper
+  // killed it every ~15 s / ~60 s; the sibling restarted it until its restart
+  // budget ran out ("ACP backend restart attempts exhausted").
+  const killed: number[] = []
+  const rows: ProcessRow[] = [
+    // The sibling's server: no --log-file pointing into OUR log directory.
+    { pid: 11_900, parentPid: process.pid, startedAtMs: 1, commandLine: 'C:\\agy\\bin\\agy.exe acp --add-dir C:\\work' },
+  ]
+  const pool = new AcpSessionPool({
+    bin: () => '/usr/local/bin/agy',
+    cfg: () => ({ backgroundWakeupTtlMinutes: 30 } as PluginConfig),
+    maxProcesses: 2,
+    strays: {
+      list: () => rows,
+      kill: (pid) => { killed.push(pid) },
+    },
+  })
+  try {
+    pool.evictIdle(Date.now())
+    pool.status()
+    assert.deepEqual(killed, [], 'a sibling plugin\'s agy acp must never be killed')
   } finally {
     pool.dispose()
   }

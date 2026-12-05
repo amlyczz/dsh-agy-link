@@ -35,6 +35,12 @@ export interface BridgeLease {
   serverName: string
   bind(owner: string): string
   resume(): void
+  /**
+   * Keep the bound route alive across a mid-turn continuation cut (e.g.
+   * `agy_tool` mirroring replay) until `until` settles, the host turn aborts,
+   * or the next step takes over.
+   */
+  hold?(until: Promise<void>): void
   close(): void
 }
 

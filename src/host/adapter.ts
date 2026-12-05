@@ -245,11 +245,11 @@ export class AgyAdapter extends LlmAdapter {
     const isTranslateSession = translateSession !== null
     // DSH synthetic lifecycle continuations: short-circuit on goal completion
     // or dismissed plan review; approved/keep-planning must run agy next.
-    // A host-declared auxiliary call carries the main session history as its
-    // message prefix (dsh-timeline level 0), so those synthetic turns belong to
-    // the main conversation and must not decide this background call's outcome
-    // (issue #262).
-    if (!isCustomAux && (isGoalToolContinuation(options.messages) || classifyPlanToolContinuation(options.messages) === 'dismissed'
+    // Auxiliary calls (including host-declared purposes) may borrow the main
+    // session history as their message prefix, so synthetic goal/plan/ask turns
+    // and live RunRecording continuations belong to the main conversation and
+    // must not short-circuit or replay on an aux call.
+    if (!isAux && (isGoalToolContinuation(options.messages) || classifyPlanToolContinuation(options.messages) === 'dismissed'
       || classifyAskToolContinuation(options.messages) === 'pending')) {
       yield { type: 'finish', reason: { kind: 'stop' } }
       return
@@ -261,16 +261,14 @@ export class AgyAdapter extends LlmAdapter {
     // that re-emitted `update_goal` with the same deterministic call id on every
     // later turn and ended in `400 Duplicate 'call_id'` on HTTP providers
     // (2026-11-07 incident).
-    const liveGoal = sessionKey !== '' && this.deps.sessionGoal ? this.deps.sessionGoal(sessionKey) : undefined
-    const goalContext = resolveGoalContext(options.messages, liveGoal)
-    const livePlanMode = sessionKey !== '' && this.deps.sessionPlanMode ? this.deps.sessionPlanMode(sessionKey) : undefined
+    const liveGoal = !isAux && sessionKey !== '' && this.deps.sessionGoal ? this.deps.sessionGoal(sessionKey) : undefined
+    const goalContext = !isAux ? resolveGoalContext(options.messages, liveGoal) : null
+    const livePlanMode = !isAux && sessionKey !== '' && this.deps.sessionPlanMode ? this.deps.sessionPlanMode(sessionKey) : undefined
     // Which host tools this hop may call for agy, and how (PTC exposes only run_code
     // directly — issue #233): the goal completion, the plan exit, the question card.
-    const bridgeTools = resolveBridgeToolSupport(options.tools, options.system, { planActive: isPlanMode(options.messages, options.system, livePlanMode), aux: isAux })
+    const bridgeTools = resolveBridgeToolSupport(options.tools, options.system, { planActive: !isAux && isPlanMode(options.messages, options.system, livePlanMode), aux: isAux })
     // Native tool mirroring continuation spans (v0.3): resume live RunRecording without re-running prompt assembly.
-    // Same reason: resuming a main-session recording from a background report's
-    // borrowed history would replay the wrong turn (issue #262).
-    const continuation = isCustomAux ? null : detectContinuation(options.messages)
+    const continuation = isAux ? null : detectContinuation(options.messages)
     if (continuation !== null) {
       const rec = this.deps.runs.get(continuation.runId)
       // Do not re-drive a settled recording that failed account-scoped or lacks finishable events:
@@ -282,6 +280,7 @@ export class AgyAdapter extends LlmAdapter {
       if (rec !== undefined && !deadNoResult && !deadRevivable && !(deadFailure !== null && this.claimFailover(sessionKey, deadFailure.code))) {
         lease?.resume()
         yield* driveSpanImpl(this.deps, rec, continuation.eventIndex + 1, policy.mirrorTools && hasToolSupport, isCodeMode, goalContext, bridgeTools, options.signal, undefined, false, sessionKey)
+        if (!rec.isSettled && !rec.isAbortRequested && !options.signal?.aborted) lease?.hold?.(rec.whenSettled())
         return
       }
       if (rec !== undefined) {
@@ -436,6 +435,7 @@ export class AgyAdapter extends LlmAdapter {
           this.activeSessionPrompts.set(sessionKey, { prompt: identity, startedAt: now, inFlight: true })
           lease?.resume()
           yield* driveSpanImpl(this.deps, liveRun, rescueFrom, policy.mirrorTools && hasToolSupport, isCodeMode, goalContext, bridgeTools, options.signal, undefined, false, sessionKey)
+          if (!liveRun.isSettled && !liveRun.isAbortRequested && !options.signal?.aborted) lease?.hold?.(liveRun.whenSettled())
           return
         }
         throw new LlmError(
@@ -551,7 +551,7 @@ export class AgyAdapter extends LlmAdapter {
       sessionKey,
       workspaceRoot,
       isAux,
-      isBackgroundAux: isCompaction || isTitle || isReview,
+      isBackgroundAux: isCompaction || isTitle || isReview || isCustomAux,
       account,
       prompt,
       model,
@@ -581,6 +581,7 @@ export class AgyAdapter extends LlmAdapter {
       // First span of the run: stream recorded events until the first
       // completed tool step cuts it (or the result finishes it).
       yield* driveSpanImpl(this.deps, rec, 0, policy.mirrorTools && hasToolSupport, isCodeMode, goalContext, bridgeTools, options.signal, compactionNotice, false, sessionKey)
+      if (!rec.isSettled && !rec.isAbortRequested && !options.signal?.aborted) lease?.hold?.(rec.whenSettled())
     } finally {
       if (pendingToken !== undefined) this.activeRuns.clearPending(sessionKey, pendingToken)
     }

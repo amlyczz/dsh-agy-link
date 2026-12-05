@@ -10,10 +10,18 @@
 // used to drop, and the window from `usage_update.size`.
 import type { HostServices } from '../../../host/services.ts'
 import { snapshotOrchestration } from '../../../features/orchestration/live.ts'
-import { queryParam, runRoute, sendJsonWithEtag, type RawRes, type RouteRegistrar } from '../respond.ts'
+import { queryParam, runRoute, sendJson, sendJsonWithEtag, type RawRes, type RouteRegistrar } from '../respond.ts'
 
-function handleOrchestration(_services: HostServices, req: unknown, res: unknown): void {
+function handleOrchestration(services: HostServices, req: unknown, res: unknown): void {
   runRoute(res, async () => {
+    // `showOrchestration: false` hides the page, so nothing can render a
+    // snapshot — and the client stops polling once it sees this answer. Without
+    // the short-circuit the host kept building the whole snapshot every poll
+    // for a feature the user switched off (issue #269).
+    if (services.getConfig().showOrchestration === false) {
+      sendJson(res as RawRes, 200, { ok: true, disabled: true, orchestration: null })
+      return
+    }
     const session = queryParam(req, 'session')
     sendJsonWithEtag(req, res as RawRes, 200, {
       ok: true,

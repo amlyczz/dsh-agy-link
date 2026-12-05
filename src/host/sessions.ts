@@ -10,6 +10,20 @@ export interface SessionBinding {
   conversationId: string
   /** DSH message count at bind/update time (digest watermark). */
   lastMessageCount: number
+  /**
+   * Total characters of the message texts DSH handed us on the last turn.
+   * DSH can compact without changing `lastMessageCount` (it prunes tool results
+   * in place), so this is the second watermark compaction detection uses
+   * (issue #286).
+   */
+  lastSurfaceChars?: number
+  /**
+   * Identity of the newest `<compacted-summary>` / `compact-checkpoint` message.
+   * A small compaction can replace one summary and drop a couple of nodes —
+   * under the 20% count threshold — but the artifact id/length still rotates
+   * (issue #286).
+   */
+  lastCompactionKey?: string
   updatedAt: number
   model?: string
   /**

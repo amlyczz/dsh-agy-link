@@ -5,6 +5,8 @@ import { isWslUncPath } from '../../domain/credentials/docs.ts'
 import { slotGuardStats } from '../../domain/credentials/guards.ts'
 import { ActiveWorkGuard } from './active-work.ts'
 import { AcpProcess, type AcpProcessOptions } from './client.ts'
+import { ownedAcpLogDir } from './ownership.ts'
+import { effectiveAcpIdleTtlMs, pickPoolCapacityVictim } from './pool-policy.ts'
 import { realStrayDeps, StraySweeper, type StrayDeps } from './strays.ts'
 import type {
   AcpDrainClosedInfo,
@@ -43,13 +45,37 @@ export class AcpSessionPool {
 
   constructor(private readonly opts: AcpPoolOptions) {
     this.maxProcesses = opts.maxProcesses ?? 4
-    this.maxScopedProcesses = opts.maxScopedProcesses ?? Math.max(this.maxProcesses * 4, 16)
+    this.maxScopedProcesses = opts.maxScopedProcesses ?? Math.max(4, this.maxProcesses)
     this.idleTtlMs = opts.idleTtlMs ?? 15 * 60_000
     const strays: StrayDeps | null = opts.strays === undefined
       ? (process.env.NODE_TEST_CONTEXT === undefined ? realStrayDeps() : null)
       : opts.strays
-    this.straySweeper = strays === null ? null : new StraySweeper(strays, (m) => this.opts.log?.(m))
+    this.straySweeper = strays === null ? null : new StraySweeper(
+      strays,
+      (m) => this.opts.log?.(m),
+      {
+        // A candidate must PROVE this plugin spawned it (its `--log-file`
+        // points into our own log directory). A sibling plugin's `agy acp` in
+        // the same DSH host is never ours to kill.
+        ownedLogDir: ownedAcpLogDir(),
+        requireOwnership: this.reapStraysEnabled(),
+      },
+    )
     this.activeWork = new ActiveWorkGuard(strays, opts.isArchived, (m) => this.opts.log?.(m))
+  }
+
+  /**
+   * Whether the stray reaper may kill anything at all. `reapStrayAcp: false`
+   * is the escape hatch for a host where the reaper misbehaves; the default
+   * keeps the leak protection from 2026-11-23 (a forgotten `agy acp` holds the
+   * credential slot and six MCP children forever).
+   */
+  private reapStraysEnabled(): boolean {
+    try {
+      return this.opts.cfg().reapStrayAcp !== false
+    } catch {
+      return true
+    }
   }
 
   private ensureSweepTimer(): void {
@@ -147,7 +173,7 @@ export class AcpSessionPool {
     if (existing) this.procs.delete(key)
 
     while (this.procs.size >= this.maxProcesses) {
-      const victimKey = this.pickCapacityVictim(this.procs.size >= this.maxScopedProcesses)
+      const victimKey = this.pickCapacityVictim()
       if (victimKey === null) break
       const victim = this.procs.get(victimKey)
       if (!victim) break
@@ -189,33 +215,20 @@ export class AcpSessionPool {
     return proc
   }
 
-  /** Oldest process first: idle un-scoped > retained un-scoped; evicts idle `|scope:` peers only once `maxScopedProcesses` is reached. */
-  private pickCapacityVictim(allowScoped: boolean): string | null {
-    let oldestFree: string | null = null
-    let oldestFreeAt = Infinity
-    let oldestAny: string | null = null
-    let oldestAnyAt = Infinity
-    let oldestScopedFree: string | null = null
-    let oldestScopedFreeAt = Infinity
-    for (const [k, p] of this.procs) {
-      if (p.isBusy || this.activeWork.hasRecentWorkerChildren(p.pid)) continue
-      if (k.includes('|scope:')) {
-        if (allowScoped && !this.hasProtectedSession(p) && p.lastUsedAt < oldestScopedFreeAt) {
-          oldestScopedFreeAt = p.lastUsedAt
-          oldestScopedFree = k
-        }
-        continue
-      }
-      if (p.lastUsedAt < oldestAnyAt) {
-        oldestAnyAt = p.lastUsedAt
-        oldestAny = k
-      }
-      if (!this.hasProtectedSession(p) && p.lastUsedAt < oldestFreeAt) {
-        oldestFreeAt = p.lastUsedAt
-        oldestFree = k
-      }
-    }
-    return oldestFree ?? oldestAny ?? (allowScoped ? oldestScopedFree : null)
+  /**
+   * Oldest process first: idle un-scoped > retained un-scoped; idle `|scope:`
+   * peers are evicted once the bridged bound is reached (issue #271 item 3).
+   * Busy peers, peers with live worker children and protected sessions are
+   * never candidates.
+   */
+  private pickCapacityVictim(): string | null {
+    return pickPoolCapacityVictim(this.procs.entries(), {
+      maxProcesses: this.maxProcesses,
+      maxBridgedProcesses: this.maxScopedProcesses,
+      size: this.procs.size,
+      isRetained: (p) => this.hasProtectedSession(p),
+      isBusy: (p) => this.activeWork.hasRecentWorkerChildren(p.pid),
+    })
   }
 
   /**
@@ -428,7 +441,8 @@ export class AcpSessionPool {
   // A live turn or standing background work is never idle; otherwise check live worker children before evicting.
   private shouldEvict(p: AcpProcess, now: number): boolean {
     if (p.isBusy || p.hasActivePrompt?.() === true) { p.lastUsedAt = now; return false }
-    return now - p.lastUsedAt > this.idleTtlMs && !this.hasProtectedSession(p, now)
+    const ttlMs = effectiveAcpIdleTtlMs(this.idleTtlMs, this.opts.cfg().agyIdleKillMs)
+    return now - p.lastUsedAt > ttlMs && !this.hasProtectedSession(p, now)
   }
   evictIdle(now = Date.now()): number {
     let evicted = 0

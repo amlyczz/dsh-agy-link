@@ -2,6 +2,7 @@ import type { BridgeLease } from '../common/protocol.ts'
 import { randomBytes } from 'node:crypto'
 import type { Context } from '@deepseek-ai/cordis'
 import type { GenerateOptions } from '@deepseek-ai/dsh-llm'
+import { isPtcCollapsedSchemas, resolveStepSchemas, type PtcToolsServiceView } from './mcp-ptc.ts'
 
 export type StepSchemas = NonNullable<GenerateOptions['tools']>
 export interface StepToolSet {
@@ -21,6 +22,14 @@ interface AssemblyStep {
   toolSet: StepToolSet
   /** Present on 0.2.3+; forwarded so `tools.execute` admits the exact step. */
   toolStep?: StepToolSelection
+  /**
+   * The admitted tool names, sorted, snapshotted while the set is still open.
+   * DSH 0.2.2 disposes its `ResolvedToolSet` at `step/end`, so comparing the
+   * objects (or calling `view()`) later cannot tell "same step tools" from
+   * "closed set" (issue #282). Optional only for hand-built test doubles;
+   * `capture()` always fills it.
+   */
+  admittedNames?: readonly string[]
 }
 export interface BridgeStep extends AssemblyStep {
   schemas: StepSchemas
@@ -39,16 +48,23 @@ function stepToolsOf(context: {
   agent?: { session: { id: string } }
   toolSet?: StepToolSet
   toolStep?: StepToolSelection
-}): { toolSet: StepToolSet; toolStep?: StepToolSelection } | undefined {
+}): { toolSet: StepToolSet; toolStep?: StepToolSelection; admittedNames: readonly string[] } | undefined {
   const declared = context.toolStep
   const toolStep = declared && Array.isArray(declared.declarations) ? declared : undefined
+  const agent = context.agent
   // A transitional host may carry both; keep the 0.2.2 view and still forward
   // the 0.2.3 selection rather than silently dropping one of them.
-  if (context.toolSet) return { toolSet: context.toolSet, ...(toolStep ? { toolStep } : {}) }
+  if (context.toolSet) {
+    return {
+      toolSet: context.toolSet,
+      ...(toolStep ? { toolStep } : {}),
+      admittedNames: admittedNamesOf(context.toolSet, agent, toolStep),
+    }
+  }
   if (!toolStep) return undefined
-  const agent = context.agent
   return {
     toolStep,
+    admittedNames: toolStep.declarations.map((definition) => definition.name).sort(),
     toolSet: {
       // 0.2.2 never admits another scope; keep that boundary when adapting.
       view: (scope?: unknown) => new Map(
@@ -60,11 +76,53 @@ function stepToolsOf(context: {
   }
 }
 
+/** Snapshot the admitted names while the set is open; a closed set reads as empty. */
+function admittedNamesOf(
+  toolSet: StepToolSet,
+  agent: { session: { id: string } } | undefined,
+  toolStep: StepToolSelection | undefined,
+): readonly string[] {
+  if (toolStep) return toolStep.declarations.map((definition) => definition.name).sort()
+  if (agent === undefined) return []
+  try {
+    return [...toolSet.view(agent).keys()].sort()
+  } catch {
+    return []
+  }
+}
+
+/**
+ * Compare two captured tool selections without mistaking a freshly wrapped
+ * DSH 0.2.3 `toolStep` adapter object for a real tool-set change.
+ */
+function sameAdmittedTools(
+  prev: AssemblyStep | undefined,
+  next: { toolSet: StepToolSet; toolStep?: StepToolSelection; admittedNames?: readonly string[] },
+): boolean {
+  if (!prev) return false
+  if (prev.toolSet === next.toolSet) return true
+  // Names, not object identity: DSH 0.2.2 hands a fresh ResolvedToolSet on every
+  // step, and 0.2.3 re-wraps its toolStep (issue #282/#277).
+  return sameNames(prev.admittedNames ?? [], next.admittedNames ?? [])
+}
+
+function sameNames(a: readonly string[], b: readonly string[]): boolean {
+  return a.length === b.length && a.every((name, idx) => name === b[idx])
+}
+
+interface LeaseEntry {
+  readonly stop: AbortController
+  readonly signal: AbortSignal
+  held: boolean
+  /** `keepStepAlive` leaves the superseded step's execution signal intact. */
+  readonly release: (opts?: { keepStepAlive?: boolean }) => void
+}
+
 // The host owns the admitted set. Only an active generation may borrow it.
 export class BridgeSteps {
   private readonly assemblies = new WeakMap<object, AssemblyStep>()
   private readonly owners = new WeakMap<object, { key: string; token: string }>()
-  private readonly leases = new WeakMap<object, AbortController>()
+  private readonly leases = new WeakMap<object, LeaseEntry>()
   private readonly active = new Map<string, BridgeStep & { stop: AbortController }>()
 
   private revoke(token: string): void {
@@ -76,8 +134,11 @@ export class BridgeSteps {
     const { agent, signal } = context
     const tools = stepToolsOf(context)
     if (agent && signal && tools) {
+      const prevAssembly = this.assemblies.get(agent)
       const previous = this.owners.get(agent)
-      if (previous && this.assemblies.get(agent)?.toolSet !== tools.toolSet) this.revoke(previous.token)
+      if (previous && (prevAssembly?.signal !== signal || !sameAdmittedTools(prevAssembly, tools))) {
+        this.revoke(previous.token)
+      }
       this.assemblies.set(agent, { agent, signal, ...tools })
     }
   }
@@ -86,14 +147,24 @@ export class BridgeSteps {
     agent: object | undefined,
     options: Pick<GenerateOptions, 'tools' | 'signal'> & { sessionId?: string; purpose?: string },
     runInInitiator?: <T>(fn: () => T) => T,
+    onChange?: () => void,
   ) {
     const assembly = agent && this.assemblies.get(agent)
     if (!agent || !assembly || assembly.signal.aborted || !options.signal ||
       options.signal !== assembly.signal || String(options.sessionId) !== String(assembly.agent.session.id) ||
       (options.purpose && options.purpose !== 'chat')) return
-    this.leases.get(agent)?.abort()
+    const prevLease = this.leases.get(agent)
+    // Preserve a held continuation lease until this step atomically binds or
+    // exits, eliminating the `no-step-binding` window during `agy_tool` replay.
+    let handoff: LeaseEntry | undefined
+    if (prevLease) {
+      if (prevLease.held && !prevLease.stop.signal.aborted && prevLease.signal === assembly.signal) {
+        handoff = prevLease
+      } else {
+        prevLease.release()
+      }
+    }
     const stop = new AbortController()
-    this.leases.set(agent, stop)
     const signal = AbortSignal.any([assembly.signal, stop.signal])
     const step: BridgeStep & { stop: AbortController } = {
       ...assembly,
@@ -105,13 +176,51 @@ export class BridgeSteps {
         : {}),
     }
     let token: string | undefined
+    let heldUntil: Promise<void> | undefined
+    let released = false
+    const releaseHandoff = (keepStepAlive = false) => {
+      if (!handoff) return
+      const prev = handoff
+      handoff = undefined
+      prev.release({ keepStepAlive })
+    }
+    const release = (opts?: { keepStepAlive?: boolean }) => {
+      if (released) return
+      released = true
+      assembly.signal.removeEventListener('abort', onTurnAbort)
+      const wasActive = token !== undefined && this.active.get(token) === step
+      // A clean continuation handoff hands in-flight calls to `assembly.signal`
+      // instead of killing them (issue #282); every other release still aborts.
+      if (opts?.keepStepAlive !== true) stop.abort()
+      if (wasActive && token !== undefined) this.revoke(token)
+      releaseHandoff()
+      if (wasActive) onChange?.()
+    }
+    const onTurnAbort = () => release()
+    const entry: LeaseEntry = { stop, signal: assembly.signal, held: false, release }
+    this.leases.set(agent, entry)
+    assembly.signal.addEventListener('abort', onTurnAbort, { once: true })
+    const hold = (until: Promise<void>) => {
+      if (token === undefined || released || stop.signal.aborted || assembly.signal.aborted) return
+      heldUntil = until
+      entry.held = true
+    }
     const close = () => {
-      stop.abort()
-      if (token && this.active.get(token) === step) this.revoke(token)
+      if (released) return
+      if (heldUntil === undefined || assembly.signal.aborted || this.leases.get(agent) !== entry) {
+        release()
+        return
+      }
+      const pending = heldUntil
+      heldUntil = undefined
+      void pending.finally(() => {
+        release()
+      })
     }
     const bind = (key: string) => {
       step.signal.throwIfAborted()
       if (this.assemblies.get(agent) !== assembly) throw new Error('The host step has ended')
+      if (this.leases.get(agent) !== entry) throw new Error('The host step has been superseded')
       let owner = this.owners.get(agent)
       if (!owner || owner.key !== key) {
         if (owner) this.revoke(owner.token)
@@ -119,11 +228,21 @@ export class BridgeSteps {
         this.owners.set(agent, owner)
       }
       token = owner.token
-      if (this.active.get(token) !== step) this.revoke(token)
+      const prevActive = this.active.get(token)
+      // Install the new step before releasing the handed-off lease so a
+      // concurrent /tools or /call request never observes an unbound gap.
       this.active.set(token, step)
+      // Abort the superseded step only when the admitted set really narrowed:
+      // `prevActive.stop` also drives in-flight `/call` execution signals, so a
+      // clean continuation handoff must let those calls finish (issue #282).
+      if (prevActive && prevActive !== step && !sameNames(prevActive.admittedNames ?? [], step.admittedNames ?? [])) {
+        prevActive.stop.abort()
+      }
+      releaseHandoff(true)
+      onChange?.()
       return token
     }
-    return { bind, close, resume: () => {
+    return { bind, hold, close, resume: () => {
       const owner = this.owners.get(agent)
       if (owner) bind(owner.key)
     } }
@@ -131,7 +250,24 @@ export class BridgeSteps {
 
   resolve(token: string): BridgeStep | undefined {
     const step = this.active.get(token)
-    return step && !step.signal.aborted ? step : undefined
+    if (!step || step.signal.aborted) return undefined
+    // DSH 0.2.2 disposes the step's ResolvedToolSet at `step/end`, ~tens of ms
+    // before the next `preStep` captures a fresh one. Reporting the disposed
+    // step would serve a `run_code`-only toolbox WITHOUT `no-step-binding`, so
+    // `bridge.mjs` would skip `/tools/wait` and reject the call (issue #282).
+    if (step.toolStep === undefined && (step.admittedNames?.length ?? 0) > 0) {
+      try {
+        if (step.toolSet.view(step.agent).size === 0) return undefined
+      } catch {
+        return undefined
+      }
+    }
+    return step
+  }
+
+  /** The live tool set captured for `agent` (used to expand PTC-collapsed schemas). */
+  toolSetOf(agent: object): StepToolSet | undefined {
+    return this.assemblies.get(agent)?.toolSet
   }
 }
 
@@ -187,15 +323,35 @@ function boundaryFor<T>(agents: AgentsWithInitiator | undefined, agent: object, 
   return <R>(fn: () => R): R => (stillTheSameLiveAgent() ? agents.withInitiator!(agent, fn) : fn())
 }
 
-export function enterHostStep(ctx: Context, steps: BridgeSteps, options: Parameters<BridgeSteps['enter']>[1], serverName = '') {
+export function enterHostStep(
+  ctx: Context,
+  steps: BridgeSteps,
+  options: Parameters<BridgeSteps['enter']>[1],
+  serverName = '',
+  onChange?: () => void,
+) {
   if (!options.sessionId) return
   const agents = ctx.get('agents') as AgentsWithInitiator | undefined
   const agent = agents?.get(options.sessionId)
   // Only re-enter DSH's initiator AsyncLocalStorage boundary for calls backed by
   // a live capability token captured inside the agent's own active driver.
   const runInInitiator = agent !== undefined ? boundaryFor(agents, agent, options.sessionId) : undefined
-  const lease = steps.enter(agent, options, runInInitiator)
-  return lease && { ...lease, serverName }
+  const lease = steps.enter(agent, options, runInInitiator, onChange)
+  if (!lease) return
+  // Under Programmatic Tool Calling the step's `schemas` list is folded down to
+  // `run_code` alone (issue #271). Passing that through leaves agy blind to the
+  // real toolbox and `/call` admits only `run_code`, so expand it back through
+  // the live tool set for this agent. Non-PTC steps pass their declared list
+  // through untouched.
+  let bridgeTools: StepSchemas | undefined = options.tools
+  if (agent && options.tools && isPtcCollapsedSchemas(options.tools)) {
+    const toolsSvc = ctx.get('tools') as PtcToolsServiceView | undefined
+    const toolSet = steps.toolSetOf(agent)
+    if (toolsSvc && toolSet) {
+      bridgeTools = resolveStepSchemas({ agent, toolSet, schemas: options.tools }, toolsSvc)
+    }
+  }
+  return { ...lease, serverName, ...(bridgeTools ? { bridgeTools } : {}) }
 }
 
 export async function* withBridgeStep<T>(lease: BridgeLease | undefined, run: (lease?: BridgeLease) => AsyncIterable<T>) {

@@ -84,6 +84,7 @@ export class RunRecording {
    */
   private readonly stepSpeed = new Map<string, { startedAt: number; lastAt: number; outputTokens: number }>()
   private [waiters] = new Set<() => void>()
+  private settleWaiters: Set<() => void> | null = null
   /** DB-resolved full tool args keyed by event index (set during span driving). */
   private fullArgs: Map<number, Record<string, unknown>> | null = null
   /** DB-resolved thoughts keyed by event index (set during span driving). */
@@ -318,6 +319,20 @@ export class RunRecording {
     this.settled = true
     this.failure = failure
     this.wake()
+    if (this.settleWaiters !== null) {
+      for (const w of this.settleWaiters) w()
+      this.settleWaiters.clear()
+      this.settleWaiters = null
+    }
+  }
+
+  /** Resolves once the recording settles (immediately if already settled). */
+  whenSettled(): Promise<void> {
+    if (this.settled) return Promise.resolve()
+    return new Promise<void>((resolve) => {
+      this.settleWaiters ??= new Set()
+      this.settleWaiters.add(resolve)
+    })
   }
 
   private wake(): void {

@@ -75,7 +75,7 @@ function asString(v: unknown): string | undefined {
 
 /** `mcpConfigScope` is a closed enum: unknown values fall back to the default. */
 function asMcpConfigScope(v: unknown): PluginConfig['mcpConfigScope'] | undefined {
-  return v === 'global' || v === 'workspace' || v === 'both' ? v : undefined
+  return v === 'global' || v === 'workspace' || v === 'both' || v === 'acp' ? v : undefined
 }
 
 function asBool(v: unknown): boolean | undefined {
@@ -95,6 +95,9 @@ function asNum(v: unknown): number | undefined {
   if (typeof v === 'string' && v.trim() !== '' && Number.isFinite(Number(v))) return Number(v)
   return undefined
 }
+
+import { parsePrintTimeoutMinutes } from './timeout-parse.ts'
+export { parsePrintTimeoutMinutes } from './timeout-parse.ts'
 
 /** Trimmed, de-duplicated string list; non-string / blank entries are dropped. */
 function asStringArray(v: unknown): string[] | undefined {
@@ -181,12 +184,17 @@ export function resolveConfig(
     longToolIdleMinutes: asNum(get('longToolIdleMinutes')) ?? base.longToolIdleMinutes,
     maxTurnMinutes: asNum(get('maxTurnMinutes')) ?? base.maxTurnMinutes,
     idleGraceMinutes: asNum(get('idleGraceMinutes')) ?? base.idleGraceMinutes,
+    printTimeout: asString(get('printTimeout')) ?? base.printTimeout,
+    printTimeoutMs: asNum(get('printTimeoutMs')) ?? base.printTimeoutMs,
+    agyIdleKillMs: asNum(get('agyIdleKillMs')) ?? base.agyIdleKillMs,
+    agyReaper: asBool(get('agyReaper')) ?? base.agyReaper,
     dispatchTimeoutMinutes: asNum(get('dispatchTimeoutMinutes')) ?? base.dispatchTimeoutMinutes,
     dispatchRetries: asNum(get('dispatchRetries')) ?? base.dispatchRetries,
     parallelSameAccount: asBool(get('parallelSameAccount')) ?? base.parallelSameAccount,
     respectExternalSignIn: asBool(get('respectExternalSignIn')) ?? base.respectExternalSignIn,
     macFileAuthOnly: asBool(get('macFileAuthOnly')) ?? base.macFileAuthOnly,
     reapOrphanMcp: asBool(get('reapOrphanMcp')) ?? base.reapOrphanMcp,
+    reapStrayAcp: asBool(get('reapStrayAcp')) ?? base.reapStrayAcp,
     maxConcurrent: asNum(get('maxConcurrent')) ?? base.maxConcurrent,
     contextWindowDefault: asNum(get('contextWindowDefault')) ?? base.contextWindowDefault,
     maxTokensDefault: asNum(get('maxTokensDefault')) ?? base.maxTokensDefault,
@@ -224,6 +232,7 @@ export function resolveConfig(
     mcpConfigScope: asMcpConfigScope(get('mcpConfigScope')) ?? base.mcpConfigScope,
     mcpConfigPath: asString(get('mcpConfigPath')) ?? base.mcpConfigPath,
     mcpToolAllowlist: asString(get('mcpToolAllowlist')) ?? base.mcpToolAllowlist,
+    mcpUseHostToolPolicy: asBool(get('mcpUseHostToolPolicy')) ?? base.mcpUseHostToolPolicy,
     mcpAlwaysLoadMaxBytes: (() => {
       const v = asNum(get('mcpAlwaysLoadMaxBytes'))
       return v !== undefined && v >= 0 ? Math.floor(v) : base.mcpAlwaysLoadMaxBytes
@@ -236,6 +245,7 @@ export function resolveConfig(
     poolResetWaitMs: asNum(get('poolResetWaitMs')) ?? base.poolResetWaitMs,
     quotaViaCli: asBool(get('quotaViaCli')) ?? base.quotaViaCli,
     proxyUrl: asString(get('proxyUrl')) ?? base.proxyUrl,
+    cloudCodeUrl: asString(get('cloudCodeUrl')) ?? base.cloudCodeUrl,
     suppressAgyAutoUpdate: asBool(get('suppressAgyAutoUpdate')) ?? base.suppressAgyAutoUpdate,
     autoWarmup: asBool(get('autoWarmup')) ?? base.autoWarmup,
     warmupModels: asStringArray(get('warmupModels')) ?? base.warmupModels,
@@ -333,6 +343,24 @@ export function resolveConfig(
     const g = asNum(env.DSH_AGY_IDLE_GRACE_MINUTES)
     if (g !== undefined && g >= 0) cfg.idleGraceMinutes = g
   }
+  // Decoupled from longToolIdleMinutes: the CLI's own --print-timeout, and the
+  // idle reap budget for a silent tracked child.
+  if (env.DSH_AGY_PRINT_TIMEOUT !== undefined && env.DSH_AGY_PRINT_TIMEOUT !== '') {
+    cfg.printTimeout = env.DSH_AGY_PRINT_TIMEOUT
+    cfg.printTimeoutMs = parsePrintTimeoutMinutes(env.DSH_AGY_PRINT_TIMEOUT, cfg.printTimeoutMs, 60) * 60_000
+  }
+  if (env.DSH_AGY_PRINT_TIMEOUT_MS) {
+    const t = asNum(env.DSH_AGY_PRINT_TIMEOUT_MS)
+    if (t && t > 0) cfg.printTimeoutMs = t
+  }
+  if (env.DSH_AGY_IDLE_KILL_MS) {
+    const k = asNum(env.DSH_AGY_IDLE_KILL_MS)
+    if (k !== undefined && k >= 0) cfg.agyIdleKillMs = k
+  }
+  if (env.DSH_AGY_REAPER !== undefined) {
+    const r = asBool(env.DSH_AGY_REAPER)
+    if (r !== undefined) cfg.agyReaper = r
+  }
   // Model context window / output cap. agy's model list carries no window, so
   // these are the only knobs a user has when the reported value is wrong (a
   // 256K model shown as the 1M default); neither is exposed in the settings UI.
@@ -417,6 +445,7 @@ export function resolveConfig(
     if (qvc !== undefined) cfg.quotaViaCli = qvc
   }
   if (env.DSH_AGY_PROXY_URL) cfg.proxyUrl = env.DSH_AGY_PROXY_URL
+  if (env.DSH_AGY_CLOUD_CODE_URL !== undefined) cfg.cloudCodeUrl = env.DSH_AGY_CLOUD_CODE_URL.trim()
   if (env.DSH_AGY_SUPPRESS_AUTOUPDATE !== undefined) {
     const sa = asBool(env.DSH_AGY_SUPPRESS_AUTOUPDATE)
     if (sa !== undefined) cfg.suppressAgyAutoUpdate = sa
@@ -501,6 +530,17 @@ export function resolveConfig(
   if (env.DSH_AGY_AUX_NEUTRAL_WORKSPACE !== undefined) {
     const anw = asBool(env.DSH_AGY_AUX_NEUTRAL_WORKSPACE)
     if (anw !== undefined) cfg.auxNeutralWorkspace = anw
+  }
+  // Both reapers were documented with an env var that no code read; wire them
+  // here so `docs/CONFIGURATION.md` tells the truth (the docs-consistency test
+  // only compares defaults, so the drift went unnoticed).
+  if (env.DSH_AGY_REAP_ORPHAN_MCP !== undefined) {
+    const rom = asBool(env.DSH_AGY_REAP_ORPHAN_MCP)
+    if (rom !== undefined) cfg.reapOrphanMcp = rom
+  }
+  if (env.DSH_AGY_REAP_STRAY_ACP !== undefined) {
+    const rsa = asBool(env.DSH_AGY_REAP_STRAY_ACP)
+    if (rsa !== undefined) cfg.reapStrayAcp = rsa
   }
   if (env.DSH_AGY_BACKGROUND_WAKEUP !== undefined) {
     const bw = asBool(env.DSH_AGY_BACKGROUND_WAKEUP)

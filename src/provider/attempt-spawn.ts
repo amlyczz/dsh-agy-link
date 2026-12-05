@@ -95,7 +95,7 @@ export async function startAttemptProcess(
     ...(sessionKey === '' ? {} : { sessionId: sessionKey }),
     telemetryFlags: cfg.disableTelemetry,
   })
-  if (input.bridgeRoute) env.DSH_MCP_ROUTE = input.bridgeRoute
+  if (input.bridgeRoute && cfg.mcpConfigScope !== 'acp') env.DSH_MCP_ROUTE = input.bridgeRoute
   else delete env.DSH_MCP_ROUTE
 
   let proc: RunningProcess
@@ -140,6 +140,7 @@ export async function startAttemptProcess(
       env,
       stdinPayload: spawn.stdinPayload,
       preemptAutoUpdate: cfg.suppressAgyAutoUpdate,
+      reaper: cfg.agyReaper, idleKillMs: cfg.agyIdleKillMs,
       // stderr is liveness too: agy prints progress/diagnostics there while a
       // long step is running, and a run that only talks on stderr used to be
       // "idle" as far as the watchdog was concerned.

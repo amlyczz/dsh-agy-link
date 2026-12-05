@@ -77,7 +77,7 @@ function bridgeRouting(server: string, tools: NonNullable<AgyGenerateOptions['to
   const exposed = projectBridgeTools(tools, bridgeAllows(cfg.mcpBridgeScope, cfg.mcpToolAllowlist))
   if (!exposed.length) return ''
   const colliding = exposed.filter(({ tool, name }) => AGY_BUILTIN_TOOLS.has(tool.name) || AGY_BUILTIN_TOOLS.has(name))
-  let hint = `For this DSH session, use the tools exposed on MCP server ${server}. Use its advertised tool names and schemas for the current step.`
+  let hint = `For this DSH session, use the tools exposed on MCP server ${server}. Use its advertised tool names and schemas for the current step. If a DSH tool is unavailable or its permission is denied, report it. Do not retry a denied call or route it through another tool. Do not read MCP configuration files to discover tools.`
   if (colliding.length) {
     const labels = colliding.map(({ tool, name }) => tool.name === name ? name : `${tool.name} (MCP name ${name})`)
     hint += ` For ${labels.join(', ')}, you MUST use MCP server ${server} in this DSH session. Never call AGY's same-named built-in tools for these operations.`
@@ -122,14 +122,20 @@ export async function buildPromptPlan(input: PromptPlanInput, freshConversation 
   const messages = options.messages
   const { lastAssistantIdx, trailingUser } = trailingSpanOf(messages)
   const bindingKey = isTranslateSession && sessionKey !== '' ? `${sessionKey}#tsl` : sessionKey
-  const persistBinding = policy.persistBinding(isTranslateSession)
+  let persistBinding = policy.persistBinding(isTranslateSession)
   const sessionAccountKey = account ? `${bindingKey}:${account.id}` : bindingKey
   const currentModel = activeModel === '' ? cfg.defaultModel : activeModel
 
-  const { binding, compactionNotice } = freshConversation ? { binding: undefined, compactionNotice: undefined } : resolvePromptBinding({
-    cfg, ctx, account, activeModel, currentModel, persistBinding,
-    bindingKey, sessionAccountKey, messages, lastAssistantIdx, deps,
-  })
+  const resolvedBinding = freshConversation || !persistBinding
+    ? { binding: undefined, compactionNotice: undefined, foreignOneShot: false }
+    : resolvePromptBinding({
+      cfg, ctx, account, activeModel, currentModel, persistBinding,
+      bindingKey, sessionAccountKey, messages, lastAssistantIdx, deps,
+    })
+  const { binding, compactionNotice } = resolvedBinding
+  // A one-shot that borrowed the sessionId must not write its throwaway
+  // conversation back over the session's binding (issue #275).
+  if (resolvedBinding.foreignOneShot === true) persistBinding = false
   const stagedDirs: string[] = []
   const branch = buildBranchPrompt({
     options, cfg, ctx, translateSession, isTranslateSession, isImage, binding, lastAssistantIdx, messages,
@@ -170,7 +176,7 @@ export async function buildPromptPlan(input: PromptPlanInput, freshConversation 
   // tools and must not inherit the main prompt, while its level-1+ summaries
   // carry their JSON-schema/style instructions in `options.system`.
   const forward = (cfg.forwardSystemPrompt && !isAux) || ctx.isReview || ctx.isTitle
-    || (ctx.isCustomAux && typeof options.system === 'string' && options.system !== '')
+    || (ctx.isCustomAux && typeof options.system === 'string' && options.system.trim() !== '')
   const reusable = persistBinding && (!binding?.prefixFilesExpireAt || binding.prefixFilesExpireAt > Date.now()) ? binding : undefined
   const delta = forward ? systemDelta(options.system, messages, cfg.cloakSystemPrompt, !isAux, reusable) : undefined
   const maxBytes = promptBudgetBytes(cfg)

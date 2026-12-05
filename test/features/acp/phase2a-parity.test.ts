@@ -11,7 +11,7 @@ import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { test } from 'node:test'
 import { defaultConfig } from '../../../src/common/types.ts'
-import { describePermissionRequest, resolvePermissionOutcome } from '../../../src/features/acp/protocol.ts'
+import { acpUpdateToAgyEvents, createAcpStreamState, describePermissionRequest, resolvePermissionOutcome } from '../../../src/features/acp/protocol.ts'
 import type { AcpProcess } from '../../../src/features/acp/client.ts'
 import { bindAcpPermissionBridge, mergeAddDirs } from '../../../src/features/acp/turn-format.ts'
 import { agySlashCommandDefinitions } from '../../../src/host/agy-slash-commands.ts'
@@ -96,6 +96,42 @@ test('bindAcpPermissionBridge bridges approval decisions, falls back when unavai
   )
   assert.equal(registeredHandler, undefined)
   noop()
+})
+
+test('a DSH rejection is attributed to its tool call and preserves the upstream error', async () => {
+  const state = createAcpStreamState()
+  let handler: Parameters<AcpProcess['setPermissionHandler']>[1] | undefined
+  const proc: Pick<AcpProcess, 'setPermissionHandler' | 'setPermissionDenier'> = {
+    setPermissionHandler(_sid, fn) { handler = fn; return () => {} },
+    setPermissionDenier: () => () => {},
+  }
+  const cleanup = bindAcpPermissionBridge(
+    proc,
+    'sid',
+    { permissionMode: 'auto', sessionKey: 'session', isAux: false, signal: undefined },
+    { requestApproval: async () => 'rejected' },
+    state.dshApprovalRejections,
+  )
+  const params = {
+    toolCall: { toolCallId: 'call-list', name: 'mcp_dsh-tools-123_list_agents' },
+    options: [{ optionId: 'deny', kind: 'reject_once' }],
+  }
+  assert.ok(handler)
+  assert.deepEqual(await handler(params), resolvePermissionOutcome(params, 'deny'))
+  const toolError = (callId: string, error?: string) => {
+    const [event] = acpUpdateToAgyEvents('sid', {
+      sessionUpdate: 'tool_call_update', toolCallId: callId, status: 'failed',
+      ...(error ? { rawOutput: { error } } : {}),
+    }, state)
+    assert.equal(event?.kind, 'step')
+    return event?.tool?.error
+  }
+  assert.equal(toolError('same-batch'), 'tool execution failed')
+  const denied = toolError('call-list', 'user denied permission')
+  assert.match(denied ?? '', /DSH approval rejected this call.*never/)
+  assert.match(denied ?? '', /user denied permission/)
+  assert.equal(state.dshApprovalRejections.size, 0)
+  cleanup()
 })
 
 test('mergeAddDirs, config validation, and /agy add-dir subcommand manage extra workspace roots', async () => {

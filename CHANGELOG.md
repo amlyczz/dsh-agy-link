@@ -1,5 +1,139 @@
 # Changelog
 
+## 0.6.138 (2026-12-05)
+
+### English
+
+- **Fix(provider): detect DSH compaction that does not shrink the message list (issue #286).** `isCompacted` only fired when the message count dropped ≥20% (or ≤4 messages), so a session whose DSH surface was pruned in place — `compaction-tool-result-pruner` running 146 times with `messages.length` unchanged — kept resuming agy's 400–500K conversation across turns, while every small compaction (1–19 of 250 nodes) also fell under the 20% line. Two shape-independent watermarks join the count check: `lastCompactionKey` is the identity (`id:length`) of the newest `<compacted-summary>` / `compact-checkpoint` message, so a *replaced* summary is detected even when almost nothing was removed, and `lastSurfaceChars` is the total text length of the history, so an in-place prune is detected without any count change. The surface branch requires a ≥4 000-character baseline, an absolute drop ≥400 characters and a relative drop >8%, which keeps the issue #273 invariant intact (a 12-message fixture losing one 2-character message is not a compaction). Both watermarks are written by all three binding writers through `bindingWatermarks()`, so detection arms on the first successful turn. Legacy bindings carry neither watermark and are adopted rather than reset, so upgrading does not restart every session.
+- **Known limit, documented not fixed:** within one live `RunRecording` (PR #277/issue #282 territory) the plugin reports agy's real transcript usage (400–530K), and DSH's `compaction-basic` keeps compacting its own ~150K surface between mirrored `agy_tool` steps until agy reaches its own ~500K internal compaction. That is DSH deciding local compaction from the upstream-reported prompt size; the plugin cannot reset a running agy conversation without destroying the live turn. The cross-turn loop is gone; the in-turn thrash needs a DSH-side decision and is recorded in `.spec/context-budget.md`.
+
+### 中文
+
+- **修复(provider)：识别不缩短消息列表的 DSH 压缩（issue #286）。** `isCompacted` 只在消息数跌破 20%（或 ≤4 条）时触发，于是 DSH 表面被原地裁剪的会话（`compaction-tool-result-pruner` 触发 146 次而 `messages.length` 不变）会跨回合继续续用 agy 那 40–50 万 token 的会话；而只压缩 1–19 条（共 250 条）的小压缩同样落在 20% 线下。现在在条数判断之外增加两个与形状无关的水位：`lastCompactionKey` 记录最新 `<compacted-summary>` / `compact-checkpoint` 消息的身份（`id:长度`），摘要被**替换**时即使几乎没删内容也能识别；`lastSurfaceChars` 记录历史文本总长度，原地裁剪无需条数变化即可识别。表面分支要求基线 ≥4000 字符、绝对减少 ≥400 字符、相对下降 >8%，从而不破坏 issue #273 的不变式（12 条消息掉一条 2 字符消息不算压缩）。两个水位由三个绑定写入点经 `bindingWatermarks()` 统一落盘，首次成功回合即武装。旧绑定没有这两个水位，会被**沿用而不是重置**，升级不会重启每个会话。
+- **已知限制（记录未修）**：在一次存活的 `RunRecording` 内（PR #277 / issue #282 的同一区域），插件上报的是 agy 真实 transcript usage（40–53 万），DSH 的 `compaction-basic` 会在每个 `agy_tool` 镜像步之间反复压缩它自己约 15 万的表面，直到 agy 自己到 ~50 万内部压缩才停。这是 DSH 用上游上报的 prompt 大小决定本地压缩；插件无法在不破坏活动回合的前提下重置运行中的 agy 会话。跨回合循环已消除；回合内抖动需要 DSH 侧决定，已记录于 `.spec/context-budget.md`。
+
+## 0.6.137 (2026-12-05)
+
+### English
+
+- **Fix(warmup,quota): stop probing retired GPT-OSS from mirrored 3P quota buckets (PR #284, thanks @Ronnoc).** Upstream retired `gpt-oss-120b-medium`, and the third-party quota group now enumerates only Claude models, but warmup still probed the retired model on Pro/Ultra and legacy accounts through three compounding issues. Both `usageGroupsToFamilies` and `ingestSummaryGroups` unconditionally mapped any 3P group onto `['anthropic', 'openai']`; `planWarmupTargets` iterated `account.quotas` keys without checking the account's discovered catalog or whether `openai` merely mirrored the shared 3P `anthropic` bucket; and `account-state.ts` still reported `openai` windows as unactivated and kept flagging accounts `failed` from historical `openai:parked` entries. Third-party family resolution now honours explicit `Models within this group: ...` member lists, warmup accepts per-account `catalogModels` and prefers live catalog models over retired `warmupModels` entries, stale persisted `quotas.openai` is cleared on authoritative refreshes, and unactivated/`failed` derivation skips families that are no longer active. Regression coverage added in `test/features/warmup/warmup-retired-gpt-oss.test.ts`, `test/host/agy-usage.test.ts`, and `test/domain/domain-quota.test.ts`.
+
+### 中文
+
+- **修复(warmup/quota)：不再从镜像的 3P 配额桶探测退役的 GPT-OSS（PR #284，感谢 @Ronnoc）。** 上游退役了 `gpt-oss-120b-medium`，第三方配额组现在只列出 Claude 模型，但 warmup 仍在 Pro/Ultra 与 legacy 账号上探测退役模型，由三个叠加问题造成：`usageGroupsToFamilies` 与 `ingestSummaryGroups` 无条件把任何 3P 组映射到 `['anthropic', 'openai']`；`planWarmupTargets` 遍历 `account.quotas` 键时不检查账号已发现的 catalog，也不检查 `openai` 是否只是镜像了共享 3P `anthropic` 桶；`account-state.ts` 仍把 `openai` 窗口读作未激活，并继续从历史 `openai:parked` 条目把账号标记为 `failed`。现在第三方 family 解析尊重显式的 `Models within this group: ...` 成员列表，warmup 接受按账号的 `catalogModels` 并优先使用实时 catalog 模型而非退役的 `warmupModels` 条目，权威刷新时清除陈旧的持久化 `quotas.openai`，未激活/`failed` 推导跳过已不活跃的 family。新增回归覆盖于 `test/features/warmup/warmup-retired-gpt-oss.test.ts`、`test/host/agy-usage.test.ts`、`test/domain/domain-quota.test.ts`。
+
+## 0.6.136 (2026-12-05)
+
+### English
+
+- **Fix(mcp-bridge): a clean continuation handoff no longer kills a bridged call that is still running (issue #282).** `bind()` aborted the superseded step's `stop` controller, and that controller also drives every in-flight `/call`'s execution signal (`AbortSignal.any([controller.signal, step.signal])`). So a bridged MCP tool that started during the held `agy_tool` replay window and took longer than DSH's replay got aborted mid-flight, even though neither the user turn nor the HTTP client went away. The old step is still superseded for *new* requests by `active.set(token, step)`; its execution signal is now aborted only when the admitted tool set actually narrowed, and the handed-off lease releases with `keepStepAlive` (turn abort still revokes it through `assembly.signal`). Covered by an end-to-end test that starts a `/call`, performs the handoff while it is in flight, and asserts the call completes.
+- **Fix(mcp-bridge): DSH 0.2.2 step handoffs no longer revoke the held route, and a disposed `ResolvedToolSet` reads as transient `no-step-binding` (issue #282).** 0.2.2 hands a **fresh** `ResolvedToolSet` on every `preStep`, so comparing objects revoked the held route on every continuation step; `capture()` now snapshots the admitted tool names (sorted) while the set is open and compares those, for both 0.2.2 `toolSet` and 0.2.3 `toolStep`. Separately, 0.2.2 disposes the step's set at `step/end`, tens of milliseconds before the next `preStep`; `resolve()` used to return that disposed step, so `/tools` served a `run_code`-only list **without** `reason: "no-step-binding"`, `bridge.mjs` skipped `/tools/wait`, and the call failed with `unknown tool`. `resolve()` now reports such a step as unbound, so the client parks on `/tools/wait` until the next step binds.
+
+### 中文
+
+- **修复(mcp-bridge)：干净的续接接管不再掐断仍在执行的桥接调用（issue #282）。** `bind()` 会 abort 被取代步骤的 `stop`，而该控制器同时驱动所有在途 `/call` 的执行信号（`AbortSignal.any([controller.signal, step.signal])`）。于是一个在 `agy_tool` 回放持有窗口里发起、耗时超过 DSH 回放时间的 MCP 工具会被中途 abort——尽管用户回合和 HTTP 客户端都没有取消。现在旧 step 对新请求仍会被 `active.set(token, step)` 取代；只有准入工具集真正收窄时才 abort 它的执行信号，被交接的租约以 `keepStepAlive` 释放（回合 abort 仍通过 `assembly.signal` 立即吊销）。新增端到端测试：发起 `/call` → 在途时执行接管 → 断言调用正常完成。
+- **修复(mcp-bridge)：DSH 0.2.2 的步骤接管不再吊销持有中的路由，被 dispose 的 `ResolvedToolSet` 读作瞬态 `no-step-binding`（issue #282）。** 0.2.2 每个 `preStep` 都传**新的** `ResolvedToolSet`，按对象比较会让每个续接步骤都吊销租约；`capture()` 现在在集合仍打开时快照准入工具名（排序后）并按名字比较，同时覆盖 0.2.2 `toolSet` 与 0.2.3 `toolStep`。另外，0.2.2 在 `step/end` 就 dispose 步骤的集合，比下一个 `preStep` 早几十毫秒；`resolve()` 过去仍返回那个已 dispose 的步骤，`/tools` 于是给出只有 `run_code` 的列表却**不带** `reason: "no-step-binding"`，`bridge.mjs` 跳过 `/tools/wait`，调用以 `unknown tool` 失败。现在 `resolve()` 把这种步骤视为未绑定，客户端会在 `/tools/wait` 上等到下一步绑定。
+
+## 0.6.135 (2026-12-05)
+
+### English
+
+- **Fix(client, quota): a retired Argon book no longer renders a phantom quota row (reported 2026-12-04).** A Free-tier card showed "Argon · — · 冷却中" forever because a leftover `cooldowns.argon` entry (from a role model the account can never serve) was treated as proof of the family. The card and `accountKnownFamilies()` now require real Argon evidence (its own quota bucket or an explicit Argon model group), and a quota refresh releases an orphaned Argon cooldown when the account provably has no Argon access (CLI and REST paths).
+- **Feat(mcp): guard an over-budget toolbox before `agy` drops the host's own tools (issue #271 item 1).** After the existing schema-trimming stages, the bridge now prunes the largest non-core tools, degrades to the essential set, and fails closed with a structured `AGY_MCP_BUDGET_EXCEEDED` (HTTP 503) instead of letting `agy`'s 20k ceiling silently drop `run_code` / `read` / `pwsh`. The estimator matches `ceil(utf8Bytes / 3)`; every stage is logged.
+- **Fix(mcp): a PTC step's `run_code`-only schema list is expanded back to its admitted tools (issue #271 item 2).** `/tools`, `/call` admission and the deferred-tool args see the real toolbox, filtered strictly to `step.toolSet.view(agent)` so `run_code` never becomes a licence to call an undeclared tool; PTC targets are wrapped into a `run_code` program.
+- **Fix(acp): bounded `|scope:` peers are evicted at `max(4, maxProcesses)` instead of growing to `maxProcesses * 4` (issue #271 item 3).** Least-recently-used idle, unretained peers are reclaimed; busy peers, peers with live worker children and protected sessions are never touched, and the idle TTL follows `agyIdleKillMs`.
+- **Feat(process): reap settled/idle CLI `agy` children and decouple `--print-timeout` from `longToolIdleMinutes` (issue #270).** A shared unref'd sweep reclaims a child only after a request has finished and stayed silent for 5 s (or after `agyIdleKillMs`), never inside the attempt's `finally`; `printTimeout` (default `4h`, the historical effective value) now owns the CLI budget while `longToolIdleMinutes` governs only the tool-step watchdog.
+- **Feat(config): opt-in `cloudCodeUrl` for model traffic (issue #265).** Sets `CLOUD_CODE_URL` for agy model spawns (including one-shots), composes with proxies, never deletes an inherited value, leaves quota probes on the default upstream, and shows the effective endpoint in `/agy doctor` with credentials redacted.
+- **Feat(acp): `mcpConfigScope: acp` + `mcpUseHostToolPolicy` (PR #267, thanks @CaFeZn).** The step-bound stdio bridge can be passed directly to each ACP session (no on-disk registry), and an opt-in policy lets the live DSH step authorize its five native subagent tools while DSH's executor remains the authority. The trust boundary is documented in `docs/SECURITY-NOTES.md`; defaults stay `global` / `false`.
+
+### 中文
+
+- **修复(客户端 / 配额)：退役的 Argon 配额簿不再渲染幽灵行（2026-12-04 反馈）。** Free 账号卡长期显示「Argon · — · 冷却中」：历史 `cooldowns.argon`（来自账号永远无权使用的角色模型）被当成了 family 存在的证据。现在账号卡与 `accountKnownFamilies()` 只认真实 Argon 证据（独立配额桶或明确的 Argon 模型组）；配额刷新在确认账号无 Argon 权限时释放孤儿冷却（CLI 与 REST 两条路径）。
+- **新增(mcp)：工具集超预算时先保护宿主核心工具，再降级，最后结构化失败（issue #271 第 1 项）。** 现有 schema 裁剪之后，桥接会先按体积裁剪非核心工具、再降级到 essential 集，仍超预算则返回 `AGY_MCP_BUDGET_EXCEEDED`（HTTP 503），不再让 agy 的 20k 上限静默丢掉 `run_code` / `read` / `pwsh`。估算器与 `ceil(utf8Bytes / 3)` 对齐，每个阶段都有日志。
+- **修复(mcp)：PTC 步骤折叠成 `run_code` 的 schema 列表会展开回真实工具（issue #271 第 2 项）。** `/tools`、`/call` 准入与延迟工具参数都能看到真实工具箱，并严格按 `step.toolSet.view(agent)` 过滤，`run_code` 不会变成调用未声明工具的通行证；PTC 目标调用会包进 `run_code` 程序。
+- **修复(acp)：`|scope:` 对等进程上限改为 `max(4, maxProcesses)`，不再膨胀到 `maxProcesses * 4`（issue #271 第 3 项）。** 按 LRU 回收空闲且未保留的 peer；忙碌、有活跃子进程、受保护会话永不被驱逐；空闲 TTL 跟随 `agyIdleKillMs`。
+- **新增(进程)：回收已结束/空闲的 CLI `agy` 子进程，并把 `--print-timeout` 与 `longToolIdleMinutes` 解耦（issue #270）。** 共享的 unref 扫描只在请求结束且静默 5 秒后（或超过 `agyIdleKillMs`）回收，绝不在 attempt 的 `finally` 里立即杀；`printTimeout`（默认 `4h`，即历史生效值）负责 CLI 预算，`longToolIdleMinutes` 只治理工具步骤看门狗。
+- **新增(config)：模型流量可选 `cloudCodeUrl`（issue #265）。** 为 agy 模型进程（含一次性调用）设置 `CLOUD_CODE_URL`，可与代理叠加，空值不删除已继承的值，配额探测保持默认上游，`/agy doctor` 显示生效端点并脱敏凭据。
+- **新增(acp)：`mcpConfigScope: acp` + `mcpUseHostToolPolicy`（PR #267，感谢 @CaFeZn）。** 步骤绑定的 stdio 桥可直接传给每个 ACP 会话（不写磁盘注册表）；可选策略让存活的 DSH step 授权其 5 个原生子代理工具，DSH executor 仍是权威。信任边界写入 `docs/SECURITY-NOTES.md`；默认仍为 `global` / `false`。
+
+## 0.6.134 (2026-12-04)
+
+### English
+
+- **Fix(acp): the stray reaper only kills `agy acp` servers this plugin spawned (PR #280, thanks @raj601822-debug).** The reaper treated every `agy acp` that was a direct child of the DSH host as "ours", but every plugin inside the host spawns from that same process, so a sibling plugin's Antigravity backend was killed every ~15 s (the status observe window) and ~60 s (the idle sweep) until its restart budget ran out. A candidate must now **prove** ownership: its `--log-file` argument must point inside this plugin's own log directory, parsed as an argument (quoted or bare) rather than substring-matched. The marker only ever proves ownership — it never identifies somebody else's process, so a sibling's server, a hand-started `agy acp` and a second DSH instance are all left alone. The 2026-11-23 leak protection is unchanged for real strays, and `reapStrayAcp: false` (or `DSH_AGY_REAP_STRAY_ACP=0`) disables the reaper for a host where it misbehaves.
+- **Fix(config): the two documented reaper env vars now exist.** `docs/CONFIGURATION.md` advertised `DSH_AGY_REAP_ORPHAN_MCP` but nothing read it, and the new `reapStrayAcp` needed its own. Both are wired, with an unparseable value keeping the default instead of silently disabling a reaper. The duplicated `validateConfigValue` blocks that PR #280 added (they shadowed the existing `BOOLEAN_KEYS` / single-line rules and left four statements unreachable) are removed; `reapStrayAcp` joins `BOOLEAN_KEYS`.
+
+### 中文
+
+- **修复(acp)：杂散进程回收器只杀本插件自己启动的 `agy acp`（PR #280，感谢 @raj601822-debug）。** 回收器把「DSH 宿主的直接子进程」一律当作「我们的」，但同一个宿主里每个插件都从同一进程派生，于是兄弟插件的 Antigravity 后端每 ~15 秒（状态观测窗口）和 ~60 秒（空闲清扫）被杀一次，直到重启预算耗尽。现在候选进程必须**自证归属**：它的 `--log-file` 参数必须指向本插件自己的日志目录，且按「参数」解析（带引号或不带）而不是做子串匹配。该标记只用于证明「这是我的」，从不用于识别别人的进程，因此兄弟插件的服务、手工在终端启动的 `agy acp`、以及第二个 DSH 实例都不会被碰。2026-11-23 的防泄漏保护对真正的杂散进程保持不变；`reapStrayAcp: false`（或 `DSH_AGY_REAP_STRAY_ACP=0`）可在回收器行为异常的主机上整体关闭。
+- **修复(config)：两个已在文档里声明的回收器环境变量现在真的生效。** `docs/CONFIGURATION.md` 一直写着 `DSH_AGY_REAP_ORPHAN_MCP`，但代码从未读取；新增的 `reapStrayAcp` 也需要自己的变量。两者都已接线，且无法解析的值保持默认，而不是静默关闭回收器。同时删除了 PR #280 在 `validateConfigValue` 里重复添加的校验块（它们遮蔽了既有的 `BOOLEAN_KEYS` 与单行规则，留下四条不可达语句）；`reapStrayAcp` 改为加入 `BOOLEAN_KEYS`。
+
+## 0.6.133 (2026-12-04)
+
+### English
+
+- **Fix(mcp-bridge): the reverse bridge keeps its step route bound across `agy_tool` replay cuts, and `bridge.mjs` waits out a transient rebind (PR #277, thanks @Kanade-Tachibana2525).** During a multi-step turn the agy child keeps running while DSH replays each mirrored tool as its own `stream()` span. Each span's `finally` revoked the `DSH_MCP_ROUTE` token immediately, so for the seconds DSH spent executing the replay the child's own MCP calls answered `{ tools: [], reason: "no-step-binding" }` and `bridge.mjs` turned that into a misleading `unknown tool: <name>`. DSH 0.2.3 made it worse by re-wrapping `toolStep` into a fresh `toolSet` object on every step, which revoked the token a second time. `BridgeLease` gains `hold(until)` so a cut keeps the route alive until the recording settles, the turn aborts, or the next step hands off atomically (installing the new step before releasing the old one); re-wrapped `toolStep` declarations are compared by name so an identical re-wrap no longer revokes; `onChange` now fires when a step actually binds or releases instead of before `bind()`; and `/tools` carries an `epoch` that `bridge.mjs` uses to park on `/tools/wait` for up to `DSH_MCP_STEP_WAIT_MS` (default 1500 ms) before reporting `unknown tool: <name> (no-step-binding)`. Bounded on every exit path: recording settlement, host abort, superseded step, or the wait deadline.
+
+### 中文
+
+- **修复(mcp-bridge)：反向桥在 `agy_tool` 回放切口期间保持步骤路由绑定，`bridge.mjs` 会等一次短暂的重新绑定（PR #277，感谢 @Kanade-Tachibana2525）。** 多步回合里 agy 子进程一直在跑，而 DSH 会把每个镜像工具当作独立的 `stream()` 片段回放。每个片段的 `finally` 会立刻吊销 `DSH_MCP_ROUTE` 令牌，于是 DSH 执行回放的那几秒里，子进程自己的 MCP 调用拿到 `{ tools: [], reason: "no-step-binding" }`，`bridge.mjs` 又把它变成误导性的 `unknown tool: <name>`。DSH 0.2.3 让情况更糟：它每一步都把 `toolStep` 重新包成新的 `toolSet` 对象，于是令牌被二次吊销。现在 `BridgeLease` 新增 `hold(until)`：切口期间路由保持存活，直到 recording settle、回合中止，或下一步原子接管（先装新步骤再释放旧租约）；重新包裹但声明相同的 `toolStep` 按名字比较，不再误吊销；`onChange` 改为在步骤真正绑定/释放时触发，而不是 `bind()` 之前；`/tools` 返回 `epoch`，`bridge.mjs` 据此在 `/tools/wait` 上最多等待 `DSH_MCP_STEP_WAIT_MS`（默认 1500ms）再报 `unknown tool: <name> (no-step-binding)`。所有退出路径都有界：recording settle、宿主中止、步骤被取代、或等待超时。
+
+## 0.6.132 (2026-12-04)
+
+### English
+
+- **Fix(provider): a third-party one-shot that borrows the session id no longer destroys the session's agy conversation (issue #275).** `@xia-sc/dsh-git` asks for a commit message with the main `sessionId`, one hand-written user message (no `id`, no `source`), its own `options.system`, and no `purpose`. The adapter read that as a chat turn: it resumed the main conversation, saw one message against a watermark of 269, called it a compaction (deleting the binding and painting a "上下文已压缩" card), and then wrote the throwaway conversation back as the session's binding. Two guards now stop that. Compaction detection requires a **compaction artifact** — a non-user message or an explicit `<compacted-summary>` — so a user-only list can never delete a binding or emit a card. And a call that is a single hand-built user message against a binding at least four times deeper is treated as a **foreign one-shot**: the binding is ignored for that call (not deleted) and `persistBinding` drops to false, so the main `conversationId` is neither resumed nor overwritten. The one-shot still runs in its own agy conversation. Deliberately narrow: `options.system` is not part of the test, because legitimate chat turns carry it too (the system-budget suite does exactly that).
+- **Fix(provider): the conversation watermark is never lowered by a non-compaction shrink (issue #273 follow-up).** The dead "update the watermark downwards" branch is gone; a telemetry-pruning shrink keeps the high-water mark so a later real compaction still trips the heuristic.
+
+### 中文
+
+- **修复(provider)：借用 session id 的第三方一次性调用不再毁掉会话的 agy 对话（issue #275）。** `@xia-sc/dsh-git` 用主会话 `sessionId` 请求生成 commit message，只发一条手搓的 user 消息（无 `id`、无 `source`），带自己的 `options.system`，但没有 `purpose`。适配器把它当成 chat 回合：续用主会话、用 1 条消息对上 269 的水位、判定为压缩（删掉绑定并画出「上下文已压缩」卡片），最后还把那个一次性对话写回成该会话的绑定。现在两道护栏拦住它：压缩判定必须看到**压缩产物**——至少一条非 `user` 消息，或一条显式 `<compacted-summary>`——所以纯用户消息的列表永远不能删绑定或画卡片；而「单条手搓 user 消息 + 既有水位至少是其 4 倍」会被识别为**外来一次性调用**：本次调用忽略绑定（但不删除），并把 `persistBinding` 降为 false，主 `conversationId` 既不会被续用也不会被覆盖。该一次性调用仍在自己的 agy 对话里执行。判别刻意很窄：不把 `options.system` 当信号，因为合法 chat 回合同样会带它（system-budget 套件正是如此）。
+- **修复(provider)：非压缩收缩不再下调会话水位（issue #273 跟进）。** 删掉了已空转的「下调水位」分支；遥测裁剪造成的收缩保留高水位，后续真实压缩仍能触发判定。
+
+## 0.6.131 (2026-12-04)
+
+### English
+
+- **Fix(provider): a background call can no longer corrupt the session's conversation watermark, and the watermark is now a high-water mark (issue #273).** `resolvePromptBinding()` resolved the session binding even when `persistBinding` was false, so a `session-title` / `compaction` / host-declared aux call that shares the main `sessionId` fell through to the shrink branch and wrote a **smaller** `lastMessageCount` back to `sessions.json` while keeping the old `conversationId`. The compaction heuristic then had a lowered goalpost: a session that once compacted from 40 messages to 9 could never trip it again, and the oversized conversation (observed at 282k input tokens) stayed pinned — every turn resumed it and failed with 403 even after repeated `/compact`. Non-persisting calls now return before touching the store at all, and the watermark is monotonic per conversation: the shrink branch no longer lowers it, and both write sites (`writeSuccessBinding`, `persistBindingOnResult`) store `max(baseline, messages.length)`, with the baseline reset to zero whenever the `conversationId` changes. A shrink that is not a compaction is telemetry pruning and must not move the goalposts; a real compaction still trips the heuristic against the original depth.
+- **Fix(provider,host): auxiliary calls are isolated from the main session (issue #262 follow-up).** Three gaps the #262 fix left behind: synthetic goal/plan/ask continuations, live goal/plan lookups and `RunRecording` replay were guarded by `!isCustomAux` instead of `!isAux`, so a known aux call carrying the main session's history could short-circuit or replay the main turn; host-declared purposes were missing from `isBackgroundAux`, so they ran without the bounded watchdog budget; and a whitespace-only `purpose` / `system` was treated as a real value. All aux calls now skip the continuation paths, keep the bounded background budgets (with the host's requested reasoning effort), and blank values are treated as absent.
+- **Fix(provider): an unresolved `h:session:<hash>` workspace says so (issue #263).** When the id does not resolve to a session, the one-time warning now names the likely cause — another plugin or middleware rewriting `options.sessionId` — and the `workspaceRoot` workaround. Ordinary unresolved ids keep the previous wording.
+
+### 中文
+
+- **修复(provider)：辅助调用不再破坏会话的 conversation 水位，且水位改为只升不降（issue #273）。** `resolvePromptBinding()` 即使在 `persistBinding` 为 false 时也会解析会话绑定，于是共享主会话 `sessionId` 的 `session-title` / `compaction` / 宿主自定义 purpose 调用会落进收缩分支，把**更小**的 `lastMessageCount` 写回 `sessions.json`，同时保留旧的 `conversationId`。压缩检测的门槛因此被永久抬高：曾经 40 条压缩到 9 条的会话再也无法触发判定，那个超大会话（实测 282k input tokens）被一直续用——每回合都续上它并 403，反复 `/compact` 也无效。现在非持久化调用在触碰存储之前就直接返回；水位对同一会话**只升不降**：收缩分支不再下调，两处写入（`writeSuccessBinding`、`persistBindingOnResult`）都写 `max(基线, 本轮条数)`，且 `conversationId` 变化时基线归零。非压缩的收缩只是遥测裁剪，不该移动门槛；真实压缩仍按原始深度触发判定。
+- **修复(provider/host)：辅助调用与主会话彻底隔离（issue #262 跟进）。** #262 的修复留下三处缺口：goal/plan/ask 合成续跑、live goal/plan 查询与 `RunRecording` 回放用的是 `!isCustomAux` 而不是 `!isAux`，携带主会话历史的已知辅助调用仍可能短路或回放主回合；宿主自定义 purpose 未纳入 `isBackgroundAux`，跑起来没有有界看门狗预算；纯空白的 `purpose` / `system` 被当成真实值。现在所有辅助调用都跳过续跑路径、保留有界后台预算（同时保留宿主请求的推理档位），空白值按缺省处理。
+- **修复(provider)：`h:session:<hash>` 解析不到工作区时给出原因（issue #263）。** 当该 id 解析不到会话时，一次性告警现在会点明可能的原因——另一个插件或中间件改写了 `options.sessionId`——以及 `workspaceRoot` 兜底方案；普通解析失败的告警文案保持不变。
+
+## 0.6.130 (2026-12-03)
+
+### English
+
+- **Fix(client,transport): `showOrchestration: false` now switches the data path off, not just the entry points (issue #269).** The toggle hid the header chip and the sidebar tab, but `/orchestration` and `/tool-seats` kept answering, and — because the chip called `useOrchestration()` *before* its visibility check — a disabled session still polled `/orchestration` every 1.2s (5s idle) while the host rebuilt the whole snapshot each time for a page that could never open. Both read routes now short-circuit with `{ ok: true, disabled: true }` (no ETag, no snapshot/tool-seat builder call), `useOrchestration(sessionId, enabled)` takes the visibility decision as a hook dependency so the poll starts and stops with the toggle, and a `disabled` answer stops the loop while staying a state rather than a failure (the panel no longer degrades to the "读取编排状态失败" copy). The tool-card seat cache treats `disabled` as terminal, so an empty table is fetched once instead of on every empty-table TTL. Covered by a route contract suite plus client tests asserting the hidden chip issues **zero** requests, the panel stops after one answer, and the seat cache is asked once.
+
+### 中文
+
+- **修复(客户端/传输)：`showOrchestration: false` 现在连数据通路一起关闭，而不只是隐藏入口（issue #269）。** 该开关原本只隐藏头部 chip 与侧栏 tab，`/orchestration` 与 `/tool-seats` 仍照常应答；而且 chip 是在可见性判断**之前**调用 `useOrchestration()` 的，所以禁用状态下仍每 1.2s（空闲 5s）轮询一次，宿主每次都为一个永远打不开的页面重建整份快照。现在两个只读路由在禁用时直接回 `{ ok: true, disabled: true }`（不产出 ETag，也不调用快照/席位构建器）；`useOrchestration(sessionId, enabled)` 把可见性决定变成 hook 依赖，轮询随开关启停；收到 `disabled` 时停止轮询，并把它当作**状态**而非失败（面板不会再退化成「读取编排状态失败」文案）。工具卡席位缓存把 `disabled` 记为终态，空表只取一次，而不是按空表 TTL 反复请求。新增路由契约套件与客户端测试：隐藏的 chip 发出**零**次请求、面板收到一次应答后停止、席位缓存只被问一次。
+
+## 0.6.129 (2026-12-03)
+
+### English
+
+- **Fix(client): the settings sidebar no longer paints the host's default gear next to the Antigravity logo (issue #266).** The nav icon is a `::before` logo injected on the section row while the host's own gear is hidden by stylesheet rules. Those rules were child combinators — `> svg` and `> [class*="icon"] > svg` — so they matched only the two DOM shapes the plugin had seen. Current DSH builds wrap the gear in a container whose class carries no `icon` token, one level deeper, and the gear survived: the row painted both glyphs side by side. The hide rule is now a descendant match (`[data-dsh-agy-nav-icon] svg`), which is safe because the row's label is text and the logo is a background image on `::before` — nothing inline-SVG in that row is meant to stay painted. Only the glyph is hidden, never the row or its label, so a future host that puts an unrelated icon there degrades to a cosmetic gap instead of an invisible menu entry. A new suite asserts this through jsdom's real stylesheet cascade at all three wrapper depths; asserting on the emitted CSS text would have passed the broken selectors.
+
+### 中文
+
+- **修复(客户端)：设置侧栏不再在 Antigravity 图标旁同时画出宿主默认齿轮（issue #266）。** 导航图标是注入到 section 行上的 `::before` logo，宿主自带的齿轮由样式表规则隐藏。那两条规则是子代选择器——`> svg` 与 `> [class*="icon"] > svg`——只覆盖插件见过的两种 DOM 形状。当前 DSH 构建把齿轮包在一个类名不含 `icon` 的容器里（深了一层），齿轮因此幸存，该行同时画出两个图标。现在隐藏规则改为后代匹配（`[data-dsh-agy-nav-icon] svg`）：这是安全的，因为该行的标题是文本、我们的 logo 是 `::before` 上的背景图，行内没有任何应当继续绘制的内联 SVG。只隐藏图形，绝不隐藏整行或标题，因此未来宿主若在此处放入无关图标，最坏也只是留出一点空隙，而不会让菜单项变成隐形。新增测试套件通过 jsdom 真实层叠在三种包裹深度上断言；若只断言 CSS 文本，坏选择器同样会通过。
+
+## 0.6.128 (2026-12-03)
+
+### English
+
+- **Fix(media): a four-slash `file:////C:/…` URL now resolves on Windows too.** `fileURLToPath()` rejects that legacy form on Windows, and the manual fallback kept the path as `//C:/…`; `existsSync()` then failed, so a media reference in that shape returned nothing. The drive letter is the root, so the fallback now strips leading slashes before a drive letter while leaving UNC (`//server/share`) untouched. Found by the 2026-12-03 review: the existing suite already asserted "every platform", but CI only runs Linux, so the Windows branch had never executed.
+
+### 中文
+
+- **修复(媒体)：四斜杠 `file:////C:/…` 在 Windows 上也能解析。** `fileURLToPath()` 在 Windows 会拒绝这种遗留形式，手动兜底又把路径保留成 `//C:/…`；`existsSync()` 因此失败，这种形态的媒体引用会返回空。盘符就是根，兜底现在会在盘符前去掉多余的前导斜杠，同时保持 UNC（`//server/share`）不变。该问题由 2026-12-03 的全面体检发现：既有测试早已断言「每个平台」，但 CI 只在 Linux 上跑，Windows 分支从未真正执行。
+
 ## 0.6.127 (2026-12-02)
 
 ### English

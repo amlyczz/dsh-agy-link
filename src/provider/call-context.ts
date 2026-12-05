@@ -125,8 +125,8 @@ export function resolveCallContext(input: CallContextInput): CallContext {
   }
 
   const isReview = typeof options.system === 'string' && options.system.includes('REVIEW_POLICY')
-  const declared = options.purpose ?? 'chat'
-  // An empty string is a malformed classification, not a declared purpose.
+  const declared = typeof options.purpose === 'string' ? options.purpose.trim() : ''
+  // An empty or whitespace-only string is a malformed classification, not a declared purpose.
   const purpose: CallPurpose = declared === '' ? 'chat' : declared
   const isTitle = purpose === 'session-title'
   const isCompaction = purpose === 'compaction'
@@ -179,9 +179,12 @@ export function resolveCallContext(input: CallContextInput): CallContext {
       workspaceRoot = fromSession
     } else {
       workspaceRoot = input.cwd ?? process.cwd()
+      const hashedHint = sessionKey.startsWith('h:session:')
+        ? ' (hashed sessionId suggests another plugin/middleware rewrote options.sessionId; set workspaceRoot as a workaround)'
+        : ''
       input.warnOnce(
         'cwd:' + (sessionKey || 'anon'),
-        'session workspace unresolved (sessionId=' + (sessionKey || 'none') + ') — running agy in the DSH process cwd: ' + workspaceRoot,
+        'session workspace unresolved (sessionId=' + (sessionKey || 'none') + ') — running agy in the DSH process cwd: ' + workspaceRoot + hashedHint,
       )
     }
   }

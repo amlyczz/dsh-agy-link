@@ -27,6 +27,7 @@ import { readFileSync } from 'node:fs'
 import { mkdtemp, readFile, realpath, rm, writeFile } from 'node:fs/promises'
 import { buildOrchestratorSettingsObject, isOrchestratorModel, mergeOrchestratorIntoAgySettings } from '../common/orchestrator.ts'
 import { resolveModelSlug } from './models.ts'
+import { parsePrintTimeoutMinutes } from '../common/config.ts'
 import { tmpdir } from 'node:os'
 import { isAbsolute, join, relative, resolve } from 'node:path'
 import type { AgyEvent } from '../common/types.ts'
@@ -317,6 +318,8 @@ async function runSingleOneShotAttempt(opts: {
       stdinPayload,
       stderrKeepalive: true,
       preemptAutoUpdate: cfg.suppressAgyAutoUpdate,
+      reaper: cfg.agyReaper,
+      idleKillMs: cfg.agyIdleKillMs,
       onLine: (line) => {
         for (const ev of parser.feed(line + '\n')) handleEv(ev)
       },
@@ -414,9 +417,17 @@ export async function runAgyOnce(
   const bin = deps.bin()
   if (!bin) return { ok: false, text: '', conversationId: null, error: 'agy binary not found', durationMs: 0 }
   const timeoutMs = req.timeoutMs ?? cfg.timeoutMs
+  // The CLI --print-timeout is its own budget (default 60m), decoupled from the
+  // in-process idle timeout; an explicit request budget still wins.
+  let printTimeoutMins = req.timeoutMs !== undefined
+    ? Math.max(1, Math.ceil(req.timeoutMs / 60_000))
+    : parsePrintTimeoutMinutes(cfg.printTimeout, cfg.printTimeoutMs, 60)
+  if (req.timeoutMs === undefined && cfg.maxTurnMinutes > 0 && printTimeoutMins > cfg.maxTurnMinutes) {
+    printTimeoutMins = cfg.maxTurnMinutes
+  }
   const baseArgs: string[] = [
     '--output-format', 'stream-json',
-    '--print-timeout', Math.max(1, Math.ceil(timeoutMs / 60_000)) + 'm',
+    '--print-timeout', `${printTimeoutMins}m`,
   ]
   const mode = (req.mode ?? cfg.permissionMode).trim()
   if (mode === 'skip') baseArgs.push('--dangerously-skip-permissions')

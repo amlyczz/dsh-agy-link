@@ -108,6 +108,7 @@ function stubFetch(handler: (url: string) => { ok: boolean; status: number; json
   const urls: string[] = []
   setGlobal('fetch', async (url: string) => {
     urls.push(url)
+    if (url.includes('/orchestration')) console.log('[dbg] fetch orch stack', new Error().stack?.split('\n').slice(1, 6).join(' | '))
     return handler(url)
   })
   return urls
@@ -214,6 +215,57 @@ test('page: a host that answers renders the snapshot at once', async () => {
   assert.equal(text.includes('正在读取编排状态'), false)
   assert.match(text, /orchestrator neon/)
   await view.unmount()
+})
+
+test('issue #269: a disabled toggle keeps the header chip from polling /orchestration at all', async () => {
+  installDom()
+  setServicesContext({ sidebarRight: { openTab: () => {} } })
+  // `/status` must keep answering a STATUS payload: a stub that hands the
+  // orchestration snapshot to every URL erases `showOrchestration` and makes the
+  // chip visible again, which is exactly the bug this test guards against.
+  const urls: string[] = []
+  setGlobal('fetch', async (url: string) => {
+    urls.push(url)
+    return url.includes('/status')
+      ? { ok: true, status: 200, json: async () => ({ showOrchestration: false }) }
+      : { ok: true, status: 200, json: async () => ({ ok: true, orchestration: snapshot() }) }
+  })
+  try {
+    publishStatusSnapshot({ showHeaderBadge: true, showTranslateAction: true, showOrchestration: false, nativeSubagents: true })
+    urls.length = 0
+    const view = await mount(h(OrchestrationButton, { t: ((k: string) => k) as never, sessionId: 's1', liveRunning: 0 }))
+    await act(async () => { await wait(30) })
+    assert.equal(
+      urls.filter((u) => u.includes('/orchestration')).length,
+      0,
+      'the hidden chip must not fetch the snapshot it can never show',
+    )
+    await view.unmount()
+  } finally {
+    publishStatusSnapshot({ showHeaderBadge: true, showTranslateAction: true, showOrchestration: true, nativeSubagents: true })
+    disposeStatusPolling()
+  }
+})
+
+test('issue #269: a host answering disabled stops the poll loop and is never reported as unavailable', async (t) => {
+  installDom()
+  setServicesContext({ sidebarRight: { openTab: () => {} } })
+  const urls = stubFetch(() => ({ ok: true, status: 200, json: async () => ({ ok: true, disabled: true, orchestration: null }) }))
+  t.mock.timers.enable({ apis: ['setTimeout'] })
+  try {
+    const view = await mount(h(OrchestrationPanel, { sessionId: 's1' }))
+    for (let i = 0; i < 4; i++) {
+      t.mock.timers.tick(5_000)
+      await act(async () => { await wait(5) })
+    }
+    assert.equal(urls.length, 1, 'one request is enough: a disabled host is not polled again')
+    const text = view.container.textContent ?? ''
+    assert.equal(text.includes('读取编排状态失败'), false, 'disabled is a state, not a failure')
+    assert.equal(text.includes('正在读取编排状态'), false, 'and not an endless spinner either')
+    await view.unmount()
+  } finally {
+    disposeStatusPolling()
+  }
 })
 
 test('issue #258: Background Task items do not count as subagents, and showOrchestration / nativeSubagents opt-outs hide controls live', async () => {

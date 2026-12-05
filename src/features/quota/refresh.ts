@@ -13,7 +13,7 @@ import type {
   QuotaUnavailableReason,
   QuotaUnavailableState,
 } from '../../common/pool-types.ts'
-import { isValidationRequiredAuthError, quotaSummarySuppressed } from '../../common/pool-types.ts'
+import { accountHasArgon, isValidationRequiredAuthError, quotaSummarySuppressed } from '../../common/pool-types.ts'
 import { QUOTA_FREE_TIER_RETRY_MS, QUOTA_LICENSE_RETRY_MS, QUOTA_SUMMARY_REFUSED_RETRY_MS } from '../../common/timeouts.ts'
 import { shouldReleaseOrphanedCooldown, summaryHasArgonGroup } from '../../domain/quota/buckets.ts'
 import { inferAccountPlanTier, type PlanTierGroupLike } from '../../domain/quota/tier.ts'
@@ -213,10 +213,14 @@ export async function refreshAccountQuotaPipeline(
           groupPresent: false,
           groupSeenBefore,
           hasCooldown: account.cooldowns?.argon !== undefined,
+          familyImpossible: !accountHasArgon(account, deps.pool),
         })) {
           deps.pool.clearCooldown(account.id, 'argon')
         }
         deps.pool.forgetDedicatedGroup(account.id, 'argon')
+      }
+      if (!cliFamilies.openai && account.quotas?.openai !== undefined) {
+        deps.pool.clearQuotaFamily(account.id, 'openai')
       }
       // The CLI just produced authoritative quotas for this account, so any
       // marker recorded while the REST summary endpoint was down no longer
@@ -429,10 +433,17 @@ export async function refreshAccountQuotaPipeline(
         groupPresent: false,
         groupSeenBefore,
         hasCooldown: account.cooldowns?.argon !== undefined,
+        familyImpossible: !accountHasArgon(account, deps.pool, {
+          source: 'discovered',
+          models: Object.keys(modelsCatalog).map((id) => ({ id })),
+        }),
       })) {
         deps.pool.clearCooldown(account.id, 'argon')
       }
       deps.pool.forgetDedicatedGroup(account.id, 'argon')
+    }
+    if (familyQuotas.openai === undefined && account.quotas?.openai !== undefined) {
+      deps.pool.clearQuotaFamily(account.id, 'openai')
     }
   }
 

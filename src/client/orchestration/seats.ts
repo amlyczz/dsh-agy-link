@@ -70,6 +70,15 @@ function fetchRun(run: string): void {
   void (async () => {
     try {
       const res = await getJson<ToolSeatsResponse>(`/plugins/agy-link/tool-seats?run=${encodeURIComponent(run)}`)
+      if (res !== null && res.disabled === true) {
+        // Orchestration is switched off: cache an empty table stamped in the
+        // future so the empty-table TTL never re-asks for a run that can have no
+        // seats (issue #269). A page reload clears it, and `reset…ForTests` too.
+        runs.set(run, {})
+        fetchedAt.set(run, Number.MAX_SAFE_INTEGER)
+        emit(run)
+        return
+      }
       if (res !== null && res.seats !== undefined) {
         runs.set(run, res.seats)
         fetchedAt.set(run, Date.now())

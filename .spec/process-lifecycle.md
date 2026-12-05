@@ -18,7 +18,7 @@
 - **root agent idle 必须能收敛（issue #119）**：模型回复全部产出后，agy 在 print 模式下若等待遗留后台任务，5s 宽限后终止；`classifyFailure()` 对 `idleGraceTerminated` 返回 `null` 并合成 `ok: true` 的 result 事件，正常闭合输出块。
 - **合成 result 必须带上真实答复（issue #127 / #128）**：回收发生在最终答复「已写入 agy transcript、尚未由 stdout 刷出」的时间窗内时，`synthResult.response` 不能用空串——`recoverFinalReply()` 从 `<brainDir>/.system_generated/logs/transcript.jsonl` 尾部（≤256 KiB，O(1)）恢复**最后一条 `USER_INPUT` 之后**、`content` 非空且**无 `tool_calls`** 的 `PLANNER_RESPONSE`。恢复不到时写入 `IDLE_GRACE_NO_REPLY_NOTICE`（中英双语「结果未确认、可能已执行」），而不是让 DSH 显示「完成」却零正文——空答复会被读成任务成功。
 - **`hasResult` 只认 result 事件（issue #124）**：`init` 会写入 `resultConversationId`，若用它判断「已有结果」，合成 result 永远不执行，所有回收轮次都会以 `agy stream ended without a result event` 失败。
-- **长会话默认不被缩短，后台辅助调用有界收敛**：`printTimeoutMinutes` 由 `longToolIdleMinutes`（缺省 240）与 `timeoutMs` 取大，并受 `maxTurnMinutes` 约束；但后台辅助调用（`compaction` / `session-title` / `review`）走 `createToolWatchdog(..., { isBackgroundAux: true })`，将 `printTimeoutMinutes` 封顶在 `<= 10` 分钟，并将 `maxTurnMs` 封顶在 `min(timeoutMs, 180_000)`（若配置了更小的 `maxTurnMinutes > 0` 则进一步取小），防止纯文本辅助调用挂死整条会话。
+- **长会话默认不被缩短，后台辅助调用有界收敛**：`printTimeoutMinutes` 由 `longToolIdleMinutes`（缺省 240）与 `timeoutMs` 取大，并受 `maxTurnMinutes` 约束；但后台辅助调用（`compaction` / `session-title` / `review` / `isCustomAux`）走 `createToolWatchdog(..., { isBackgroundAux: true })`，将 `printTimeoutMinutes` 封顶在 `<= 10` 分钟，并将 `maxTurnMs` 封顶在 `min(timeoutMs, 180_000)`（若配置了更小的 `maxTurnMinutes > 0` 则进一步取小），防止纯文本辅助调用挂死整条会话。
 - **同步工具预算可释放**：工具步骤 `DONE`/`ERROR`/`RUNNING` 或模型恢复产出 text/thinking 时清理 `openToolKeys`，恢复 `generationIdleMs`。
 - **Headless 权限拦截显式诊断（issue #121）**：当 `permissionMode: 'accept-edits'` 下无头 `agy -p` 因权限门禁无法弹窗而被拦截时，明确给出切换为 `skip` 或 `plan` 的可操作提示，不静默结束。
 
@@ -132,3 +132,9 @@ agy 在等待自己派发的工作时会打印 `root agent idle; waiting for N b
   - `buildDigest()`（`src/provider/prompt-text.ts`）将历史中的 `Error: unknown tool "agy_tool"` 工具结果改写为中性提示，避免下一轮 `agy` 被误导去排查 `"agy_tool"`；
   - 客户端 `AgyMirrorToolView`（`src/client/toolview/`）与服务端 `presentMirrorResult()`（`src/provider/mirror/present.ts`）将该错误识别为非工具失败（`data-state="ok"` / 不置 `exitCode: 1`），展示「插件重载期间跳过结果回放」提示，真实工具报错保持原样标红。
 - **锚点**：`test/provider/mirror-tool-unavailable.test.ts`、`test/integration/inject-race.test.ts`。
+
+## agy CLI 子进程回收与 `--print-timeout` 解耦（2026-12-05）
+
+- **回收器**（`src/runtime/agy/reaper.ts`）：`startAgyProcess` 在 spawn 后登记 `{pid, idleKillMs, kill: killTree}`；stdout / stderr keepalive 调 `touchAgyProcess`；解析到 `result` 事件与 attempt `finally` 调 `markRequestDone`；子进程退出时 `untrackAgyProcess`。一个 120s `unref()` 的共享扫描只处理「已结束请求且静默 >5s」或「静默 > idleKillMs（默认 20 分钟）」的进程。**绝不在 attempt `finally` 里立刻 kill**：后台任务可能正在写完成通知，提前杀会破坏跨轮唤醒。
+- **关闭开关**：`agyReaper: false` / `DSH_AGY_REAPER=0` 整体关闭；`agyIdleKillMs: 0` 只关闭 idle 半区。`stopAgyReaper()` 挂在插件 reload 的 `ctx.effect` 上。
+- **`--print-timeout` 独立**：`printTimeout`（默认 `4h`，即历史生效值 240m）/ `printTimeoutMs` 只决定 agy 自身可流式输出多久；`longToolIdleMinutes` 只治理进程内工具步骤看门狗。aux/背景分支仍 ≤10 分钟，`maxTurnMinutes` 仍是硬上限。锚点：`test/runtime/agy-reaper.test.ts`、`test/provider/compaction-resilience.test.ts`。

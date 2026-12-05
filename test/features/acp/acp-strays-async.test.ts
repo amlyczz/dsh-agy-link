@@ -10,6 +10,7 @@ import assert from 'node:assert/strict'
 import { test } from 'node:test'
 import { EventEmitter } from 'node:events'
 import { AcpSessionPool } from '../../../src/features/acp/pool.ts'
+import { ownedAcpLogDir } from '../../../src/features/acp/ownership.ts'
 import type { AcpProcess } from '../../../src/features/acp/client.ts'
 import {
   STRAY_SCAN_OBSERVE_MS,
@@ -35,7 +36,8 @@ function fakeProc(pid: number): AcpProcess {
 }
 
 function row(pid: number, parentPid: number): ProcessRow {
-  return { pid, parentPid, startedAtMs: 1, commandLine: '/usr/local/bin/agy acp --disable-telemetry' }
+  // The `--log-file` marker is what proves this plugin spawned the process.
+  return { pid, parentPid, startedAtMs: 1, commandLine: '/usr/local/bin/agy acp --disable-telemetry --log-file ' + ownedAcpLogDir() + '/acp-test.log' }
 }
 
 function deferred<T>(): { promise: Promise<T>; resolve: (v: T) => void } {
@@ -53,7 +55,7 @@ test('#229 reapStrayAcpProcessesAsync re-reads the tracked pids AFTER the table 
     kill: (pid) => killed.push(pid),
   }
   const tracked = new Set<number>()
-  const pending = reapStrayAcpProcessesAsync(deps, () => ({ parentPid: process.pid, trackedPids: tracked }), { kill: true })
+  const pending = reapStrayAcpProcessesAsync(deps, () => ({ parentPid: process.pid, trackedPids: tracked, ownedLogDir: ownedAcpLogDir() }), { kill: true })
   // While "PowerShell" is still scanning, the pool spawns 11_000 and tracks it.
   tracked.add(11_000)
   table.resolve([row(11_000, process.pid), row(11_001, process.pid), row(12_345, 1)])
@@ -66,7 +68,7 @@ test('#229 a scan that lands after dispose() observes but never kills', async ()
   const killed: number[] = []
   const table = deferred<ProcessRow[]>()
   const deps: StrayDeps = { list: () => [], listAsync: () => table.promise, kill: (pid) => killed.push(pid) }
-  const sweeper = new StraySweeper(deps, () => {})
+  const sweeper = new StraySweeper(deps, () => {}, { ownedLogDir: ownedAcpLogDir() })
   const tracked = () => new Set<number>()
   // Kick a killing (eviction-style) scan, then dispose before the table lands.
   const scan = sweeper.reap(1_000, tracked)
@@ -89,7 +91,7 @@ test('#229 StraySweeper.observe returns at once, dedupes concurrent calls into o
     listAsync: () => { reads++; return table.promise },
     kill: (pid) => killed.push(pid),
   }
-  const sweeper = new StraySweeper(deps, (m) => logs.push(m))
+  const sweeper = new StraySweeper(deps, (m) => logs.push(m), { ownedLogDir: ownedAcpLogDir() })
   // The pool's view of its own pids: 11_000 is acquired while the table is being read.
   const trackedSet = new Set<number>()
   const tracked = (): Set<number> => trackedSet
@@ -116,7 +118,7 @@ test('#229 StraySweeper.observe returns at once, dedupes concurrent calls into o
     listAsync: () => { reads2++; return reads2 === 1 ? table2.promise : Promise.resolve([]) },
     kill: (pid) => killed.push(pid),
   }
-  const sweeper2 = new StraySweeper(deps2, (m) => logs.push(m))
+  const sweeper2 = new StraySweeper(deps2, (m) => logs.push(m), { ownedLogDir: ownedAcpLogDir() })
   sweeper2.observe(10_000, tracked, true)
   table2.resolve([row(11_001, process.pid)])
   await new Promise((r) => setTimeout(r, 20))
@@ -128,7 +130,7 @@ test('#229 StraySweeper.observe returns at once, dedupes concurrent calls into o
 
 test('#229 observe() throttles to STRAY_SCAN_OBSERVE_MS instead of starting a scan per status() call', async () => {
   let reads = 0
-  const sweeper = new StraySweeper({ list: () => [], listAsync: async () => { reads++; return [] }, kill: () => {} }, () => {})
+  const sweeper = new StraySweeper({ list: () => [], listAsync: async () => { reads++; return [] }, kill: () => {} }, () => {}, { ownedLogDir: ownedAcpLogDir() })
   const tracked = () => new Set<number>()
   sweeper.observe(1_000, tracked, false)
   await new Promise((r) => setTimeout(r, 10))

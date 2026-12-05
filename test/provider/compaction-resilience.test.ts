@@ -436,9 +436,17 @@ describe('compaction deadlock & parent 429 loop resilience', () => {
     const cappedAuxWd = createToolWatchdog(undefined, customCfg, { isBackgroundAux: true })
     assert.equal(cappedAuxWd.maxTurnMs, 120_000)
 
+    // The CLI's own --print-timeout is decoupled from longToolIdleMinutes: it
+    // follows printTimeout (default 4h = 240m, the historical effective value)
+    // so tuning the tool-step watchdog no longer changes how long agy streams.
     const chatWd = createToolWatchdog(undefined, cfg)
     assert.equal(chatWd.printTimeoutMinutes, 240)
     assert.equal(chatWd.maxTurnMs, undefined)
+
+    const printCfg: PluginConfig = { ...cfg, printTimeout: '90m' }
+    assert.equal(createToolWatchdog(undefined, printCfg).printTimeoutMinutes, 90)
+    const msCfg: PluginConfig = { ...cfg, printTimeout: '', printTimeoutMs: 1_800_000 }
+    assert.equal(createToolWatchdog(undefined, msCfg).printTimeoutMinutes, 30)
 
     assert.equal(isBackgroundStderrNoise('I1122 13:50:50.782366 733 run.go:317] Run: attempt 1 failed (RESOURCE_EXHAUSTED (code 429)), retrying in 4s'), true)
     assert.equal(isBackgroundStderrNoise('I1122 14:06:51.939920 332 manager.go:1641] Reloading system slash commands'), true)

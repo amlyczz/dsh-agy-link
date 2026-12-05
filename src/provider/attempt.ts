@@ -10,6 +10,7 @@
 //
 // The async outcome closure lives in ./attempt-outcome.ts (it also drives the
 // credential-slot dispatch); the adapter calls runAgyAttempt from there.
+import { bindingWatermarks } from './prompt-binding.ts'
 import { LlmError, type Message } from '@deepseek-ai/dsh-llm'
 import type { BackgroundTurnObserver } from '../common/background-types.ts'
 import type { AgyEvent, AgyTransportMode, PluginConfig } from '../common/types.ts'
@@ -37,6 +38,7 @@ import { agyHomeDirFor, snapshotAgyLogs, type AgyLogSnapshot } from '../host/agy
 import { createAttemptSlot, type AttemptSlot } from './attempt-slot.ts'
 export { createAttemptSlot, type AttemptSlot } from './attempt-slot.ts'
 import { buildAgyEnv, pickProxy } from '../runtime/net/account-env.ts'
+import { markRequestDone } from '../runtime/agy/reaper.ts'
 import type { SpawnLimiter } from './spawn-limiter.ts'
 import { readFileSync } from 'node:fs'
 import { buildOrchestratorSettingsObject, isOrchestratorModel, mergeOrchestratorIntoAgySettings } from '../common/orchestrator.ts'
@@ -116,10 +118,9 @@ export interface AttemptDeps {
    * credential), which turns an identity mismatch into a hard failure.
    */
   reinstallCredentialSlot?: (account: ManagedAccount) => boolean
-  /**
-   * Bridge ACP `session/request_permission` prompts to DSH's user-approval
-   * service when permissionMode is `'auto'` or `'accept-edits'`.
-   */
+  /** True for a call relayed to the live DSH executor for authorization. */
+  hostOwnsMcpApproval?: (name: string) => boolean
+  /** Bridge ACP permission prompts to DSH's interactive approval service. */
   requestApproval?: (req: {
     sessionKey: string
     toolName: string
@@ -435,6 +436,12 @@ export function createAttemptRecorder(
         noteActivity: () => watchdog.markEvent(),
       })
     : undefined
+  // A `result` event closes the request (the CLI child becomes reapable) and may
+  // carry the newest conversation binding.
+  const noteResult = (ev: { conversationId: string }): void => {
+    if (cfg.agyReaper) markRequestDone(attachedProc?.child.pid)
+    if (ev.conversationId !== '') { state.streamCid = ev.conversationId; tracker?.setConversationId(ev.conversationId) }
+  }
   const loggedAmbiguousCid = { done: false }
   const state: AttemptRecorder = {
     rec,
@@ -465,10 +472,7 @@ export function createAttemptRecorder(
           state.streamCid = ev.conversationId
           tracker?.setConversationId(ev.conversationId)
         }
-        if (ev.kind === 'result' && ev.conversationId !== '') {
-          state.streamCid = ev.conversationId
-          tracker?.setConversationId(ev.conversationId)
-        }
+        if (ev.kind === 'result') noteResult(ev)
         watchdog.trackStep(ev)
         rec.append(ev)
         reportDirectToolQuota(quotaCtrl, ev)
@@ -483,10 +487,7 @@ export function createAttemptRecorder(
     },
     drain: (onEvent) => {
       for (const ev of parser.flush()) {
-        if (ev.kind === 'result' && ev.conversationId !== '') {
-          state.streamCid = ev.conversationId
-          tracker?.setConversationId(ev.conversationId)
-        }
+        if (ev.kind === 'result') noteResult(ev)
         rec.append(ev)
         if (typeof onEvent === 'function') {
           try {
@@ -580,9 +581,12 @@ export function persistBindingOnResult(
       ? [...new Set([...(input.binding?.sentImageIds ?? []), ...input.newlySentImageIds])]
       : undefined
   const resolvedCwd = input.binding?.cwd || input.workspaceRoot
+  // Same high-water rule as finalize.writeSuccessBinding (issue #273).
+  const watermarkBaseline = input.binding === undefined || input.binding.conversationId === finalId ? prevCount : 0
   deps.store.set(input.sessionAccountKey, {
     conversationId: finalId,
-    lastMessageCount: input.messages.length,
+    lastMessageCount: Math.max(watermarkBaseline, input.messages.length),
+    ...bindingWatermarks(input.messages, input.binding),
     updatedAt: Date.now(),
     model: input.activeModel,
     ...confirmedPrefix(input.binding, finalId),

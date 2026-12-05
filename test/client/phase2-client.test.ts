@@ -1093,3 +1093,76 @@ test('AccountsPanel hides Claude/GPT-OSS expand button and bars when account has
   assert.ok(claudeOnlyCatalogExpanded.includes('"data-family":"anthropic"'), 'must render Claude bar from catalog')
   assert.equal(claudeOnlyCatalogExpanded.includes('"data-family":"openai"'), false, 'must hide GPT-OSS bar when absent from catalog')
 })
+
+test('AccountsPanel hides the Argon row when a retired cooldown is the only Argon evidence', () => {
+  // Live 2026-12-04: `jack` (Free, catalog = gemini-4-hydrogen only) showed
+  // "Argon · — · 冷却中" because a stale `cooldowns.argon` was treated as a
+  // quota family. A cooldown alone must never materialise the row.
+  const now = Date.now()
+  const t = ((k: string) => k) as never
+  const handlers = {
+    moveAccount: async () => {},
+    setActiveAccount: async () => {},
+    beginReauth: async () => {},
+    removeAccount: async () => {},
+    toggleAccountEnabled: async () => {},
+    refreshQuota: async () => {},
+    warmupAccount: async () => {},
+    saveProxy: async () => {},
+    saveAlias: async () => {},
+    clearCooldown: async () => {},
+  }
+  const render = (acc: Record<string, unknown>, models?: Array<{ id: string; name: string }>) =>
+    JSON.stringify(AccountsPanel({
+      t,
+      pool: { mode: 'sequential', accounts: [acc], primaryAccountId: acc.id } as never,
+      accounts: [acc] as never,
+      accountModels: models ? { [String(acc.id)]: models as never } : undefined,
+      loadingAction: null,
+      proxyInputs: {},
+      setProxyInputs: () => {},
+      editingProxyId: null,
+      setEditingProxyId: () => {},
+      aliasInputs: {},
+      setAliasInputs: () => {},
+      editingAliasId: null,
+      setEditingAliasId: () => {},
+      expandedModels: { [String(acc.id)]: true },
+      toggleExpand: () => {},
+      optimisticActiveId: null,
+      handlers,
+    }))
+
+  const phantom = {
+    id: 'acc_phantom_argon',
+    alias: 'jack',
+    dir: '/tmp/j',
+    enabled: true,
+    createdAt: 1,
+    cooldowns: { argon: { cooldownUntil: now + 48 * 3_600_000, reason: 'Individual quota reached', consecutiveFailures: 2 } },
+    quotas: {
+      google: {
+        weeklyFraction: 0,
+        weeklyResetTime: new Date(now + 48 * 3_600_000).toISOString(),
+        description: 'Models within this group: Gemini 4 Hydrogen',
+        updatedAt: now,
+      },
+      anthropic: { weeklyFraction: 0.98, weeklyResetTime: new Date(now + 24 * 3_600_000).toISOString(), updatedAt: now },
+    },
+  }
+  const phantomTree = render(phantom, [{ id: 'gemini-4-hydrogen', name: 'Gemini 4 Hydrogen' }])
+  assert.equal(phantomTree.includes('"data-family":"argon"'), false, 'a stale cooldown alone must not render the Argon row')
+  assert.equal(phantomTree.includes('Argon'), false, 'no Argon label anywhere on the card')
+
+  // Real evidence keeps the row: an actual Argon quota bucket.
+  const realArgon = {
+    ...phantom,
+    id: 'acc_real_argon',
+    cooldowns: {},
+    quotas: {
+      ...phantom.quotas,
+      argon: { weeklyFraction: 0.5, weeklyResetTime: new Date(now + 48 * 3_600_000).toISOString(), updatedAt: now },
+    },
+  }
+  assert.ok(render(realArgon).includes('"data-family":"argon"'), 'an actual Argon quota book must still render its row')
+})

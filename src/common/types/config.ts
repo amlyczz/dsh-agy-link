@@ -73,6 +73,14 @@ export interface PluginConfig {
    * activity watchdog and `maxTurnMinutes` then bound the turn alone.
    */
   idleGraceMinutes: number
+  /** `--print-timeout` duration passed to the agy CLI (e.g. "60m"). Decoupled from `longToolIdleMinutes`. */
+  printTimeout: string
+  /** Numeric `--print-timeout` budget in ms when `printTimeout` is omitted or unparseable (default 4 h). */
+  printTimeoutMs: number
+  /** Reap tracked silent CLI `agy` children after this many ms of zero stdio activity (0 disables the idle reap). */
+  agyIdleKillMs: number
+  /** Enable background & post-request CLI `agy` process reaping. */
+  agyReaper: boolean
   /** Hard cap (minutes) on the credential-slot wait before release+retry; 0 = unlimited. */
   dispatchTimeoutMinutes: number
   /** Extra dispatch attempts after a credential-slot hard-cap timeout. */
@@ -88,6 +96,19 @@ export interface PluginConfig {
    * kill them on exit). Only processes whose parent is already dead are killed.
    */
   reapOrphanMcp: boolean
+  /**
+   * Kill `agy acp` processes this plugin spawned but no longer tracks.
+   *
+   * The reaper only touches a process that PROVES it belongs to this plugin
+   * (its `--log-file` points into `<DSH_HOME>/agy-link/logs`), so a sibling
+   * plugin's `agy acp` in the same DSH host is never killed — that mis-kill
+   * made ds-harness-remote's Antigravity backend restart every few seconds
+   * until its budget ran out (2026-12-04).
+   *
+   * Default true: a forgotten `agy acp` holds the credential slot and its MCP
+   * children forever. Set false to disable the reaper entirely.
+   */
+  reapStrayAcp: boolean
   /** Preserve a newer external standalone AGY sign-in in the Windows credential slot instead of overwriting it (#145, default: true). */
   respectExternalSignIn: boolean
   /**
@@ -189,12 +210,14 @@ export interface PluginConfig {
   /** Protect third-party MCP servers by auto-wrapping invalid array JSON Schemas (independent of mcpBridge, default: true). */
   mcpSchemaDoctor: boolean
   mcpBridgeScope: 'all' | 'host-only'
-  /** Where the bridge publishes its MCP entry. `agy` 1.4+ only reads the global registry. */
-  mcpConfigScope: 'global' | 'workspace' | 'both'
+  /** Registry destination, or `acp` to publish directly to each ACP session. */
+  mcpConfigScope: 'global' | 'workspace' | 'both' | 'acp'
   /** Absolute override for the agy MCP registry file. Empty = <agy home>/.gemini/config/mcp_config.json */
   mcpConfigPath: string
   /** Comma-separated tool-name allowlist for the MCP bridge (empty = all non-internal). */
   mcpToolAllowlist: string
+  /** Let the DSH executor authorize its own session-scoped subagent tools. */
+  mcpUseHostToolPolicy: boolean
   /**
    * Opt-in per-tool wire-byte cap for `antigravity/alwaysLoad` (0 = disabled, default).
    * When > 0, bridged tools whose serialized definition exceeds this cap omit
@@ -230,6 +253,11 @@ export interface PluginConfig {
    * desktop installs need this (or per-account proxies) to reach Google.
    */
   proxyUrl: string
+  /**
+   * Opt-in `CLOUD_CODE_URL` override for model traffic (issue #265). Empty =
+   * agy's upstream; never deletes an inherited value; quota probes ignore it.
+   */
+  cloudCodeUrl: string
   /**
    * Pre-empt agy's built-in auto-updater before every spawn (issue #49).
    *
@@ -432,6 +460,12 @@ export function defaultConfig(): PluginConfig {
     longToolIdleMinutes: 240,
     maxTurnMinutes: 0,
     idleGraceMinutes: 10,
+    // 4h preserves the pre-0.6.135 effective --print-timeout (it used to equal
+    // `longToolIdleMinutes: 240`). A shorter budget is opt-in.
+    printTimeout: '4h',
+    printTimeoutMs: 14_400_000,
+    agyIdleKillMs: 1_200_000,
+    agyReaper: true,
     /**
      * Hard cap (minutes) on waiting for the Windows credential slot before the
      * dispatch releases, backs off and retries (dispatchRetries). Each attempt
@@ -451,6 +485,7 @@ export function defaultConfig(): PluginConfig {
      */
     parallelSameAccount: true,
     reapOrphanMcp: true,
+    reapStrayAcp: true,
     respectExternalSignIn: true,
     macFileAuthOnly: false,
     /**
@@ -492,6 +527,7 @@ export function defaultConfig(): PluginConfig {
     mcpConfigScope: 'global',
     mcpConfigPath: '',
     mcpToolAllowlist: '',
+    mcpUseHostToolPolicy: false,
     mcpAlwaysLoadMaxBytes: 0,
     rateLimitPerMinute: 0,
     autoFallbackModel: false,
@@ -506,6 +542,7 @@ export function defaultConfig(): PluginConfig {
     poolResetWaitMs: 15 * 60_000,
     quotaViaCli: true,
     proxyUrl: '',
+    cloudCodeUrl: '',
     // Windows is where agy's `--bg-updater` grandchild flashes a console
     // window; other platforms keep agy's own update behaviour by default.
     suppressAgyAutoUpdate: process.platform === 'win32',

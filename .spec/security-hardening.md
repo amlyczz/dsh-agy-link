@@ -204,6 +204,9 @@ so they are gated more strictly than the console routes:
   - 仅当宿主未接入步骤解析器（`resolveStep`）时才回落到 `X-DSH-Session` → agent；已接入却无匹配步骤时目录为空，不回落。回落规则只有一处（`resolveSessionAgent()`）：先按原值查（裸子会话 key 不得改写），查不到且未带 `session-` 前缀时再试一次前缀形式。
 - 启用反向桥的 ACP 会话按路由使用独立的进程。步骤结束后，两端停止接受工具请求，直到宿主为该会话绑定新的有效步骤。
 - **步骤工具集的跨版本字段名**：`system-prompt/assemble` 在 DSH 0.2.2 给的是 `toolSet`（`ResolvedToolSet`，带 `view(scope)`），0.2.3 改名为 `toolStep`（`ToolStep`，带 `declarations`）。`BridgeSteps.capture()` 必须两种都认，`tools.execute()` 的载荷也要同时带上 `toolSet` 与 `toolStep`（各自版本读自己那个字段）——只认旧字段时 capture 静默不存、步骤永不绑定、agy 进程拿不到 `DSH_MCP_ROUTE`、`/tools` 永远返回空列表（issue #260）。从 `toolStep` 适配出的 `view(scope)` 必须继续拒绝非本 agent 的 scope，不得因为改名而放宽准入边界。测试：`test/host/mcp-bridge-toolstep.test.ts`。
+- **步骤租约跨回放切口必须连续绑定，且「干净接管」不得杀掉在途调用（PR #277 / issue #282）**：`agy_tool` 镜像回放期间 recording 仍存活，租约通过 `hold(rec.whenSettled())` 保持路由，直到 recording settle、回合 abort 或下一步原子接管（先 `active.set(token, step)` 再释放旧租约）。接管时**只有准入工具集真正变化才 abort 旧步骤的 `stop`**——旧 `stop` 同时驱动在途 `/call` 的执行信号，干净接管下 abort 会掐断已开始的 MCP 调用（用户与 HTTP 客户端都没取消）。租约释放分两种：`keepStepAlive`（干净接管，旧 step 的 `stop` 不 abort，仅由 `assembly.signal` 兜底）与普通释放（回合结束/收窄，abort）。
+- **准入工具集要按「名字快照」比较，不能按对象身份（issue #282）**：DSH 0.2.2 每个 `preStep` 都传新的 `ResolvedToolSet`，0.2.3 每步重包 `toolStep`；`capture()` 必须在 toolSet 仍打开时快照 `admittedNames`（排序）并以此比较，否则每个续接步骤都会误吊销租约。
+- **DSH 0.2.2 的 `toolSet.dispose()` 窗口必须读作瞬态 `no-step-binding`（issue #282）**：`step/end` 会先 dispose toolSet，下一个 `preStep` 才 capture 新集合；这期间 `BridgeSteps.resolve()` 若仍返回旧 step，`/tools` 会给出 `[run_code]` 却没有 `reason: no-step-binding`，`bridge.mjs` 因此跳过 `/tools/wait` 并报 `unknown tool`。`resolve()` 对「无 `toolStep` 且快照非空但 `view(agent)` 为空」的步骤返回 `undefined`，让客户端在 `/tools/wait` 上等重新绑定。锚点：`test/host/mcp-bridge-replay-lease.test.ts`（含在途 `/call` 跨接管完成的端到端用例）。
 - 测试见 `test/host/mcp-bridge-registry-and-agent.test.ts` 与 `test/features/acp/acp-pool-idle.test.ts`。
 
 ## `--mode auto`、`--sandbox` 与斜杠命令写入边界
@@ -230,3 +233,9 @@ Windows 的 `explorer.exe /select,<路径>` 对**不存在的路径不报错**�
 - `executeOpenInSystem()` 必须先 `existsSync(targetPath)`，缺失就直接返回 `{ ok:false, error:'target does not exist: …' }`，绝不下发打开请求。
 - 打开器（`spawnDetachedOpener`）必须可通过参数注入：测试只能用假打开器，**不得**在开发者机器上真的启动 Explorer/Finder/xdg-open（历史测试因为临时目录在 `finally` 被删，导致每次跑测试都会弹出窗口）。
 - 锚点：`test/transport/media-route.test.ts`（缺失目标不下发、注入假打开器）。
+
+## ACP 审批委派与 CloudCode 端点覆盖（2026-12-05）
+
+- **`mcpUseHostToolPolicy`（默认 false）**：仅在 `mcpBridge && mcpConfigScope === 'acp' && mcpBridgeScope === 'host-only'` 时生效；对当前存活且未中止的 step、匹配的 session、以及 `step.toolSet.view(agent)` 中真实声明的 5 个 DSH 原生子代理工具，向 agy 返回一次 `allow_once`，把执行授权交给 DSH executor（其工具守卫、审批策略与沙箱仍是权威）。文件/终端/第三方 MCP 工具仍走原 ACP 审批路径。拒绝会被归因到对应工具卡并保留原始 AGY 错误。
+- **`cloudCodeUrl`（默认空）**：作为 `CLOUD_CODE_URL` 注入 agy 子进程（模型流量，含 oneshot），用于把请求指向 bili 等兼容端点。空值**不删除**启动环境已有的 `CLOUD_CODE_URL`（那是文档化的透传用法）；quota 探测不注入该变量，避免把配额读取也重定向。`/agy doctor` 会打印生效端点（凭据脱敏）。
+- 锚点：`test/features/acp/host-tool-approval.test.ts`、`test/features/acp/session-mcp.test.ts`、`test/runtime/account-env.test.ts`。

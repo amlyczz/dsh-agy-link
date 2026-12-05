@@ -322,7 +322,50 @@ test('compaction detection does not invalidate binding on minor message drop (e.
   // Binding should NOT be deleted, conversation id should be preserved
   assert.ok(argv.includes('--conversation'))
   assert.equal(argv[argv.indexOf('--conversation') + 1], initialConvId)
-  assert.equal(store.get('sess-minor-drop')?.lastMessageCount, 14)
+  // Issue #273: the watermark is a high-water mark. It must stay at 15 — the
+  // drop was not a compaction, and lowering it would blind the compaction
+  // heuristic (and, in the reported case, pin an oversized conversation).
+  assert.equal(store.get('sess-minor-drop')?.lastMessageCount, 15)
+})
+
+test('issue #273: a minor shrink never lowers the watermark, so a later real compaction still invalidates', async () => {
+  const { adapter, store } = makeAdapter()
+  process.env.FAKE_AGY_MODE = 'ok'
+  const argsFile = join(workDir, 'args-273-watermark.json')
+  process.env.FAKE_AGY_ARGS_FILE = argsFile
+
+  // Turn 1 binds at 12 messages.
+  const msgs: Message[] = []
+  for (let i = 0; i < 6; i++) {
+    msgs.push(msg('user', `u${i}`))
+    msgs.push(msg('assistant', `a${i}`))
+  }
+  await runTurn(adapter, msgs, { sessionId: 'sess-273' as never })
+  await waitFor(() => store.get('sess-273'))
+  const convId = store.get('sess-273')?.conversationId
+  assert.equal(store.get('sess-273')?.lastMessageCount, 12)
+  // Issue #286: the writer must arm the surface watermark, otherwise the next
+  // turn has no baseline to compare against and prune-only compactions are lost.
+  assert.ok((store.get('sess-273')?.lastSurfaceChars ?? 0) > 0, 'surface watermark recorded')
+
+  // Turn 2: one message disappears (telemetry filtering). The watermark must
+  // stay at the high-water mark — persisting 11 would put the session one drop
+  // away from never satisfying the compaction heuristic again.
+  await runTurn(adapter, msgs.slice(0, 11), { sessionId: 'sess-273' as never })
+  assert.equal(
+    store.get('sess-273')?.lastMessageCount,
+    12,
+    'a shrink that is not a compaction must not lower the watermark (issue #273)',
+  )
+
+  // Turn 3: the host really compacts (12 -> 3). The high-water mark must still
+  // trip `isCompacted`, drop the old conversation and re-seed with a digest.
+  const compacted = [msg('assistant', '[compacted summary]'), msg('user', 'after compaction')]
+  await runTurn(adapter, compacted, { sessionId: 'sess-273' as never })
+  const argv = JSON.parse(readFileSync(argsFile, 'utf8')) as string[]
+  assert.notEqual(argv[argv.indexOf('--conversation') + 1], convId, 'the oversized conversation must not be resumed')
+  const prompt = argv[argv.indexOf('-p') + 1] ?? ''
+  assert.ok(prompt.includes('[compacted summary]'), 'the compacted summary is carried into the fresh conversation')
 })
 
 test('model switch invalidates stale agy conversation binding', async () => {

@@ -6,7 +6,7 @@
 // busy scoping and host-derived progress survive modal close/reopen.
 
 import { accountHasFamilyAccess, buildAccountModelRows, type AccountModelDisplayItem } from '../../common/account-models.ts';
-import { argonSharesGoogleGroup, type AccountPlanTier, type AccountPoolData, type ManagedAccount } from '../../common/pool-types.ts';
+import { accountHasArgon, argonSharesGoogleGroup, type AccountPlanTier, type AccountPoolData, type ManagedAccount } from '../../common/pool-types.ts';
 import { renderDuplicateBadge } from './duplicate-badge.ts';
 import { resolveFamilyActiveIds, resolveFamilyPinnedIds } from './active-account-ids.ts';
 import { accountDisplayAlias as aliasOf, type AliasTranslator } from './account-alias.ts';
@@ -16,7 +16,6 @@ import {
 	accountAuthState,
 	isAccountFullyCooling,
 	isFamilyCooling,
-	isFamilyInCooldown,
 	type AccountAuthState,
 	type QuotaFamily,
 } from '../../common/quota-bench.ts';
@@ -87,6 +86,40 @@ function resolveCardWarmupState(
 	return { isWarming, isWarmupQueued, accWarmup, unactivated, inLastRun };
 }
 
+/** One family's quota bar with its active/predicted/pinnable state resolved. */
+function renderFamilyBar(params: {
+	t: Translator
+	label: string
+	familyKey: QuotaFamily
+	acc: ManagedAccount
+	isSyncing: boolean
+	now: number
+	authRequired: boolean
+	activeIds: Partial<Record<QuotaFamily, string>>
+	pinnedIds: Partial<Record<QuotaFamily, string>>
+	loadingAction: string | null
+	unactivated: { has: (key: string) => boolean }
+	handlers: AccountsPanelHandlers
+}): unknown {
+	const { t, label, familyKey, acc, isSyncing, now, authRequired, activeIds, pinnedIds, loadingAction, unactivated, handlers } = params
+	const cooling = isFamilyCooling(acc, familyKey, now)
+	const isFamActive = Boolean(acc.enabled && !authRequired && !cooling && activeIds[familyKey] === acc.id)
+	const isFamPinned = Boolean(isFamActive && pinnedIds[familyKey] === acc.id)
+	// A prediction must be pinnable, otherwise the account serves a family
+	// with no way to confirm it.
+	return renderFamilyQuotaBar(t, label, familyKey, acc, isSyncing, {
+		isActive: isFamActive,
+		predicted: Boolean(isFamActive && !isFamPinned),
+		canSetActive: Boolean(acc.enabled && !authRequired && !cooling && !isFamPinned),
+		settingActive: loadingAction === `active:${acc.id}:${familyKey}`,
+		clearingCooldown: loadingAction === `clearCooldown:${acc.id}:${familyKey}`,
+		unactivated5h: unactivated.has(`${familyKey}:5h`),
+		unactivatedWeekly: unactivated.has(`${familyKey}:weekly`),
+		onSetActive: () => void handlers.setActiveAccount(acc.id, familyKey),
+		onClearCooldown: () => void handlers.clearCooldown(acc.id, familyKey),
+	})
+}
+
 export function AccountsPanel(props: AccountsPanelProps): unknown {
 	const {
 		t, pool, accounts, accountModels, loadingAction, quotaRefreshing = [], warmupState,
@@ -141,28 +174,20 @@ export function AccountsPanel(props: AccountsPanelProps): unknown {
 
 		const hasClaude = accountHasFamilyAccess(acc, 'anthropic', accountModels?.[acc.id], now);
 		const hasOpenAi = accountHasFamilyAccess(acc, 'openai', accountModels?.[acc.id], now);
+		// Argon is retired from the current line-up. A leftover `cooldowns.argon`
+		// entry from a role model the account can never serve must not materialise
+		// a phantom row (2026-12-04: Free card showed "Argon · — · 冷却中").
+		const hasArgon = accountHasArgon(
+			acc,
+			undefined,
+			accountModels?.[acc.id] !== undefined
+				? { source: 'discovered', models: accountModels[acc.id] }
+				: undefined,
+		);
 		const childModels = buildAccountModelRows(acc, accountModels?.[acc.id]);
 		const canExpand = hasClaude || hasOpenAi || childModels.length > 0;
-		const renderQuotaBar = (label: string, familyKey: QuotaFamily): unknown => {
-			const cooling = isFamilyCooling(acc, familyKey, now);
-			const isFamActive = Boolean(acc.enabled && !isAuthRequired && !cooling && activeIds[familyKey] === acc.id);
-			const isFamPinned = Boolean(isFamActive && pinnedIds[familyKey] === acc.id);
-			const isFamPredicted = Boolean(isFamActive && !isFamPinned);
-			// A prediction must be pinnable, otherwise the account serves a family
-			// with no way to confirm it.
-			const canSetFamActive = Boolean(acc.enabled && !isAuthRequired && !cooling && !isFamPinned);
-			return renderFamilyQuotaBar(t, label, familyKey, acc, isSyncing, {
-				isActive: isFamActive,
-				predicted: isFamPredicted,
-				canSetActive: canSetFamActive,
-				settingActive: loadingAction === `active:${acc.id}:${familyKey}`,
-				clearingCooldown: loadingAction === `clearCooldown:${acc.id}:${familyKey}`,
-				unactivated5h: unactivated.has(`${familyKey}:5h`),
-				unactivatedWeekly: unactivated.has(`${familyKey}:weekly`),
-				onSetActive: () => void handlers.setActiveAccount(acc.id, familyKey),
-				onClearCooldown: () => void handlers.clearCooldown(acc.id, familyKey),
-			});
-		};
+		const renderQuotaBar = (label: string, familyKey: QuotaFamily): unknown =>
+			renderFamilyBar({ t, label, familyKey, acc, isSyncing, now, authRequired: isAuthRequired, activeIds, pinnedIds, loadingAction, unactivated, handlers });
 		const collapsedCoolingNames = (['anthropic', 'openai'] as const)
 			.filter((fam) => (fam === 'anthropic' ? hasClaude : hasOpenAi) && isFamilyCooling(acc, fam, now))
 			.map((fam) => (fam === 'anthropic' ? 'Claude' : 'GPT-OSS'));
@@ -181,7 +206,8 @@ export function AccountsPanel(props: AccountsPanelProps): unknown {
 				renderCardWarmupNote(t, accWarmup, inLastRun),
 				renderQuotaBar('Gemini', 'google'),
 				// Merged group: an extra argon row is not a second ledger (2026-11-25).
-				(!argonSharesGoogleGroup(acc) && (acc.quotas.argon !== undefined || isFamilyInCooldown(acc, 'argon', now))) ? renderQuotaBar('Argon', 'argon') : null,
+				// A stale cooldown alone is not evidence of an Argon book either (2026-12-04).
+				(!argonSharesGoogleGroup(acc) && hasArgon) ? renderQuotaBar('Argon', 'argon') : null,
 				canExpand ? h(Button, {
 					variant: 'dashed',
 					style: {

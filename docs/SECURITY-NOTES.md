@@ -15,6 +15,12 @@ Threat model and security boundaries for `dsh-agy-link`. Authoritative specifica
 - DSH-side API keys and other providers' credentials are never read or modified.
 - `/agy doctor` strips Google auth URLs, `4/...` codes, `ya29.*` access tokens, `1//...` refresh tokens, JWTs, API keys, and proxy credentials before writing diagnostics.
 
+## ACP Bridge Approval Delegation (`mcpUseHostToolPolicy`)
+
+- Defaults to `false`. When enabled **and** the bridge is in `acp` + `host-only` mode, the plugin answers AGY's one-time `allow_once` request for exactly five DSH subagent tools (`subagent`, `send_message`, `wait_agent`, `list_agents`, `list_subagent_models`) on the live step's own session.
+- Trust boundary: for those five tools AGY's approval prompt becomes advisory and **DSH's executor is the authority** — it still applies its own tool guards, approval policy and sandbox. File, terminal and third-party MCP tools keep the ordinary ACP approval path.
+- The relay is gated by a live, non-aborted step, the same session id, an admitted tool in `step.toolSet.view(agent)`, the bridge allowlist, and the five-name set. A rejected DSH approval is attributed to the originating ACP call on its tool card, with the original AGY error preserved below.
+
 ## Local HTTP Surface & Confinement
 
 - Loopback Origin enforcement: browser requests carrying a non-loopback `Origin` header are rejected (`403`), and no wildcard `Access-Control-Allow-Origin: *` header is emitted on `/media`, `/open`, or `/assets`.

@@ -13,6 +13,10 @@ const TOKEN = process.env.DSH_MCP_TOKEN || ''
 const SESSION = process.env.DSH_MCP_SESSION || ''
 const ROUTE = process.env.DSH_MCP_ROUTE || ''
 const PROTOCOL = '2024-11-05'
+const STEP_WAIT_MS = (() => {
+  const raw = Number(process.env.DSH_MCP_STEP_WAIT_MS)
+  return Number.isFinite(raw) && raw >= 0 ? Math.floor(raw) : 1_500
+})()
 
 function post(path, body) {
   return new Promise((resolve, reject) => {
@@ -66,19 +70,55 @@ function formatHttpError(res) {
   return 'HTTP ' + String(res.status) + ': ' + text
 }
 
-async function listTools() {
+async function fetchTools() {
   const res = await post('/tools', {})
   if (res.status !== 200) throw new Error('bridge /tools failed: ' + formatHttpError(res))
   if (!res.body || typeof res.body !== 'object' || !Array.isArray(res.body.tools)) {
     throw new Error('bridge /tools returned invalid JSON payload: ' + formatHttpError(res))
   }
-  return res.body.tools.map((t) => ({
+  const tools = res.body.tools.map((t) => ({
     name: t.name,
     description: t.description || t.dshName,
     inputSchema: t.inputSchema || { type: 'object' },
     ...(t._meta ? { _meta: t._meta } : {}),
     _dshName: t.dshName,
   }))
+  const reason = typeof res.body.reason === 'string' ? res.body.reason : ''
+  const epoch = typeof res.body.epoch === 'number' ? res.body.epoch : undefined
+  return { tools, reason, epoch }
+}
+
+async function listTools() {
+  return (await fetchTools()).tools
+}
+
+async function resolveToolForCall(name) {
+  let res = await fetchTools()
+  let hit = res.tools.find(t => t.name === name)
+  if (hit || res.reason !== 'no-step-binding' || ROUTE === '' || STEP_WAIT_MS <= 0) {
+    return { hit, reason: res.reason }
+  }
+  const deadline = Date.now() + STEP_WAIT_MS
+  while (!bridgeStopped) {
+    const remaining = deadline - Date.now()
+    if (remaining <= 0) break
+    const waitEpoch = res.epoch !== undefined ? res.epoch : (toolsEpoch >= 0 ? toolsEpoch : 0)
+    let waited
+    try {
+      waited = await post('/tools/wait?epoch=' + waitEpoch + '&timeoutMs=' + remaining, {})
+    } catch {
+      break
+    }
+    if (bridgeStopped) break
+    const nextEpoch = waited.status === 200 && waited.body && typeof waited.body.epoch === 'number'
+      ? waited.body.epoch
+      : waitEpoch
+    res = await fetchTools()
+    hit = res.tools.find(t => t.name === name)
+    if (hit || res.reason !== 'no-step-binding') return { hit, reason: res.reason }
+    if (nextEpoch === waitEpoch) break
+  }
+  return { hit: undefined, reason: res.reason }
 }
 
 function send(msg) {
@@ -138,10 +178,10 @@ async function handle(id, method, params) {
   if (method === 'tools/call') {
     const name = params && params.name
     const args = (params && params.arguments) || {}
-    const tools = await listTools()
-    const hit = tools.find(t => t.name === name)
+    const { hit, reason } = await resolveToolForCall(name)
     if (!hit) {
-      send({ jsonrpc: '2.0', id, error: { code: -32602, message: 'unknown tool: ' + name } })
+      const suffix = reason !== '' ? ' (' + reason + ')' : ''
+      send({ jsonrpc: '2.0', id, error: { code: -32602, message: 'unknown tool: ' + name + suffix } })
       return;
     }
     try {

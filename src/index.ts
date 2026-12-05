@@ -35,6 +35,7 @@ import { closeProxyAgents } from './host/net.ts'
 import { setRuntimeAgyVersion } from './host/oauth.ts'
 import { createHostServices } from './host/services.ts'
 import { registerRoutes, type WebServerLike } from './transport/http/router.ts'
+import { stopAgyReaper } from './runtime/agy/reaper.ts'
 
 export const name = 'dsh-agy-link'
 // webServer and tools are optional: the plugin loads headless too.
@@ -166,7 +167,7 @@ export function apply(ctx: Context, entryConfig: Record<string, unknown> = {}): 
     void catalog.refreshIfNeeded(activeId).catch(() => undefined)
   }, 30 * 60_000)
   catalogPollTimer.unref?.()
-  ctx.effect(() => () => clearInterval(catalogPollTimer))
+  ctx.effect(() => () => { clearInterval(catalogPollTimer); stopAgyReaper() }) // no timer outlives a reload
 
   // ---- llm registration (dormant-safe + runtime toggleable) ----
   let adapterHandle: { replace?: (providers: string[]) => void; dispose?: () => void } | null = null

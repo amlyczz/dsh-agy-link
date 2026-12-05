@@ -161,3 +161,26 @@ test('a genuinely dedicated Argon group is still detected by its name or bucket 
     'a description that merely lists Argon must not mark a dedicated pool',
   )
 })
+
+test('a Claude-only 3P summary group does not synthesize a phantom openai bucket', () => {
+  const now = Date.parse('2026-12-04T19:00:00Z')
+  const { familyQuotas } = buildFamilyQuotas({
+    summary: {
+      groups: [
+        {
+          displayName: 'Claude and GPT models',
+          description: 'Models within this group: Claude Opus 5.5, Claude Sonnet 5.5',
+          buckets: [
+            { bucketId: '3p-5h', window: '5h', remainingFraction: 0.98, resetTime: '2026-12-05T00:00:00Z' },
+            { bucketId: '3p-weekly', window: 'weekly', remainingFraction: 0.99, resetTime: '2026-12-11T19:00:00Z' },
+          ],
+        },
+      ],
+    },
+    modelsCatalog: {},
+    prevQuotas: {},
+    now,
+  })
+  assert.equal(familyQuotas.anthropic?.weeklyFraction, 0.99)
+  assert.equal(familyQuotas.openai, undefined, 'Claude-only 3P member list must not mirror onto openai')
+})

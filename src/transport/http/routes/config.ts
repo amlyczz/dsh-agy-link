@@ -14,13 +14,14 @@ const BOOLEAN_KEYS = new Set([
   'respectExternalSignIn', 'macFileAuthOnly', 'auxNeutralWorkspace', 'builtInMediaPreviewOnly',
   'autoWarmup', 'autoTranslate', 'translateSkipSameModel', 'translateBindConversation',
   'showHeaderBadge', 'showTranslateAction', 'showOrchestration', 'nativeSubagents', 'poolWideCatalog',
+  'reapStrayAcp', 'agyReaper', 'mcpUseHostToolPolicy',
 ])
 
 const STRING_KEYS = new Set([
   'agent', 'defaultModel', 'workspaceRoot', 'warmupTimezone',
   'orchestratorPlannerModel', 'orchestratorExecutorModel',
   'translateModel', 'translateTargetLanguage',
-  'imageModel', 'imageOutputDir', 'btwModel',
+  'imageModel', 'imageOutputDir', 'btwModel', 'printTimeout', 'cloudCodeUrl',
 ])
 
 const EFFORT_KEYS = new Set([
@@ -44,6 +45,8 @@ const INT_BOUNDS: Record<string, [number, number, string]> = {
   imageTimeoutMs: [5_000, 600_000, 'imageTimeoutMs must be an integer between 5000 and 600000'],
   imageMaxBytes: [1024, 100 * 1024 * 1024, 'imageMaxBytes must be an integer between 1024 and 104857600'],
   imageRetries: [0, 5, 'imageRetries must be an integer between 0 and 5'],
+  printTimeoutMs: [60_000, 24 * 3_600_000, 'printTimeoutMs must be an integer between 60000 and 86400000'],
+  agyIdleKillMs: [0, 24 * 3_600_000, 'agyIdleKillMs must be an integer between 0 and 86400000 (0 disables the idle reap)'],
 }
 
 export function validateConfigValue(key: string, value: unknown): string | null {
@@ -73,9 +76,12 @@ export function validateConfigValue(key: string, value: unknown): string | null 
     return typeof value === 'number' && Number.isInteger(value) && value >= min && value <= max ? null : msg
   }
   if (key === 'permissionMode') {
-    return typeof value === 'string' && PERMISSION_MODES.has(value) ? null : 'permissionMode must be skip, auto, plan, or accept-edits'
+    return typeof value === 'string' && PERMISSION_MODES.has(value)
+      ? null
+      : 'permissionMode must be skip, auto, plan, or accept-edits'
   }
   if (key === 'mcpBridgeScope') return value === 'all' || value === 'host-only' ? null : 'mcpBridgeScope must be all or host-only'
+  if (key === 'mcpConfigScope') return value === 'global' || value === 'workspace' || value === 'both' || value === 'acp' ? null : 'mcpConfigScope must be global, workspace, both, or acp'
   if (key === 'transport') return typeof value === 'string' && TRANSPORTS.has(value) ? null : 'transport must be cli or acp'
   if (key === 'translateDisplay') return typeof value === 'string' && TRANSLATE_DISPLAYS.has(value) ? null : 'translateDisplay must be card or replace'
   if (key === 'warmupWindows') return typeof value === 'string' && WARMUP_WINDOWS.has(value) ? null : 'warmupWindows must be weekly, 5h, or both'
@@ -119,7 +125,7 @@ function handleConfig(services: HostServices, req: unknown, res: unknown): void 
         const body = await readBody(req)
         const key = typeof body.key === 'string' ? body.key : ''
         const allowed = [
-          'enabled', 'permissionMode', 'sandbox', 'agent', 'agySettings', 'transport', 'imageTool', 'syncAccountCustomizations', 'backgroundWakeup', 'mcpBridge', 'mcpSchemaDoctor', 'mcpBridgeScope', 'mcpAlwaysLoadMaxBytes', 'btwEnabled', 'slashCommandsEnabled', 'tslEnabled',
+          'enabled', 'permissionMode', 'sandbox', 'agent', 'agySettings', 'transport', 'imageTool', 'syncAccountCustomizations', 'backgroundWakeup', 'mcpBridge', 'mcpSchemaDoctor', 'mcpBridgeScope', 'mcpConfigScope', 'mcpUseHostToolPolicy', 'mcpAlwaysLoadMaxBytes', 'btwEnabled', 'slashCommandsEnabled', 'tslEnabled',
           'cloakSystemPrompt', 'respectExternalSignIn', 'macFileAuthOnly', 'auxNeutralWorkspace',
           'defaultModel', 'defaultEffort',
           'orchestratorPlannerModel', 'orchestratorPlannerEffort', 'orchestratorExecutorModel', 'orchestratorExecutorEffort',
@@ -129,7 +135,8 @@ function handleConfig(services: HostServices, req: unknown, res: unknown): void 
           'imageModel', 'imageEffort', 'imageTimeoutMs', 'imageMaxBytes', 'imageOutputDir', 'imageRetries',
           'btwModel', 'btwEffort',
           'showHeaderBadge', 'showTranslateAction', 'showOrchestration', 'nativeSubagents', 'poolWideCatalog', 'selectedModels',
-          'quotaPollIntervalMs', 'promptMaxBytes', 'builtInMediaPreviewOnly', 'scheduleReleaseSeconds',
+          'quotaPollIntervalMs', 'promptMaxBytes', 'builtInMediaPreviewOnly', 'scheduleReleaseSeconds', 'reapStrayAcp',
+          'printTimeout', 'printTimeoutMs', 'agyIdleKillMs', 'agyReaper', 'cloudCodeUrl',
         ]
         if (!allowed.includes(key)) {
           sendJson(res as RawRes, 400, { error: 'key not settable' })
