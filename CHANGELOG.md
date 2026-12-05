@@ -1,5 +1,17 @@
 # Changelog
 
+## 0.6.138 (2026-12-05)
+
+### English
+
+- **Fix(provider): detect DSH compaction that does not shrink the message list (issue #286).** `isCompacted` only fired when the message count dropped ≥20% (or ≤4 messages), so a session whose DSH surface was pruned in place — `compaction-tool-result-pruner` running 146 times with `messages.length` unchanged — kept resuming agy's 400–500K conversation across turns, while every small compaction (1–19 of 250 nodes) also fell under the 20% line. Two shape-independent watermarks join the count check: `lastCompactionKey` is the identity (`id:length`) of the newest `<compacted-summary>` / `compact-checkpoint` message, so a *replaced* summary is detected even when almost nothing was removed, and `lastSurfaceChars` is the total text length of the history, so an in-place prune is detected without any count change. The surface branch requires a ≥4 000-character baseline, an absolute drop ≥400 characters and a relative drop >8%, which keeps the issue #273 invariant intact (a 12-message fixture losing one 2-character message is not a compaction). Both watermarks are written by all three binding writers through `bindingWatermarks()`, so detection arms on the first successful turn. Legacy bindings carry neither watermark and are adopted rather than reset, so upgrading does not restart every session.
+- **Known limit, documented not fixed:** within one live `RunRecording` (PR #277/issue #282 territory) the plugin reports agy's real transcript usage (400–530K), and DSH's `compaction-basic` keeps compacting its own ~150K surface between mirrored `agy_tool` steps until agy reaches its own ~500K internal compaction. That is DSH deciding local compaction from the upstream-reported prompt size; the plugin cannot reset a running agy conversation without destroying the live turn. The cross-turn loop is gone; the in-turn thrash needs a DSH-side decision and is recorded in `.spec/context-budget.md`.
+
+### 中文
+
+- **修复(provider)：识别不缩短消息列表的 DSH 压缩（issue #286）。** `isCompacted` 只在消息数跌破 20%（或 ≤4 条）时触发，于是 DSH 表面被原地裁剪的会话（`compaction-tool-result-pruner` 触发 146 次而 `messages.length` 不变）会跨回合继续续用 agy 那 40–50 万 token 的会话；而只压缩 1–19 条（共 250 条）的小压缩同样落在 20% 线下。现在在条数判断之外增加两个与形状无关的水位：`lastCompactionKey` 记录最新 `<compacted-summary>` / `compact-checkpoint` 消息的身份（`id:长度`），摘要被**替换**时即使几乎没删内容也能识别；`lastSurfaceChars` 记录历史文本总长度，原地裁剪无需条数变化即可识别。表面分支要求基线 ≥4000 字符、绝对减少 ≥400 字符、相对下降 >8%，从而不破坏 issue #273 的不变式（12 条消息掉一条 2 字符消息不算压缩）。两个水位由三个绑定写入点经 `bindingWatermarks()` 统一落盘，首次成功回合即武装。旧绑定没有这两个水位，会被**沿用而不是重置**，升级不会重启每个会话。
+- **已知限制（记录未修）**：在一次存活的 `RunRecording` 内（PR #277 / issue #282 的同一区域），插件上报的是 agy 真实 transcript usage（40–53 万），DSH 的 `compaction-basic` 会在每个 `agy_tool` 镜像步之间反复压缩它自己约 15 万的表面，直到 agy 自己到 ~50 万内部压缩才停。这是 DSH 用上游上报的 prompt 大小决定本地压缩；插件无法在不破坏活动回合的前提下重置运行中的 agy 会话。跨回合循环已消除；回合内抖动需要 DSH 侧决定，已记录于 `.spec/context-budget.md`。
+
 ## 0.6.137 (2026-12-05)
 
 ### English

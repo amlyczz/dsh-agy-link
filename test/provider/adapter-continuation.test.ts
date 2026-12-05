@@ -344,6 +344,9 @@ test('issue #273: a minor shrink never lowers the watermark, so a later real com
   await waitFor(() => store.get('sess-273'))
   const convId = store.get('sess-273')?.conversationId
   assert.equal(store.get('sess-273')?.lastMessageCount, 12)
+  // Issue #286: the writer must arm the surface watermark, otherwise the next
+  // turn has no baseline to compare against and prune-only compactions are lost.
+  assert.ok((store.get('sess-273')?.lastSurfaceChars ?? 0) > 0, 'surface watermark recorded')
 
   // Turn 2: one message disappears (telemetry filtering). The watermark must
   // stay at the high-water mark — persisting 11 would put the session one drop

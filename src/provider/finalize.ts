@@ -18,6 +18,7 @@
 // state it touches is passed in as a callback or a value, so the adapter keeps
 // being the single owner of activeRuns / failoverBudget / rateLimitFailover /
 // networkStreak.
+import { bindingWatermarks } from './prompt-binding.ts'
 import { confirmedPrefix, type SystemWatermarks } from './system-budget.ts'
 import type { Message } from '@deepseek-ai/dsh-llm'
 import {
@@ -190,6 +191,7 @@ function writeSuccessBinding(input: FinalizeInput): void {
   input.store.set(input.sessionAccountKey, {
     conversationId: finalId,
     lastMessageCount: Math.max(watermarkBaseline, input.messages.length),
+    ...bindingWatermarks(input.messages, input.binding),
     updatedAt: Date.now(),
     model: input.activeModel,
     sentImageIds: mergeSentImageIds(input.binding?.sentImageIds, input.newlySentImageIds),
@@ -371,6 +373,7 @@ function persistFailureBinding(input: FinalizeInput, failure: AttemptFailure): v
     input.store.set(input.sessionAccountKey, {
       conversationId: finalId,
       lastMessageCount: nextMessageCount,
+      ...bindingWatermarks(input.messages, input.binding),
       updatedAt: Date.now(),
       model: input.activeModel,
       // Images are only "delivered" when the run actually consumed
