@@ -127,7 +127,7 @@ async function handleBtwCommand(deps: BtwCommandDeps, invocation?: CommandInvoca
     }
     case 'open': {
       const view = btw.view(sessionId)
-      if (view.entries.length > 0) {
+      if (view.threads.length > 0) {
         btw.dismiss(sessionId, true)
         return ok('Opened `/atw` card.')
       }
@@ -138,7 +138,7 @@ async function handleBtwCommand(deps: BtwCommandDeps, invocation?: CommandInvoca
       return err('Usage: /atw <side question>')
     }
     case 'ask': {
-      const hasExisting = btw.view(sessionId).entries.length > 0
+      const hasExisting = btw.view(sessionId).threads.length > 0
       const req = {
         sessionId,
         question: parsed.question,

@@ -283,7 +283,14 @@ test('BtwDock renders streaming tools/markdown, suppresses chat command noise, h
   assert.equal(sendButtons2.length, 1)
   ;(sendButtons2[0]!.props?.onClick as () => void)?.()
   await new Promise((r) => setTimeout(r, 10))
-  assert.ok(posted.some((p) => p.url.endsWith('/plugins/agy-link/btw/ask') && (p.body as { question?: string }).question === 'Follow up question'))
+  assert.ok(posted.some((p) => {
+    const b = p.body as { question?: string; followUp?: boolean; newThread?: boolean; threadId?: string }
+    return p.url.endsWith('/plugins/agy-link/btw/ask') &&
+      b.question === 'Follow up question' &&
+      b.followUp === true &&
+      b.newThread === false &&
+      typeof b.threadId === 'string' && b.threadId !== ''
+  }))
 
   // Run mounted effects (Escape listener) -> dismisses open card
   for (const eff of effects) eff()
@@ -299,7 +306,7 @@ test('BtwDock renders streaming tools/markdown, suppresses chat command noise, h
 })
 
 test('btw client modules contain zero hardcoded CJK literals and English locale stays ASCII', () => {
-  for (const rel of ['src/client/btw.ts', 'src/client/btw-card.ts', 'src/client/slash-commands.ts']) {
+  for (const rel of ['src/client/btw.ts', 'src/client/btw-card.ts', 'src/client/btw-styles.ts', 'src/client/slash-commands.ts']) {
 const src = fs.readFileSync(join(REPO_ROOT, rel), 'utf8')
     const noblock = src.replace(/\/\*[\s\S]*?\*\//g, (m) => m.replace(/[^\n]/g, ' '))
     for (const line of noblock.split(/\r?\n/)) {
@@ -356,21 +363,51 @@ test('BtwDock recovers across server epoch reload, dismisses optimistically on f
     open: true,
     activeIndex: 1,
     revision: 250,
-    entries: [
+    threads: [
       {
-        id: 'btw-old-1',
-        question: 'What is it doing now?',
-        answer: 'Step 1',
-        thinking: '',
-        tools: [],
-        status: 'done' as const,
-        model: 'gemini-4-hydrogen',
-        effort: 'medium',
-        conversationId: 'c-old',
-        startedAt: 1000,
-        finishedAt: 2000,
-        durationMs: 1000,
+        id: 'th-1',
+        title: 'What is it doing now?',
+        conversationId: 'c-old-1',
+        entries: [
+          {
+            id: 'btw-old-1',
+            question: 'What is it doing now?',
+            answer: 'Step 1',
+            thinking: '',
+            tools: [],
+            status: 'done' as const,
+            model: 'gemini-4-hydrogen',
+            effort: 'medium',
+            conversationId: 'c-old-1',
+            startedAt: 1000,
+            finishedAt: 2000,
+            durationMs: 1000,
+          },
+        ],
       },
+      {
+        id: 'th-2',
+        title: 'How much progress?',
+        conversationId: 'c-old-2',
+        entries: [
+          {
+            id: 'btw-old-2',
+            question: 'How much progress?',
+            answer: '90%+ complete',
+            thinking: '',
+            tools: [],
+            status: 'done' as const,
+            model: 'gemini-4-hydrogen',
+            effort: 'medium',
+            conversationId: 'c-old-2',
+            startedAt: 3000,
+            finishedAt: 4000,
+            durationMs: 1000,
+          },
+        ],
+      },
+    ],
+    entries: [
       {
         id: 'btw-old-2',
         question: 'How much progress?',
@@ -380,7 +417,7 @@ test('BtwDock recovers across server epoch reload, dismisses optimistically on f
         status: 'done' as const,
         model: 'gemini-4-hydrogen',
         effort: 'medium',
-        conversationId: 'c-old',
+        conversationId: 'c-old-2',
         startedAt: 3000,
         finishedAt: 4000,
         durationMs: 1000,
@@ -531,3 +568,112 @@ test('BtwDock recovers across server epoch reload, dismisses optimistically on f
   for (const d of disposers) d()
 })
 
+
+
+test('BtwDock renders multi-turn thread inline without paging and opens a blank draft only on + New', async () => {
+  const posted: Array<{ url: string; body: Record<string, unknown> }> = []
+  const multiTurnView = {
+    sessionId: 'sess-thread-ui',
+    open: true,
+    activeIndex: 0,
+    revision: 3,
+    threads: [
+      {
+        id: 'th-1',
+        title: 'First question',
+        conversationId: 'c-th-1',
+        entries: [
+          {
+            id: 'e-1',
+            question: 'First question',
+            answer: 'First answer',
+            thinking: '',
+            tools: [],
+            status: 'done' as const,
+            model: 'gemini-4-hydrogen',
+            effort: 'medium',
+            conversationId: 'c-th-1',
+            startedAt: 1000,
+            finishedAt: 2000,
+            durationMs: 1000,
+          },
+          {
+            id: 'e-2',
+            question: 'Second follow-up',
+            answer: 'Second answer',
+            thinking: '',
+            tools: [],
+            status: 'done' as const,
+            model: 'gemini-4-hydrogen',
+            effort: 'medium',
+            conversationId: 'c-th-1',
+            startedAt: 3000,
+            finishedAt: 4000,
+            durationMs: 1000,
+          },
+        ],
+      },
+    ],
+    entries: [],
+  }
+
+  const { plugin, renderTree } = loadClientForBtw(async (url, init) => {
+    const reqInit = (init ?? {}) as { method?: string; body?: string }
+    if (reqInit.method === 'POST') {
+      posted.push({ url, body: JSON.parse(reqInit.body ?? '{}') as Record<string, unknown> })
+    }
+    return { ok: true, status: 200, async json() { return { ok: true, state: multiTurnView } } }
+  })
+
+  const slots: Array<{ opts: Record<string, unknown>; comp: (p?: unknown) => unknown }> = []
+  const disposers: Array<() => void> = []
+  const listeners = new Map<string, (sid: unknown, name: unknown) => void>()
+
+  plugin.apply({
+    locale: { addLanguage: () => () => {}, register: () => () => {}, bind: () => (k: string) => k, subscribe: () => () => {} },
+    effect: (cb: () => void | (() => void)) => { const off = cb(); if (typeof off === 'function') disposers.push(off) },
+    on: (ev: string, fn: (sid: unknown, name: unknown) => void) => { listeners.set(ev, fn); return () => {} },
+    slots: {
+      inject: (_name: string, cb: () => () => void) => { const off = cb(); if (typeof off === 'function') disposers.push(off) },
+      register: (opts: Record<string, unknown>, comp: (p?: unknown) => unknown) => { slots.push({ opts, comp }); return () => {} },
+    },
+  })
+
+  const dockSlot = slots.find((s) => s.opts.name === 'conversation.input.dock' && s.opts.id === 'agy-btw')!
+  listeners.get('command/executed')?.('sess-thread-ui', 'atw')
+  await new Promise((r) => setTimeout(r, 15))
+
+  const tree = renderTree({ type: dockSlot.comp, props: { sessionId: 'sess-thread-ui' }, children: [] })
+  const txt = collectText(tree).join(' ')
+  assert.match(txt, /First question/)
+  assert.match(txt, /First answer/)
+  assert.match(txt, /Second follow-up/)
+  assert.match(txt, /Second answer/)
+  assert.doesNotMatch(txt, /2\/2/, 'multi-turn inside 1 thread must NOT render a 2/2 pager')
+
+  // Clicking + New opens a blank new-thread draft
+  const newBtn = findElements(tree, (el) => el.type === 'button' && collectText(el).join('').includes('+ '))[0]
+  assert.ok(newBtn)
+  ;(newBtn.props?.onClick as () => void)()
+
+  const draftTree = renderTree({ type: dockSlot.comp, props: { sessionId: 'sess-thread-ui' }, children: [] })
+  const draftTxt = collectText(draftTree).join(' ')
+  assert.doesNotMatch(draftTxt, /First answer/, 'new-thread draft must hide previous thread turns')
+  assert.match(draftTxt, /btw\.emptyHint|Ask a quick read-only side question/)
+
+  const draftInput = findElements(draftTree, (el) => el.type === 'input')[0]!
+  ;(draftInput.props?.onChange as (e: unknown) => void)({ target: { value: 'Fresh thread topic' } })
+  const draftTree2 = renderTree({ type: dockSlot.comp, props: { sessionId: 'sess-thread-ui' }, children: [] })
+  const sendBtn = findElements(draftTree2, (el) => el.type === 'button' && el.props?.className === 'agy-btw-send')[0]!
+  ;(sendBtn.props?.onClick as () => void)()
+  await new Promise((r) => setTimeout(r, 10))
+
+  assert.ok(posted.some((p) =>
+    p.url.endsWith('/plugins/agy-link/btw/ask') &&
+    p.body.question === 'Fresh thread topic' &&
+    p.body.newThread === true &&
+    p.body.followUp === false,
+  ))
+
+  for (const d of disposers) d()
+})

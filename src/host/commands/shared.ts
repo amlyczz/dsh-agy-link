@@ -52,6 +52,7 @@ export interface ActiveRunLike {
   readonly length: number
   readonly isSettled: boolean
   readonly conversationId: string | null
+  readonly accountHome?: string | undefined
   eventAt(index: number): AgyEvent | undefined
 }
 

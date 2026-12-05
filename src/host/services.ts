@@ -567,7 +567,7 @@ export function createHostServices(ctx: Context, entryConfig: Record<string, unk
   const btw = createBtwServiceForHost({
     cfg: getConfig, bin, pool, catalog, semaphore, log, agyVersion: version, resolveAgyVersion: resolveVersion,
     effortUnsupported: () => effortStore.read(), onEffortUnsupported: rememberEffortGuarded,
-    sessions: sessionsSvc, activeRun: (id) => adapter.activeRun(id),
+    sessions: sessionsSvc, activeRun: (id) => adapter.activeRun(id), store,
   })
   return {
     getConfig, log, notifyPicker, bin, version, resolveVersion, status, store, pool, quota, quotaRefresher, warmup, semaphore,

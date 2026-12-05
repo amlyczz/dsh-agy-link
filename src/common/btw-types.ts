@@ -27,11 +27,21 @@ export interface BtwEntry {
   durationMs: number
 }
 
+export interface BtwThread {
+  id: string
+  title: string
+  conversationId: string | null
+  entries: BtwEntry[]
+}
+
 export interface BtwSessionView {
   sessionId: string
   epoch?: string
   open: boolean
+  /** Active thread index in `threads` (0-based). */
   activeIndex: number
+  threads: BtwThread[]
+  /** Convenience slice for the active thread's turns (`threads[activeIndex]?.entries ?? []`). */
   entries: BtwEntry[]
   revision: number
 }
@@ -41,6 +51,7 @@ export interface BtwAskOptions {
   question: string
   followUp?: boolean
   newThread?: boolean
+  threadId?: string
   model?: string
   effort?: string
 }

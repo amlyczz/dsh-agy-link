@@ -111,7 +111,7 @@ export function extractRecentHistory(session: SessionLike | undefined): string {
       const formatted = formatToolCallEvent(ev)
       if (formatted) {
         toolLines.push(formatted)
-        if (toolLines.length > 15) toolLines.shift()
+        if (toolLines.length > 40) toolLines.shift()
       }
       continue
     }

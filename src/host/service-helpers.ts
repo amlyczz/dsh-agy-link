@@ -14,7 +14,9 @@ import { extractLiveRunProgress, extractRecentHistory, type SessionLike } from '
 import { runAgyOnce } from './oneshot.ts'
 import type { AccountPoolManager } from './pool.ts'
 import type { ModelCatalog } from './models.ts'
+import type { SessionStore } from './sessions.ts'
 import type { CommandDeps } from './commands/shared.ts'
+import { findBrainDir } from '../runtime/agy/db/paths.ts'
 
 /** Cross-session concurrency limiter (ADR-12). max() <= 0 means unlimited. */
 export class Semaphore {
@@ -366,20 +368,62 @@ export async function runTranslationStream(
   }
 }
 
+function resolveMainTranscriptPath(opts: {
+  sessionId: string
+  activeRun: CommandDeps['activeRun']
+  store?: SessionStore
+  pool?: AccountPoolManager
+}): string | undefined {
+  const run = opts.activeRun?.(opts.sessionId)
+  let conversationId = run?.conversationId ?? undefined
+  let accountHome = run?.accountHome
+  if (!conversationId && opts.store) {
+    let bestUpdated = -1
+    const prefix = `${opts.sessionId}:`
+    for (const [key, binding] of Object.entries(opts.store.all())) {
+      if (key !== opts.sessionId && !key.startsWith(prefix)) continue
+      if (!binding?.conversationId) continue
+      const ts = binding.updatedAt ?? 0
+      if (ts >= bestUpdated) {
+        bestUpdated = ts
+        conversationId = binding.conversationId
+        if (key.startsWith(prefix)) {
+          const accId = key.slice(prefix.length)
+          accountHome = opts.pool?.getAccount(accId)?.dir
+        }
+      }
+    }
+  }
+  if (!conversationId) return undefined
+  const brainDir = findBrainDir(conversationId, accountHome)
+  if (!brainDir) return undefined
+  const candidate = join(brainDir, '.system_generated', 'logs', 'transcript.jsonl')
+  return existsSync(candidate) ? candidate : undefined
+}
+
 export function resolveBtwContextSnapshot(opts: {
   cfg: () => PluginConfig
   sessions: () => { get(id: unknown): unknown } | undefined
   activeRun: CommandDeps['activeRun']
+  store?: SessionStore
+  pool?: AccountPoolManager
   sessionId: string
 }): BtwContextSnapshot {
   const session = opts.sessions()?.get(opts.sessionId) as SessionLike | undefined
   const cwd = typeof session?.header?.cwd === 'string' && session.header.cwd.trim() !== ''
     ? session.header.cwd.trim()
     : (opts.cfg().workspaceRoot.trim() || process.cwd())
+  const transcriptPath = resolveMainTranscriptPath({
+    sessionId: opts.sessionId,
+    activeRun: opts.activeRun,
+    ...(opts.store !== undefined ? { store: opts.store } : {}),
+    ...(opts.pool !== undefined ? { pool: opts.pool } : {}),
+  })
   return {
     workspaceRoot: cwd,
     historyText: extractRecentHistory(session),
     liveProgress: extractLiveRunProgress({ cfg: opts.cfg, activeRun: opts.activeRun } as CommandDeps, opts.sessionId),
+    ...(transcriptPath !== undefined ? { transcriptPath } : {}),
   }
 }
 
@@ -394,6 +438,7 @@ export function createBtwServiceForHost(opts: {
   onEffortUnsupported: (model: string) => void
   sessions: () => { get(id: unknown): unknown } | undefined
   activeRun: CommandDeps['activeRun']
+  store?: SessionStore
   agyVersion?: () => string | null
   resolveAgyVersion?: () => Promise<string | null>
 }): BtwService {
@@ -404,6 +449,8 @@ export function createBtwServiceForHost(opts: {
       cfg: opts.cfg,
       sessions: opts.sessions,
       activeRun: opts.activeRun,
+      ...(opts.store !== undefined ? { store: opts.store } : {}),
+      pool: opts.pool,
       sessionId,
     }),
     runOnce: (req) => runAgyOnce({

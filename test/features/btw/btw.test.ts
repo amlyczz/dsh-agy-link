@@ -7,8 +7,14 @@ import { resolveConfig } from '../../../src/common/config.ts'
 import { defaultConfig, type AgyEvent } from '../../../src/common/types.ts'
 import { BtwService, MAX_BTW_SESSIONS, buildBtwAgySettings } from '../../../src/features/btw/service.ts'
 import { btwCommandDefinition, parseBtwArgs } from '../../../src/host/btw-command.ts'
+import { resolveBtwContextSnapshot } from '../../../src/host/service-helpers.ts'
+import { SessionStore } from '../../../src/host/sessions.ts'
+import { setAgyDbDir } from '../../../src/runtime/agy/db/paths.ts'
 import { registerRoutes } from '../../../src/transport/http/router.ts'
 import type { HostServices } from '../../../src/host/services.ts'
+import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs'
+import { tmpdir } from 'node:os'
+import { join } from 'node:path'
 
 function createDeferred<T>() {
   let resolve!: (value: T) => void
@@ -100,30 +106,42 @@ test('BtwService streams text and tool steps, isolates from main session, and re
   assert.equal(entry1.accountId, 'acc-a')
   assert.ok(snapshots.some((s) => s.answer === 'It is ' && s.status === 'running'))
 
-  // Follow-up reuses btw-conv-1
+  // Follow-up appends to the SAME thread and reuses btw-conv-1
   nextResult = createDeferred()
   const follow = service.start({ sessionId: 'sess-1', question: 'And which file handles retries?', followUp: true })
   assert.equal(calls[1]?.conversationId, 'btw-conv-1')
   nextResult.resolve({ ok: true, text: 'src/provider/retry-policy.ts', conversationId: 'btw-conv-1', durationMs: 180 })
   const entry2 = await follow.promise
   assert.equal(entry2.status, 'done')
+  assert.equal(service.view('sess-1').threads.length, 1)
   assert.equal(service.view('sess-1').entries.length, 2)
-  assert.equal(service.view('sess-1').activeIndex, 1)
+  assert.equal(service.view('sess-1').activeIndex, 0)
+  const thread1Id = service.view('sess-1').threads[0]!.id
 
-  // New thread drops conversationId
+  // New thread creates a second thread and drops conversationId
   nextResult = createDeferred()
   const fresh = service.start({ sessionId: 'sess-1', question: 'Unrelated question', newThread: true })
   assert.equal(calls[2]?.conversationId, undefined)
   nextResult.resolve({ ok: true, text: 'Fresh answer', conversationId: 'btw-conv-2', durationMs: 90 })
   await fresh.promise
-  assert.equal(service.view('sess-1').entries.length, 3)
+  assert.equal(service.view('sess-1').threads.length, 2)
+  assert.equal(service.view('sess-1').activeIndex, 1)
+  assert.equal(service.view('sess-1').entries.length, 1)
 
-  // Navigate & dismiss
+  // Navigate to thread 0 and follow up specifically on thread1Id
   const nav = service.dismiss('sess-1', true, 0)
   assert.equal(nav.activeIndex, 0)
+  assert.equal(nav.entries.length, 2)
+  nextResult = createDeferred()
+  const followThread1 = service.start({ sessionId: 'sess-1', question: 'Third turn in thread 1', followUp: true, threadId: thread1Id })
+  assert.equal(calls[3]?.conversationId, 'btw-conv-1')
+  nextResult.resolve({ ok: true, text: 'Third answer', conversationId: 'btw-conv-1', durationMs: 60 })
+  await followThread1.promise
+  assert.equal(service.view('sess-1').threads[0]!.entries.length, 3)
+
   const closed = service.dismiss('sess-1', false)
   assert.equal(closed.open, false)
-  assert.equal(closed.entries.length, 3)
+  assert.equal(closed.threads.length, 2)
 
   unsub()
   service.dispose()
@@ -536,4 +554,37 @@ test('Btw SSE streams end cleanly on BtwService.dispose() and registerRoutes tea
   disposeRoutes2()
   assert.equal(ended2, true)
   btw2.dispose()
+})
+
+
+test('resolveBtwContextSnapshot surfaces main session transcript.jsonl path when bound', () => {
+  const root = mkdtempSync(join(tmpdir(), 'dsh-btw-ctx-'))
+  try {
+    const convDir = join(root, '.gemini', 'antigravity-cli', 'conversations')
+    const brainLogs = join(root, '.gemini', 'antigravity-cli', 'brain', 'conv-main-123', '.system_generated', 'logs')
+    mkdirSync(convDir, { recursive: true })
+    mkdirSync(brainLogs, { recursive: true })
+    const transcriptFile = join(brainLogs, 'transcript.jsonl')
+    writeFileSync(transcriptFile, '{"step_index":1}\n', 'utf8')
+    setAgyDbDir(convDir)
+
+    const store = new SessionStore(join(root, 'sessions.json'))
+    store.set('sess-main:acc-1', {
+      conversationId: 'conv-main-123',
+      lastMessageCount: 4,
+      updatedAt: 999,
+      cwd: root,
+    })
+
+    const snap = resolveBtwContextSnapshot({
+      cfg: () => defaultConfig(),
+      sessions: () => undefined,
+      activeRun: undefined,
+      store,
+      sessionId: 'sess-main',
+    })
+    assert.equal(snap.transcriptPath, transcriptFile)
+  } finally {
+    rmSync(root, { recursive: true, force: true })
+  }
 })

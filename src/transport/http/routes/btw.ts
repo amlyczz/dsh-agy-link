@@ -128,15 +128,17 @@ function handleAsk(services: HostServices, req: unknown, res: unknown): void {
     }
     const model = typeof body.model === 'string' && body.model.trim() !== '' ? body.model.trim() : undefined
     const effort = typeof body.effort === 'string' && body.effort.trim() !== '' ? body.effort.trim() : undefined
+    const threadId = typeof body.threadId === 'string' && body.threadId.trim() !== '' ? body.threadId.trim() : undefined
     const started = services.btw.start({
       sessionId,
       question,
       followUp: body.followUp === true,
       newThread: body.newThread === true,
+      ...(threadId !== undefined ? { threadId } : {}),
       ...(model !== undefined ? { model } : {}),
       ...(effort !== undefined ? { effort } : {}),
     })
-    sendJson(res as RawRes, 200, { ok: true, entryId: started.entryId, state: started.view })
+    sendJson(res as RawRes, 200, { ok: true, entryId: started.entryId, threadId: started.threadId, state: started.view })
   })
 }
 

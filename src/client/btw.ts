@@ -25,7 +25,7 @@ interface SessionBtwRecord {
 const sessionStore = new Map<string, SessionBtwRecord>()
 
 function emptyView(sessionId: string): BtwSessionView {
-  return { sessionId, open: false, activeIndex: 0, entries: [], revision: 0 }
+  return { sessionId, open: false, activeIndex: 0, threads: [], entries: [], revision: 0 }
 }
 
 function getRecord(sessionId: string): SessionBtwRecord {
@@ -103,7 +103,10 @@ const MAX_SSE_RECONNECTS = 3
 const SSE_RECONNECT_MS = 15_000
 
 function syncConnection(sessionId: string, rec: SessionBtwRecord): void {
-  const active = rec.listeners.size > 0 && (rec.view.open || rec.view.entries.some((e) => e.status === 'running'))
+  const hasRunning =
+    (rec.view.threads ?? []).some((th) => th.entries.some((e) => e.status === 'running')) ||
+    rec.view.entries.some((e) => e.status === 'running')
+  const active = rec.listeners.size > 0 && (rec.view.open || hasRunning)
   if (!active) {
     closeTransport(rec)
     return
@@ -203,13 +206,15 @@ export async function cancelBtw(sessionId: string): Promise<void> {
     return
   }
   let changed = false
-  const entries = rec.view.entries.map((entry) => {
+  const abortRunning = (entry: BtwSessionView['entries'][number]) => {
     if (entry.status !== 'running') return entry
     changed = true
     return { ...entry, status: 'aborted' as const }
-  })
+  }
+  const entries = rec.view.entries.map(abortRunning)
+  const threads = (rec.view.threads ?? []).map((th) => ({ ...th, entries: th.entries.map(abortRunning) }))
   if (changed) {
-    rec.view = { ...rec.view, entries }
+    rec.view = { ...rec.view, threads, entries }
     emitRecord(rec)
     syncConnection(sessionId, rec)
   }
@@ -284,9 +289,15 @@ export function BtwDock(props?: Record<string, unknown>): unknown {
   return h(BtwCard as never, {
     view,
     ...(t !== undefined ? { t } : {}),
-    onAsk: (question: string, opts: { followUp: boolean; newThread: boolean }) => {
+    onAsk: (question: string, opts: { followUp: boolean; newThread: boolean; threadId?: string }) => {
       getRecord(sessionId).dismissedAt = null
-      void postBtw('ask', { sessionId, question, followUp: opts.followUp, newThread: opts.newThread })
+      void postBtw('ask', {
+        sessionId,
+        question,
+        followUp: opts.followUp,
+        newThread: opts.newThread,
+        ...(opts.threadId ? { threadId: opts.threadId } : {}),
+      })
     },
     onCancel: () => { void cancelBtw(sessionId) },
     onDismiss: () => { void dismissBtw(sessionId) },
