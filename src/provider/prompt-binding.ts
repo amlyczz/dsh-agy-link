@@ -97,6 +97,77 @@ function messageText(m: unknown): string {
     .join('')
 }
 
+const COMPACTION_ARTIFACT_RE = /<compacted-summary>|compact-checkpoint/i
+
+export interface CompactionSurface {
+  /** Total characters of every message text DSH handed us this turn. */
+  chars: number
+  /** Identity of the newest compaction artifact, when the list carries one. */
+  key?: string
+}
+
+/**
+ * The two shape-independent compaction signals (issue #286).
+ *
+ * `chars` catches DSH pruning tool results in place — the message count does not
+ * move, so a count-only watermark sees nothing. `key` catches a small
+ * compaction that replaces one summary and drops a couple of nodes: the count
+ * stays within 20% but the artifact identity rotates.
+ */
+export function compactionSurface(messages: readonly Message[]): CompactionSurface {
+  let chars = 0
+  let key: string | undefined
+  for (let i = messages.length - 1; i >= 0; i--) {
+    const m = messages[i]
+    if (!m) continue
+    const text = messageText(m)
+    chars += text.length
+    if (key === undefined && COMPACTION_ARTIFACT_RE.test(text)) {
+      const id = (m as { id?: unknown }).id
+      key = `${typeof id === 'string' ? id : '#' + i}:${text.length}`
+    }
+  }
+  return { chars, ...(key === undefined ? {} : { key }) }
+}
+
+/**
+ * A count drop is only one of three shapes a compaction takes (issue #286):
+ *  - the artifact identity rotated (a small compaction replaced the summary),
+ *  - the surface shrank materially (tool results pruned in place),
+ *  - or the message list itself dropped.
+ * A growing history never matches any of them, so ordinary turns keep the
+ * conversation. Legacy bindings carry neither new watermark and are adopted.
+ */
+function detectCompaction(binding: SessionBinding, messages: readonly Message[]): boolean {
+  const surface = compactionSurface(messages)
+  if (binding.lastCompactionKey !== undefined && surface.key !== undefined &&
+    binding.lastCompactionKey !== surface.key) return true
+  const before = binding.lastSurfaceChars
+  // Below this floor a percentage is meaningless: a 12-message fixture losing
+  // one 2-char message is a 9% "drop" but no compaction (issue #273 invariant).
+  // Real histories that matter are 100K+ characters.
+  if (typeof before === 'number' && before >= 4_000 && before - surface.chars >= 400 &&
+    surface.chars < before * 0.92) return true
+  return (messages.length <= 4 && binding.lastMessageCount >= 5) ||
+    (binding.lastMessageCount > 10 && messages.length < Math.floor(binding.lastMessageCount * 0.8)) ||
+    (binding.lastMessageCount <= 10 && messages.length < binding.lastMessageCount - 2)
+}
+
+/**
+ * The watermarks a binding writer must persist for `detectCompaction` to work
+ * on the next turn (issue #286).
+ */
+export function bindingWatermarks(
+  messages: readonly Message[],
+  binding: SessionBinding | undefined,
+): Pick<SessionBinding, 'lastSurfaceChars' | 'lastCompactionKey'> {
+  const surface = compactionSurface(messages)
+  return {
+    lastSurfaceChars: surface.chars,
+    lastCompactionKey: surface.key ?? binding?.lastCompactionKey,
+  }
+}
+
 /**
  * Whether the list carries evidence of a real compaction: a non-user message or
  * an explicit `<compacted-summary>` block. A bare user list never qualifies —
@@ -185,11 +256,9 @@ export function resolvePromptBinding(input: ResolveBindingInput): ResolvedPrompt
   const lastCompactedAt = sessionKey ? deps.recentlyCompactedSessions.get(sessionKey) : undefined
   const now = Date.now()
   // Every branch requires the artifact, not just a short list (issue #275).
-  const isCompacted = binding !== undefined && hasCompactionArtifact(messages) && (!lastCompactedAt || now - lastCompactedAt > 60_000) && (
-    (messages.length <= 4 && binding.lastMessageCount >= 5) ||
-    (binding.lastMessageCount > 10 && messages.length < Math.floor(binding.lastMessageCount * 0.8)) ||
-    (binding.lastMessageCount <= 10 && messages.length < binding.lastMessageCount - 2)
-  )
+  const isCompacted = binding !== undefined && hasCompactionArtifact(messages) &&
+    (!lastCompactedAt || now - lastCompactedAt > 60_000) &&
+    detectCompaction(binding, messages)
   let compactionNotice: CompactionNotice | undefined = undefined
   if (persistBinding && binding !== undefined && isCompacted) {
     const beforeTokens = typeof binding.lastInputTokens === 'number' && binding.lastInputTokens > 0

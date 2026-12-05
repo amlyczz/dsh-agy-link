@@ -10,6 +10,7 @@
 //
 // The async outcome closure lives in ./attempt-outcome.ts (it also drives the
 // credential-slot dispatch); the adapter calls runAgyAttempt from there.
+import { bindingWatermarks } from './prompt-binding.ts'
 import { LlmError, type Message } from '@deepseek-ai/dsh-llm'
 import type { BackgroundTurnObserver } from '../common/background-types.ts'
 import type { AgyEvent, AgyTransportMode, PluginConfig } from '../common/types.ts'
@@ -585,6 +586,7 @@ export function persistBindingOnResult(
   deps.store.set(input.sessionAccountKey, {
     conversationId: finalId,
     lastMessageCount: Math.max(watermarkBaseline, input.messages.length),
+    ...bindingWatermarks(input.messages, input.binding),
     updatedAt: Date.now(),
     model: input.activeModel,
     ...confirmedPrefix(input.binding, finalId),
