@@ -2,7 +2,7 @@
 // and latest warmup outcome) exposed via WarmupService.status().
 import type { ManagedAccount, ModelFamily } from '../../common/pool-types.ts'
 import type { WarmupAccountState } from '../../common/warmup-types.ts'
-import { FOUR_HOURS_MS, SIX_DAYS_MS } from './policy.ts'
+import { FOUR_HOURS_MS, isWarmupFamilyActive, SIX_DAYS_MS } from './policy.ts'
 
 const FIVE_H_MS = 5 * 3_600_000
 const SEVEN_D_MS = 7 * 24 * 3_600_000
@@ -66,10 +66,12 @@ function unactivatedWindowsForAccount(
   slidingIdleKeys: ReadonlySet<string>,
   historyEntries: ReadonlyMap<string, number>,
   now: number,
+  catalogModels?: readonly { id: string }[],
 ): string[] {
   const identity = account.email || account.id
   const out: string[] = []
   for (const fam of FAMILIES) {
+    if (!isWarmupFamilyActive(account, fam, catalogModels)) continue
     const q = account.quotas?.[fam]
     if (!q) continue
     if (isWindowSlidingIdle({
@@ -106,6 +108,7 @@ function historyDerivedOutcome(
   account: ManagedAccount,
   historyEntries: ReadonlyMap<string, number>,
   now: number,
+  catalogModels?: readonly { id: string }[],
 ): AccountWarmupOutcome | undefined {
   const identity = account.email || account.id
   const prefix = `${identity}:`
@@ -115,11 +118,12 @@ function historyDerivedOutcome(
   for (const [key, ts] of historyEntries.entries()) {
     if (!key.startsWith(prefix)) continue
     const suffix = key.slice(prefix.length)
-    if (suffix.endsWith(':parked') || suffix.includes(':parked:')) {
-      if (now - ts < TWENTY_FOUR_HOURS_MS && (latestFailAt === undefined || ts > latestFailAt)) {
-        latestFailAt = ts
+    const isFailKey = suffix.endsWith(':parked') || suffix.includes(':parked:') || suffix.endsWith(':failed')
+    if (isFailKey) {
+      const famPrefix = suffix.split(':')[0] as ModelFamily
+      if (FAMILIES.includes(famPrefix) && !isWarmupFamilyActive(account, famPrefix, catalogModels)) {
+        continue
       }
-    } else if (suffix.endsWith(':failed')) {
       if (now - ts < TWENTY_FOUR_HOURS_MS && (latestFailAt === undefined || ts > latestFailAt)) {
         latestFailAt = ts
       }
@@ -144,13 +148,15 @@ export function deriveWarmupAccountStates(params: {
   slidingIdleKeys: ReadonlySet<string>
   historyEntries: ReadonlyMap<string, number>
   outcomes: ReadonlyMap<string, AccountWarmupOutcome>
+  catalogModelsFor?: (accountId: string) => readonly { id: string }[] | undefined
   now?: number
 }): Record<string, WarmupAccountState> {
-  const { accounts, slidingIdleKeys, historyEntries, outcomes, now = Date.now() } = params
+  const { accounts, slidingIdleKeys, historyEntries, outcomes, catalogModelsFor, now = Date.now() } = params
   const states: Record<string, WarmupAccountState> = {}
   for (const acc of accounts) {
-    const unactivated = unactivatedWindowsForAccount(acc, slidingIdleKeys, historyEntries, now)
-    const outcome = outcomes.get(acc.id) ?? historyDerivedOutcome(acc, historyEntries, now)
+    const catalogModels = catalogModelsFor?.(acc.id)
+    const unactivated = unactivatedWindowsForAccount(acc, slidingIdleKeys, historyEntries, now, catalogModels)
+    const outcome = outcomes.get(acc.id) ?? historyDerivedOutcome(acc, historyEntries, now, catalogModels)
     if (unactivated.length === 0 && !outcome) continue
     states[acc.id] = {
       ...(unactivated.length > 0 ? { unactivatedWindows: unactivated } : {}),

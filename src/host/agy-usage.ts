@@ -11,6 +11,7 @@
 // an unknown agy version must never break the system.
 import { tmpdir } from 'node:os'
 import type { FamilyQuotaInfo, ModelFamily } from '../common/pool-types.ts'
+import { thirdPartyFamiliesForGroup } from '../domain/quota/buckets.ts'
 import { startAgyProcess } from './runner.ts'
 
 /** One window bucket as reported by `agy /usage`. */
@@ -163,15 +164,12 @@ export function usageGroupsToFamilies(
     // (issue #169 — the CLI twin of #130/#131).
     const isArgon = name.includes('argon') || hasArgonBucket
     const isGoogle = !isArgon && (name.includes('gemini') || desc.includes('gemini'))
-    const is3P = name.includes('claude') || name.includes('gpt') || desc.includes('claude') || desc.includes('gpt')
 
     const families: QuotaFamily[] = isArgon
       ? ['argon']
       : isGoogle
         ? ['google']
-        : is3P
-          ? ['anthropic', 'openai']
-          : []
+        : thirdPartyFamiliesForGroup(group.name, group.description)
     if (families.length === 0) continue
 
     let fiveHourFrac: number | undefined

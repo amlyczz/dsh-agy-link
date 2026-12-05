@@ -318,6 +318,13 @@ export class WarmupService {
     return new Promise((resolve) => setTimeout(resolve, ms))
   }
 
+  private discoveredCatalogModels(accountId: string): readonly { id: string }[] | undefined {
+    const cat = this.pool.catalogForAccount?.(accountId)
+    return cat?.source === 'discovered' && Array.isArray(cat.models) && cat.models.length > 0
+      ? cat.models
+      : undefined
+  }
+
   isRunning(): boolean {
     return this.activeScope !== null
   }
@@ -340,6 +347,7 @@ export class WarmupService {
         slidingIdleKeys: this.slidingIdleKeys,
         historyEntries: this.history.entriesSnapshot(),
         outcomes: this.lastAccountOutcomes,
+        catalogModelsFor: (id) => this.discoveredCatalogModels(id),
       }),
     }
   }
@@ -417,6 +425,7 @@ export class WarmupService {
         force: options.force === true,
         ignoreFailureBackoff: options.ignoreFailureBackoff === true,
         configuredModels: cfg.warmupModels,
+        catalogModels: this.discoveredCatalogModels(account.id),
         windows: cfg.warmupWindows ?? 'weekly',
         slidingIdleKeys: this.slidingIdleKeys,
         now,

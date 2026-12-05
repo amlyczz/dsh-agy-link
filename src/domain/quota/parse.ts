@@ -8,7 +8,7 @@ import {
   type ModelFamily,
   type ModelQuotaInfo,
 } from '../../common/pool-types.ts'
-import { isStale5hBucket, looksLikeWeeklyWindow, pickFamilyQuota, sameQuotaWindow, undoWeeklyInFiveHourSlot } from './buckets.ts'
+import { isStale5hBucket, looksLikeWeeklyWindow, pickFamilyQuota, sameQuotaWindow, thirdPartyFamiliesForGroup, undoWeeklyInFiveHourSlot } from './buckets.ts'
 
 export interface DiscoveredModelEntry {
   quotaInfo?: {
@@ -163,15 +163,12 @@ function ingestSummaryGroups(
     const hasArgonBucket = Array.isArray(group.buckets) && group.buckets.some((b) => (b.bucketId || '').toLowerCase().includes('argon') || (b.displayName || '').toLowerCase().includes('argon'))
     const isArgon = dName.includes('argon') || hasArgonBucket
     const isGoogle = !isArgon && (dName.includes('gemini') || desc.includes('gemini'))
-    const is3P = dName.includes('claude') || dName.includes('gpt') || desc.includes('claude') || desc.includes('gpt')
 
     const targetFamilies: ModelFamily[] = isArgon
       ? ['argon']
       : isGoogle
       ? ['google']
-      : is3P
-      ? ['anthropic', 'openai']
-      : []
+      : thirdPartyFamiliesForGroup(group.displayName, group.description)
 
     let fiveHourFrac: number | undefined
     let fiveHourReset: string | undefined
