@@ -181,3 +181,18 @@ test('issue #169: a real dedicated Argon group is still recognised', () => {
   } as never]
   assert.ok(usageGroupsToFamilies(byBucket as never).argon, 'by bucket id')
 })
+
+test('a Claude-only 3P group does not synthesize a phantom openai bucket after GPT-OSS retirement', () => {
+  const claudeOnly: AgyUsageGroup[] = [{
+    name: 'Claude and GPT models',
+    description: 'Models within this group: Claude Opus 5.5, Claude Sonnet 5.5',
+    buckets: [
+      { id: '3p-5h', window: '5h', remainingFraction: 0.98 },
+      { id: '3p-weekly', window: 'weekly', remainingFraction: 0.99 },
+    ],
+  }]
+  const families = usageGroupsToFamilies(claudeOnly)
+  assert.ok(families.anthropic, 'Claude group must populate anthropic')
+  assert.equal(families.anthropic?.weeklyFraction, 0.99)
+  assert.equal(families.openai, undefined, 'Claude-only member list must not synthesize openai')
+})

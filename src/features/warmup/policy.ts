@@ -2,11 +2,12 @@
 // constants and the pure "which weekly windows are due" planner.
 // Zero direct HTTP endpoints or spoofed headers — probes run exclusively via
 // the official `agy` CLI binary.
-import { argonSharesGoogleGroup, type FamilyQuotaInfo, type ManagedAccount, type ModelFamily } from '../../common/pool-types.ts'
+import { argonSharesGoogleGroup, modelFamilyOf, modelMatches, type FamilyQuotaInfo, type ManagedAccount, type ModelFamily } from '../../common/pool-types.ts'
 import type { WarmupWindowMode } from '../../common/types.ts'
 import { isFamilyCooling } from '../../common/quota-bench.ts'
 import { PREFERRED_CLAUDE, PREFERRED_GEMINI_HYDROGEN, PREFERRED_OPENAI } from '../../common/model-lineup.ts'
 import { EFFORT_SUFFIXES } from '../../common/reasoning.ts'
+import { quotaDescriptionOmitsFamily } from '../../domain/quota/buckets.ts'
 
 const CLAUDE55_EFFORT_RE = new RegExp(`^(claude-(?:sonnet|opus)-5-5)-(?:${EFFORT_SUFFIXES.join('|')})$`)
 
@@ -29,13 +30,74 @@ function isWarmupNoiseModel(id: string): boolean {
   return /-sonar$/i.test(lower) || /-image(?:$|-)/i.test(lower) || /-tiered(?:$|-)/i.test(lower)
 }
 
+/**
+ * True when `quotas.openai` is a mirror of the shared third-party (`anthropic`)
+ * quota group rather than an independent OpenAI bucket.
+ *
+ * Antigravity meters Claude and GPT-OSS under one 3P group (`3p-5h`/`3p-weekly`),
+ * so warming `anthropic` already activates the shared window; probing `openai`
+ * on top of it double-probes the same bucket (and fails once `gpt-oss-120b-medium`
+ * is retired upstream).
+ */
+export function openaiSharesAnthropicGroup(account: ManagedAccount): boolean {
+  const anthropic = account.quotas?.anthropic
+  const openai = account.quotas?.openai
+  if (!anthropic || !openai) return false
+  const desc = (openai.description ?? '').trim().toLowerCase()
+  if (desc !== '' && desc.includes('claude')) return true
+  const anthDesc = (anthropic.description ?? '').trim().toLowerCase()
+  return desc !== '' && desc === anthDesc
+}
+
+/**
+ * Whether a quota family on `account` should be treated as an active, distinct
+ * warmup target (used by both the planner and warmup account-state derivation).
+ */
+export function isWarmupFamilyActive(
+  account: ManagedAccount,
+  family: ModelFamily,
+  catalogModels?: readonly { id: string }[],
+): boolean {
+  const quotas = account.quotas ?? {}
+  const q = quotas[family]
+  if (!q) return false
+  // Avoid double-probing the same shared Gemini bucket when Argon is folded into google.
+  if (family === 'argon' && argonSharesGoogleGroup(account) && quotas.google !== undefined) return false
+  // Quota description explicitly lists only other families (e.g. Claude-only 3P mirrored onto openai).
+  if (quotaDescriptionOmitsFamily(family, q.description)) return false
+  // Account's own discovered catalog is authoritative for which families this account can run.
+  const hasCatalog = Array.isArray(catalogModels) && catalogModels.length > 0
+  if (hasCatalog && !catalogModels.some((m) => modelFamilyOf(m.id) === family)) return false
+  // Avoid double-probing the shared 3P bucket when anthropic already covers it.
+  if (
+    family === 'openai'
+    && openaiSharesAnthropicGroup(account)
+    && quotas.anthropic !== undefined
+    && (!hasCatalog || catalogModels.some((m) => modelFamilyOf(m.id) === 'anthropic'))
+  ) {
+    return false
+  }
+  return true
+}
+
 /** Select target CLI model for a given family honoring user monitored_models and live account models. */
 export function pickWarmupModelForFamily(
   family: ModelFamily,
   monitoredModels: readonly string[] = [],
   account?: ManagedAccount,
+  catalogModels?: readonly { id: string }[],
 ): string {
+  const catalogFamilyModels = Array.isArray(catalogModels) && catalogModels.length > 0
+    ? catalogModels.map((m) => m.id).filter((id) => modelFamilyOf(id) === family && !isWarmupNoiseModel(id))
+    : []
+
   if (family === 'argon') {
+    if (catalogFamilyModels.length > 0) {
+      const preferred = monitoredModels.find((m) => catalogFamilyModels.some((c) => modelMatches(m, c)))
+      if (preferred) return toCliWarmupModel(preferred)
+      const directArgon = catalogFamilyModels.find((id) => id.toLowerCase().includes('gemini-4-argon'))
+      return toCliWarmupModel(directArgon ?? catalogFamilyModels[0]!)
+    }
     if (account?.quotas?.argon?.models?.length) {
       const m = account.quotas.argon.models.find((x) => x.modelId.includes('argon') && !isWarmupNoiseModel(x.modelId))
       if (m) return toCliWarmupModel(m.modelId)
@@ -43,9 +105,11 @@ export function pickWarmupModelForFamily(
     return 'gemini-4-argon'
   }
   if (family === 'anthropic') {
-    const accountModels = account?.quotas?.anthropic?.models?.map((m) => m.modelId).filter((id) => !isWarmupNoiseModel(id)) ?? []
+    const accountModels = catalogFamilyModels.length > 0
+      ? catalogFamilyModels
+      : (account?.quotas?.anthropic?.models?.map((m) => m.modelId).filter((id) => !isWarmupNoiseModel(id)) ?? [])
     if (accountModels.length > 0) {
-      const preferred = monitoredModels.find((m) => accountModels.includes(m))
+      const preferred = monitoredModels.find((m) => accountModels.some((c) => modelMatches(m, c)))
       if (preferred) return toCliWarmupModel(preferred)
 
       const sonnet = accountModels.find((m) => m.includes('sonnet'))
@@ -58,11 +122,27 @@ export function pickWarmupModelForFamily(
     return toCliWarmupModel(found ?? PREFERRED_CLAUDE)
   }
   if (family === 'openai') {
+    if (catalogFamilyModels.length > 0) {
+      const preferred = monitoredModels.find((m) => catalogFamilyModels.some((c) => modelMatches(m, c)))
+      if (preferred) return toCliWarmupModel(preferred)
+      return toCliWarmupModel(catalogFamilyModels[0]!)
+    }
     const accountModels = account?.quotas?.openai?.models?.map((m) => m.modelId).filter((id) => !isWarmupNoiseModel(id)) ?? []
     const found = monitoredModels.find((m) => m.toLowerCase().includes('gpt'))
     if (found) return toCliWarmupModel(found)
     if (accountModels.length > 0) return toCliWarmupModel(accountModels[0]!)
     return toCliWarmupModel(PREFERRED_OPENAI)
+  }
+  if (catalogFamilyModels.length > 0) {
+    const preferred = monitoredModels.find((m) => {
+      const normalized = toCliWarmupModel(m)
+      return !normalized.toLowerCase().includes('argon') && catalogFamilyModels.some((c) => modelMatches(normalized, c))
+    })
+    if (preferred) return toCliWarmupModel(preferred)
+    const liveHydrogen = catalogFamilyModels.find((id) => id.toLowerCase().includes('hydrogen'))
+    if (liveHydrogen) return toCliWarmupModel(liveHydrogen.replace(/-(?:low|medium|high|xhigh|max)$/i, ''))
+    const nonOrchestrator = catalogFamilyModels.find((id) => !id.toLowerCase().includes('orchestrator'))
+    return toCliWarmupModel((nonOrchestrator ?? catalogFamilyModels[0]!).replace(/-(?:low|medium|high|xhigh|max)$/i, ''))
   }
   const found = monitoredModels.find((m) => m.toLowerCase().includes('gemini') && !m.toLowerCase().includes('argon'))
   if (found) return toCliWarmupModel(found)
@@ -271,13 +351,14 @@ export function planWarmupTargets(params: {
   force: boolean
   ignoreFailureBackoff?: boolean
   configuredModels: readonly string[] | undefined
+  catalogModels?: readonly { id: string }[]
   windows?: WarmupWindowMode
   slidingIdleKeys?: ReadonlySet<string>
   now: number
   isCoolingDown(key: string, cooldownMs: number): boolean
   hasModelSpecificPark?: (identity: string, family: ModelFamily) => boolean
 }): WarmupPlan {
-  const { account, force, ignoreFailureBackoff, configuredModels, windows = 'weekly', slidingIdleKeys, now, isCoolingDown, hasModelSpecificPark } = params
+  const { account, force, ignoreFailureBackoff, configuredModels, catalogModels, windows = 'weekly', slidingIdleKeys, now, isCoolingDown, hasModelSpecificPark } = params
   const identity = account.email || account.id
 
   if (configuredModels !== undefined && configuredModels.length === 0) {
@@ -292,12 +373,11 @@ export function planWarmupTargets(params: {
   const check5h = windows === '5h' || windows === 'both'
 
   for (const fam of families) {
-    // Avoid double-probing the same shared Gemini bucket when Argon is folded into google.
-    if (fam === 'argon' && argonSharesGoogleGroup(account) && quotas.google !== undefined) continue
+    if (!isWarmupFamilyActive(account, fam, catalogModels)) continue
     const q: FamilyQuotaInfo | undefined = quotas[fam]
     if (!q) continue
     if (!force && isFamilyCooling(account, fam, now)) continue
-    const model = pickWarmupModelForFamily(fam, monitored, account)
+    const model = pickWarmupModelForFamily(fam, monitored, account, catalogModels)
     // Parked: the specific model is gone upstream (see MODEL_UNAVAILABLE_PARK_MS).
     // Switching to another model or clicking manual warmup unblocks immediately;
     // legacy family-only `:parked` entries apply only when no per-model park exists.
@@ -344,7 +424,7 @@ export function planWarmupTargets(params: {
   }
 
   if (targets.length === 0 && force) {
-    const fallbackModel = pickWarmupModelForFamily('google', monitored, account)
+    const fallbackModel = pickWarmupModelForFamily('google', monitored, account, catalogModels)
     targets.push({
       family: 'google',
       model: fallbackModel,

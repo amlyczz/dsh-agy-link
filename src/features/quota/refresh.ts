@@ -219,6 +219,9 @@ export async function refreshAccountQuotaPipeline(
         }
         deps.pool.forgetDedicatedGroup(account.id, 'argon')
       }
+      if (!cliFamilies.openai && account.quotas?.openai !== undefined) {
+        deps.pool.clearQuotaFamily(account.id, 'openai')
+      }
       // The CLI just produced authoritative quotas for this account, so any
       // marker recorded while the REST summary endpoint was down no longer
       // describes reality. This path returns before the summary branch that owns
@@ -438,6 +441,9 @@ export async function refreshAccountQuotaPipeline(
         deps.pool.clearCooldown(account.id, 'argon')
       }
       deps.pool.forgetDedicatedGroup(account.id, 'argon')
+    }
+    if (familyQuotas.openai === undefined && account.quotas?.openai !== undefined) {
+      deps.pool.clearQuotaFamily(account.id, 'openai')
     }
   }
 
