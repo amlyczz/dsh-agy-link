@@ -25,6 +25,7 @@ import type {
   AgyEvent,
 } from '../../../src/common/types.ts'
 import { resolveConfig } from '../../../src/common/config.ts'
+import { parseImageReply } from '../../../src/host/image.ts'
 import type {
   ImageAgentCall,
   ImageFailureCode,
@@ -431,6 +432,36 @@ test('runViaAdapter reports TIMEOUT when the attempt outlives timeoutMs', async 
   assert.equal(res.ok, false)
   assert.equal(res.code, 'TIMEOUT')
   assert.match(res.error ?? '', /timed out after 25ms/)
+})
+
+test('runViaAdapter keeps chunked text-delta and fragment step IMAGE_ERROR lines intact', async () => {
+  const errLine =
+    'Encountered error in tool execution: image generation quota exceeded, try again later: '
+    + 'transport error (ResourceExhausted, HTTP 429): You have exhausted your capacity on this model. '
+    + 'Your quota will reset after 6h2m58s.: RESOURCE_EXHAUSTED (code 429): '
+    + 'You have exhausted your capacity on this model. Your quota will reset after 6h2m58s.'
+
+  const adapter = adapterFrom(async function* (options) {
+    const onAccount = options.agyOnAccount as (info: { id?: string; home?: string }) => void
+    onAccount({ id: 'acct-stale', home: '/home/stale' })
+    const onEvent = options.agyOnEvent as (ev: AgyEvent) => void
+    onEvent(stepEvent({ stepKind: 'text', text: 'stale partial' }))
+    yield { type: 'text-delta', index: 0, text: 'stale delta' } as unknown as StreamChunk
+
+    // Account switch resets prior buffered text, fragments, and deltas.
+    onAccount({ id: 'acct-next', home: '/home/next' })
+    onEvent(stepEvent({ stepKind: 'text', text: 'IMAGE_ERROR=Encounter', fragment: true } as never))
+    onEvent(stepEvent({ stepKind: 'text', text: errLine.slice('Encounter'.length), fragment: true } as never))
+    yield { type: 'text-delta', index: 0, text: 'IMAGE_ERROR=Encounter' } as unknown as StreamChunk
+    yield { type: 'text-delta', index: 0, text: errLine.slice('Encounter'.length) } as unknown as StreamChunk
+    yield { type: 'finish', reason: { kind: 'stop' } } as unknown as StreamChunk
+  })
+
+  const res = await runViaAdapter(adapter, call())
+  assert.equal(res.ok, true)
+  assert.equal(res.accountId, 'acct-next')
+  assert.doesNotMatch(res.text, /stale/)
+  assert.equal(parseImageReply(res.text).error, errLine)
 })
 
 // ---- composition root (no spawn, isolated state) -------------------------
