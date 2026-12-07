@@ -150,6 +150,7 @@ export interface AttemptInput {
   systemWatermarks?: SystemWatermarks
   freshPromptPlan?: () => Promise<PromptPlan>
   bridgeRoute?: string
+  askBridge?: { url: string; token: string } | null
   cfg: PluginConfig
   bin: string
   permissionMode: PluginConfig['permissionMode']
@@ -384,6 +385,7 @@ export function createAttemptRecorder(
   const parser = new StreamJsonParser()
   deps.onParser?.(parser)
   const watchdog = createToolWatchdog(deps.log, cfg, isBackgroundAux ? { isBackgroundAux: true } : undefined)
+  rec.setInteractiveWait = (active) => watchdog.setInteractiveWait(active)
   let attachedProc: RunningProcess | null = null
   let pendingQuotaKill = false
   const quotaCtrl = quotaCtx
@@ -436,9 +438,7 @@ export function createAttemptRecorder(
       if (pendingQuotaKill) proc.kill('quota')
       void proc.outcome.finally(() => tracker?.stop())
     },
-    startTracker: () => {
-      tracker?.start()
-    },
+    startTracker: () => { tracker?.start() },
     setTrackerSession: (sessionKey) => { tracker?.setSessionKey(sessionKey) },
     feedLine: (line, onEvent, onFirstEvent) => {
       watchdog.markEvent()
@@ -451,10 +451,11 @@ export function createAttemptRecorder(
           tracker?.setConversationId(ev.conversationId)
         }
         if (ev.kind === 'result') noteResult(ev)
-        watchdog.trackStep(ev)
         rec.append(ev)
-        reportDirectToolQuota(quotaCtrl, ev)
-        safeEmitEvent(onEvent, ev)
+        const stored = rec.eventAt(rec.length - 1) ?? ev
+        watchdog.trackStep(stored)
+        reportDirectToolQuota(quotaCtrl, stored)
+        safeEmitEvent(onEvent, stored)
       }
     },
     drain: (onEvent) => {
@@ -464,13 +465,8 @@ export function createAttemptRecorder(
         safeEmitEvent(onEvent, ev)
       }
     },
-    flushTracker: () => {
-      tracker?.flush()
-    },
-    stop: () => {
-      watchdog.stop()
-      tracker?.stop()
-    },
+    flushTracker: () => { tracker?.flush() },
+    stop: () => { watchdog.stop(); tracker?.stop() },
     quotaFailover: () => quotaCtrl?.failoverState() ?? null,
     cooledInLiveFamilies: () => quotaCtrl?.cooledFamilies() ?? new Set<ModelFamily>(),
     conversationId: () => state.streamCid ?? resolveFallbackConversationId(before, conversationsDir, deps.log, loggedAmbiguousCid),

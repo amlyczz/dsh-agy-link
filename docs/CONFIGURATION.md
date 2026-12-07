@@ -92,6 +92,8 @@ Resolution order (highest first): `DSH_AGY_*` environment variable → runtime o
 | `mcpConfigScope` | `DSH_AGY_MCP_CONFIG_SCOPE` | `global` | `global` / `workspace` / `both` / `acp`. In `acp` mode, pass the bridge directly to each ACP session and leave on-disk MCP registries untouched. CLI fallback does not expose this bridge. |
 | `mcpConfigPath` | `DSH_AGY_MCP_CONFIG_PATH` | `''` | Explicit agy MCP config path |
 | `mcpToolAllowlist` | `DSH_AGY_MCP_TOOL_ALLOWLIST` | `''` | Only expose these MCP tools (comma separated) |
+| `askQuestionBridge` | `DSH_AGY_ASK_QUESTION_BRIDGE` | `true` | Bridge CLI `-p` `ask_question` (`PostToolUse` hook) and MCP `ask_user_question` directly to DSH's interactive `ctx.userQuestions` UI |
+| `hooksConfigPath` | `DSH_AGY_HOOKS_CONFIG_PATH` | `''` | Explicit agy `hooks.json` path (empty = `<agy home>/.gemini/config/hooks.json`) |
 | `mcpUseHostToolPolicy` | `—` | `false` | In `acp` + `host-only` bridge mode, let the live DSH step authorize its five native subagent tools. |
 | `mcpAlwaysLoadMaxBytes` | `DSH_AGY_MCP_ALWAYS_LOAD_MAX_BYTES` | `0` (disabled) | Opt-in per-tool serialized byte cap for `antigravity/alwaysLoad`. When `0`, every bridged tool is marked `alwaysLoad: true`. When positive (e.g. `600`), larger tools omit `alwaysLoad` so `agy` keeps them lazy (`call_mcp_tool`) instead of dropping them in setups that hit an ACP eager-tool limit |
 

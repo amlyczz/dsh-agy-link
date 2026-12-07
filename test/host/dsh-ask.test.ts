@@ -53,6 +53,13 @@ test('mapAgyQuestions maps agy questions onto the DSH schema and drops what is n
   assert.equal(mapAgyQuestions({ questions: [{ question: ' ' }, 'x'] }), null, 'nothing usable')
   // agy has been seen to title a question instead of heading it.
   assert.deepEqual(mapAgyQuestions({ questions: [{ question: 'Q?', title: 'Title' }] }), [{ id: 'q1', question: 'Q?', header: 'Title' }])
+  // Gemini 4 in agy 1.5.x can serialize `questions` or `options` as JSON strings.
+  assert.deepEqual(
+    mapAgyQuestions({
+      questions: JSON.stringify([{ question: 'Pick?', options: JSON.stringify(['A', { label: 'B', description: 'Bee' }]), is_multi_select: true }]),
+    }),
+    [{ id: 'q1', question: 'Pick?', options: [{ label: 'A' }, { label: 'B', description: 'Bee' }], multi_select: true }],
+  )
 })
 
 test('isAcpAskStep recognises only agy asking over ACP', () => {
@@ -140,6 +147,14 @@ test('askQuestionsOfCall finds the questions of the call that is being answered'
     content: [{ type: 'tool-call', id: CALL, name: 'ask_user_question', arguments: JSON.stringify({ questions }) }],
   } as unknown as Message
   assert.deepEqual(askQuestionsOfCall(CALL, [call, askResult(CALL, '{}')]), questions)
+  // Under PTC (`run_code`), `buildAskUserToolCallBlock` emits `await tools['ask_user_question']({...})`.
+  const wrapped = buildAskUserToolCallBlock(questions, 0, 'run_code')
+  const wblock = (wrapped[1] as { block: { id: string; name: string; arguments: string } }).block
+  const ptcCall: Message = {
+    role: 'assistant',
+    content: [{ type: 'tool-call', id: wblock.id, name: wblock.name, arguments: wblock.arguments }],
+  } as unknown as Message
+  assert.deepEqual(askQuestionsOfCall(wblock.id, [ptcCall, askResult(wblock.id, '{}')]), questions)
   assert.equal(askQuestionsOfCall('agytc-bridge-ask-other', [call]), null)
   assert.equal(askQuestionsOfCall(CALL, [{ ...call, content: [{ type: 'tool-call', id: CALL, name: 'ask_user_question', arguments: 'not json' }] } as unknown as Message]), null)
 })

@@ -14,7 +14,43 @@ const READ_TOOLS = new Set(['read_file', 'view_file', 'read', 'open_file']);
 const SEARCH_TOOLS = new Set(['find_by_name', 'glob', 'ops_glob', 'search_files', 'grep_search', 'search', 'ops_grep', 'search_file_content', 'grep', 'search_web', 'web_search']);
 const LIST_TOOLS = new Set(['list_dir', 'ls', 'list_directory']);
 const DELETE_TOOLS = new Set(['delete_file', 'remove_file', 'rm']);
-const QUESTION_TOOLS = new Set(['ask_question', 'ask', 'question']);
+const QUESTION_TOOLS = new Set(['ask_question', 'ask_user_question', 'ask', 'question']);
+
+function parseMaybeClientArray(raw: unknown): unknown[] | undefined {
+	if (Array.isArray(raw)) return raw;
+	if (typeof raw === 'string' && raw.trim() !== '') {
+		try {
+			const parsed: unknown = JSON.parse(raw);
+			if (Array.isArray(parsed)) return parsed;
+		} catch {
+			return undefined;
+		}
+	}
+	return undefined;
+}
+
+function parseCardQuestions(raw: unknown): Array<{ question?: string; options?: string[]; is_multi_select?: boolean }> {
+	const list = parseMaybeClientArray(raw) ?? [];
+	return list
+		.filter((item): item is Record<string, unknown> => Boolean(item && typeof item === 'object' && !Array.isArray(item)))
+		.map((item) => {
+			const rawOpts = parseMaybeClientArray(item.options ?? item.Options);
+			const options = rawOpts?.map((o) => {
+				if (typeof o === 'string') return o;
+				if (o && typeof o === 'object' && typeof (o as { label?: unknown }).label === 'string') {
+					return (o as { label: string }).label;
+				}
+				return '';
+			}).filter((s) => s !== '');
+			const question = typeof item.question === 'string' ? item.question : (typeof item.Question === 'string' ? item.Question : undefined);
+			const isMulti = item.is_multi_select === true || item.multi_select === true || item.multiSelect === true;
+			return {
+				...(question !== undefined ? { question } : {}),
+				...(options !== undefined ? { options } : {}),
+				is_multi_select: isMulti,
+			};
+		});
+}
 const IMAGE_TOOLS = new Set(['generate_image', 'create_image', 'render_image']);
 
 function buildCardModel(block: ToolBlock, payload: ToolPayload, cwd?: string, home?: string): MirrorCardModel {
@@ -56,7 +92,7 @@ function buildCardModel(block: ToolBlock, payload: ToolPayload, cwd?: string, ho
 	if (extended !== null) return extended;
 	if (QUESTION_TOOLS.has(tool)) {
 		const questionsRaw = (input as Record<string, unknown>).questions ?? (input as Record<string, unknown>).Questions;
-		const questions = Array.isArray(questionsRaw) ? (questionsRaw as Array<{ question?: string; options?: string[]; is_multi_select?: boolean }>) : [];
+		const questions = parseCardQuestions(questionsRaw);
 		const firstQ = questions[0];
 		const qTitle = firstQ?.question ?? desc ?? 'Ask Question';
 		return {

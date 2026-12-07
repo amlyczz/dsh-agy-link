@@ -162,6 +162,19 @@ test('mirror view: question expanded renders options and insert affordance', () 
 	assert.ok(html.includes('B'));
 	assert.match(html, /agy-tv-q-check checkbox/);
 	assert.match(html, /class="agy-tv-q-insert-btn"/);
+
+	clearExpandedToolBlockKeysForTest();
+	expandToolBlockKeyForTest('call:q2');
+	const answeredHtml = renderView({
+		block: settled(
+			'ask_question',
+			{ questions: JSON.stringify([{ question: 'Pick env', options: JSON.stringify(['UAT', { label: 'Prod' }]), is_multi_select: false }]) },
+			'A1: Prod',
+		),
+		callId: 'q2',
+	});
+	assert.match(answeredHtml, /agy-tv-q-opt selected/);
+	assert.ok(answeredHtml.includes('A1: Prod'));
 });
 
 test('mirror view: image card renders prompt, ratio badge and preview when a path exists', () => {

@@ -562,6 +562,7 @@ export class AgyAdapter extends LlmAdapter {
     }
     const attemptInput: AttemptInput = {
       bridgeRoute: lease?.bind(JSON.stringify([account?.id, permissionMode, options.agyTransport ?? cfg.transport, options.agySandbox ?? cfg.sandbox, options.agyAgent ?? cfg.agent, cfg.mcpBridgeScope, cfg.mcpToolAllowlist])),
+      askBridge: !isAux && cfg.askQuestionBridge ? (this.deps.getAskBridge?.() ?? null) : null,
       cfg, bin, permissionMode: agyPermissionMode, sessionKey, workspaceRoot, isAux,
       isBackgroundAux: isCompaction || isTitle || isReview || isCustomAux,
       account, prompt, model, activeModel, effort,

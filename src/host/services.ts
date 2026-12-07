@@ -36,6 +36,7 @@ import { createPoolQuotaHooks } from '../provider/quota-failover.ts'
 import { PREFERRED_IMAGE_QUOTA_MODEL } from '../common/model-lineup.ts'
 import { BackgroundWakeWatcher, type AgentLike } from '../features/background/watcher.ts'
 import { agyMcpConfigPath, acpMcpServer, mcpServerKey, registerBridgeMcpConfig, type BridgeRegistryState } from './mcp-bridge.ts'
+import { agyHooksConfigPath, registerAskHooksConfig, type AskHooksRegistryState } from './user-questions-bridge.ts'
 import { readAccountCredential } from './credential-backup.ts'
 import { ownsNativeSubagentApproval } from './acp-mcp-approval.ts'
 import { prepareAccountTokenForSpawn, readPrimaryCredential, recoverPrimaryCredential, reinstallCredential } from './credential-slot.ts'
@@ -261,6 +262,7 @@ export function createHostServices(ctx: Context, entryConfig: Record<string, unk
 
   const bridgeSteps = new BridgeSteps()
   const bridgeState: BridgeRegistryState = { bridge: null, restores: [], log }
+  const askBridgeState: AskHooksRegistryState = { server: null, restores: [] }
   const ecosystem = new EcosystemService({ pool, getConfig, log })
   const auth = new AuthHelper(bin, () => getConfig().suppressAgyAutoUpdate)
   const poolAuth = new PoolAuthFlow(pool, quota, log, {
@@ -279,6 +281,9 @@ export function createHostServices(ctx: Context, entryConfig: Record<string, unk
         if (cfg.mcpConfigScope === 'global' || cfg.mcpConfigScope === 'both') {
           registerBridgeMcpConfig(bridgeState, agyMcpConfigPath('', isolatedHomeEnv(acc.dir)), cfg.mcpSchemaDoctor)
         }
+      }
+      if (askBridgeState.server !== null && acc.dir && getConfig().hooksConfigPath === '') {
+        registerAskHooksConfig(askBridgeState, agyHooksConfigPath('', '', isolatedHomeEnv(acc.dir)))
       }
     },
   })
@@ -394,6 +399,7 @@ export function createHostServices(ctx: Context, entryConfig: Record<string, unk
       // instead of firing before bind or during a held `agy_tool` replay cut.
       return enterHostStep(ctx, bridgeSteps, options, mcpServerKey(bridge.port), () => bridge.noteToolsChanged())
     },
+    getAskBridge: () => (askBridgeState.server ? { url: askBridgeState.server.url, token: askBridgeState.server.token } : null),
     getConfig,
     catalog,
     store,
@@ -535,7 +541,7 @@ export function createHostServices(ctx: Context, entryConfig: Record<string, unk
     sessionsSvc, sessionAuto,
     get lastRun() { return lastRun },
     get lastParser() { return lastParser },
-    mediaDir, bridgeState, bridgeSteps, webServerPort, activeCwds,
+    mediaDir, bridgeState, askBridgeState, bridgeSteps, webServerPort, activeCwds,
     connection: () => safeCtxGet<{ requestRejection(req: { readonly headers: Record<string, string | string[] | undefined> }): 401 | 403 | undefined }>(ctx, 'connection'),
     hostDir: '',
     setMirrorToolCheck: (fn: (sessionId?: string) => boolean): void => { mirrorToolCheck = fn },

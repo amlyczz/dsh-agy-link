@@ -12,6 +12,7 @@ export interface ToolWatchdog {
   attach: (proc: RunningProcess | null) => void
   markEvent: () => void
   trackStep: (ev: AgyEvent) => void
+  setInteractiveWait: (active: boolean) => void
   stop: () => void
 }
 
@@ -192,6 +193,7 @@ export function createToolWatchdog(
   const { printTimeoutMinutes, longToolIdleMs, generationIdleMs, maxTurnMs } = resolveWatchdogBudgets(cfg, opts?.isBackgroundAux === true)
   let runningProc: RunningProcess | null = null
   let awaitingSubagent = false
+  let interactiveWait = false
   let sawAnyEvent = false
   let lastOutputAt = 0
   const TOOL_HEARTBEAT_MS = 5 * 60_000
@@ -205,13 +207,13 @@ export function createToolWatchdog(
   let idleGraceExempt = false
   const backgroundWaits = createBackgroundWaits(() => syncIdleGraceExempt())
   const syncIdleGraceExempt = (): void => {
-    const next = awaitingSubagent || openToolKeys.size > 0 || backgroundWaits.active
+    const next = awaitingSubagent || interactiveWait || openToolKeys.size > 0 || backgroundWaits.active
     if (next === idleGraceExempt) return
     idleGraceExempt = next
     runningProc?.exemptIdleGrace(next)
   }
   const apply = (): void => {
-    runningProc?.noteActivity(openToolKeys.size > 0 ? longToolIdleMs : generationIdleMs)
+    runningProc?.noteActivity(interactiveWait || openToolKeys.size > 0 ? Math.max(longToolIdleMs, 240 * 60_000) : generationIdleMs)
     syncIdleGraceExempt()
   }
   const setAwaitingSubagent = (next: boolean): void => {
@@ -263,9 +265,15 @@ export function createToolWatchdog(
       start,
       stop,
     }),
+    setInteractiveWait: (active) => {
+      if (interactiveWait === active) return
+      interactiveWait = active
+      apply()
+    },
     stop: () => {
       stop()
       awaitingSubagent = false
+      interactiveWait = false
       openToolKeys.clear()
       openToolSince.clear()
       backgroundWaits.clear()

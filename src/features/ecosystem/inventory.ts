@@ -103,6 +103,10 @@ export function isInternalBridgeKey(name: string): boolean {
   return name === 'dsh-tools' || name.startsWith('dsh-tools-')
 }
 
+export function isInternalHookKey(name: string): boolean {
+  return name === 'dsh-agy-ask' || name.startsWith('dsh-agy-ask-')
+}
+
 function readMcpFile(
   file: string,
   source: EcosystemSource,

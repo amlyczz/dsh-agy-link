@@ -49,7 +49,7 @@ export { isAgyFailureBanner, shouldSelfHealAcpResult } from './settle.ts'
 import { AcpAsyncHoldTracker, holdAcpAsyncTurnIfNeeded } from './bg-hold.ts'
 import { AcpTranscriptUsageTailer, flushTranscriptUsageSamples } from './transcript-usage.ts'
 import { reportAcpCacheTurn } from './cache-turn.ts'
-import { bindAcpPermissionBridge, FIRST_OUTPUT_GATE_MS, firstLine, formatScheduleReleaseNotice, loadInlineAcpImages, maybeWarnRestrictedSubagent, mergeAddDirs, resolveAcpPromptBudgets } from './turn-format.ts'
+import { bindAcpPermissionBridge, bindInteractiveKeepalive, FIRST_OUTPUT_GATE_MS, firstLine, formatScheduleReleaseNotice, loadInlineAcpImages, maybeWarnRestrictedSubagent, mergeAddDirs, resolveAcpPromptBudgets } from './turn-format.ts'
 import { createBackgroundWaitMonitor, persistInterimAcpBinding } from './bg-wait-notice.ts'
 import { healAcpAuthOnce, isAcpPreStreamAuthError } from './auth-heal.ts'
 
@@ -105,6 +105,7 @@ async function runAcpPrompt(opts: {
   })
   let keepaliveTurn: (() => void) | null = null
   let keepaliveHold: (() => void) | null = null
+  const unbindAskPulse = bindInteractiveKeepalive(recorder.rec, () => { keepaliveTurn?.(); keepaliveHold?.() })
   const subTracker = !input.isAux && sid !== ''
     ? new SubagentTracker({
         conversationId: sid,
@@ -223,9 +224,7 @@ async function runAcpPrompt(opts: {
     subTracker?.flush()
     flushTranscriptUsage()
     let liveQf = quotaCtrl.failoverState()
-    if (liveQf !== null) {
-      throw new Error(liveQf.rawErrorText)
-    }
+    if (liveQf !== null) throw new Error(liveQf.rawErrorText)
     const isCancelled = () => recorder.rec.isAbortRequested || result.stopReason === 'cancelled' || result.stopReason === 'canceled'
     if (
       holdTracker &&
@@ -317,9 +316,7 @@ async function runAcpPrompt(opts: {
     const quotaBanner = resEv.kind === 'result'
       ? (extractAgyQuotaBanner(resEv.response) ?? extractAgyQuotaBanner(resEv.error))
       : undefined
-    if (quotaBanner !== undefined) {
-      throw new Error(quotaBanner)
-    }
+    if (quotaBanner !== undefined) throw new Error(quotaBanner)
     const resolvedInTurn = holdTracker?.getResolvedWork()
     if (!quotaCancelled && isCancelled()) {
       return buildAcpPromptOutcome({ kind: 'aborted', code: Err.AGY_ERROR, message: 'ACP prompt cancelled' }, startedAt, roundStderr(), quotaCtrl.cooledFamilies(), { ...(resolvedInTurn ? { resolvedInTurn } : {}), ...(releaseHoldPin ? { releaseHoldPin } : {}) })
@@ -370,6 +367,7 @@ async function runAcpPrompt(opts: {
       ...(releaseHoldPin !== undefined ? { releaseHoldPin } : {}),
     })
   } finally {
+    unbindAskPulse()
     unbindPermission()
     bgWait?.stop()
     // Subagents belong to this round: stopping detaches the tracker from the

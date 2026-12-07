@@ -21,6 +21,8 @@ import type { AcpSessionNotice, AttemptDeps, AttemptInput, AttemptSlot } from '.
 
 export interface AgyAdapterDeps {
   enterBridgeStep?: (options: AgyGenerateOptions) => BridgeLease | undefined
+  /** Active loopback endpoint for CLI `-p` `PostToolUse` `ask_question` interception. */
+  getAskBridge?: () => { url: string; token: string } | null
   getConfig: () => PluginConfig
   catalog: ModelCatalog
   store: SessionStore

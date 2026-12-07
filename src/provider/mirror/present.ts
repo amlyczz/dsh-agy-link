@@ -208,10 +208,23 @@ function presentDeleteCall(input: Record<string, unknown>): ToolCallView {
 }
 
 function presentAskCall(input: Record<string, unknown>): ToolCallView {
-  const questions = input.questions
-  const firstQ =
-    Array.isArray(questions) && questions.length > 0 && typeof (questions[0] as { question?: unknown }).question === 'string'
-      ? (questions[0] as { question: string }).question
+  const raw = input.questions ?? input.Questions
+  let questions: unknown[] = Array.isArray(raw) ? raw : []
+  if (typeof raw === 'string' && raw.trim() !== '') {
+    try {
+      const parsed: unknown = JSON.parse(raw)
+      if (Array.isArray(parsed)) questions = parsed
+    } catch {
+      /* ignore malformed JSON */
+    }
+  }
+  const firstItem = questions.length > 0 && questions[0] && typeof questions[0] === 'object'
+    ? (questions[0] as { question?: unknown; Question?: unknown })
+    : undefined
+  const firstQ = typeof firstItem?.question === 'string'
+    ? firstItem.question
+    : typeof firstItem?.Question === 'string'
+      ? firstItem.Question
       : undefined
   const title = firstQ ? `Ask Question: ${firstQ}` : 'Ask Question'
   return { card: 'generic', title, rawInput: input }
@@ -363,6 +376,7 @@ export function presentMirrorCall(args: unknown): ToolCallView | undefined {
     case 'rm':
       return presentDeleteCall(input)
     case 'ask_question':
+    case 'ask_user_question':
       return presentAskCall(input)
     case 'search_web':
     case 'web_search':

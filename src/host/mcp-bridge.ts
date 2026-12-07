@@ -29,15 +29,14 @@ import { extractBridgeContentBlocks, resolveBridgeCallTarget, resolveStepSchemas
 import { agyConfigHome, agyMcpConfigPath, mcpRegistryTargets, mcpServerKey } from './mcp-registry.ts'
 export { agyConfigHome, agyMcpConfigPath, mcpRegistryTargets, mcpServerKey } from './mcp-registry.ts'
 import { pruneBridgeEntries, pruneDeadBridgeEntries } from './mcp-registry-prune.ts'
-import {  handleToolChangeRoute, ToolChangeHub, waitForToolChange } from './tool-change-hub.ts'
-/**
- * Every agy MCP registry file this plugin writes to: the global registry (plus
- * each pool account's isolated home, which needs its own copy) and/or the
- * workspace `.mcp.json`, by `mcpConfigScope`. One builder for both the prune and
- * the register path, so the two can never drift apart.
- */
-
 export { pruneDeadBridgeEntries } from './mcp-registry-prune.ts'
+import { handleToolChangeRoute, ToolChangeHub, waitForToolChange } from './tool-change-hub.ts'
+import {
+  ASK_USER_QUESTION_TOOL_NAME,
+  executeDshAskUserTool,
+  projectMcpAskSchemas,
+  type UserQuestionsServiceLike,
+} from './user-questions-bridge.ts'
 import {
   annotateDeferredRetry,
   DEFER_EXECUTE_TOOL_NAME,
@@ -165,6 +164,10 @@ export function startMcpBridge(opts: {
   /** Map the spawning DSH session id to the agent the call runs on behalf of. */
   resolveAgent?: (sessionId: string) => unknown | Promise<unknown>
   resolveStep?: (token: string) => BridgeStep | undefined
+  /** Direct DSH `ctx.userQuestions` service so MCP `ask_user_question` blocks cleanly without 120s timed pending. */
+  userQuestions?: () => UserQuestionsServiceLike | undefined
+  askQuestionBridge?: () => boolean
+  onInteractiveWait?: (sessionId: string, active: boolean) => void
   log?: (msg: string) => void
   /** Max buffered request-body bytes (tests use a small value). */
   maxBodyBytes?: number
@@ -175,6 +178,7 @@ export function startMcpBridge(opts: {
   callRebindWaitMs?: number
 }): Promise<McpBridge> {
   const toolPolicy = () => bridgeAllows(opts.scope?.() ?? 'all', opts.allowlist())
+  const canDirectAsk = () => (opts.askQuestionBridge ? opts.askQuestionBridge() : true) && opts.userQuestions?.() !== undefined
   const resolveSessionAgent = async (req: IncomingMessage): Promise<unknown> => {
     const sessionHeader = String(req.headers['x-dsh-session'] ?? '')
     const resolveSession = async (id: string): Promise<unknown> =>
@@ -207,7 +211,8 @@ export function startMcpBridge(opts: {
           sendJson(res, 503, { error: 'tools service unavailable' })
           return
         }
-        const schemas = step ? resolveStepSchemas(step, svc) : (noStep ? [] : svc.schemas(await resolveSessionAgent(req)))
+        const baseSchemas = step ? resolveStepSchemas(step, svc) : (noStep ? [] : svc.schemas(await resolveSessionAgent(req)))
+        const schemas = projectMcpAskSchemas(baseSchemas, canDirectAsk(), !noStep)
         const allows = toolPolicy()
         const rawTools = projectBridgeTools(schemas, name => allows(name) && (name !== 'run_code' || !!step))
           .map(({ name, tool }) => ({
@@ -263,8 +268,9 @@ export function startMcpBridge(opts: {
           sendJson(res, 400, { error: 'bad tool name' })
           return;
         }
+        const directAsk = dshName === ASK_USER_QUESTION_TOOL_NAME && canDirectAsk() ? opts.userQuestions?.() : undefined
         const stepSchemas = step ? resolveStepSchemas(step, svc) : []
-        if (noStep || (step && !stepSchemas.some(tool => tool.name === dshName))) {
+        if (noStep || (step && directAsk === undefined && !stepSchemas.some(tool => tool.name === dshName))) {
           sendJson(res, 403, { error: 'tool unavailable for this session step' })
           return
         }
@@ -319,6 +325,18 @@ export function startMcpBridge(opts: {
           // for a session-log start that a native call does not have).
           const isPtc = !step && svc.schemas(agent).some((tool) => tool.name === 'run_code')
           const execSignal = step ? AbortSignal.any([controller.signal, step.signal]) : controller.signal
+          if (directAsk !== undefined) {
+            const sessionHeader = String(req.headers['x-dsh-session'] ?? '')
+            opts.onInteractiveWait?.(sessionHeader, true)
+            try {
+              const askRes = await executeDshAskUserTool(directAsk, agent, parsed.arguments ?? {}, execSignal)
+              audit('ok direct-userQuestions caller=' + (agent === undefined ? 'none' : 'agent'))
+              sendJson(res, 200, { ok: true, text: JSON.stringify(askRes) })
+            } finally {
+              opts.onInteractiveWait?.(sessionHeader, false)
+            }
+            return
+          }
           const executeOnce = async (
             targetName: string,
             targetArgs: unknown,
@@ -526,29 +544,6 @@ export async function teardownBridgeState(state: BridgeRegistryState): Promise<v
     await bridge.close()
   }
 }
-
-/**
- * Drop this plugin's own bridge registrations from `servers` that cannot be
- * alive, keeping `keepKey` (the entry about to be written) and every live
- * concurrent host untouched. Returns how many entries were dropped.
- *
- * Entries written before `DSH_MCP_PID` existed can never be proven alive, so
- * they were never pruned and piled up (8-9 per account seen in the wild). agy
- * waits for EVERY registered server before sending the turn, so dead bridges
- * stall each warmup probe until `--print-timeout` with 0 tokens used, and the
- * quota window is never activated. Treat them as stale.
- */
-
-/**
- * Prune this plugin's dead bridge entries from one agy MCP registry file.
- *
- * Called on every host start **regardless of `mcpBridge`**: when the bridge is
- * off, nothing else writes these files, so a host that was force-killed leaves
- * entries that make every agy spawn dial a dead MCP server (issue #243). A
- * missing, unparsable, or already-clean file is left exactly as it was.
- *
- * @returns how many entries were dropped (0 when nothing changed).
- */
 
 export function writeMcpConfig(file: string, bridge: McpBridge, log?: (message: string) => void, schemaDoctor = true): () => void {
   const key = mcpServerKey(bridge.port)

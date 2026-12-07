@@ -38,6 +38,7 @@ import { createQuotaPoller } from './host/quota-poller.ts'
 import { registerRoutes, type WebServerLike } from './transport/http/router.ts'
 import { stopAgyReaper } from './runtime/agy/reaper.ts'
 import { handleRoutingConfigChange } from './host/routing-sync.ts'
+import { mcpBridgeUserQuestionsOpts, mountAskQuestionBridge } from './host/ask-bridge-mount.ts'
 
 export const name = 'dsh-agy-link'
 // webServer and tools are optional: the plugin loads headless too.
@@ -420,6 +421,7 @@ export function apply(ctx: Context, entryConfig: Record<string, unknown> = {}): 
     syncImageTool()
     syncMirrorTool()
     syncMcpBridge()
+    askBridge.sync()
     quotaPoller.sync()
     handleRoutingConfigChange(services, key, value)
     // Scope / allowlist / always-load changes alter visible tools (#257).
@@ -457,11 +459,8 @@ export function apply(ctx: Context, entryConfig: Record<string, unknown> = {}): 
   // (default 60 min via quotaPollIntervalMs, configurable at runtime through
   // the settings route / `/agy config quota-poll`, clamped to at least 60s).
   // The account currently in use is additionally refreshed as soon as it
-  // settles a run (see quota/freshness.ts), so the panel is not stuck on the
-  // hourly snapshot. Restricted
-  // accounts (cooldown / auth-quarantined) are skipped by refreshAllQuotas.
-  // Background quota refresh: 5s boot pass awaits `versionProbePromise` if in
-  // flight so User-Agent carries the detected agy version from the first poll.
+  // Background quota refresh: 5s boot pass awaits `versionProbePromise` so
+  // User-Agent carries the detected agy version; restricted accounts are skipped.
   ctx.effect(() => {
     quotaPoller.sync()
     return () => quotaPoller.stop()
@@ -504,15 +503,22 @@ export function apply(ctx: Context, entryConfig: Record<string, unknown> = {}): 
   // services.bridgeState (created in services.ts).
   let bridgeDisposed = false
   let bridgeStarting = false
+  const bridgeScriptPath = fileURLToPath(new URL('./bridge.mjs', import.meta.url))
+  const accountDirs = () => pool.getAccounts().flatMap((acc) => (acc.dir ? [acc.dir] : []))
+  const resolveSessionAgent = (id: string) => resolveAgentsSvc()?.get(id)
+  const askBridge = mountAskQuestionBridge(ctx, {
+    bridgeScript: bridgeScriptPath, askState: services.askBridgeState, getConfig, accountDirs,
+    resolveAgent: resolveSessionAgent, activeRun: (id) => adapter.activeRun(id), log,
+  })
   /** Every agy registry file this plugin writes to, for the current config. */
   const registryTargets = (cfg: ReturnType<typeof getConfig>): string[] =>
-    mcpRegistryTargets(cfg, pool.getAccounts().flatMap((acc) => (acc.dir ? [acc.dir] : [])), isolatedHomeEnv, process.cwd())
+    mcpRegistryTargets(cfg, accountDirs(), isolatedHomeEnv, process.cwd())
   const syncMcpBridge = (): void => {
     const cfg = getConfig()
     const targets = cfg.enabled ? registryTargets(cfg) : []
     pruneBridgeRegistryTargets(targets, log)
     const want = cfg.mcpBridge && cfg.enabled
-    const bridgeScript = fileURLToPath(new URL('./bridge.mjs', import.meta.url))
+    const bridgeScript = bridgeScriptPath
     const applyStandaloneDoctor = () => {
       const cur = getConfig()
       const curWant = cur.mcpBridge && cur.enabled
@@ -541,6 +547,7 @@ export function apply(ctx: Context, entryConfig: Record<string, unknown> = {}): 
             scope: () => getConfig().mcpBridgeScope,
             alwaysLoadMaxBytes: () => getConfig().mcpAlwaysLoadMaxBytes,
             resolveStep: token => services.bridgeSteps.resolve(token),
+            ...mcpBridgeUserQuestionsOpts(ctx, { getConfig, resolveAgent: resolveSessionAgent, activeRun: (id) => adapter.activeRun(id) }),
             log,
           })
           // A scope can be disposed before asynchronous listener startup ends.

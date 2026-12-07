@@ -146,11 +146,19 @@ test('syncEcosystemToPool mirrors allowlist, preserves target dsh-tools, prunes 
       'user-mcp': { command: 'echo', args: ['ok'] },
     },
   }))
+  writeFileSync(join(pCfg, 'hooks.json'), JSON.stringify({
+    'dsh-agy-ask-4100': { PostToolUse: [{ matcher: 'ask_question', hooks: [{ command: 'primary-hook' }] }] },
+    'user-lint': { PostToolUse: [{ matcher: 'run_command', hooks: [{ command: 'npm run lint' }] }] },
+  }))
   // Pre-existing target state with its own dsh-tools & stale skill
   writeFileSync(join(tCfg, 'skills', 'stale-skill', 'SKILL.md'), 'old')
   writeFileSync(join(tCfg, 'mcp_config.json'), JSON.stringify({
     mcpServers: { 'dsh-tools': { url: 'http://acc2-bridge/mcp' }, 'removed-mcp': { command: 'x' } },
     keepMe: 123,
+  }))
+  writeFileSync(join(tCfg, 'hooks.json'), JSON.stringify({
+    'dsh-agy-ask-4200': { PostToolUse: [{ matcher: 'ask_question', hooks: [{ command: 'acc2-hook' }] }] },
+    'removed-hook': { Stop: [{ command: 'old' }] },
   }))
   writeFileSync(join(tCfg, 'config.json'), JSON.stringify({ accountSpecific: true }))
 
@@ -192,6 +200,12 @@ test('syncEcosystemToPool mirrors allowlist, preserves target dsh-tools, prunes 
   const mergedCfg = JSON.parse(readFileSync(join(tCfg, 'config.json'), 'utf8'))
   assert.equal(mergedCfg.accountSpecific, true)
   assert.deepEqual(mergedCfg.plugins, { p1: { enabled: true } })
+
+  const mergedHooks = JSON.parse(readFileSync(join(tCfg, 'hooks.json'), 'utf8'))
+  assert.ok(mergedHooks['dsh-agy-ask-4200'], 'target internal ask hook must be preserved')
+  assert.equal(mergedHooks['dsh-agy-ask-4100'], undefined, 'primary internal ask hook must not leak into target')
+  assert.ok(mergedHooks['user-lint'], 'user hook from primary must be synced')
+  assert.equal(mergedHooks['removed-hook'], undefined, 'stale user hook in target must be pruned')
 
   // Second run is strictly idempotent (no writes, no removals)
   const report2 = syncEcosystemToPool({ primaryHome: primary, accounts })
