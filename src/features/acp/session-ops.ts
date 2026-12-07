@@ -46,6 +46,16 @@ export function isAuthRpcError(err: unknown): boolean {
   return looksLikeAuthFailure(msg) || /\bauth_required\b|authentication required|invalid_grant|not logged into antigravity/i.test(msg)
 }
 
+/** JSON-RPC error carrying the numeric ACP `code` (e.g. `-32002` session not found). */
+export class AcpRpcError extends Error {
+  readonly code?: number
+  constructor(message: string, code?: number) {
+    super(message)
+    this.name = 'AcpRpcError'
+    if (code !== undefined) this.code = code
+  }
+}
+
 export interface AcpSessionConfigState {
   mode: string
   model: string
@@ -87,6 +97,8 @@ export async function restoreAcpSession(
     return { sessionId: sid, status: 'resumed' }
   } catch (err) {
     if (signal?.aborted || isAuthRpcError(err)) throw err
+    // -32002 = session missing/expired: skip redundant session/load replay pass.
+    if (err instanceof AcpRpcError && err.code === -32002) return null
   }
   let replayed = 0
   let cachedReadTokens = 0
@@ -185,4 +197,29 @@ export async function applyAcpSessionConfig(
     if (ok) appliedEffort = effortToSend
   }
   return { mode: appliedMode, model: appliedModel, effort: appliedEffort }
+}
+
+/** Branch a live ACP session via `session/fork` (agy 1.5.22+). */
+export async function forkAcpSession(
+  host: AcpSessionOpsHost,
+  opts: {
+    sessionId: string
+    cwd: string
+    addDirs?: readonly string[]
+    signal?: AbortSignal
+    mcpServers?: readonly AcpStdioMcpServer[]
+  },
+): Promise<{ sessionId: string } | null> {
+  if (opts.signal?.aborted) throw new Error('ACP session fork aborted')
+  const params: Record<string, unknown> = {
+    sessionId: opts.sessionId,
+    cwd: opts.cwd,
+    mcpServers: opts.mcpServers ?? [],
+    ...(opts.addDirs && opts.addDirs.length > 0 ? { additionalDirectories: [...opts.addDirs] } : {}),
+  }
+  const r = await host.request('session/fork', params, 30_000, opts.signal)
+  const forkedSid = typeof r.sessionId === 'string' && r.sessionId.trim() !== '' ? r.sessionId.trim() : ''
+  if (forkedSid === '') return null
+  host.rememberModels(forkedSid, r)
+  return { sessionId: forkedSid }
 }

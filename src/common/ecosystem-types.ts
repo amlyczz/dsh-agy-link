@@ -28,6 +28,7 @@ export interface EcosystemPlugin {
 export interface EcosystemSkill {
   name: string
   description: string
+  version?: string
   source: EcosystemSource
   pluginName?: string
   path: string
@@ -35,6 +36,7 @@ export interface EcosystemSkill {
 
 export interface EcosystemRule {
   name: string
+  description?: string
   path: string
   bytes: number
   source: EcosystemSource

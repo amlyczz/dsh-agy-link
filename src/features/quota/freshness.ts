@@ -75,6 +75,15 @@ export class AccountQuotaRefresher {
     return true
   }
 
+  forget(accountId: string): void {
+    const pending = this.pendingTimers.get(accountId)
+    if (pending !== undefined) {
+      clearTimeout(pending)
+      this.pendingTimers.delete(accountId)
+    }
+    this.lastAttemptAt.delete(accountId)
+  }
+
   dispose(): void {
     this.disposed = true
     for (const timer of this.pendingTimers.values()) clearTimeout(timer)

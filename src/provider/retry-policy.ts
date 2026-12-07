@@ -6,10 +6,35 @@
 import type { StreamChunk } from '@deepseek-ai/dsh-llm'
 import { modelFamilyOf } from '../common/pool-types.ts'
 import type { AgyGenerateOptions } from '../common/protocol.ts'
-import { Err, looksLikeTosViolation, NETWORK_RETRY_DELAYS_MS } from '../common/types.ts'
+import { isGeminiApiKeyCompatibleModel } from '../common/routing-types.ts'
+import { Err, looksLikeTosViolation, NETWORK_RETRY_DELAYS_MS, type PluginConfig } from '../common/types.ts'
 import type { AccountPoolManager } from '../host/pool.ts'
+import type { GeminiKeyPoolManager } from '../host/gemini-key-pool.ts'
+import { effectiveAccountCreditsAllowed, selectCreditsCandidate } from '../domain/accounts/waterfall.ts'
 import { pickAuxFallbackCandidate } from './account-selection.ts'
 import { parseEffortUnsupported, parseModelNotRecognized } from './effort-policy.ts'
+
+/** Count distinct routing slots (OAuth pool + L2 credits overage + L3 Gemini keys) capped at 16. */
+export function countRoutingSlots(
+  pool: AccountPoolManager | undefined,
+  geminiKeys: GeminiKeyPoolManager | undefined,
+  cfg?: Pick<PluginConfig, 'authMode' | 'useG1Credits'>,
+): number {
+  const accounts = pool?.getAccounts() ?? []
+  const oauthEnabled = accounts.filter((a) => a.enabled).length
+  const hasCreditsFallback = (cfg?.authMode === 'pool_fallback' || cfg?.authMode === 'google_pool')
+    && accounts.some((a) =>
+      a.enabled
+      && effectiveAccountCreditsAllowed({ useG1Credits: Boolean(cfg?.useG1Credits) }, a)
+      && (typeof a.aiCreditsBalance !== 'number' || a.aiCreditsBalance > 0),
+    )
+  const keyEnabled = geminiKeys ? geminiKeys.getPool().keys.filter((k) => k.enabled && k.apiKey.trim() !== '').length : 0
+  if (cfg?.authMode === 'gemini_api_key') return Math.max(1, Math.min(keyEnabled, 16))
+  if (cfg?.authMode === 'pool_fallback') {
+    return Math.min(Math.max(1, oauthEnabled + (hasCreditsFallback ? 1 : 0) + keyEnabled), 16)
+  }
+  return Math.max(1, oauthEnabled)
+}
 
 /**
  * Fail fast on auth and abort; allow retries for transient process failures
@@ -27,32 +52,24 @@ import { parseEffortUnsupported, parseModelNotRecognized } from './effort-policy
  * "not signed in" → turn lost, 2026-10-10 14:17). A single-account pool keeps
  * the old single retry.
  */
-export function providerRetryPolicyFor(pool: AccountPoolManager | undefined) {
-  const enabledAccounts = (pool?.getAccounts() ?? []).filter((a) => a.enabled).length
+export function providerRetryPolicyFor(
+  pool: AccountPoolManager | undefined,
+  geminiKeys?: GeminiKeyPoolManager,
+  cfg?: Pick<PluginConfig, 'authMode' | 'useG1Credits'>,
+) {
+  const totalSlots = countRoutingSlots(pool, geminiKeys, cfg)
   const retryableCodes: string[] = [
     Err.TIMEOUT,
     Err.PROCESS_EXIT,
     Err.INVALID_OUTPUT,
     Err.RATE_LIMIT,
+    Err.QUOTA,
     Err.ELIGIBILITY,
     Err.NETWORK,
     Err.OVERLOADED,
   ]
-  // A genuine sign-out is only worth retrying when the pool has ANOTHER
-  // account that may still be signed in: the failed one is flagged
-  // authRequired (excluded from rotation) and the retry continues the session
-  // on the next account instead of interrupting it. With one account the
-  // retry would just burn a second request against the same dead login.
-  if (enabledAccounts >= 2) retryableCodes.push(Err.AUTH)
-  // Two budgets in one number:
-  //  - the pool needs one hop per spare account (a spent/expired account must
-  //    not dead-end the turn while a healthy one sits idle), capped at 16 to
-  //    preserve single-account fallback (1) while scaling with pool depth,
-  //  - transport failures need enough hops to survive the 5s/15s/30s schedule
-  //    stated as providerRetryAfterMs.
-  // Whichever is larger wins; every extra hop is bounded (pool depth for the
-  // account-scoped codes, the fixed schedule for NETWORK).
-  const poolHops = Math.min(Math.max(1, enabledAccounts - 1), 16)
+  if (totalSlots >= 2) retryableCodes.push(Err.AUTH)
+  const poolHops = Math.min(Math.max(1, totalSlots - 1), 16)
   return {
     mode: 'normal' as const,
     maxRetries: Math.max(poolHops, NETWORK_RETRY_DELAYS_MS.length),
@@ -85,6 +102,8 @@ export interface EffortRetryDeps {
   catalogAdvertisesEffort?: (model: string) => boolean
   onModelUnsupported?: (model: string) => void
   pool?: AccountPoolManager
+  geminiKeys?: GeminiKeyPoolManager
+  getConfig?: () => PluginConfig
   defaultModel?: () => string
 }
 
@@ -109,7 +128,7 @@ function canFallbackAuxModel(
   if (auxModelFallbacksUsed >= 2 || finish.reason.kind !== 'error' || looksLikeTosViolation(rawMsg)) return null
   const code = (finish.reason as { failure?: { code?: string } }).failure?.code
   if (code !== Err.RATE_LIMIT && code !== Err.ELIGIBILITY && code !== Err.AUTH && code !== Err.OVERLOADED) return null
-  if (!deps.pool) return null
+  if (!deps.pool || deps.getConfig?.()?.authMode === 'gemini_api_key') return null
   const model = options.model || deps.defaultModel?.() || 'gemini'
   const fb = pickAuxFallbackCandidate(deps.pool, modelFamilyOf(model), model)
   return fb ? { activeModel: fb.activeModel } : null
@@ -127,15 +146,28 @@ function canRetryAuxQuota(
   if (finish.reason.kind !== 'error' || looksLikeTosViolation(rawMsg)) return false
   const failure = (finish.reason as { failure?: { code?: string } }).failure
   const code = failure?.code
-  if (code !== Err.RATE_LIMIT && code !== Err.ELIGIBILITY && code !== Err.AUTH) return false
-  const pool = deps.pool
-  if (!pool) return false
-  const enabledCount = pool.getAccounts().filter((a) => a.enabled).length
-  const maxHops = Math.min(Math.max(0, enabledCount - 1), 16)
+  if (code !== Err.RATE_LIMIT && code !== Err.QUOTA && code !== Err.ELIGIBILITY && code !== Err.AUTH) return false
+  const curCfg = deps.getConfig?.()
+  const mode = curCfg?.authMode ?? 'google_pool'
+  const totalSlots = countRoutingSlots(deps.pool, deps.geminiKeys, curCfg)
+  const maxHops = Math.min(Math.max(0, totalSlots - 1), 16)
   if (quotaHops >= maxHops) return false
   const model = options.model || deps.defaultModel?.() || 'gemini'
   const fam = modelFamilyOf(model)
-  return pool.selectAccount(fam, model) !== null
+  if (mode !== 'gemini_api_key' && deps.pool) {
+    const picked = deps.pool.selectAccount(fam, model)
+    if (picked !== null && picked !== undefined) return true
+    if (mode === 'pool_fallback' && curCfg) {
+      const creditsCandidate = selectCreditsCandidate(deps.pool.getPoolData(), deps.pool, curCfg, {
+        family: fam,
+        model,
+        now: Date.now(),
+      })
+      if (creditsCandidate !== null) return true
+    }
+  }
+  if ((mode === 'pool_fallback' || mode === 'gemini_api_key') && isGeminiApiKeyCompatibleModel(model) && deps.geminiKeys?.selectKey()) return true
+  return false
 }
 
 /**
@@ -164,8 +196,8 @@ export async function* streamWithEffortRetry(
   let auxModelFallbacksUsed = 0
   let currentOptions = options
   const isAux = isAuxCall(options)
-  const poolEnabled = deps.pool ? deps.pool.getAccounts().filter((a) => a.enabled).length : 0
-  const maxAuxHops = Math.min(Math.max(0, poolEnabled - 1), 16)
+  const totalSlots = countRoutingSlots(deps.pool, deps.geminiKeys, deps.getConfig?.())
+  const maxAuxHops = Math.min(Math.max(0, totalSlots - 1), 16)
   for (;;) {
     // A refused attempt emits a bare `usage` chunk before its error finish
     // (measured on agy 1.4.6). Usage is telemetry, not output: hold it back so

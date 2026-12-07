@@ -12,10 +12,15 @@ import type {
   EcosystemSource,
 } from '../../common/ecosystem-types.ts'
 
+/** Strip an optional UTF-8 BOM so JSON and YAML frontmatter parsers behave identically. */
+export function stripBom(text: string): string {
+  return text.charCodeAt(0) === 0xFEFF ? text.slice(1) : text
+}
+
 function readJsonObj(file: string): Record<string, unknown> | null {
   try {
     if (!existsSync(file)) return null
-    const parsed = JSON.parse(readFileSync(file, 'utf8'))
+    const parsed = JSON.parse(stripBom(readFileSync(file, 'utf8')))
     return parsed && typeof parsed === 'object' && !Array.isArray(parsed)
       ? (parsed as Record<string, unknown>)
       : null
@@ -32,19 +37,23 @@ function unquote(s: string): string {
   return t
 }
 
-/** Extract `name` and `description` from Markdown YAML frontmatter. */
+/** Extract `name` and `description` (or `summary`) from Markdown YAML frontmatter. */
 export function parseMarkdownFrontmatter(text: string): { name?: string; description?: string } {
-  const match = text.match(/^---\r?\n([\s\S]*?)\r?\n---(?:\r?\n|$)/)
+  const match = stripBom(text).match(/^---\r?\n([\s\S]*?)\r?\n---(?:\r?\n|$)/)
   if (!match || !match[1]) return {}
   const lines = match[1].split(/\r?\n/)
   const out: { name?: string; description?: string } = {}
-  let currentKey: 'name' | 'description' | null = null
+  let summaryFallback: string | undefined
+  let currentKey: 'name' | 'description' | 'summary' | null = null
   const buf: string[] = []
 
   const flush = () => {
     if (currentKey !== null && buf.length > 0) {
       const joined = buf.join(' ').trim()
-      if (joined !== '') out[currentKey] = joined
+      if (joined !== '') {
+        if (currentKey === 'summary') summaryFallback = joined
+        else out[currentKey] = joined
+      }
     }
     currentKey = null
     buf.length = 0
@@ -56,11 +65,12 @@ export function parseMarkdownFrontmatter(text: string): { name?: string; descrip
       flush()
       const k = kv[1]
       const v = (kv[2] ?? '').trim()
-      if (k === 'name' || k === 'description') {
+      if (k === 'name' || k === 'description' || k === 'summary') {
         if (v === '>' || v === '>-' || v === '|' || v === '|-') {
           currentKey = k
         } else if (v !== '') {
-          out[k] = unquote(v)
+          if (k === 'summary') summaryFallback = unquote(v)
+          else out[k] = unquote(v)
         }
       }
       continue
@@ -71,6 +81,7 @@ export function parseMarkdownFrontmatter(text: string): { name?: string; descrip
     }
   }
   flush()
+  if (!out.description && summaryFallback) out.description = summaryFallback
   return out
 }
 
@@ -123,29 +134,67 @@ function readMcpFile(
   }
 }
 
+function compareVersionDirNames(a: string, b: string): number {
+  const pa = a.replace(/^v/i, '').split('.').map((x) => Number.parseInt(x, 10))
+  const pb = b.replace(/^v/i, '').split('.').map((x) => Number.parseInt(x, 10))
+  const len = Math.max(pa.length, pb.length)
+  for (let i = 0; i < len; i += 1) {
+    const na = pa[i]
+    const nb = pb[i]
+    if (na !== undefined && nb !== undefined && Number.isFinite(na) && Number.isFinite(nb) && na !== nb) return nb - na
+  }
+  return b.localeCompare(a)
+}
+
+function resolveSkillFile(skillDir: string): { file: string; version?: string } | null {
+  const direct = join(skillDir, 'SKILL.md')
+  if (existsSync(direct)) return { file: direct }
+  try {
+    const versions = readdirSync(skillDir, { withFileTypes: true })
+      .filter((v) => v.isDirectory() || v.isSymbolicLink())
+      .map((v) => v.name)
+      .sort(compareVersionDirNames)
+    for (const ver of versions) {
+      const nested = join(skillDir, ver, 'SKILL.md')
+      if (existsSync(nested)) return { file: nested, version: ver }
+    }
+  } catch {
+    // ignore unreadable subdirs
+  }
+  return null
+}
+
 function scanSkillsDir(
   dir: string,
   source: EcosystemSource,
   out: EcosystemSkill[],
   pluginName?: string,
+  seenSkillPaths?: Set<string>,
 ): number {
   if (!existsSync(dir)) return 0
   let count = 0
   try {
     for (const ent of readdirSync(dir, { withFileTypes: true })) {
       if (!ent.isDirectory() && !ent.isSymbolicLink()) continue
-      const skillFile = join(dir, ent.name, 'SKILL.md')
-      if (!existsSync(skillFile)) continue
+      const entryDir = join(dir, ent.name)
+      const hit = resolveSkillFile(entryDir)
+      if (!hit) continue
+      const resolvedFile = resolve(hit.file)
+      if (seenSkillPaths) {
+        if (seenSkillPaths.has(resolvedFile)) continue
+        seenSkillPaths.add(resolvedFile)
+      }
       count++
       try {
-        const text = readFileSync(skillFile, 'utf8')
+        const text = stripBom(readFileSync(hit.file, 'utf8'))
         const meta = parseMarkdownFrontmatter(text)
         out.push({
           name: meta.name || ent.name,
           description: meta.description || '',
+          ...(hit.version ? { version: hit.version } : {}),
           source,
           ...(pluginName ? { pluginName } : {}),
-          path: skillFile,
+          path: hit.file,
         })
       } catch {
         // skip unreadable skill
@@ -171,8 +220,16 @@ function addRuleFile(
     const st = statSync(resolved)
     if (!st.isFile()) return false
     seenPaths.add(resolved)
+    let description: string | undefined
+    try {
+      const meta = parseMarkdownFrontmatter(readFileSync(resolved, 'utf8').slice(0, 4096))
+      if (meta.description) description = meta.description
+    } catch {
+      // ignore frontmatter read failure
+    }
     out.push({
       name: basename(resolved),
+      ...(description ? { description } : {}),
       path: resolved,
       bytes: st.size,
       source,
@@ -235,7 +292,10 @@ function scanPluginsRoot(opts: {
         ? (cfgEntry as { enabled?: unknown }).enabled
         : undefined
       const enabled = typeof cfgEnabled === 'boolean' ? cfgEnabled : manifest.disabled !== true
-      const hasMcp = existsSync(join(pluginDir, 'mcp_config.json'))
+      const mcpCandidates = ['mcp_config.json', 'mcp.json', join('.antigravity-plugin', 'mcp.json')]
+        .map((rel) => join(pluginDir, rel))
+        .filter((fp) => existsSync(fp))
+      const hasMcp = mcpCandidates.length > 0
       const hasHooks = existsSync(join(pluginDir, 'hooks.json'))
       const skillList: EcosystemSkill[] = []
       const skillCount = scanSkillsDir(join(pluginDir, 'skills'), 'plugin', skillList, ent.name)
@@ -268,7 +328,9 @@ function scanPluginsRoot(opts: {
             opts.rules.push(r)
           }
         }
-        if (hasMcp) readMcpFile(join(pluginDir, 'mcp_config.json'), 'plugin', opts.mcpServers, ent.name)
+        for (const mcpPath of mcpCandidates) {
+          readMcpFile(mcpPath, 'plugin', opts.mcpServers, ent.name)
+        }
       }
     }
   } catch {
@@ -280,26 +342,37 @@ function scanAgentsDir(dir: string, source: 'global' | 'workspace', out: Ecosyst
   if (!existsSync(dir)) return
   try {
     for (const ent of readdirSync(dir, { withFileTypes: true })) {
-      if (ent.isFile() && extname(ent.name).toLowerCase() === '.md') {
-        const p = join(dir, ent.name)
-        const meta = parseMarkdownFrontmatter(readFileSync(p, 'utf8'))
-        out.push({
-          name: meta.name || ent.name.replace(/\.md$/i, ''),
-          description: meta.description || '',
-          source,
-          path: p,
-        })
-      } else if (ent.isDirectory()) {
-        const p = join(dir, ent.name, 'agent.md')
-        if (existsSync(p)) {
-          const meta = parseMarkdownFrontmatter(readFileSync(p, 'utf8'))
+      try {
+        const pCandidate = join(dir, ent.name)
+        let isFile = ent.isFile()
+        let isDir = ent.isDirectory()
+        if (ent.isSymbolicLink()) {
+          const st = statSync(pCandidate)
+          isFile = st.isFile()
+          isDir = st.isDirectory()
+        }
+        if (isFile && extname(ent.name).toLowerCase() === '.md') {
+          const meta = parseMarkdownFrontmatter(readFileSync(pCandidate, 'utf8'))
           out.push({
-            name: meta.name || ent.name,
+            name: meta.name || ent.name.replace(/\.md$/i, ''),
             description: meta.description || '',
             source,
-            path: p,
+            path: pCandidate,
           })
+        } else if (isDir) {
+          const p = join(pCandidate, 'agent.md')
+          if (existsSync(p)) {
+            const meta = parseMarkdownFrontmatter(readFileSync(p, 'utf8'))
+            out.push({
+              name: meta.name || ent.name,
+              description: meta.description || '',
+              source,
+              path: p,
+            })
+          }
         }
+      } catch {
+        // ignore unreadable individual agent entry
       }
     }
   } catch {
@@ -326,6 +399,7 @@ export function inspectEcosystem(opts: {
   const rules: EcosystemRule[] = []
   const agents: EcosystemAgent[] = []
   const seenRulePaths = new Set<string>()
+  const seenSkillPaths = new Set<string>()
 
   readMcpFile(join(configDir, 'mcp_config.json'), 'global', mcpServers)
   scanPluginsRoot({
@@ -338,7 +412,8 @@ export function inspectEcosystem(opts: {
     rules,
     seenRulePaths,
   })
-  scanSkillsDir(join(configDir, 'skills'), 'global', skills)
+  scanSkillsDir(join(configDir, 'skills'), 'global', skills, undefined, seenSkillPaths)
+  scanSkillsDir(join(opts.primaryHome, '.agents', 'skills'), 'global', skills, undefined, seenSkillPaths)
   scanRulesDir(join(configDir, 'rules'), 'global', rules, seenRulePaths)
   addRuleFile(join(configDir, 'GEMINI.md'), 'global', rules, seenRulePaths)
   addRuleFile(join(configDir, 'AGENTS.md'), 'global', rules, seenRulePaths)
@@ -364,7 +439,7 @@ export function inspectEcosystem(opts: {
         rules,
         seenRulePaths,
       })
-      scanSkillsDir(join(base, 'skills'), 'workspace', skills)
+      scanSkillsDir(join(base, 'skills'), 'workspace', skills, undefined, seenSkillPaths)
       scanRulesDir(join(base, 'rules'), 'workspace', rules, seenRulePaths)
       scanAgentsDir(join(base, 'agents'), 'workspace', agents)
     }

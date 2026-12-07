@@ -2,9 +2,13 @@ import type { HostServices } from '../../../host/services.ts'
 import { runRoute, sendJsonWithEtag, type RawRes, type RouteRegistrar } from '../respond.ts'
 import { sanitizeCatalogEntries } from '../../../host/models.ts'
 import { mergeCatalogWithQuotaModels, quotaCatalogForAccount } from '../../../domain/models/quota-catalog.ts'
-import type { ManagedAccount } from '../../../common/pool-types.ts'
-import { maskPoolProxyCredentials } from '../../../common/proxy-validate.ts'
+import { GEMINI_KEY_ACCOUNT_ID, geminiKeyAccountId, type ManagedAccount } from '../../../common/pool-types.ts'
+import { isGeminiApiKeyCompatibleModel } from '../../../common/routing-types.ts'
+import { maskHttpUrl, maskPoolProxyCredentials } from '../../../common/proxy-validate.ts'
 import { isOrchestratorModel } from '../../../common/orchestrator.ts'
+import { hasGeminiApiKey, maskGeminiApiKey, readGeminiApiKey } from '../../../host/gemini-key-store.ts'
+import { buildGeminiKeyPoolView } from '../../../domain/keys/selection.ts'
+import { readGeminiKeyPoolSnapshot } from '../../../host/gemini-key-pool.ts'
 import { redactLine } from '../../../host/diagnostics.ts'
 import { cacheMetrics } from '../../../host/cache-metrics.ts'
 import { snapshotSubagents } from '../../../features/subagent/live.ts'
@@ -56,57 +60,104 @@ function collectAccountModels(
   return out
 }
 
+function resolveStatusCatalogView(
+  services: HostServices,
+  cfg: ReturnType<HostServices['getConfig']>,
+  poolData: ReturnType<HostServices['pool']['getPoolData']> | undefined,
+) {
+  const { pool, catalog } = services
+  const cat = catalog.get()
+  const activeId = (typeof pool?.peekActiveAccountId === 'function')
+    ? pool.peekActiveAccountId('google')
+    : (typeof pool?.getActiveAccountId === 'function'
+      ? pool.getActiveAccountId('google')
+      : (poolData?.lastActiveAccountId ?? poolData?.primaryAccountId))
+  const activeAcc = (activeId && typeof pool?.getAccount === 'function') ? pool.getAccount(activeId) : undefined
+  const allAccounts = typeof pool?.getAccounts === 'function' ? pool.getAccounts() : []
+  const enabledPoolCount = allAccounts.filter((a) => a.enabled).length
+  const hasEnabledKeys = services.geminiKeys ? services.geminiKeys.hasEnabledKey() : hasGeminiApiKey()
+  const isGeminiKeyMode = cfg.authMode === 'gemini_api_key' || (cfg.authMode === 'pool_fallback' && enabledPoolCount === 0 && hasEnabledKeys)
+  const keyPoolSnapshot = isGeminiKeyMode ? (services.geminiKeys ? services.geminiKeys.getPublicView() : undefined) : undefined
+  const activeKeyCatId = keyPoolSnapshot?.activeKeyId ?? keyPoolSnapshot?.resolvedActiveKeyId ?? keyPoolSnapshot?.keys.find((k) => k.enabled)?.id
+  const keyCatalogAccountId = activeKeyCatId ? geminiKeyAccountId(activeKeyCatId) : GEMINI_KEY_ACCOUNT_ID
+  let supportedModels: ReturnType<typeof catalog.getModelsForAccount>
+  if (isGeminiKeyMode) {
+    const keyCat = typeof catalog.getAccountCatalog === 'function'
+      ? (catalog.getAccountCatalog(keyCatalogAccountId) ?? catalog.getAccountCatalog(GEMINI_KEY_ACCOUNT_ID))
+      : undefined
+    supportedModels = keyCat && keyCat.source === 'discovered' && keyCat.models.length > 0
+      ? keyCat.models
+      : (catalog.get().models ?? []).filter((m) => isGeminiApiKeyCompatibleModel(m.id))
+  } else if (cfg.poolWideCatalog || !activeAcc || !pool || typeof catalog.getModelsForAccount !== 'function') {
+    supportedModels = typeof catalog.getUnion === 'function'
+      ? catalog.getUnion(allAccounts, pool)
+      : (typeof catalog.getAllKnownModels === 'function'
+          ? catalog.getAllKnownModels(allAccounts)
+          : (catalog.get().models ?? []))
+  } else {
+    supportedModels = catalog.getModelsForAccount(activeAcc, pool)
+  }
+  const quotaScope = isGeminiKeyMode
+    ? []
+    : (cfg.poolWideCatalog ? allAccounts : (activeAcc ? [activeAcc] : allAccounts.slice(0, 1)))
+  const rawCatalogModels = selectableModels(supportedModels, quotaScope)
+  const sanitizedCatalogModels = cfg.showOrchestration
+    ? rawCatalogModels
+    : rawCatalogModels.filter((m) => !isOrchestratorModel(m.id))
+  const activeCat = isGeminiKeyMode && typeof catalog.getAccountCatalog === 'function'
+    ? (catalog.getAccountCatalog(keyCatalogAccountId) ?? catalog.getAccountCatalog(GEMINI_KEY_ACCOUNT_ID) ?? cat)
+    : ((!cfg.poolWideCatalog && activeAcc && typeof catalog.getAccountCatalog === 'function')
+        ? (catalog.getAccountCatalog(activeAcc.id) ?? cat)
+        : cat)
+  const catalogCount = typeof catalog.getModelsForAccount === 'function'
+    ? sanitizedCatalogModels.length
+    : activeCat.models.length
+  return {
+    sanitizedCatalogModels,
+    activeCat,
+    cat,
+    catalogCount,
+    accountModels: collectAccountModels(catalog, poolData?.accounts ?? []),
+  }
+}
+
 function handleStatus(services: HostServices, req: unknown, res: unknown): void {
-  const { getConfig, bin, store, pool, quota, warmup, catalog, auth, poolAuth, adapter, acpPool, backgroundWakeup, translation, lastRun } = services
+  const { getConfig, bin, store, pool, quota, warmup, auth, poolAuth, adapter, acpPool, backgroundWakeup, translation, lastRun } = services
   const { version: versionCache, dormantReason } = services.status
       runRoute(res, async () => {
         const cfg = getConfig()
-        const cat = catalog.get()
         const poolData = pool?.getPoolData ? pool.getPoolData(cfg.proxyUrl?.trim() || undefined) : undefined
-        const activeId = (typeof pool?.getActiveAccountId === 'function')
-          ? pool.getActiveAccountId('google')
-          : (poolData?.lastActiveAccountId ?? poolData?.primaryAccountId)
-        const activeAcc = (activeId && typeof pool?.getAccount === 'function') ? pool.getAccount(activeId) : undefined
-        // The Settings chips must describe the SAME set the picker offers: with
-        // `poolWideCatalog` enabled, show the union instead of the active
-        // account's catalog (issue #107).
-        let supportedModels: ReturnType<typeof catalog.getModelsForAccount>
-        if (cfg.poolWideCatalog || !activeAcc || !pool || typeof catalog.getModelsForAccount !== 'function') {
-          supportedModels = typeof catalog.getUnion === 'function'
-            ? catalog.getUnion(pool?.getAccounts ? pool.getAccounts() : [], pool)
-            : (typeof catalog.getAllKnownModels === 'function'
-                ? catalog.getAllKnownModels(pool?.getAccounts ? pool.getAccounts() : [])
-                : (catalog.get().models ?? []))
-        } else {
-          supportedModels = catalog.getModelsForAccount(activeAcc, pool)
-        }
-        // Same account scope the picker merges quota rows for, so the panel and
-        // the picker never disagree about which models exist.
-        const allAccounts = typeof pool?.getAccounts === 'function' ? pool.getAccounts() : []
-        const quotaScope = cfg.poolWideCatalog ? allAccounts : (activeAcc ? [activeAcc] : allAccounts.slice(0, 1))
-        const rawCatalogModels = selectableModels(supportedModels, quotaScope)
-        const sanitizedCatalogModels = cfg.showOrchestration
-          ? rawCatalogModels
-          : rawCatalogModels.filter((m) => !isOrchestratorModel(m.id))
-        const activeCat = (!cfg.poolWideCatalog && activeAcc && typeof catalog.getAccountCatalog === 'function')
-          ? (catalog.getAccountCatalog(activeAcc.id) ?? cat)
-          : cat
-        const catalogCount = typeof catalog.getModelsForAccount === 'function'
-          ? sanitizedCatalogModels.length
-          : activeCat.models.length
-        const accountModels = collectAccountModels(catalog, poolData?.accounts ?? [])
+        const { sanitizedCatalogModels, activeCat, cat, catalogCount, accountModels } = resolveStatusCatalogView(services, cfg, poolData)
         const rawAcpStatus = typeof acpPool?.status === 'function' ? acpPool.status() : null
         const acpStatus = rawAcpStatus && typeof rawAcpStatus === 'object' && 'availableCommands' in rawAcpStatus
           ? (({ availableCommands: _omit, ...rest }) => rest)(rawAcpStatus as Record<string, unknown>)
           : rawAcpStatus
         const safePoolData = poolData ? maskPoolProxyCredentials(poolData) : undefined
         const safeAgySettings = cfg.agySettings ? redactLine(cfg.agySettings) : cfg.agySettings
+        const geminiKeyPool = services.geminiKeys
+          ? services.geminiKeys.getPublicView()
+          : buildGeminiKeyPoolView(readGeminiKeyPoolSnapshot(), maskGeminiApiKey)
+        const safeGeminiBaseUrl = cfg.geminiBaseUrl ? (maskHttpUrl(cfg.geminiBaseUrl) ?? cfg.geminiBaseUrl) : cfg.geminiBaseUrl
+        const activeKeySummary = geminiKeyPool.keys.find((k) => k.id === (geminiKeyPool.activeKeyId ?? geminiKeyPool.resolvedActiveKeyId)) ?? geminiKeyPool.keys[0]
         sendJsonWithEtag(req, res as RawRes, 200, {
           plugin: 'dsh-agy-link',
           bin: bin(),
           version: versionCache,
           dormantReason,
           enabled: cfg.enabled,
+          authMode: cfg.authMode,
+          poolFallbackOrder: cfg.poolFallbackOrder,
+          poolSelectionPolicy: cfg.poolSelectionPolicy,
+          credentialOrder: cfg.credentialOrder,
+          useG1Credits: cfg.useG1Credits,
+          autoCompactOverride: cfg.autoCompactOverride,
+          geminiBaseUrl: safeGeminiBaseUrl,
+          geminiApiKey: {
+            configured: geminiKeyPool.keys.length > 0 || hasGeminiApiKey(),
+            masked: activeKeySummary?.masked || maskGeminiApiKey(readGeminiApiKey()),
+            baseUrl: safeGeminiBaseUrl,
+          },
+          geminiKeyPool,
           permissionMode: cfg.permissionMode,
           sandbox: cfg.sandbox,
           agent: cfg.agent,

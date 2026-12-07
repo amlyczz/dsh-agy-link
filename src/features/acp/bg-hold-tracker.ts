@@ -1,0 +1,565 @@
+// Turn-scoped tracker for non-daemon background tasks, subagents, swarm
+// workers/waits, and un-released one-shot timers inside a single ACP turn.
+import { existsSync } from 'node:fs'
+import { join } from 'node:path'
+import type { AgyEvent } from '../../common/types.ts'
+import type { ResolvedBackgroundWork } from '../../common/background-types.ts'
+import { findBrainDir } from '../../runtime/agy/db/paths.ts'
+import { pick, unwrapMcpTool } from '../../provider/mirror/args.ts'
+import { matchesTimerCondition } from '../background/schedule-parse.ts'
+import { createTranscriptCursor, fileSizeOrZero, type TranscriptCursor } from '../subagent/transcript-cursor.ts'
+import { isScheduleToolName, scheduleDurationSeconds } from './turn.ts'
+import {
+  BACKGROUND_HANDOFF_RE,
+  baselineDiskMessages,
+  extractSubagentIdFromText,
+  extractTaskToken,
+  hasCronInput,
+  isDaemonInput,
+  isFailedToolEvent,
+  readSubagentDescriptorStates,
+  readTaskTail,
+  readTranscriptEntries,
+  readUnseenBrainMessages,
+  SERVER_RESTART_RE,
+  stringListArg,
+  swarmSpawnedNames,
+  TERMINAL_TASK_LOG_RE,
+} from './bg-hold-fs.ts'
+
+const CMD_OR_WORKFLOW_TOOLS = new Set(['run_command', 'bash', 'execute_command', 'ops_bash', 'sh', 'shell', 'run_workflow'])
+const ASYNC_TOOL_NAMES = new Set([...CMD_OR_WORKFLOW_TOOLS, 'invoke_subagent', 'swarm', 'swarm_wait'])
+
+function normalizeHoldText(text: string): string {
+  return text.replace(/\s+/g, ' ').trim()
+}
+
+export interface AcpAsyncHoldTrackerOptions {
+  sid: string
+  accountHome?: string
+  brainDir?: string
+  scheduleReleaseArmed?: boolean
+  now?: () => number
+}
+
+/** Tracks in-turn background tasks, subagents, and swarm waits for one ACP turn. */
+export class AcpAsyncHoldTracker {
+  private readonly sid: string
+  private readonly accountHome: string | undefined
+  private readonly explicitBrainDir: string | undefined
+  private readonly scheduleReleaseArmed: boolean
+  private readonly now: () => number
+
+  private brainDir: string | null = null
+  private baselined = false
+  private transcriptCursor: TranscriptCursor = createTranscriptCursor(0)
+  private readonly seenMessageKeys = new Set<string>()
+  private readonly baselineSubagents = new Set<string>()
+
+  private readonly daemonTasks = new Set<string>()
+  private readonly killedTasks = new Set<string>()
+  private readonly completedTasks = new Set<string>()
+  private readonly pendingTasks = new Set<string>()
+
+  private readonly killedSubagents = new Set<string>()
+  private readonly completedSubagents = new Set<string>()
+  private readonly pendingSubagents = new Set<string>()
+
+  private readonly pendingSwarmWorkers = new Set<string>()
+  private readonly completedSwarmWorkers = new Set<string>()
+  private pendingSwarmWait = false
+  private completedSwarmWait = false
+  private swarmWaitCalledInWave = false
+
+  private readonly openAsyncTools = new Set<string>()
+  private readonly pendingSchedules = new Map<string, { stepKey: string; taskToken?: string; deadlineMs: number; condition: string }>()
+  private readonly resolvedSchedules = new Set<string>()
+
+  private sawSubagentSpawnInTurn = false
+  private serverRestarted = false
+  private seq = 0
+  private lastCompletionSeq = 0
+  private lastPlannerSeq = 0
+  private lastFinalPlannerSeq = 0
+  private lastPlannerContent = ''
+  private holdEntered = false
+  private preHoldTextNorm = ''
+  private preHoldMatchConsumed = false
+  private completedLabels: string[] = []
+
+  constructor(opts: AcpAsyncHoldTrackerOptions) {
+    this.sid = opts.sid
+    this.accountHome = opts.accountHome
+    this.explicitBrainDir = opts.brainDir
+    this.scheduleReleaseArmed = opts.scheduleReleaseArmed === true
+    this.now = opts.now ?? Date.now
+    const dir = this.explicitBrainDir ?? (this.sid !== '' ? findBrainDir(this.sid, this.accountHome) : null)
+    if (dir !== null) {
+      this.brainDir = dir
+      this.baseline(true)
+    }
+  }
+
+  private baseline(preExisting: boolean): void {
+    this.baselined = true
+    if (!this.brainDir) return
+    const logPath = join(this.brainDir, '.system_generated', 'logs', 'transcript.jsonl')
+    this.transcriptCursor = createTranscriptCursor(preExisting ? fileSizeOrZero(logPath) : 0)
+    if (!preExisting) return
+    baselineDiskMessages(this.brainDir, this.seenMessageKeys)
+    for (const id of readSubagentDescriptorStates(this.brainDir).keys()) {
+      this.baselineSubagents.add(id)
+    }
+  }
+
+  private knownSubagentIds(): Set<string> {
+    const out = new Set<string>([...this.baselineSubagents, ...this.completedSubagents, ...this.pendingSubagents])
+    if (this.brainDir) {
+      for (const id of readSubagentDescriptorStates(this.brainDir).keys()) out.add(id)
+    }
+    return out
+  }
+
+  /** Record normalized tool steps from the live ACP turn stream. */
+  noteEvent(ev: AgyEvent): void {
+    if (ev.kind !== 'step' || ev.stepKind !== 'tool' || !ev.tool) return
+    const { tool, input } = unwrapMcpTool(ev.tool.name, ev.tool.args)
+    const name = tool.toLowerCase()
+    const output = typeof ev.tool.output === 'string' ? ev.tool.output : ev.text
+    const failed = isFailedToolEvent(ev)
+    const active = ev.state === 'ACTIVE'
+
+    if (name === 'manage_task') {
+      const action = (pick(input, 'Action', 'action') ?? '').toLowerCase()
+      const taskToken = extractTaskToken(pick(input, 'TaskId', 'task_id') ?? '')
+      if (action === 'kill' && !failed && taskToken) {
+        this.killedTasks.add(taskToken)
+        this.pendingTasks.delete(taskToken)
+        for (const [k, s] of [...this.pendingSchedules.entries()]) {
+          if (k === taskToken || s.taskToken === taskToken) {
+            this.pendingSchedules.delete(k)
+            this.resolvedSchedules.add(s.stepKey)
+          }
+        }
+      }
+      return
+    }
+
+    if (name === 'manage_subagents') {
+      if (failed) return
+      const action = (pick(input, 'Action', 'action') ?? '').toLowerCase()
+      if (action === 'kill_all') {
+        for (const id of this.pendingSubagents) this.killedSubagents.add(id)
+        this.pendingSubagents.clear()
+      } else if (action === 'kill') {
+        for (const id of stringListArg(input, 'ConversationIds', 'conversation_ids', 'conversationIds')) {
+          this.pendingSubagents.delete(id)
+          this.killedSubagents.add(id)
+        }
+      }
+      return
+    }
+
+    if (name === 'swarm') {
+      if (failed || active) return
+      const action = (pick(input, 'Action', 'action') ?? '').toLowerCase()
+      if (action === 'add') {
+        this.swarmWaitCalledInWave = true
+        for (const w of swarmSpawnedNames(input, ev.stepKey)) {
+          this.pendingSwarmWorkers.add(w)
+          this.completedSwarmWorkers.delete(`swarm:${w.toLowerCase()}`)
+        }
+      } else if (action === 'kill') {
+        const target = pick(input, 'name', 'Name')?.trim()
+        if (target) {
+          for (const w of [...this.pendingSwarmWorkers]) {
+            if (w === target || w.startsWith(`${target}-`)) {
+              this.pendingSwarmWorkers.delete(w)
+              this.completedSwarmWorkers.add(`swarm:${w.toLowerCase()}`)
+            }
+          }
+          if (this.pendingSwarmWorkers.size === 0 && this.pendingSwarmWait) {
+            this.pendingSwarmWait = false
+            this.completedSwarmWait = true
+          }
+        }
+      }
+      return
+    }
+
+    if (name === 'swarm_wait') {
+      if (failed) { this.openAsyncTools.delete(ev.stepKey); return }
+      if (active) { this.openAsyncTools.add(ev.stepKey); return }
+      this.openAsyncTools.delete(ev.stepKey)
+      this.pendingSwarmWait = true
+      this.completedSwarmWait = false
+      this.swarmWaitCalledInWave = true
+      return
+    }
+
+    if (name === 'invoke_subagent') {
+      if (failed) { this.openAsyncTools.delete(ev.stepKey); return }
+      if (active) { this.openAsyncTools.add(ev.stepKey); return }
+      this.openAsyncTools.delete(ev.stepKey)
+      this.sawSubagentSpawnInTurn = true
+      const subId = extractSubagentIdFromText(output)
+      if (subId && !this.killedSubagents.has(subId) && !this.completedSubagents.has(subId)) {
+        this.pendingSubagents.add(subId)
+      }
+      return
+    }
+
+    if (name === 'send_message') {
+      if (failed || active) return
+      const recipient = pick(input, 'Recipient', 'recipient')?.trim()
+      if (recipient && !this.killedSubagents.has(recipient) && this.knownSubagentIds().has(recipient)) {
+        this.completedSubagents.delete(recipient)
+        this.pendingSubagents.add(recipient)
+      }
+      return
+    }
+
+    if (isScheduleToolName(name)) {
+      if (failed) {
+        for (const [k, s] of [...this.pendingSchedules.entries()]) {
+          if (k === ev.stepKey || s.stepKey === ev.stepKey) this.pendingSchedules.delete(k)
+        }
+        return
+      }
+      if (!active && !this.scheduleReleaseArmed && !isDaemonInput(input) && !hasCronInput(input)) {
+        const duration = scheduleDurationSeconds(input)
+        if (duration > 0) {
+          const cond = pick(input, 'TimerCondition', 'timer_condition') ?? 'never'
+          const schedToken = extractTaskToken(output)
+          const key = schedToken ?? ev.stepKey
+          this.resolvedSchedules.delete(ev.stepKey)
+          this.pendingSchedules.set(key, {
+            stepKey: ev.stepKey,
+            ...(schedToken ? { taskToken: schedToken } : {}),
+            deadlineMs: this.now() + duration * 1000,
+            condition: cond,
+          })
+        }
+      }
+      return
+    }
+
+    const daemon = isDaemonInput(input)
+    const handoff = BACKGROUND_HANDOFF_RE.test(output)
+    const taskToken = extractTaskToken(output) ?? (typeof input.bgTaskId === 'string' ? extractTaskToken(input.bgTaskId) : undefined)
+    if (daemon) {
+      if (taskToken) this.daemonTasks.add(taskToken)
+      this.openAsyncTools.delete(ev.stepKey)
+      return
+    }
+    if (failed) { this.openAsyncTools.delete(ev.stepKey); return }
+    if (!CMD_OR_WORKFLOW_TOOLS.has(name) && !ASYNC_TOOL_NAMES.has(name) && !handoff && taskToken === undefined) return
+    if (active) { this.openAsyncTools.add(ev.stepKey); return }
+    this.openAsyncTools.delete(ev.stepKey)
+    if ((handoff || ev.state === 'RUNNING') && taskToken && !this.killedTasks.has(taskToken) && !this.completedTasks.has(taskToken)) {
+      this.pendingTasks.add(taskToken)
+    }
+  }
+
+  private cancelMatchingSchedules(senderOrId: string | undefined): void {
+    for (const [k, s] of [...this.pendingSchedules.entries()]) {
+      if (matchesTimerCondition(s.condition, senderOrId)) {
+        this.pendingSchedules.delete(k)
+        this.resolvedSchedules.add(s.stepKey)
+      }
+    }
+  }
+
+  private markTaskCompleted(taskToken: string, senderOrLabel?: string): boolean {
+    if (this.daemonTasks.has(taskToken) || this.killedTasks.has(taskToken)) return false
+    const wasPending = this.pendingTasks.delete(taskToken)
+    const alreadyDone = this.completedTasks.has(taskToken)
+    this.completedTasks.add(taskToken)
+    this.cancelMatchingSchedules(senderOrLabel ?? taskToken)
+    if (wasPending && !alreadyDone) {
+      this.lastCompletionSeq = ++this.seq
+      this.completedLabels.push(taskToken)
+      return true
+    }
+    return false
+  }
+
+  private resolveCompletionSignal(sender: string | undefined, content: string): boolean {
+    if (SERVER_RESTART_RE.test(content)) {
+      this.serverRestarted = true
+      this.pendingTasks.clear()
+      this.pendingSubagents.clear()
+      this.pendingSwarmWorkers.clear()
+      this.pendingSwarmWait = false
+      this.pendingSchedules.clear()
+      this.openAsyncTools.clear()
+      return true
+    }
+
+    const taskFromSender = sender ? /(?:^|\/)(task-\d+)$/i.exec(sender.trim())?.[1]?.toLowerCase() : undefined
+    const taskFromContent =
+      /Task id\s+"[^"]*?(task-\d+)"\s+finished/i.exec(content)?.[1]?.toLowerCase() ??
+      /\b(task-\d+)\b[^\n]{0,80}\b(?:finished|exited|completed|timed out)/i.exec(content)?.[1]?.toLowerCase()
+    const taskToken = taskFromSender ?? taskFromContent
+    if (taskToken) return this.markTaskCompleted(taskToken, sender ?? taskToken)
+
+    let changed = false
+    const senderLeaf = sender ? (sender.includes('/') ? sender.slice(sender.lastIndexOf('/') + 1) : sender).trim() : ''
+    const subErrMatch = /The subagent\b[\s\S]*?\bwith id\s+([A-Za-z0-9_-]{4,64})\b/i.exec(content)?.[1]
+    const matchedSubIds = new Set<string>()
+    if (senderLeaf && (this.pendingSubagents.has(senderLeaf) || this.completedSubagents.has(senderLeaf))) {
+      matchedSubIds.add(senderLeaf)
+    }
+    if (subErrMatch && this.pendingSubagents.has(subErrMatch)) matchedSubIds.add(subErrMatch)
+    if (matchedSubIds.size === 0) {
+      for (const subId of this.pendingSubagents) {
+        if (content.includes(subId)) matchedSubIds.add(subId)
+      }
+    }
+    if (matchedSubIds.size > 0) {
+      for (const subId of matchedSubIds) {
+        if (this.pendingSubagents.delete(subId)) {
+          this.completedSubagents.add(subId)
+          this.lastCompletionSeq = ++this.seq
+          this.completedLabels.push(`subagent ${subId}`)
+          this.cancelMatchingSchedules(sender ?? subId)
+          changed = true
+        }
+      }
+      return changed
+    }
+
+    if (this.pendingSwarmWait || this.pendingSwarmWorkers.size > 0) {
+      let matchedWorker = false
+      for (const w of [...this.pendingSwarmWorkers]) {
+        if (senderLeaf === w || senderLeaf.startsWith(`${w}-`) || content.includes(w)) {
+          this.pendingSwarmWorkers.delete(w)
+          this.completedSwarmWorkers.add(`swarm:${w.toLowerCase()}`)
+          matchedWorker = true
+        }
+      }
+      if (!matchedWorker && this.pendingSwarmWorkers.size === 1) {
+        for (const w of this.pendingSwarmWorkers) this.completedSwarmWorkers.add(`swarm:${w.toLowerCase()}`)
+        this.pendingSwarmWorkers.clear()
+        matchedWorker = true
+      }
+      const hadWait = this.pendingSwarmWait
+      if (hadWait) {
+        this.pendingSwarmWait = false
+        this.completedSwarmWait = true
+      }
+      if (matchedWorker || hadWait) {
+        this.lastCompletionSeq = ++this.seq
+        this.completedLabels.push(senderLeaf || 'swarm')
+        this.cancelMatchingSchedules(sender)
+        changed = true
+      }
+    }
+
+    if (sender) {
+      for (const [k, s] of [...this.pendingSchedules.entries()]) {
+        if (matchesTimerCondition(s.condition, sender)) {
+          this.pendingSchedules.delete(k)
+          this.resolvedSchedules.add(s.stepKey)
+          this.lastCompletionSeq = ++this.seq
+          this.completedLabels.push('schedule')
+          changed = true
+        }
+      }
+    }
+    return changed
+  }
+
+  private pollPendingTaskLogs(): boolean {
+    if (!this.brainDir) return false
+    let changed = false
+    for (const taskToken of [...this.pendingTasks]) {
+      const taskLogPath = join(this.brainDir, '.system_generated', 'tasks', `${taskToken}.log`)
+      if (existsSync(taskLogPath) && TERMINAL_TASK_LOG_RE.test(readTaskTail(taskLogPath))) {
+        if (this.markTaskCompleted(taskToken, taskToken)) changed = true
+      }
+    }
+    return changed
+  }
+
+  /** Record pre-hold assistant text so a lagged initial PLANNER_RESPONSE cannot masquerade as an autonomous reply. */
+  markHoldEntered(preHoldText: string): void {
+    this.holdEntered = true
+    this.preHoldTextNorm = normalizeHoldText(preHoldText)
+  }
+
+  /** Poll subagents/*.json, messages/, tasks/*.log, and transcript.jsonl for progress. */
+  refreshFromDisk(): boolean {
+    if (!this.brainDir) {
+      const dir = this.explicitBrainDir ?? (this.sid !== '' ? findBrainDir(this.sid, this.accountHome) : null)
+      if (dir === null) return false
+      this.brainDir = dir
+    }
+    if (!this.baselined) this.baseline(false)
+
+    let changed = false
+
+    for (const [subId, state] of readSubagentDescriptorStates(this.brainDir)) {
+      if (this.killedSubagents.has(subId)) continue
+      if (this.sawSubagentSpawnInTurn && !this.baselineSubagents.has(subId) && !this.completedSubagents.has(subId)) {
+        if ((state === '' || state === 'SUBAGENT_STATE_ALIVE') && !this.pendingSubagents.has(subId)) {
+          this.pendingSubagents.add(subId)
+          changed = true
+        }
+      }
+      if (this.pendingSubagents.has(subId) && state !== '' && state !== 'SUBAGENT_STATE_ALIVE') {
+        this.pendingSubagents.delete(subId)
+        this.completedSubagents.add(subId)
+        this.lastCompletionSeq = ++this.seq
+        this.completedLabels.push(`subagent ${subId}`)
+        this.cancelMatchingSchedules(subId)
+        changed = true
+      }
+    }
+
+    for (const msg of readUnseenBrainMessages(this.brainDir, this.seenMessageKeys)) {
+      if (this.resolveCompletionSignal(msg.sender, msg.content)) {
+        changed = true
+      } else if (msg.taskFromMsg && this.markTaskCompleted(msg.taskFromMsg, msg.sender ?? msg.taskFromMsg)) {
+        changed = true
+      }
+    }
+
+    if (this.pollPendingTaskLogs()) changed = true
+
+    const nowMs = this.now()
+    for (const [k, s] of [...this.pendingSchedules.entries()]) {
+      if (nowMs >= s.deadlineMs) {
+        this.pendingSchedules.delete(k)
+        this.resolvedSchedules.add(s.stepKey)
+        this.lastCompletionSeq = ++this.seq
+        this.completedLabels.push('schedule')
+        changed = true
+      }
+    }
+
+    const entries = readTranscriptEntries(this.brainDir, this.transcriptCursor)
+    if (entries.length > 0) {
+      changed = true
+      for (const entry of entries) {
+        if (entry.type === 'GENERIC') {
+          if (entry.status === 'RUNNING' && BACKGROUND_HANDOFF_RE.test(entry.content)) {
+            const t = extractTaskToken(entry.content)
+            if (t && !this.daemonTasks.has(t) && !this.killedTasks.has(t) && !this.completedTasks.has(t)) {
+              this.pendingTasks.add(t)
+            }
+          } else if (entry.content.includes('Created the following subagent')) {
+            const subId = extractSubagentIdFromText(entry.content)
+            if (subId && !this.baselineSubagents.has(subId) && !this.killedSubagents.has(subId) && !this.completedSubagents.has(subId)) {
+              this.sawSubagentSpawnInTurn = true
+              this.pendingSubagents.add(subId)
+            }
+          }
+        } else if (entry.type === 'SYSTEM_MESSAGE') {
+          const sender = /sender=([^\s\n>]+)/i.exec(entry.content)?.[1]?.trim()
+          this.resolveCompletionSignal(sender, entry.content)
+        }
+      }
+      // Re-check newly spawned tasks before reading PLANNER_RESPONSE so seq preserves causal order.
+      if (this.pollPendingTaskLogs()) changed = true
+      for (const entry of entries) {
+        if (entry.type === 'PLANNER_RESPONSE' && (entry.status === '' || entry.status === 'DONE' || entry.status === 'COMPLETED')) {
+          if (entry.toolCallsCount === 0 && this.holdEntered && !this.preHoldMatchConsumed && this.lastCompletionSeq === 0) {
+            const norm = normalizeHoldText(entry.content)
+            const matchesPreHold = norm === ''
+              ? this.preHoldTextNorm === ''
+              : (this.preHoldTextNorm === norm || this.preHoldTextNorm.endsWith(norm) || this.preHoldTextNorm.includes(norm))
+            if (matchesPreHold) {
+              this.preHoldMatchConsumed = true
+              continue
+            }
+          }
+          this.lastPlannerSeq = ++this.seq
+          if (entry.toolCallsCount === 0) {
+            this.lastFinalPlannerSeq = this.lastPlannerSeq
+            this.lastPlannerContent = entry.content
+          }
+        }
+      }
+    }
+    return changed
+  }
+
+  hasPendingWork(nowMs = this.now()): boolean {
+    if (this.serverRestarted) return false
+    for (const s of this.pendingSchedules.values()) {
+      if (nowMs < s.deadlineMs) return true
+    }
+    return (
+      this.pendingTasks.size > 0 ||
+      this.pendingSubagents.size > 0 ||
+      this.pendingSwarmWorkers.size > 0 ||
+      this.pendingSwarmWait ||
+      this.openAsyncTools.size > 0
+    )
+  }
+
+  hasUnansweredCompletion(): boolean {
+    return !this.serverRestarted && this.lastCompletionSeq > this.lastPlannerSeq
+  }
+
+  shouldHold(nowMs = this.now()): boolean {
+    return this.hasPendingWork(nowMs) || this.hasUnansweredCompletion()
+  }
+
+  beginAutonomousWave(): number {
+    this.swarmWaitCalledInWave = false
+    return this.seq
+  }
+
+  finishAutonomousWave(answered: boolean): void {
+    if (!this.swarmWaitCalledInWave && answered && this.pendingSwarmWait) {
+      this.pendingSwarmWait = false
+      this.completedSwarmWait = true
+    }
+    if (answered) {
+      this.lastPlannerSeq = Math.max(this.lastPlannerSeq, this.lastCompletionSeq)
+    }
+  }
+
+  sawNewPlannerSince(sinceSeq: number): boolean {
+    const floor = Math.max(sinceSeq, this.lastCompletionSeq)
+    return this.lastPlannerSeq > floor
+  }
+
+  sawNewFinalPlannerSince(sinceSeq: number): boolean {
+    const floor = Math.max(sinceSeq, this.lastCompletionSeq)
+    return this.lastFinalPlannerSeq > floor
+  }
+
+  getResolvedWork(): ResolvedBackgroundWork {
+    const swarms = new Set(this.completedSwarmWorkers)
+    if (!this.pendingSwarmWait && this.completedSwarmWait) swarms.add('swarm_wait')
+    return {
+      tasks: new Set([...this.completedTasks, ...this.killedTasks]),
+      subagents: new Set([...this.completedSubagents, ...this.killedSubagents]),
+      swarms,
+      schedules: new Set(this.resolvedSchedules),
+    }
+  }
+
+  latestPlannerContent(): string {
+    return this.lastPlannerContent
+  }
+
+  describePending(): string[] {
+    return [
+      ...this.pendingTasks,
+      ...[...this.pendingSubagents].map((id) => `subagent:${id.slice(0, 8)}`),
+      ...[...this.pendingSwarmWorkers].map((w) => `swarm:${w}`),
+      ...(this.pendingSwarmWait ? ['swarm_wait'] : []),
+      ...(this.pendingSchedules.size > 0 ? [`schedule(${this.pendingSchedules.size})`] : []),
+      ...(this.openAsyncTools.size > 0 ? [`async-tool(${this.openAsyncTools.size})`] : []),
+    ]
+  }
+
+  consumeCompletedSummary(): string {
+    const items = this.completedLabels.splice(0, this.completedLabels.length)
+    return items.length > 0 ? items.join(', ') : 'background work'
+  }
+}

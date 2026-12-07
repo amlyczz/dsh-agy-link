@@ -11,15 +11,16 @@
 // of this conversation; the console and the badge now agree by construction.
 import {
 	isAccountCriticalAuth,
-	isAccountFullyCooling,
 	isFamilyCooling,
 } from '../../common/quota-bench.ts';
-import type { AccountPoolData, ManagedAccount, ModelFamily } from '../../common/pool-types.ts';
+import type { AccountPoolData, ManagedAccount, ModelFamily, RouteTier } from '../../common/pool-types.ts';
 import type { SessionQuotaWindow, SessionView } from '../../common/session-view.ts';
+import { resolveConsoleHealth } from '../health.ts';
 import { agyIcon } from '../icons.ts';
 import { h, useEffect, useRef, useState } from '../react.ts';
 import { useSessionView } from '../session-view.ts';
 import { isUiVisible, useAgyStatus } from '../status.ts';
+import { S } from '../styles.ts';
 import { Button } from '../ui/Button.ts';
 import { isRealSubagentItem, SubagentControl, type SubagentItem } from './SubagentPanel.ts';
 import { OrchestrationButton } from './OrchestrationButton.ts';
@@ -44,6 +45,10 @@ export interface BadgeReadout {
   eligible: boolean
   cooling: boolean
   stale: boolean
+  routeTier?: RouteTier
+  fallback?: boolean
+  creditsBalance?: number | null
+  alias?: string
 }
 
 /** Brand names used by the console's per-family rows, so both agree verbatim. */
@@ -84,6 +89,10 @@ export function resolveBadgeReadout(input: {
       eligible: view.eligible,
       cooling: view.cooling,
       stale: view.stale,
+      ...(view.routeTier !== undefined ? { routeTier: view.routeTier } : {}),
+      ...(view.fallback !== undefined ? { fallback: view.fallback } : {}),
+      ...(view.creditsBalance !== undefined ? { creditsBalance: view.creditsBalance } : {}),
+      ...(view.alias !== '' ? { alias: view.alias } : {}),
     }
   }
   const empty: BadgeReadout = {
@@ -151,27 +160,36 @@ function HeaderBadge({ hostId, sessionId, t }: { hostId: string; sessionId: stri
 	const readout = resolveBadgeReadout({ pool, accounts, view, sessionScoped: sessionId !== '', now });
 	const activeAcc = readout.account;
 	const activeAuthRequired = activeAcc ? isAccountCriticalAuth(activeAcc) : false;
-	const allInCooldown = accounts.length > 0 && accounts.every((a) =>
-		!a.enabled || isAccountCriticalAuth(a) || isAccountFullyCooling(a, now)
-	);
-	const isAuthed = status?.auth?.phase === 'ok' || accounts.length > 0;
-	const color = status === null ? '#64748b' : status.dormantReason ? '#f59e0b' : allInCooldown ? '#f59e0b' : activeAuthRequired ? '#ef4444' : readout.cooling ? '#f59e0b' : isAuthed ? '#10b981' : '#f59e0b';
+	const health = resolveConsoleHealth(status, now);
+	const tier = readout.routeTier ?? (status?.authMode === 'gemini_api_key' ? 'gemini_api_key' : 'pool_free');
+	const isKeyTier = tier === 'gemini_api_key';
+	const isCreditsTier = tier === 'pool_credits';
+	const isGeminiKey = status?.authMode === 'gemini_api_key' || isKeyTier;
+	const color = status === null ? '#64748b' : status.dormantReason ? '#f59e0b' : activeAuthRequired ? '#ef4444' : readout.cooling ? '#f59e0b' : health.color;
 
-	const displayAlias = accountDisplayAlias(t as unknown as AliasTranslator, activeAcc, activeAcc ? accounts.indexOf(activeAcc) : -1);
-	const activePct = readout.percent;
+	const displayAlias = isKeyTier
+		? (readout.alias || 'Gemini Key')
+		: accountDisplayAlias(t as unknown as AliasTranslator, activeAcc, activeAcc ? accounts.indexOf(activeAcc) : -1);
+	const activePct = (isKeyTier || isCreditsTier) ? null : readout.percent;
+	const tierPillText = isCreditsTier
+		? (typeof readout.creditsBalance === 'number' ? `${t('status.tierCredits')} ${readout.creditsBalance}` : t('status.tierCredits'))
+		: (isKeyTier && readout.fallback === true ? t('status.tierKeyFallback') : null);
 	// A percentage is only printed when it comes from the family in use (or,
 	// with no session context, from an eligible google account).
 	const showPct = activePct !== null && (view !== null || readout.eligible);
 	const inUseLabel = readout.source === 'predicted' ? t('account.predictedInUse') : t('status.inUse');
 	const windowLabel = readout.window === 'weekly' ? t('quota.weekly') : readout.window === 'five-hour' ? t('quota.fiveHour') : '';
-	const detail = activeAcc !== undefined && readout.eligible
-		? ` · ${inUseLabel}: ${displayAlias}${activeAcc.email ? ` (${activeAcc.email})` : ''}${showPct ? ` · ${windowLabel} ${activePct}%` : ''}${readout.stale ? ` · ${t('header.quotaStale')}` : ''}${readout.model ? ` · ${t('header.model')}: ${readout.model}` : ''}`
-		: readout.family !== null && readout.accountId === null
-			? ` · ${t('header.familyNoAccount', { family: FAMILY_LABEL[readout.family] ?? readout.family })}`
-			: '';
+	const detail = isKeyTier && readout.eligible
+		? ` · ${displayAlias}${tierPillText ? ` (${tierPillText})` : ''}${readout.model ? ` · ${t('header.model')}: ${readout.model}` : ''}`
+		: !isGeminiKey && activeAcc !== undefined && readout.eligible
+			? ` · ${inUseLabel}: ${displayAlias}${activeAcc.email ? ` (${activeAcc.email})` : ''}${tierPillText ? ` · ${tierPillText}` : ''}${showPct ? ` · ${windowLabel} ${activePct}%` : ''}${readout.stale ? ` · ${t('header.quotaStale')}` : ''}${readout.model ? ` · ${t('header.model')}: ${readout.model}` : ''}`
+			: !isGeminiKey && readout.family !== null && readout.accountId === null
+				? ` · ${t('header.familyNoAccount', { family: FAMILY_LABEL[readout.family] ?? readout.family })}`
+				: '';
+	const keyCount = status?.geminiKeyPool?.keys.length ?? (status?.geminiApiKey?.configured ? 1 : 0);
 	const badgeTitle = status === null
 		? t('header.badgeLoading')
-		: `${t('header.badgeTitle', { count: accounts.length })}${detail}`;
+		: `${t('header.badgeTitle', { count: isKeyTier ? keyCount : accounts.length })}${detail}`;
 	const buttonLabel = status === null
 		? 'AGY'
 		: displayAlias ? `AGY · ${displayAlias}` : `AGY (${accounts.length})`;
@@ -189,6 +207,16 @@ function HeaderBadge({ hostId, sessionId, t }: { hostId: string; sessionId: stri
 		},
 		h('span', { style: { display: 'inline-block', width: '7px', height: '7px', borderRadius: '50%', background: color, flexShrink: 0 } }),
 		h('span', { className: 'agy-session-status-label' }, buttonLabel),
+		tierPillText
+			? h('span', {
+				className: 'agy-session-status-label',
+				style: {
+					fontSize: '10px', fontWeight: 700, padding: '0 4px', borderRadius: '4px',
+					background: isCreditsTier ? 'rgba(139, 92, 246, 0.16)' : 'rgba(245, 158, 11, 0.16)',
+					color: isCreditsTier ? '#8b5cf6' : '#d97706',
+				},
+			}, tierPillText)
+			: null,
 		showPct
 			? h('span', { className: 'agy-session-status-label', style: { color: pctColor, fontWeight: 700, fontSize: '10.5px' } }, `${activePct}%`)
 			: null,
@@ -238,12 +266,25 @@ export function createSessionStatus(locale: LocaleLike, SettingsSection: Setting
 	};
 }
 
+function ConsoleDialogHeading({ t }: { t: (key: any, params?: Record<string, unknown>) => string }): unknown {
+	const { status } = useAgyStatus();
+	const health = resolveConsoleHealth(status);
+	const badgeLabel = health.isReady
+		? t('status.ready')
+		: (health.state === 'warn' ? t('status.cooldown') : t('status.needsAuth'));
+	return h('div', { style: { display: 'flex', alignItems: 'center', gap: '8px', minWidth: 0, flexWrap: 'wrap' } },
+		agyIcon(18),
+		h('strong', { id: 'agy-console-title', style: { fontSize: '14.5px', fontWeight: 700, color: 'var(--agy-text-primary)' } }, t('console.title')),
+		status !== null ? h('span', { style: health.isReady ? S.badgeReady : S.badgeUnready },
+			h('span', { style: { display: 'inline-block', width: '6px', height: '6px', borderRadius: '50%', background: health.color } }),
+			badgeLabel,
+		) : null,
+	);
+}
+
 function ConsoleDialog({ t, SettingsSection }: { t: (key: any, params?: Record<string, unknown>) => string; SettingsSection: SettingsSectionComponent }): unknown {
 	return h(Modal, {
-		heading: h('div', { style: { display: 'flex', alignItems: 'center', gap: '8px' } },
-			agyIcon(18),
-			h('strong', { id: 'agy-console-title', style: { fontSize: '14.5px', fontWeight: 700, color: 'var(--agy-text-primary)' } }, t('console.title')),
-		),
+		heading: h(ConsoleDialogHeading, { t }),
 		closeLabel: t('console.close'),
 		ariaLabelledby: 'agy-console-title',
 		onClose: closeConsoleModal,

@@ -134,7 +134,7 @@ export async function handlePool(deps: CommandDeps, ctx: CommandContext): Promis
     const resolved = resolveAccountId(pool, split.selector)
     if ('error' in resolved) return err(resolved.error)
     const family: ModelFamily = split.family ?? 'google'
-    const prev = pool.getActiveAccountId(family)
+    const prev = pool.peekActiveAccountId?.(family) ?? pool.getActiveAccountId(family)
     const success = pool.setActiveAccount(resolved.id, family)
     if (!success) return err(`Account ${resolved.id} not found or not eligible for ${FAMILY_LABELS[family] ?? family} (disabled / cooling / auth required)`)
     if (resolved.id === prev) deps.notifyPicker?.()
@@ -149,9 +149,9 @@ export async function handlePool(deps: CommandDeps, ctx: CommandContext): Promis
     const resolved = resolveAccountId(pool, selector)
     if ('error' in resolved) return err(resolved.error)
     const enabled = sub === 'enable-account'
-    const prevActive = pool.getActiveAccountId('google')
+    const prevActive = pool.peekActiveAccountId?.('google') ?? pool.getActiveAccountId('google')
     const success = pool.setAccountEnabled(resolved.id, enabled)
-    if (success && !(typeof pool.onAccountSwitch === 'function' && pool.getActiveAccountId('google') !== prevActive)) {
+    if (success && !(typeof pool.onAccountSwitch === 'function' && (pool.peekActiveAccountId?.('google') ?? pool.getActiveAccountId('google')) !== prevActive)) {
       deps.notifyPicker?.()
     }
     return success ? ok(`${enabled ? 'Enabled' : 'Disabled'} account ${resolved.id}`) : err(`Account ${arg} not found`)
@@ -223,11 +223,11 @@ export async function handlePool(deps: CommandDeps, ctx: CommandContext): Promis
     if (!pool) return err('Account pool not available')
     const resolved = resolveAccountId(pool, selector)
     if ('error' in resolved) return err(resolved.error)
-    const prevActive = pool.getActiveAccountId('google')
+    const prevActive = pool.peekActiveAccountId?.('google') ?? pool.getActiveAccountId('google')
     const success = pool.deleteAccount(resolved.id)
     if (success) {
       deps.store().cleanupStaleAccounts?.(new Set(pool.getAccounts().map((a) => a.id)))
-      if (!(typeof pool.onAccountSwitch === 'function' && pool.getActiveAccountId('google') !== prevActive)) {
+      if (!(typeof pool.onAccountSwitch === 'function' && (pool.peekActiveAccountId?.('google') ?? pool.getActiveAccountId('google')) !== prevActive)) {
         deps.notifyPicker?.()
       }
     }
@@ -263,3 +263,5 @@ export async function handlePool(deps: CommandDeps, ctx: CommandContext): Promis
 
   return err(`Unknown pool command \`${sub}\`.`)
 }
+
+export { resolveAccountId as resolvePoolAccountId }

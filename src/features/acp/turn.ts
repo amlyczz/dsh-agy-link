@@ -39,7 +39,7 @@ export interface AcpPromptOptions {
 
 const TERMINAL_TOOL_STATUS = new Set(['completed', 'failed', 'error', 'cancelled', 'canceled'])
 const FAILED_TOOL_STATUS = new Set(['failed', 'error', 'cancelled', 'canceled'])
-const SUBAGENT_TOOL_NAMES = new Set(['invoke_subagent', 'run_workflow', 'swarm'])
+const SUBAGENT_TOOL_NAMES = new Set(['invoke_subagent', 'run_workflow', 'swarm', 'swarm_wait'])
 const BG_HANDOFF_RE = /running as a background task|background task with task id:/i
 
 function hasCronExpression(input: unknown): boolean {

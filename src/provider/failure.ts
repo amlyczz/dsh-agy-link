@@ -15,6 +15,8 @@ import {
   looksLikeEligibilityFailure,
   looksLikeHardRateLimit,
   looksLikeHeadlessPermissionDenial,
+  looksLikeInvalidGeminiApiKey,
+  looksLikePrepaidBalanceEmpty,
   looksLikeTosViolation,
   looksLikeValidationRequired,
 } from '../common/types.ts'
@@ -92,6 +94,14 @@ function classifyPolicyOrQuota(c: FailureContext): AttemptFailure | null {
     }
   }
   const resultErr = c.parser.stats.lastResultError ?? ''
+  if (!c.transportFailure && (looksLikeInvalidGeminiApiKey(c.rawErrText) || looksLikeInvalidGeminiApiKey(resultErr))) {
+    const detail = detailText(c, brief(c.rawErrText))
+    return {
+      kind: 'error',
+      code: Err.AUTH,
+      message: 'Gemini API Key is invalid or expired' + (detail !== '' ? ': ' + detail : ''),
+    }
+  }
   if (looksLikeContextWindowExceeded(c.rawErrText) || looksLikeContextWindowExceeded(resultErr)) {
     return {
       kind: 'error',
@@ -105,6 +115,13 @@ function classifyPolicyOrQuota(c: FailureContext): AttemptFailure | null {
       kind: 'error',
       code: Err.ELIGIBILITY,
       message: ELIGIBILITY_ERROR_HINT + (detail !== '' ? ' (' + detail + ')' : ''),
+    }
+  }
+  if (!c.transportFailure && (looksLikePrepaidBalanceEmpty(c.rawErrText) || looksLikePrepaidBalanceEmpty(resultErr))) {
+    return {
+      kind: 'error',
+      code: Err.QUOTA,
+      message: 'Google AI prepaid / credit balance exhausted: ' + detailText(c, brief(c.rawErrText)),
     }
   }
   if (!c.transportFailure && (looksLikeTosViolation(c.rawErrText) || looksLikeTosViolation(resultErr))) {

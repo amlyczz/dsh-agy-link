@@ -26,7 +26,7 @@ export function syncPrimarySlotFromStore(
     respectExternalSignIn: opts.respectExternalSignIn === true,
     log: opts.log,
   }
-  const live = io.readSlot()
+  const live = io.readSlotFresh?.() ?? io.readSlot()
   if (isProtectedNonConsumerCredential(live, raw)) {
     opts.log('[agy-link] quota token sync skipped: preserving non-consumer / GCP credential in Windows slot')
     return false

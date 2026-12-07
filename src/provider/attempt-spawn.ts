@@ -5,6 +5,7 @@
 // first-event hand-off are one concern, and they own the "give the slot back"
 // path for spawn failures.
 import { LlmError } from '@deepseek-ai/dsh-llm'
+import { isGeminiKeyAccountId } from '../common/pool-types.ts'
 import { Err } from '../common/types.ts'
 import type { RunningProcess } from '../host/runner.ts'
 import { ensureIsolatedKeychain, startAgyProcess } from '../host/runner.ts'
@@ -45,7 +46,7 @@ function brief(s: string): string {
 function prepareIsolatedAccountHome(account: AttemptInput['account'], log?: (msg: string) => void): void {
   if (!account?.dir) return
   ensureIsolatedKeychain(account.dir)
-  if (!account.systemHome) readAccountCredential(accountTokenFilePath(account, account.dir), log)
+  if (!account.systemHome && !isGeminiKeyAccountId(account.id)) readAccountCredential(accountTokenFilePath(account, account.dir), log)
 }
 
 export interface SpawnedAttempt {

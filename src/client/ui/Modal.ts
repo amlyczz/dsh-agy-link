@@ -107,6 +107,17 @@ function attachWheelBlock(el: HTMLElement | null): () => void {
 	};
 }
 
+const escapeHandlers: Array<() => void> = [];
+
+/** Register a higher-priority Escape consumer (e.g. an open dropdown inside the modal). */
+export function registerEscapeHandler(close: () => void): () => void {
+	escapeHandlers.push(close);
+	return () => {
+		const idx = escapeHandlers.lastIndexOf(close);
+		if (idx >= 0) escapeHandlers.splice(idx, 1);
+	};
+}
+
 /** Generic full-screen console overlay: scrim + panel + header + scroll body. */
 export function Modal({ heading, closeLabel, onClose, ariaLabelledby, children }: ModalProps): unknown {
 	const scrimRef = useRef<HTMLElement | null>(null);
@@ -115,7 +126,14 @@ export function Modal({ heading, closeLabel, onClose, ariaLabelledby, children }
 	useEffect(() => {
 		const onKey = (e: any) => {
 			if (e.key === 'Escape') {
+				if (e.defaultPrevented) return;
+				e.preventDefault?.();
 				e.stopPropagation();
+				const top = escapeHandlers[escapeHandlers.length - 1];
+				if (top) {
+					top();
+					return;
+				}
 				onClose();
 			}
 		};
@@ -157,6 +175,7 @@ export function Modal({ heading, closeLabel, onClose, ariaLabelledby, children }
 					alignItems: 'center',
 					justifyContent: 'space-between',
 					padding: '14px 18px',
+					boxSizing: 'border-box',
 					borderBottom: '1px solid var(--agy-border-card)',
 					background: 'var(--agy-bg-header)',
 					color: 'var(--agy-text-primary)',
@@ -180,7 +199,7 @@ export function Modal({ heading, closeLabel, onClose, ariaLabelledby, children }
 					onClick: onClose,
 				}, uiIcon('x', 14, 'var(--agy-text-btn)')),
 			),
-			h('div', { className: 'agy-modal-body', style: { overflowY: 'auto', overscrollBehavior: 'contain', overflowAnchor: 'none', padding: '18px', flex: '1', minHeight: 0, background: 'var(--agy-bg-panel)' } },
+			h('div', { className: 'agy-modal-body', style: { overflowY: 'auto', overscrollBehavior: 'contain', overflowAnchor: 'none', padding: '0 14px 18px 14px', boxSizing: 'border-box', flex: '1', minHeight: 0, background: 'var(--agy-bg-panel)' } },
 				...(Array.isArray(children) ? children : [children]),
 			),
 		),

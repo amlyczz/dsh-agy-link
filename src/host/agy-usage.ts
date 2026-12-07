@@ -10,8 +10,11 @@
 // Everything here degrades to null/undefined: a missing binary, a hung spawn or
 // an unknown agy version must never break the system.
 import { tmpdir } from 'node:os'
-import type { FamilyQuotaInfo, ModelFamily } from '../common/pool-types.ts'
+import { isEpochZeroReset } from '../common/plan-tier.ts'
+import type { BankedQuotaReset, FamilyQuotaInfo, ModelFamily } from '../common/pool-types.ts'
 import { thirdPartyFamiliesForGroup } from '../domain/quota/buckets.ts'
+import { semverAtLeast } from '../domain/quota/identity.ts'
+import { parseBankedQuotaResets } from '../domain/quota/parse.ts'
 import { startAgyProcess } from './runner.ts'
 
 /** One window bucket as reported by `agy /usage`. */
@@ -24,6 +27,11 @@ export interface AgyUsageBucket {
   resetTime?: string
 }
 
+/** Parsed result of `agy usage` / `agy -p /usage`. */
+export interface AgyUsageResult {
+  groups: AgyUsageGroup[]
+  bankedResets?: BankedQuotaReset[]
+}
 /** One quota group as reported by `agy /usage`. */
 export interface AgyUsageGroup {
   name: string
@@ -42,17 +50,24 @@ function str(v: unknown): string | undefined {
 function normalizeBucket(raw: Record<string, unknown>): AgyUsageBucket | null {
   const id = str(raw.id)
   if (id === undefined) return null
+  const resetTime = str(raw.reset_time ?? raw.resetTime)
+  const remainingAmount = raw.remaining_amount ?? raw.remainingAmount
+  let remainingFraction = num(raw.remaining_fraction ?? raw.remainingFraction)
+  // Proto3 JSON serialization omits `0.0` fields while retaining `reset_time` or `remaining_amount: 0`.
+  if (remainingFraction === undefined && ((resetTime !== undefined && !isEpochZeroReset(resetTime)) || remainingAmount === 0)) {
+    remainingFraction = 0
+  }
   return {
     id,
     name: str(raw.name),
     window: (str(raw.window) ?? '').toLowerCase(),
-    remainingFraction: num(raw.remaining_fraction ?? raw.remainingFraction),
-    resetTime: str(raw.reset_time ?? raw.resetTime),
+    remainingFraction,
+    resetTime,
   }
 }
 
-/** Pull groups out of one `command_result` envelope. */
-function groupsFromCommandResult(parsed: Record<string, unknown>): AgyUsageGroup[] | null {
+/** Pull groups and banked resets out of one `command_result` envelope. */
+function usageResultFromCommandResult(parsed: Record<string, unknown>): AgyUsageResult | null {
   const command = parsed.command as Record<string, unknown> | undefined
   if (command === undefined || command.name !== 'usage') return null
   const data = command.data as Record<string, unknown> | undefined
@@ -74,7 +89,9 @@ function groupsFromCommandResult(parsed: Record<string, unknown>): AgyUsageGroup
     }
     groups.push({ name, description: str(group.description), buckets })
   }
-  return groups.length > 0 ? groups : null
+  if (groups.length === 0) return null
+  const bankedResets = parseBankedQuotaResets(data?.banked_resets ?? data?.bankedResets)
+  return { groups, bankedResets }
 }
 
 /**
@@ -87,7 +104,7 @@ function groupsFromCommandResult(parsed: Record<string, unknown>): AgyUsageGroup
  *
  * Returns null when nothing usable was found — callers keep their fallback data.
  */
-export function parseAgyUsageOutput(stdout: string): AgyUsageGroup[] | null {
+export function parseAgyUsageResult(stdout: string): AgyUsageResult | null {
   const lines = stdout.split(/\r?\n/)
   for (const line of lines) {
     const trimmed = line.trim()
@@ -101,10 +118,16 @@ export function parseAgyUsageOutput(stdout: string): AgyUsageGroup[] | null {
     if (parsed === null || typeof parsed !== 'object') continue
     const obj = parsed as Record<string, unknown>
     if (obj.event !== 'command_result') continue
-    const groups = groupsFromCommandResult(obj)
-    if (groups !== null) return groups
+    const result = usageResultFromCommandResult(obj)
+    if (result !== null) return result
   }
-  return parseUsageTextTable(stdout)
+  const groups = parseUsageTextTable(stdout)
+  return groups ? { groups } : null
+}
+
+/** Parse `agy -p /usage --output-format stream-json` / `agy usage` stdout into groups. */
+export function parseAgyUsageOutput(stdout: string): AgyUsageGroup[] | null {
+  return parseAgyUsageResult(stdout)?.groups ?? null
 }
 
 /** `<group>\t<label>\t<pct>%\t<reset>` rows; weekly labels carry "week". */
@@ -155,7 +178,9 @@ export function usageGroupsToFamilies(
   for (const group of groups) {
     const name = group.name.toLowerCase()
     const desc = (group.description ?? '').toLowerCase()
-    const hasArgonBucket = group.buckets.some((b) => b.id.toLowerCase().includes('argon'))
+    const hasArgonBucket = group.buckets.some(
+      (b) => b.id.toLowerCase().includes('argon') || (b.name ?? '').toLowerCase().includes('argon'),
+    )
     // A dedicated Argon POOL is proven only by the group NAME or a bucket id —
     // a shared "Gemini Models" group's description merely ENUMERATES its members
     // ("… Gemini 4 Argon …"), which is evidence of family membership, not of a
@@ -185,9 +210,7 @@ export function usageGroupsToFamilies(
         // Free accounts emit a protobuf zero-timestamp sentinel (`1970-01-01T00:00:00Z`)
         // on `3p-5h` to signal "no 5-hour bucket". Ignore that sentinel so weekly-only
         // cards reflect the real quota structure instead of a fake 100% 5h bar.
-        const resetMs = bucket.resetTime ? Date.parse(bucket.resetTime) : Number.NaN
-        const isEpochZero = Number.isFinite(resetMs) && resetMs <= 86_400_000
-        if (!isEpochZero) {
+        if (!isEpochZeroReset(bucket.resetTime)) {
           fiveHourFrac = bucket.remainingFraction
           fiveHourReset = bucket.resetTime
         }
@@ -238,18 +261,23 @@ export function mergeUsageFamilies(
   return merged
 }
 
-/** Spawn one `agy -p /usage` and parse its groups. Never throws, never rejects. */
-export async function readAgyUsage(opts: {
+export interface ReadAgyUsageOpts {
   bin: string
   env: NodeJS.ProcessEnv
+  agyVersion?: string | null
   timeoutMs?: number
   signal?: AbortSignal
   preemptAutoUpdate?: boolean
-}): Promise<AgyUsageGroup[] | null> {
+}
+
+async function spawnUsageCommand(
+  opts: ReadAgyUsageOpts,
+  args: string[],
+): Promise<{ result: AgyUsageResult | null; timedOut: boolean; aborted: boolean }> {
   try {
     const proc = startAgyProcess({
       bin: opts.bin,
-      args: ['-p', '/usage', '--output-format', 'stream-json'],
+      args,
       cwd: tmpdir(),
       timeoutMs: opts.timeoutMs ?? 20_000,
       signal: opts.signal,
@@ -257,7 +285,70 @@ export async function readAgyUsage(opts: {
       preemptAutoUpdate: opts.preemptAutoUpdate,
     })
     const outcome = await proc.outcome
-    return parseAgyUsageOutput(outcome.stdout)
+    return {
+      result: parseAgyUsageResult(outcome.stdout),
+      timedOut: outcome.timedOut,
+      aborted: outcome.aborted,
+    }
+  } catch {
+    return { result: null, timedOut: false, aborted: Boolean(opts.signal?.aborted) }
+  }
+}
+
+/**
+ * Spawn `agy usage` (agy >= 1.5.22) or fall back to `agy -p /usage` and parse
+ * quota groups + banked reset passes. Never throws, never rejects.
+ */
+export async function readAgyUsageResult(opts: ReadAgyUsageOpts): Promise<AgyUsageResult | null> {
+  if (semverAtLeast(opts.agyVersion, '1.5.22')) {
+    const direct = await spawnUsageCommand(opts, ['usage', '--output-format', 'stream-json'])
+    if (direct.result !== null) return direct.result
+    if (direct.timedOut || direct.aborted || opts.signal?.aborted) return null
+  }
+  return (await spawnUsageCommand(opts, ['-p', '/usage', '--output-format', 'stream-json'])).result
+}
+
+/** Spawn one `agy usage` / `agy -p /usage` and parse its groups. Never throws, never rejects. */
+export async function readAgyUsage(opts: ReadAgyUsageOpts): Promise<AgyUsageGroup[] | null> {
+  return (await readAgyUsageResult(opts))?.groups ?? null
+}
+
+/** Parse remaining AI credits from `agy -p /credits --output-format json` stdout. */
+export function parseAgyCreditsOutput(stdout: string): number | null {
+  const candidates = [stdout.trim(), ...stdout.split(/\r?\n/).map((l) => l.trim())]
+  for (const raw of candidates) {
+    if (!raw.startsWith('{')) continue
+    try {
+      const obj = JSON.parse(raw) as Record<string, unknown>
+      const cmd = obj.command as Record<string, unknown> | undefined
+      const data = (cmd?.name === 'credits' ? cmd.data : obj.data ?? obj) as Record<string, unknown> | undefined
+      const val = data?.remaining_credits ?? data?.remainingCredits ?? data?.balance ?? data?.credits
+      if (typeof val === 'number' && Number.isFinite(val)) return val
+      if (typeof val === 'string' && /^\d+(?:\.\d+)?$/.test(val.trim())) {
+        const n = Number(val.trim())
+        if (Number.isFinite(n)) return n
+      }
+    } catch {
+      // try next line
+    }
+  }
+  return null
+}
+
+/** Spawn `agy -p /credits --output-format json` and parse remaining AI credits. Never throws. */
+export async function readAgyCredits(opts: ReadAgyUsageOpts): Promise<number | null> {
+  try {
+    const proc = startAgyProcess({
+      bin: opts.bin,
+      args: ['-p', '/credits', '--output-format', 'json'],
+      cwd: tmpdir(),
+      timeoutMs: opts.timeoutMs ?? 15_000,
+      signal: opts.signal,
+      env: opts.env,
+      preemptAutoUpdate: opts.preemptAutoUpdate,
+    })
+    const outcome = await proc.outcome
+    return parseAgyCreditsOutput(outcome.stdout)
   } catch {
     return null
   }

@@ -196,6 +196,26 @@ export async function handleFork(deps: CommandDeps, ctx: CommandContext): Promis
   }
 
   if (rest === '') {
+    if (latest && deps.forkAcpSession) {
+      const forked = await deps.forkAcpSession({
+        sessionId: latest[1].conversationId,
+        cwd: workspaceRoot,
+        ...(ctx.invocation?.signal ? { signal: ctx.invocation.signal } : {}),
+      }).catch(() => null)
+      if (forked?.sessionId) {
+        if (sessionId) dropBindingsForSession(deps, sessionId)
+        deps.store().set(latest[0], {
+          conversationId: forked.sessionId,
+          lastMessageCount: 0,
+          updatedAt: Date.now(),
+          ...(latest[1].model ? { model: latest[1].model } : {}),
+        })
+        return ok(
+          `Forked ACP session → \`${forked.sessionId}\` (saved checkpoint \`${baseCheckpoint!.id}\` for prior conv \`${baseCheckpoint!.conversationId}\`).\n`
+          + `Run \`/agy fork restore ${baseCheckpoint!.id}\` at any time to return.`,
+        )
+      }
+    }
     dropBindingsForSession(deps, sessionId)
     if (!baseCheckpoint) {
       return ok('No existing agy binding to snapshot; the next turn will start a fresh conversation branch.')

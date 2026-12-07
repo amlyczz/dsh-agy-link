@@ -107,3 +107,83 @@ export function syncOrchestratorSettingsFileAt(
   if (merged === undefined || merged.trim() === '') return 'skipped'
   return tryWriteFileAtomic(file, merged.endsWith('\n') ? merged : merged + '\n') ? 'written' : 'skipped'
 }
+
+export interface AccountSettingsSyncOpts {
+  orchestrator?: OrchestratorSettingsPayload | undefined
+  clearRemovedSeats?: boolean
+  /** When `true`, writes `"useG1Credits": true`; when `false`, removes `"useG1Credits"` if set. */
+  useG1Credits?: boolean | undefined
+}
+
+/**
+ * Merge orchestrator seats and optional `useG1Credits` toggle into `<home>/.gemini/antigravity-cli/settings.json`.
+ * Never creates or touches a file when nothing needs to be written or cleared.
+ */
+export function syncAccountSettingsFileAt(file: string, opts: AccountSettingsSyncOpts): SettingsSyncResult {
+  const orchSeats = Boolean(opts.orchestrator && (opts.orchestrator.planner !== undefined || opts.orchestrator.executor !== undefined))
+  const wantOrchSync = orchSeats || Boolean(opts.clearRemovedSeats)
+  const wantG1 = opts.useG1Credits === true
+  const clearG1 = opts.useG1Credits === false
+  let base: string | undefined
+  if (existsSync(file)) {
+    try {
+      base = readFileSync(file, 'utf8')
+    } catch {
+      return 'skipped'
+    }
+  } else if (!orchSeats && !wantG1) {
+    return 'unchanged'
+  }
+
+  let workingDoc: Record<string, unknown> = {}
+  if (base !== undefined && base.trim() !== '') {
+    try {
+      const parsed: unknown = JSON.parse(base.trim())
+      if (!isPlainObject(parsed)) return 'skipped'
+      workingDoc = { ...parsed }
+    } catch {
+      return 'skipped'
+    }
+  }
+
+  let changed = false
+  if (wantOrchSync) {
+    const existing = isPlainObject(workingDoc.orchestrator) ? workingDoc.orchestrator : null
+    if (opts.clearRemovedSeats) {
+      const wantP = opts.orchestrator?.planner
+      const wantE = opts.orchestrator?.executor
+      if ((existing?.planner) !== wantP || (existing?.executor) !== wantE) {
+        const nextOrch: Record<string, unknown> = existing ? { ...existing } : {}
+        if (wantP === undefined) delete nextOrch.planner
+        else nextOrch.planner = wantP
+        if (wantE === undefined) delete nextOrch.executor
+        else nextOrch.executor = wantE
+        if (Object.keys(nextOrch).length === 0) delete workingDoc.orchestrator
+        else workingDoc.orchestrator = nextOrch
+        changed = true
+      }
+    } else if (orchSeats) {
+      const needP = opts.orchestrator!.planner !== undefined && existing?.planner !== opts.orchestrator!.planner
+      const needE = opts.orchestrator!.executor !== undefined && existing?.executor !== opts.orchestrator!.executor
+      if (needP || needE) {
+        workingDoc.orchestrator = {
+          ...(existing ?? {}),
+          ...(opts.orchestrator!.planner !== undefined ? { planner: opts.orchestrator!.planner } : {}),
+          ...(opts.orchestrator!.executor !== undefined ? { executor: opts.orchestrator!.executor } : {}),
+        }
+        changed = true
+      }
+    }
+  }
+
+  if (wantG1 && workingDoc.useG1Credits !== true) {
+    workingDoc.useG1Credits = true
+    changed = true
+  } else if (clearG1 && 'useG1Credits' in workingDoc) {
+    delete workingDoc.useG1Credits
+    changed = true
+  }
+
+  if (!changed) return 'unchanged'
+  return tryWriteFileAtomic(file, JSON.stringify(workingDoc, null, 2) + '\n') ? 'written' : 'skipped'
+}

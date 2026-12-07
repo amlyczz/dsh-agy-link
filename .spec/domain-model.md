@@ -6,8 +6,10 @@
 
 | 概念 | 定义 | 代码锚点 |
 | --- | --- | --- |
-| **Account（账号）** | 一个 Antigravity 登录身份。`Primary` 使用系统 HOME；`Isolated` 拥有独立 HOME 与独立 token。 | `ManagedAccount`（`common/pool-types.ts`） |
-| **Account Pool（账号池）** | 本机可轮换的账号集合 + 每族 active 指针 + 冷却/配额快照；持久化在 `pool.json`。 | `AccountPoolManager`（`host/pool.ts`） |
+| **Account（账号）** | 一个 Antigravity 登录身份。`Primary` 使用系统 HOME；`Isolated` 拥有独立 HOME 与独立 token；`gemini_api_key` 模式与 `pool_fallback` L3 层使用多密钥 `GeminiKeyPool`（虚拟账号 ID `gemini_api_key` 或 `gemini_key:<keyId>`）与专属按密钥隔离的 home。 | `ManagedAccount`、`GEMINI_KEY_ACCOUNT_ID`、`geminiKeyAccountId`（`common/pool-types.ts`、`common/routing-types.ts`） |
+| **Auth Mode（鉴权模式）** | 全局 3 态鉴权路由模式：`google_pool`（纯 Google OAuth 号池，可选开启 L2 AI Credits 兜底）、`pool_fallback`（OAuth + Key 混合池：`expiry_first` 走 `L1 pool_free -> L2 pool_credits <-> L3 gemini_api_key` 瀑布流，`manual_order` 按统一 `credentialOrder` 混排列表从上往下顺次切换并兜底 L2）与 `gemini_api_key`（直连 Gemini Developer API 密钥池）。 | `cfg.authMode`、`cfg.poolFallbackOrder`、`cfg.poolSelectionPolicy`、`cfg.credentialOrder`、`AuthMode`（`common/routing-types.ts`、`common/credential-order.ts`） |
+| **Route Tier（路由计费层）** | 单回合实际路由层：`pool_free`（L1 免费配额，显式抑制 `useG1Credits: false`）、`pool_credits`（L2 AI Credits 超额兜底，独立 `creditsCooldown`）、`gemini_api_key`（L3 Gemini API Key 密钥池，不静默降级非 Gemini 模型）。 | `RouteTier`、`resolveWaterfallRoute`（`domain/accounts/waterfall.ts`） |
+| **Account Pool（账号池）** | 本机可轮换的账号集合 + 每族 active 指针 + 冷却/配额/AI Credits (`useG1Credits` / `aiCreditsBalance` / `bankedResets`) 快照；持久化在 `pool.json`。 | `AccountPoolManager`（`host/pool.ts`） |
 | **Credential Slot（凭据槽）** | 同一时刻只允许一个 agy 进程占用的系统凭据/钥匙串资源；跨会话串行化。 | `acquireSlotLease` / `credentialSlotMutex` |
 | **Session Binding（会话绑定）** | DSH 会话 ↔ agy conversation 的映射，决定 `session/resume` 还是重建。 | `SessionStore`、`binding.conversationId` |
 | **Run / Attempt** | 一次 DSH 模型调用对应的一次 agy 运行；ACP 与 CLI 是两种 transport。 | `AttemptInput`、`runAcpAttempt`、`runAgyAttempt` |
@@ -49,7 +51,8 @@
 5. **无可用账号时必须显式报错**，严禁 `account = undefined` 回落系统主账号。
 6. **启动迁移**清掉历史遗留的「模型级 429 写出的族冷却」。
 7. **用户「清除冷却」** = 清该族冷却 + 该账号全部模型桶（`quotaGateClearedAt` 仅用于主动让路）。
-8. **同模型族严格单一活跃账号（防封号最高优先级）**：所有平台上的 `selectSessionAccount()` 一律严格跟随目标模型族当前的单一活跃账号（`pool.selectAccount(family, activeModel)` / `activeAccountIds[family]`）。`sessions.json` 中的历史会话绑定**绝不**压过或反向覆写 `activeAccountIds[family]`，也**绝不**在旧账号 5h 配额恢复后复活旧号造成同出口多号并发或全池乒乓；一旦发生换号（自动 429 轮换、低配额让路或手动切号），同族全部会话立即统一收敛到新活跃账号，并通过 `applyContextDigest` 自动交接上下文。同族内（含共享 `google` ↔ `argon`）也不做按窄能力拆号（禁止 `isInNarrowestTier` 分流）：只要当前锁定账号能服务请求模型就严格锁死，直到该账号不可用或确实不支持该模型才轮换。仅**不同模型族**（`google` vs `anthropic` vs `openai` vs 独立 `argon`）或生图场景的**单请求局部轮换**（`quotaModel` + `findAccount` + `avoidAccountIds`，不移动 `activeAccountIds[family]`）允许使用不同账号。
+8. **同模型族严格单一活跃账号（防封号最高优先级）**：支持 `poolSelectionPolicy`（`expiry_first` 快过期优先 vs `manual_order` 列表顺序，切换策略重置过期指针，显式手动置顶优先）；`sessions.json` 历史绑定绝不压过当前活跃指针；禁止同族内按窄能力拆号；除跨模型族与生图单请求局部轮换外，同族严格锁定单一活跃账号。
+9. **3 级瀑布流与统一混排顺次调度不变量**：`pool_fallback` 与开启 `useG1Credits` 的 `google_pool` 按 `resolveWaterfallRoute()` 调度。其中 `pool_fallback` + `manual_order` 走 `resolveUnifiedManualRoute()`（`domain/accounts/unified-waterfall.ts`），支持 Google OAuth 账号与 Gemini API Key 按 `credentialOrder`（`accId` / `gemini_key:<id>` / `gemini_api_key`）跨类型混排从上往下顺次切换，显式手动置顶时间戳（`manualPinAtByFamily` vs `keyPool.manualPinAt`，不与自动 `markAccountActive`/`markActive` 混淆）按族竞争优先；`expiry_first` 走 L1 `pool_free` →（按 `poolFallbackOrder`）L2 `pool_credits` ↔ L3 `gemini_api_key`。L1 强制抑制 `useG1Credits: false`；L2 豁免 L1 冷却与让路并独立记录 `creditsCooldown`，成功不清除 L1 冷却；L3/API Key 槽位仅服务纯 Gemini 模型，Claude / Orchestrator / Argon / GPT-OSS 绝不静默降级；高顺位槽位或 L1 重置后自动切回；`RoutingChangeBus` 在策略/模式/顺序/密钥池/冷却变更时毫秒级唤醒 `waitForPoolReset()`。 |
 
 ## 3. 传输与上下文
 
@@ -80,6 +83,7 @@
 | 族条下的「图片额度」行 | `quotas[family].models[]` 中 image 桶的剩余与 reset |
 | 「设为当前」 | `activeAccountIds[family]` 指针 |
 | 「清除冷却」 | 族冷却 + 模型桶 + 主动让路覆盖 |
+| 控制台 Tab 1–4 映射 | Tab 1（`accounts`：无顶部模式伪 Tab，动作工具栏含 `+ 添加 Google 账号` / `+ 添加 API Key` / 预热 / 刷新，下方同一列表按 `credentialOrder` 平行渲染 OAuth 与 `GeminiKeyCard` 卡片并在策略外只降对比度标「未参与当前策略」，`RoutingPolicyRows` 将 `authMode` 下拉策略选择器与调度/预热/Base URL 归组于 `section.poolSchedule`）/ Tab 2（`models`）/ Tab 3（`features`）/ Tab 4（`runtime`：执行/MCP/自动压缩 + 生态 + 对话存储清理） |
 
 ## 6. 文档索引
 

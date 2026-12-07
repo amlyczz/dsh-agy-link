@@ -160,6 +160,30 @@ function parseSettingsObject(
 }
 
 /**
+ * Merge a shallow settings patch (e.g. `{ orchestrator, useG1Credits }`) into
+ * an existing `agySettings` JSON object or file without clobbering unrelated keys.
+ */
+export function mergeAgySettingsPatch(
+  baseSettings: string | undefined,
+  patch: Record<string, unknown> | undefined,
+  readFile?: (filePath: string) => string,
+): string | undefined {
+  const trimmedBase = baseSettings?.trim() ?? ''
+  const entries = patch ? Object.entries(patch).filter(([, v]) => v !== undefined) : []
+  if (entries.length === 0) return trimmedBase !== '' ? trimmedBase : undefined
+  const baseObj = trimmedBase === '' ? undefined : parseSettingsObject(trimmedBase, readFile)
+  const merged: Record<string, unknown> = baseObj ? { ...baseObj } : {}
+  for (const [k, v] of entries) {
+    if (k === 'orchestrator' && isPlainObject(v) && isPlainObject(merged.orchestrator)) {
+      merged.orchestrator = { ...merged.orchestrator, ...v }
+    } else {
+      merged[k] = v
+    }
+  }
+  return JSON.stringify(merged)
+}
+
+/**
  * Merge `{ orchestrator }` into an existing `agySettings` JSON object or file
  * without clobbering unrelated keys.
  */
@@ -168,23 +192,9 @@ export function mergeOrchestratorIntoAgySettings(
   orchestrator: OrchestratorSettingsPayload | undefined,
   readFile?: (filePath: string) => string,
 ): string | undefined {
-  const trimmedBase = baseSettings?.trim() ?? ''
   if (!orchestrator || (orchestrator.planner === undefined && orchestrator.executor === undefined)) {
+    const trimmedBase = baseSettings?.trim() ?? ''
     return trimmedBase !== '' ? trimmedBase : undefined
   }
-  if (trimmedBase === '') {
-    return JSON.stringify({ orchestrator })
-  }
-  const baseObj = parseSettingsObject(trimmedBase, readFile)
-  if (!baseObj) {
-    return JSON.stringify({ orchestrator })
-  }
-  const existingOrch = isPlainObject(baseObj.orchestrator) ? baseObj.orchestrator : {}
-  return JSON.stringify({
-    ...baseObj,
-    orchestrator: {
-      ...existingOrch,
-      ...orchestrator,
-    },
-  })
+  return mergeAgySettingsPatch(baseSettings, { orchestrator }, readFile)
 }

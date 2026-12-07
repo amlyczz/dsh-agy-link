@@ -20,8 +20,9 @@
 1. 新测试落**被测代码所属层**的目录；只有同时断言 ≥2 层协作的用例才进 `integration/`。
 2. 单文件预算 ~600 行；超了就按行为切分，共享夹具抽到 `test/helpers/`。
 3. 命名 `<被测对象>.test.ts` 或 `<issue>-<主题>.test.ts`；领域目录内不重复领域名前缀。
-4. 任何写盘测试必须走 `test/helpers/sandbox-env.ts` 隔离 `HOME` / 账号池，禁止触碰真实 `~/.dsh`。
+4. 任何写盘测试必须走 `test/helpers/sandbox-env.ts`（或独立临时 `DSH_HOME`）隔离 `HOME` / 账号池，禁止触碰真实 `~/.dsh`。
 5. 新增目录要在 [../test/README.md](../test/README.md) 登记职责。
+6. 关键新增回归锚点（2026-12）：`test/features/acp/acp-session-fork-and-notfound.test.ts`、`test/features/ecosystem/ecosystem-1524-parity.test.ts`、`test/features/quota/banked-resets-and-credits.test.ts`、`test/host/gemini-key-mode.test.ts`、`test/transport/http-contract-extras.test.ts`、`test/client/zfold-responsive-and-ui-consistency.test.ts`。
 
 ## 3. 门禁
 
@@ -35,6 +36,9 @@
 | 覆盖率 | `npm run test:coverage` | 行 85% / 分支 80% / 函数 80% |
 
 `npm run verify` = check + arch + budget + build + test，是发版前的最小完整集合。
+
+- 新增代码若使单文件超过 600 行或顶层函数超过 120 行，**禁止添加 `scripts/budgets-allowlist.json` 豁免，也禁止靠删注释腾空间**。
+- 超限时按「纯函数 → 无状态分支 → 有状态协作」抽出独立模块，并保证 `check` / `lint:arch` / `lint:budget` / `build` / `test` 全绿。
 
 ## 4. 反模式
 

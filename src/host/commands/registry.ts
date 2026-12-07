@@ -4,6 +4,8 @@ import type { CommandResult } from '@deepseek-ai/dsh-commands'
 import { err, HELP, ok, type CommandContext, type CommandDeps, type CommandHandler } from './shared.ts'
 import { handleStatus } from './status.ts'
 import { handlePool } from './pool.ts'
+import { handlePoolExtras } from './pool-extras.ts'
+import { handleAuthModeAndGeminiKey } from './gemini-key.ts'
 import { handleAuth } from './auth.ts'
 import { handleConfig } from './config.ts'
 import { handleSession, handleGoal, handleClear } from './session.ts'
@@ -31,7 +33,9 @@ export const COMMAND_REGISTRY: readonly CommandEntry[] = [
     ],
     handle: handlePool,
   },
+  { subs: ['credits', 'reset-card'], handle: handlePoolExtras },
   { subs: ['auth', 'auth-status', 'auth-code', 'import', 'import-token'], handle: handleAuth },
+  { subs: ['auth-mode', 'fallback-order', 'pool-policy', 'gemini-key'], handle: handleAuthModeAndGeminiKey },
   { subs: ['models'], handle: handleModels },
   {
     subs: [

@@ -9,6 +9,7 @@
 //     blips became real auth failures and rotated the account away;
 //   - a transport failure returned WITHOUT a backoff, so the CLI fallback
 //     retried instantly into the same dead egress (the CLI path stamps one).
+import type { ResolvedBackgroundWork } from '../../common/background-types.ts'
 import type { ModelFamily } from '../../common/pool-types.ts'
 import {
   Err,
@@ -50,6 +51,25 @@ export interface PromptFailureInput {
   startedAt: number
   /** Trailing upstream/policy failure banner extracted by the turn loop, if any. */
   failureBanner?: string
+  resolvedInTurn?: ResolvedBackgroundWork
+  releaseHoldPin?: () => void
+}
+
+export function buildEmptyAcpTurnMessage(errText: string, logText: string, textOnly: string): string {
+  const first = (s: string) => s.trim().split(/\r?\n/, 1)[0]?.trim() ?? ''
+  const combined = `${errText} ${logText}`
+  const transport = isTransportFailure({
+    rawErrText: errText,
+    authFailureText: '',
+    stderrTail: errText,
+    stdoutHead: '',
+    runLogText: logText,
+  })
+  if (transport) return `ACP prompt returned an empty turn: ${first(combined) || 'transport failure'}`
+  if (looksLikeAuthFailure(combined)) {
+    return `ACP prompt returned an empty turn (authentication): ${first(combined)}`
+  }
+  return `ACP prompt returned an empty turn: ${first(textOnly) || 'agy produced no output for this request'}`
 }
 
 /** Join error fragments while dropping exact/substring duplicates already captured. */
@@ -125,6 +145,8 @@ export function buildPromptFailure(opts: PromptFailureInput): AcpPromptOutcome {
     cooledInLiveFamilies: opts.cooledInLiveFamilies,
     empty: !opts.sawRealOutput,
     keyringJitter: looksLikeAuthVerificationJitter(`${errText} ${logText}`),
+    ...(opts.resolvedInTurn === undefined ? {} : { resolvedInTurn: opts.resolvedInTurn }),
+    ...(opts.releaseHoldPin === undefined ? {} : { releaseHoldPin: opts.releaseHoldPin }),
   }
 }
 

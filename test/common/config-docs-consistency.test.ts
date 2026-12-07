@@ -28,7 +28,7 @@ function documentedRows(): { key: string; env: string; def: string }[] {
  */
 function sameDefault(documented: string, actual: unknown): boolean {
   // The value cell: up to the first " (" gloss, backticks and emphasis removed.
-  const d = documented.replace(/\s*\(.*?\)\s*$/, '').replace(/[`*_]/g, '').trim()
+  const d = documented.replace(/\s*\(.*?\)\s*$/, '').replace(/[`*]/g, '').replace(/^_+|_+$/g, '').trim()
   if (typeof actual === 'boolean') {
     // A platform-dependent default is written as "`true` on Windows, `false`
     // elsewhere" — accurate, and one of the two spellings is this platform's.

@@ -1,6 +1,6 @@
 // Pure extraction and formatting helpers for post-turn background wakeups.
 import type { Message } from '@deepseek-ai/dsh-llm'
-import type { ReadableRecordingLike } from '../../common/background-types.ts'
+import type { ReadableRecordingLike, ResolvedBackgroundWork } from '../../common/background-types.ts'
 import type { AgyEvent } from '../../common/types.ts'
 import { isAgyLinkNoticeSource } from '../../common/agy-link-source.ts'
 import { pick, unwrapMcpTool } from '../../provider/mirror/args.ts'
@@ -15,6 +15,7 @@ const BACKGROUND_TOOL_NAMES = new Set([
   'invoke_subagent',
   'run_workflow',
   'swarm',
+  'swarm_wait',
 ])
 
 export interface PendingScheduleSignal {
@@ -128,6 +129,8 @@ function normalizeTaskToken(raw: string): string {
 
 function isDetachedBackgroundCall(name: string, input: Record<string, unknown>, output: string): boolean {
   if (BACKGROUND_HANDOFF_RE.test(output)) return true
+  if (name === 'swarm_wait') return true
+  if (name === 'swarm' && (pick(input, 'action', 'Action') ?? '').toLowerCase() === 'add') return true
   if (BACKGROUND_TOOL_NAMES.has(name) && boolArg(input, 'IsDaemon', 'is_daemon', 'run_in_background', 'background')) {
     return true
   }
@@ -156,6 +159,7 @@ export function isBackgroundWakeupNotice(msg: Message | undefined): boolean {
 export function extractAttemptBackgroundSignals(
   rec: ReadableRecordingLike,
   now = Date.now(),
+  resolved?: ResolvedBackgroundWork,
 ): ExtractedBackgroundSignals {
   const schedules: PendingScheduleSignal[] = []
   const backgroundTools: PendingBackgroundToolSignal[] = []
@@ -192,6 +196,21 @@ export function extractAttemptBackgroundSignals(
         killedAt.set(normalizeTaskToken(taskId), i)
       }
       continue
+    }
+
+    if (name === 'swarm') {
+      const action = (pick(input, 'action', 'Action') ?? '').toLowerCase()
+      if (action === 'kill') {
+        const workerName = pick(input, 'name', 'Name')
+        if (workerName && !isFailedState(ev.state, ev.rawStatus)) {
+          const lower = normalizeTaskToken(workerName)
+          if (lower !== '') {
+            killedAt.set(lower, i)
+            if (!lower.startsWith('swarm:')) killedAt.set(`swarm:${lower}`, i)
+          }
+        }
+        continue
+      }
     }
 
     if (name === 'schedule') {
@@ -257,6 +276,7 @@ export function extractAttemptBackgroundSignals(
 
   const finishedInTurn = (taskId: string, afterIndex: number): boolean => {
     const token = normalizeTaskToken(taskId)
+    if (resolved?.tasks?.has(token)) return true
     const killIdx = killedAt.get(token)
     if (killIdx !== undefined && killIdx > afterIndex) return true
     for (let j = afterIndex + 1; j < rec.length; j++) {
@@ -280,9 +300,26 @@ export function extractAttemptBackgroundSignals(
     const detached = !stillLive && isDetachedBackgroundCall(call.name, call.input, output)
     if (!stillLive && !detached) continue
     const taskMatch = /\b(task-\d+)\b/i.exec(output) ?? /\b(task-\d+)\b/i.exec(JSON.stringify(call.input))
-    const taskId = taskMatch?.[1] ?? (typeof call.input.bgTaskId === 'string' ? call.input.bgTaskId : undefined)
+    const swarmWorker =
+      call.name === 'swarm' && (pick(call.input, 'action', 'Action') ?? '').toLowerCase() === 'add'
+        ? pick(call.input, 'name', 'Name')
+        : undefined
+    const taskId =
+      taskMatch?.[1] ??
+      (typeof call.input.bgTaskId === 'string'
+        ? call.input.bgTaskId
+        : swarmWorker ? `swarm:${swarmWorker.trim().toLowerCase()}` : undefined)
     if (!BACKGROUND_TOOL_NAMES.has(call.name) && taskId === undefined && !detached) continue
     if (taskId !== undefined && finishedInTurn(taskId, call.index)) continue
+    if (call.name === 'swarm_wait' && resolved?.swarms?.has('swarm_wait')) continue
+    if (taskId !== undefined && taskId.toLowerCase().startsWith('swarm:') && resolved?.swarms?.has(taskId.toLowerCase())) continue
+    if (call.name === 'invoke_subagent' && resolved?.subagents) {
+      const m =
+        /["']?conversation(?:Id|_id)["']?\s*[:=]\s*["']([A-Za-z0-9_-]{4,64})["']/i.exec(output) ??
+        /\bconversationId:\s*([A-Za-z0-9_-]{4,64})/i.exec(output)
+      const subId = m?.[1]
+      if (subId && resolved.subagents.has(subId)) continue
+    }
     const cmd = pick(call.input, 'CommandLine', 'command_line', 'command', 'cmd', 'Role', 'role', 'Description', 'description')
     backgroundTools.push({
       stepKey: call.event.stepKey,
@@ -294,6 +331,7 @@ export function extractAttemptBackgroundSignals(
   }
 
   for (const cand of scheduleCandidates) {
+    if (resolved?.schedules?.has(cand.item.stepKey)) continue
     const elapsed = Math.max(0, now - cand.ts)
     let sawSubstantialLaterWork = false
     for (let j = cand.index + 1; j < rec.length; j++) {

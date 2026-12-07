@@ -1,11 +1,12 @@
 // Tracks live in-flight runs and pre-spawn pending account assignments per DSH session.
-import type { ModelFamily } from '../common/pool-types.ts'
+import type { ModelFamily, RouteTier } from '../common/pool-types.ts'
 import type { ActiveRunView } from '../provider/prompt.ts'
 import type { RunRecording } from './recording.ts'
 
 export interface LiveSessionAccount {
   accountId: string
   family: ModelFamily
+  routeTier?: RouteTier
 }
 
 interface PendingEntry extends LiveSessionAccount {
@@ -87,9 +88,9 @@ export class ActiveRunTracker {
     }
   }
 
-  setPending(sessionKey: string, accountId: string, family: ModelFamily): symbol {
+  setPending(sessionKey: string, accountId: string, family: ModelFamily, routeTier?: RouteTier): symbol {
     const token = Symbol('pending-run')
-    this.pending.set(sessionKey, { accountId, family, token })
+    this.pending.set(sessionKey, { accountId, family, ...(routeTier !== undefined ? { routeTier } : {}), token })
     return token
   }
 
@@ -103,9 +104,11 @@ export class ActiveRunTracker {
     if (sessionKey === '') return undefined
     const live = this.active.get(sessionKey)
     if (live !== undefined && !live.isSettled && live.accountId !== undefined && live.family !== undefined) {
-      return { accountId: live.accountId, family: live.family }
+      return { accountId: live.accountId, family: live.family, ...(live.routeTier !== undefined ? { routeTier: live.routeTier } : {}) }
     }
     const pend = this.pending.get(sessionKey)
-    return pend !== undefined ? { accountId: pend.accountId, family: pend.family } : undefined
+    return pend !== undefined
+      ? { accountId: pend.accountId, family: pend.family, ...(pend.routeTier !== undefined ? { routeTier: pend.routeTier } : {}) }
+      : undefined
   }
 }

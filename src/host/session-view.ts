@@ -9,8 +9,19 @@ import type { HostServices } from './services.ts'
 import { latestAgyModelOf } from './service-helpers.ts'
 import { buildSessionView, type SessionView } from '../common/session-view.ts'
 import { modelFamilyOf, sharedArgonPeerFamily, type ManagedAccount, type ModelFamily } from '../common/pool-types.ts'
-import { stickyAccount } from '../provider/account-selection.ts'
+import {
+  extractGeminiKeyId,
+  geminiKeyAccountId,
+  GEMINI_KEY_ACCOUNT_ID,
+  isGeminiApiKeyCompatibleModel,
+  isGeminiKeyAccountId,
+  type RouteTier,
+} from '../common/routing-types.ts'
+import { explainGeminiKeyIneligibility, selectEligibleGeminiKey, type StoredGeminiKeyPool } from '../domain/keys/selection.ts'
 import { resolveEligibleActiveAccountId } from '../domain/accounts/selection.ts'
+import { resolveWaterfallRoute } from '../domain/accounts/waterfall.ts'
+import { readGeminiKeyPoolSnapshot, type GeminiKeyPoolManager } from './gemini-key-pool.ts'
+import { stickyAccount } from '../provider/account-selection.ts'
 
 /**
  * The model that governs THIS session:
@@ -35,31 +46,102 @@ export function resolveSessionModel(services: HostServices, sessionId: string): 
   return model
 }
 
-function liveSessionAccountId(
+interface LiveSessionInfo {
+  accountId: string
+  family: ModelFamily
+  routeTier?: RouteTier
+}
+
+function liveSessionInfo(
   services: HostServices,
   accounts: readonly ManagedAccount[],
   sessionId: string,
   family: ModelFamily,
-): string | undefined {
-  const fromTracker = services.adapter?.activeAccountForSession?.(sessionId)
-  const raw = fromTracker ?? (() => {
-    const rec = services.adapter?.getActiveRun?.(sessionId)
+): LiveSessionInfo | undefined {
+  const fromTracker = services.adapter?.activeAccountForSession?.(sessionId) as LiveSessionInfo | undefined
+  const raw: LiveSessionInfo | undefined = fromTracker ?? (() => {
+    const rec = services.adapter?.getActiveRun?.(sessionId) as
+      | { isSettled?: boolean; accountId?: string; family?: ModelFamily; routeTier?: RouteTier }
+      | undefined
     return rec && !rec.isSettled && rec.accountId && rec.family
-      ? { accountId: rec.accountId, family: rec.family }
+      ? { accountId: rec.accountId, family: rec.family, ...(rec.routeTier ? { routeTier: rec.routeTier } : {}) }
       : undefined
   })()
   if (raw === undefined) return undefined
+  if (isGeminiKeyAccountId(raw.accountId)) {
+    return raw.family === family
+      ? { accountId: raw.accountId, family: raw.family, routeTier: raw.routeTier ?? 'gemini_api_key' }
+      : undefined
+  }
   const acc = accounts.find((a) => a.id === raw.accountId)
   if (acc === undefined) return undefined
   if (raw.family === family || sharedArgonPeerFamily(acc, family) === raw.family) {
-    return acc.id
+    return { accountId: acc.id, family: raw.family, ...(raw.routeTier ? { routeTier: raw.routeTier } : {}) }
   }
   return undefined
+}
+
+function buildGeminiKeySessionView(
+  model: string,
+  family: ModelFamily | null,
+  key: { id: string; alias?: string } | undefined,
+  opts: { source: 'session' | 'predicted'; eligible: boolean; cooling: boolean; fallback: boolean },
+): SessionView {
+  return {
+    model,
+    family,
+    accountId: key ? geminiKeyAccountId(key.id) : GEMINI_KEY_ACCOUNT_ID,
+    alias: key?.alias?.trim() || 'Gemini Key',
+    email: '',
+    defaultAlias: false,
+    systemHome: false,
+    source: opts.source,
+    percent: null,
+    window: 'none',
+    stale: false,
+    cooling: opts.cooling,
+    eligible: opts.eligible,
+    routeTier: 'gemini_api_key',
+    fallback: opts.fallback,
+  }
+}
+
+function resolveKeyOnlySessionView(
+  services: HostServices,
+  sessionId: string,
+  model: string,
+  keyPool: StoredGeminiKeyPool,
+  now: number,
+): SessionView {
+  const fam: ModelFamily | null = model === '' ? null : modelFamilyOf(model)
+  const live = sessionId !== '' && fam !== null && fam !== 'unknown'
+    ? liveSessionInfo(services, [], sessionId, fam)
+    : undefined
+  const liveKey = live && isGeminiKeyAccountId(live.accountId)
+    ? keyPool.keys.find((k) => k.id === extractGeminiKeyId(live.accountId) || geminiKeyAccountId(k.id) === live.accountId)
+    : undefined
+  const compatible = model === '' ? true : isGeminiApiKeyCompatibleModel(model)
+  const eligibleKey = selectEligibleGeminiKey(keyPool, now)
+  const fallbackKey = keyPool.keys.find((k) => k.id === keyPool.activeKeyId) ?? keyPool.keys[0]
+  const cooling = compatible && eligibleKey === undefined && keyPool.keys.some((k) => explainGeminiKeyIneligibility(k, now) === 'cooldown')
+  return buildGeminiKeySessionView(model, fam, liveKey ?? eligibleKey ?? fallbackKey, {
+    source: 'session',
+    eligible: compatible && (liveKey !== undefined || eligibleKey !== undefined),
+    cooling,
+    fallback: false,
+  })
 }
 
 export function resolveSessionView(services: HostServices, sessionId: string): SessionView {
   const cfg = services.getConfig()
   const model = resolveSessionModel(services, sessionId)
+  const now = Date.now()
+  const keyPoolMgr = (services as HostServices & { geminiKeys?: GeminiKeyPoolManager }).geminiKeys
+  const keyPool = keyPoolMgr ? keyPoolMgr.getPool() : readGeminiKeyPoolSnapshot()
+  if (cfg.authMode === 'gemini_api_key') {
+    return resolveKeyOnlySessionView(services, sessionId, model, keyPool, now)
+  }
+
   const pool = services.pool
   let poolData = typeof pool?.getPoolData === 'function'
     ? pool.getPoolData(cfg.proxyUrl?.trim() || undefined)
@@ -67,14 +149,31 @@ export function resolveSessionView(services: HostServices, sessionId: string): S
   const accounts = typeof pool?.getAccounts === 'function'
     ? pool.getAccounts()
     : (poolData?.accounts ?? [])
+  const fam = model === '' ? 'unknown' : modelFamilyOf(model)
+
   let stickyId: string | undefined
-  if (model !== '' && sessionId !== '' && pool !== undefined) {
-    const family: ModelFamily = modelFamilyOf(model)
-    if (family !== 'unknown') {
-      stickyId = liveSessionAccountId(services, accounts, sessionId, family)
-      if (stickyId === undefined) {
+  let liveInfo: LiveSessionInfo | undefined
+  if (model !== '' && sessionId !== '' && fam !== 'unknown') {
+    liveInfo = liveSessionInfo(services, accounts, sessionId, fam)
+    if (liveInfo && isGeminiKeyAccountId(liveInfo.accountId)) {
+      const key = keyPool.keys.find((k) => k.id === extractGeminiKeyId(liveInfo!.accountId) || geminiKeyAccountId(k.id) === liveInfo!.accountId)
+      return buildGeminiKeySessionView(model, fam, key, {
+        source: 'session',
+        eligible: true,
+        cooling: false,
+        fallback: cfg.authMode === 'pool_fallback',
+      })
+    }
+    stickyId = liveInfo?.accountId
+    if (stickyId === undefined && pool !== undefined) {
+      const manualKeyPinNewer =
+        cfg.authMode === 'pool_fallback'
+        && cfg.poolSelectionPolicy === 'manual_order'
+        && Boolean(keyPool.activeKeyId)
+        && (keyPool.manualPinAt ?? 0) > Math.max(poolData?.manualPinAt ?? 0, poolData?.manualPinAtByFamily?.[fam] ?? 0)
+      if (!manualKeyPinNewer) {
         try {
-          const bound = stickyAccount({ pool, store: services.store }, family, sessionId, model)
+          const bound = stickyAccount({ pool, store: services.store, getConfig: () => cfg }, fam, sessionId, model)
           stickyId = bound?.id
         } catch {
           stickyId = undefined
@@ -82,16 +181,37 @@ export function resolveSessionView(services: HostServices, sessionId: string): S
       }
     }
   }
-  // The pool's `resolvedActiveAccountIds` is family-level (no model), so it
-  // may name an account that cannot serve this session's model. Refine an
-  // existing prediction with the model, matching what dispatch would pick;
-  // never invent one for a family the pool has no prediction for.
-  const fam = model === '' ? 'unknown' : modelFamilyOf(model)
+
+  if (liveInfo?.routeTier === 'pool_credits' && stickyId !== undefined) {
+    const acc = accounts.find((a) => a.id === stickyId)
+    if (acc) {
+      const view = buildSessionView({ poolData, accounts, model, stickyAccountId: acc.id, now })
+      return { ...view, cooling: false, eligible: true, routeTier: 'pool_credits', fallback: true, creditsBalance: acc.aiCreditsBalance ?? null }
+    }
+  }
+
+  if (stickyId === undefined && fam !== 'unknown' && poolData !== undefined &&
+      cfg.authMode === 'pool_fallback' && cfg.poolSelectionPolicy === 'manual_order') {
+    const decision = resolveWaterfallRoute({ cfg, poolData, ...(pool !== undefined ? { poolSource: pool } : {}), keyPool, family: fam, model, now })
+    if (decision.kind === 'selected' && decision.tier === 'gemini_api_key') {
+      return buildGeminiKeySessionView(model, fam, decision.key, { source: 'predicted', eligible: true, cooling: false, fallback: decision.fallback })
+    }
+    if (decision.kind === 'selected' && decision.tier === 'pool_free') {
+      const view = buildSessionView({ poolData, accounts, model, stickyAccountId: decision.account.id, now })
+      return { ...view, source: 'predicted', routeTier: 'pool_free', fallback: false }
+    }
+    if (decision.kind === 'selected' && decision.tier === 'pool_credits') {
+      const fb = buildSessionView({ poolData, accounts, model, stickyAccountId: decision.account.id, now })
+      return { ...fb, source: 'predicted', cooling: false, eligible: true, routeTier: 'pool_credits', fallback: true, creditsBalance: decision.account.aiCreditsBalance ?? null }
+    }
+  }
+
+  // Refine existing family prediction with the session's exact model without inventing one for unpinned families.
   if (poolData !== undefined && fam !== 'unknown' && pool !== undefined &&
       poolData.resolvedActiveAccountIds?.[fam] !== undefined) {
     let predicted: string | undefined
     try {
-      predicted = resolveEligibleActiveAccountId(accounts, poolData.activeAccountIds, fam, pool, Date.now(), model)
+      predicted = resolveEligibleActiveAccountId(accounts, poolData.activeAccountIds, fam, pool, now, model, undefined, cfg.poolSelectionPolicy)
     } catch {
       predicted = undefined
     }
@@ -100,5 +220,19 @@ export function resolveSessionView(services: HostServices, sessionId: string): S
     else delete resolved[fam]
     poolData = { ...poolData, resolvedActiveAccountIds: resolved }
   }
-  return buildSessionView({ poolData, accounts, model, stickyAccountId: stickyId })
+
+  const baseView = buildSessionView({ poolData, accounts, model, stickyAccountId: stickyId, now })
+  const needsWaterfallFallback =
+    baseView.accountId === null || baseView.cooling || !baseView.eligible || poolData?.resolvedActiveAccountIds?.[fam] === undefined
+  if (stickyId === undefined && fam !== 'unknown' && needsWaterfallFallback && poolData !== undefined) {
+    const decision = resolveWaterfallRoute({ cfg, poolData, ...(pool !== undefined ? { poolSource: pool } : {}), keyPool, family: fam, model, now })
+    if (decision.kind === 'selected' && decision.tier === 'pool_credits') {
+      const fb = buildSessionView({ poolData, accounts, model, stickyAccountId: decision.account.id, now })
+      return { ...fb, source: 'predicted', cooling: false, eligible: true, routeTier: 'pool_credits', fallback: true, creditsBalance: decision.account.aiCreditsBalance ?? null }
+    }
+    if (decision.kind === 'selected' && decision.tier === 'gemini_api_key') {
+      return buildGeminiKeySessionView(model, fam, decision.key, { source: 'predicted', eligible: true, cooling: false, fallback: true })
+    }
+  }
+  return { ...baseView, routeTier: 'pool_free', fallback: false }
 }

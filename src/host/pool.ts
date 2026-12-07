@@ -17,6 +17,7 @@ import {
   type AccountPlanTier,
   type AccountPlanTierSource,
   type AccountPoolData,
+  type BankedQuotaReset,
   type FamilyQuotaInfo,
   type ManagedAccount,
   type ModelFamily,
@@ -36,11 +37,13 @@ import {
   findPinnedCandidate,
   isAccountEligible,
   isModelQuotaClear,
-  orderByExpiry,
+  orderCandidates,
   pickEligibleAccount,
   resolveEligibleActiveAccountId,
   type AccountIneligibilityReason,
 } from '../domain/accounts/selection.ts'
+import { isAccountCreditsEligible } from '../domain/accounts/waterfall.ts'
+import type { PoolSelectionPolicy } from '../common/routing-types.ts'
 import { QUOTA_FAMILIES, normalizeModelFamily } from '../common/quota-bench.ts'
 import { resolveAccountPlanTier } from '../common/plan-tier.ts'
 import { detectSystemProxy } from './wincred.ts'
@@ -80,6 +83,13 @@ export class AccountPoolManager {
   onAccountRemoved?: (accountId: string) => void
   /** Callback fired after an account's quota snapshot is persisted. */
   onQuotaUpdated?: (account: ManagedAccount) => void
+  /** Callback fired whenever durable pool state changes (wakes waiting dispatches). */
+  onChange?: () => void
+  private policyGetter: () => PoolSelectionPolicy = () => 'expiry_first'
+
+  setPolicyGetter(getter: () => PoolSelectionPolicy): void {
+    this.policyGetter = getter
+  }
 
   setCatalog(catalog: {
     get(accountId?: string): { models?: readonly { id: string }[]; source?: string }
@@ -107,6 +117,7 @@ export class AccountPoolManager {
       ensureIsolatedKeychain,
       pool: this,
       selectAccount: (family, model) => this.selectAccount(family, model),
+      getPolicy: () => this.policyGetter(),
     })
     if (macFileAuthOnly()) {
       for (const account of this.data.accounts) {
@@ -146,20 +157,22 @@ export class AccountPoolManager {
 
   private persist(): void {
     this.data = this.store.persist(this.data)
+    this.onChange?.()
   }
 
   getPoolData(defaultProxy?: string): Readonly<AccountPoolData> {
     const sysProxy = defaultProxy || detectSystemProxy()
     const now = Date.now()
+    const policy = this.policyGetter()
     const resolvedActiveAccountIds: Partial<Record<ModelFamily, string>> = {}
     for (const fam of QUOTA_FAMILIES) {
-      const resolved = resolveEligibleActiveAccountId(this.data.accounts, this.data.activeAccountIds, fam, this, now)
+      const resolved = resolveEligibleActiveAccountId(this.data.accounts, this.data.activeAccountIds, fam, this, now, undefined, this.authStrikes, policy)
       if (resolved) resolvedActiveAccountIds[fam] = resolved
     }
     return {
       ...this.data,
       resolvedActiveAccountIds,
-      activeAccountId: this.getActiveAccountId('google'),
+      activeAccountId: this.peekActiveAccountId('google'),
       ...(sysProxy ? { systemProxy: sysProxy } : {}),
     }
   }
@@ -182,35 +195,17 @@ export class AccountPoolManager {
     return this.admin.commitStagingAccount(id, dir, alias, email, proxyUrl)
   }
 
-  cleanupStagingSlot(dir: string): void {
-    this.admin.cleanupStagingSlot(dir)
-  }
-
-  /** Remove every staging_* directory left behind by interrupted add-account attempts. */
-  sweepStaleStaging(): number {
-    return this.admin.sweepStaleStaging()
-  }
-
-  /**
-   * Sweep agy CLI log files older than maxDays (default: 7) across all managed account directories
-   * as well as the primary system ~/.gemini/antigravity-cli/log directory.
-   */
-  sweepOldLogs(maxDays = 7): number {
-    // The ACP transport passes --log-file and writes per-process logs into the
-    // plugin state dir; they follow the same retention window as agy's own
-    // cli-*.log files, otherwise a long-lived session accumulates them forever.
-    return sweepOldAgyLogs(this.data.accounts, homedir(), maxDays, Date.now(), [join(stateDir(), 'logs')])
-  }
-
-  /** Create a new isolated account slot and prepare its filesystem home. */
-  createAccountSlot(alias?: string): ManagedAccount {
-    return this.admin.createAccountSlot(alias)
-  }
+  cleanupStagingSlot(dir: string): void { this.admin.cleanupStagingSlot(dir) }
+  sweepStaleStaging(): number { return this.admin.sweepStaleStaging() }
+  sweepOldLogs(maxDays = 7): number { return sweepOldAgyLogs(this.data.accounts, homedir(), maxDays, Date.now(), [join(stateDir(), 'logs')]) }
+  createAccountSlot(alias?: string): ManagedAccount { return this.admin.createAccountSlot(alias) }
 
   deleteAccount(id: string): boolean {
     const wasActive = this.data.activeAccountIds?.google === id || this.data.lastActiveAccountId === id
     const ok = this.admin.deleteAccount(id)
     if (ok) {
+      this.unsupportedModels.delete(id)
+      this.authStrikes.delete(id)
       this.onAccountRemoved?.(id)
       const next = wasActive ? this.data.accounts.find((a) => a.enabled && !a.authRequired)?.id : undefined
       if (next) this.onAccountSwitch?.(next)
@@ -218,24 +213,14 @@ export class AccountPoolManager {
     return ok
   }
 
-  /** Explicit sign-in after a deliberate delete: the only way the primary row comes back. */
-  ensurePrimaryAccount(proxyUrl?: string, alias?: string): ManagedAccount {
-    // A freshly created slot carries the system proxy, as the first-install
-    // seed does; an existing row keeps whatever it already had.
-    return this.admin.ensurePrimaryAccount(proxyUrl || detectSystemProxy(), alias)
-  }
-
-  setAccountProxy(id: string, proxyUrl?: string): boolean {
-    return this.admin.setAccountProxy(id, proxyUrl)
-  }
-
-  setAccountAlias(id: string, alias: string): boolean {
-    return this.admin.setAccountAlias(id, alias)
-  }
-
-  setAccountPlanTier(id: string, tier: AccountPlanTier | undefined, source?: AccountPlanTierSource): boolean { return this.admin.setAccountPlanTier(id, tier, source) }
-
+  ensurePrimaryAccount(proxyUrl?: string, alias?: string): ManagedAccount { return this.admin.ensurePrimaryAccount(proxyUrl || detectSystemProxy(), alias) }
+  setAccountProxy(id: string, proxyUrl?: string): boolean { return this.admin.setAccountProxy(id, proxyUrl) }
+  setAccountAlias(id: string, alias: string): boolean { return this.admin.setAccountAlias(id, alias) }
+  setAccountPlanTier(id: string, tier: AccountPlanTier | undefined, source?: AccountPlanTierSource, opts?: { allowDowngrade?: boolean }): boolean { return this.admin.setAccountPlanTier(id, tier, source, opts) }
   setPlanTierOverride(id: string, tier: AccountPlanTier | undefined): boolean { return this.admin.setPlanTierOverride(id, tier) }
+  setAccountUseG1Credits(id: string, enabled: boolean | undefined): boolean { return this.admin.setAccountUseG1Credits(id, enabled) }
+  setAccountAiCredits(id: string, balance: number): boolean { return this.admin.setAccountAiCredits(id, balance) }
+  setAccountBankedResets(id: string, resets: BankedQuotaReset[] | undefined): boolean { return this.admin.setAccountBankedResets(id, resets) }
 
   setAccountEnabled(id: string, enabled: boolean): boolean {
     if (enabled && macFileAuthOnly() && this.getAccount(id)?.systemHome) return false
@@ -314,10 +299,10 @@ export class AccountPoolManager {
   }
 
   reorderAccounts(ids: string[]): boolean {
-    const prevActive = this.getActiveAccountId('google')
+    const prevActive = this.peekActiveAccountId('google')
     const ok = this.admin.reorderAccounts(ids)
     if (ok) {
-      const nextActive = this.getActiveAccountId('google')
+      const nextActive = this.peekActiveAccountId('google')
       if (nextActive && nextActive !== prevActive) {
         this.onAccountSwitch?.(nextActive)
       }
@@ -367,17 +352,13 @@ export class AccountPoolManager {
   }
 
   /** Returns the currently active and healthy account ID (see PoolAdmin). */
-  getActiveAccountId(family: ModelFamily = 'google', model?: string): string | undefined {
-    return this.admin.getActiveAccountId(family, model)
-  }
-
-  private orderByExpiry(
-    candidates: readonly ManagedAccount[],
-    family: ModelFamily,
-    fromId?: string,
-  ): ManagedAccount[] {
-    return orderByExpiry(this.data.accounts, candidates, family, fromId, Date.now())
-  }
+  peekActiveAccountId(family: ModelFamily = 'google', model?: string): string | undefined { return this.admin.peekActiveAccountId(family, model, this.policyGetter()) }
+  getActiveAccountId(family: ModelFamily = 'google', model?: string): string | undefined { return this.admin.getActiveAccountId(family, model) }
+  markCreditsAccountActive(id: string): void { this.admin.markCreditsAccountActive(id) }
+  recordCreditsSuccess(id: string): void { this.admin.recordCreditsSuccess(id) }
+  recordCreditsFailure(id: string, reason: string, opts?: { depleted?: boolean; advanceOnly?: boolean; serverResetTime?: string; useG1CreditsGlobal?: boolean; family?: ModelFamily }): string | null { return this.admin.recordCreditsFailure(id, reason, opts) }
+  resetActivePointersForPolicyChange(): void { this.admin.resetActivePointersForPolicyChange() }
+  isAccountCreditsEligible(acc: ManagedAccount, family: ModelFamily, useG1CreditsGlobal: boolean, model?: string, now = Date.now()): boolean { return isAccountCreditsEligible(acc, family, now, this, { useG1Credits: useG1CreditsGlobal }, model) }
 
   /**
    * Move the active pointer past `fromId` for one family WITHOUT cooling the
@@ -411,7 +392,8 @@ export class AccountPoolManager {
     reconcileCooldownsFromQuota(acc, prevQuotas, quotas, now)
     for (const famKey of freshlyExhaustedFamilies(acc, quotas, now)) {
       const famPinned = this.data.activeAccountIds?.[famKey]
-      if (famPinned === id || (famPinned === undefined && this.data.lastActiveAccountId === id)) {
+      const usesGoogleFallback = famKey === 'google' || (famKey === 'argon' && argonSharesGoogleGroup(acc))
+      if (famPinned === id || (famPinned === undefined && usesGoogleFallback && this.data.lastActiveAccountId === id)) {
         this.advanceAccount(id, famKey)
       }
       // Folded/shared Argon pool rides the Gemini bucket when no dedicated argon row exists.
@@ -422,7 +404,7 @@ export class AccountPoolManager {
     }
 
     this.persist()
-    this.onQuotaUpdated?.(acc)
+    this.onQuotaUpdated?.(this.getAccount(id) ?? acc)
   }
 
   /**
@@ -567,7 +549,7 @@ export class AccountPoolManager {
       }
       return activeCandidate
     }
-    const nextAccount: ManagedAccount = this.orderByExpiry(candidates, family, activeId)[0]!
+    const nextAccount: ManagedAccount = orderCandidates(this.data.accounts, candidates, family, activeId, now, this.authStrikes, this.policyGetter())[0]!
     this.commitSelectedAccount(nextAccount, family, activeId)
     return nextAccount
   }
@@ -582,6 +564,8 @@ export class AccountPoolManager {
       ...(avoid === undefined ? {} : { avoid }),
       ...(activeId === undefined ? {} : { activeId }),
       now: Date.now(),
+      authStrikes: this.authStrikes,
+      policy: this.policyGetter(),
     })
   }
 

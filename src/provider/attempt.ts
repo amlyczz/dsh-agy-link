@@ -12,13 +12,14 @@
 // credential-slot dispatch); the adapter calls runAgyAttempt from there.
 import { bindingWatermarks } from './prompt-binding.ts'
 import { LlmError, type Message } from '@deepseek-ai/dsh-llm'
-import type { BackgroundTurnObserver } from '../common/background-types.ts'
+import type { AcpAsyncHoldTiming, BackgroundTurnObserver } from '../common/background-types.ts'
 import type { AgyEvent, AgyTransportMode, PluginConfig } from '../common/types.ts'
 import type { AgyGenerateOptions } from '../common/protocol.ts'
 import { createToolWatchdog, type ToolWatchdog } from './tool-watchdog.ts'
 import { Err, isNonConsumableResultError, looksLikeTosViolation } from '../common/types.ts'
-import type { ManagedAccount, ModelFamily } from '../common/pool-types.ts'
+import type { ManagedAccount, ModelFamily, RouteTier } from '../common/pool-types.ts'
 import type { AccountPoolManager } from '../host/pool.ts'
+import type { GeminiKeyPoolManager } from '../host/gemini-key-pool.ts'
 import type { PromptPlan } from './prompt.ts'
 import { confirmedPrefix, type SystemWatermarks } from './system-budget.ts'
 import type { SessionBinding, SessionStore } from '../host/sessions.ts'
@@ -40,9 +41,9 @@ export { createAttemptSlot, type AttemptSlot } from './attempt-slot.ts'
 import { buildAgyEnv, pickProxy } from '../runtime/net/account-env.ts'
 import { markRequestDone } from '../runtime/agy/reaper.ts'
 import type { SpawnLimiter } from './spawn-limiter.ts'
-import { readFileSync } from 'node:fs'
-import { buildOrchestratorSettingsObject, isOrchestratorModel, mergeOrchestratorIntoAgySettings } from '../common/orchestrator.ts'
 import { resolveModelSlug } from '../host/models.ts'
+import { resolveEffectiveAgySettings } from './attempt-settings.ts'
+export { orchestratorSettingsCoveredByAcp, resolveEffectiveAgySettings } from './attempt-settings.ts'
 import { warnWatermarkDrop, type RunTelemetry } from './finalize.ts'
 import { SubagentTracker } from '../features/subagent/tracker.ts'
 import { appendConversationEvent } from '../features/subagent/task-activity.ts'
@@ -64,6 +65,7 @@ export interface AttemptDeps {
   /** Shared semaphore for cross-session concurrency (ADR-12). */
   acquire: (signal?: AbortSignal) => Promise<() => void>
   pool?: AccountPoolManager
+  geminiKeys?: GeminiKeyPoolManager
   runs: RunRegistry
   store: SessionStore
   log?: (msg: string) => void
@@ -98,6 +100,8 @@ export interface AttemptDeps {
   resolveAgyVersion?: () => Promise<string | null>
   /** Cross-turn background wake observer (tracks schedule timers & background tasks). */
   backgroundObserver?: BackgroundTurnObserver
+  /** Optional timing overrides for ACP in-turn async continuation hold (tests). */
+  acpHoldTiming?: AcpAsyncHoldTiming
   /**
    * Surface a user-visible ACP notice in the session (session reset, forced
    * session rebuild). Host-injected: the features layer cannot reach the
@@ -170,6 +174,7 @@ export interface AttemptInput {
   avoidAccountIds?: readonly string[]
   sessionAccountKey: string
   family: ModelFamily
+  routeTier?: RouteTier
   signal: AbortSignal | undefined
   agyOnEvent: ((ev: AgyEvent) => void) | undefined
   agent?: string
@@ -313,47 +318,6 @@ export function buildSpawnArgs(
   return { prompt, args, stdinPayload }
 }
 
-/**
- * Resolve effective `--settings` for an attempt: merges configured Orchestrator
- * planner/executor overrides when targeting an Orchestrator model.
- */
-export function resolveEffectiveAgySettings(
-  input: Pick<AttemptInput, 'activeModel' | 'agySettings' | 'cfg'>,
-  effortsForModel?: (modelId: string) => readonly string[] | null | undefined,
-): string | undefined {
-  const baseSettings = (input.agySettings ?? input.cfg.agySettings).trim()
-  const activeModel = input.activeModel === '' ? input.cfg.defaultModel : input.activeModel
-  const effectiveModel = resolveModelSlug(activeModel)
-  const orchestrator = isOrchestratorModel(effectiveModel)
-    ? buildOrchestratorSettingsObject(input.cfg, effortsForModel)
-    : undefined
-  return mergeOrchestratorIntoAgySettings(
-    baseSettings === '' ? undefined : baseSettings,
-    orchestrator,
-    (filePath) => readFileSync(filePath, 'utf8'),
-  )
-}
-
-/**
- * True when the ONLY reason `resolveEffectiveAgySettings` returns a value is
- * the Orchestrator planner/executor payload — i.e. the user has no free-form
- * `agySettings` of their own (issue #204).
- *
- * ACP has no `--settings` flag but reads `settings.json` at startup, and the
- * flag accepts exactly the same "settings.json keys". So an orchestrator-only
- * payload is covered by writing that file, and routing does not need to force
- * the batch CLI. A user's own agySettings stay on the CLI path: persisting them
- * into every account's settings.json would silently outlive one call.
- */
-export function orchestratorSettingsCoveredByAcp(
-  input: Pick<AttemptInput, 'activeModel' | 'agySettings' | 'cfg'>,
-): boolean {
-  if ((input.agySettings ?? input.cfg.agySettings).trim() !== '') return false
-  const activeModel = input.activeModel === '' ? input.cfg.defaultModel : input.activeModel
-  if (!isOrchestratorModel(resolveModelSlug(activeModel))) return false
-  return buildOrchestratorSettingsObject(input.cfg) !== undefined
-}
-
 export interface AttemptRecorder {
   rec: RunRecording
   parser: StreamJsonParser
@@ -391,6 +355,15 @@ function resolveFallbackConversationId(
   return outcome.conversationId
 }
 
+function safeEmitEvent(onEvent: ((ev: AgyEvent) => void) | undefined, ev: AgyEvent): void {
+  if (typeof onEvent !== 'function') return
+  try {
+    onEvent(ev)
+  } catch {
+    // contained: a listener must never break the stream
+  }
+}
+
 /** Create the recording, parser, HOME snapshot and tool watchdog for one run. */
 export function createAttemptRecorder(
   deps: AttemptDeps,
@@ -398,13 +371,14 @@ export function createAttemptRecorder(
   account: ManagedAccount | undefined,
   initialConversationId?: string,
   trackSubagents = true,
-  quotaCtx?: { family: ModelFamily; activeModel: string },
+  quotaCtx?: { family: ModelFamily; activeModel: string; routeTier?: RouteTier },
   isBackgroundAux = false,
 ): AttemptRecorder {
   const rec = deps.runs.create()
   rec.accountHome = account && account.dir ? account.dir : undefined
   rec.accountId = account?.id
   rec.family = quotaCtx?.family
+  rec.routeTier = quotaCtx?.routeTier
   const conversationsDir = conversationsDirFor(rec.accountHome)
   const before = snapshotConversations(conversationsDir)
   const parser = new StreamJsonParser()
@@ -415,9 +389,13 @@ export function createAttemptRecorder(
   const quotaCtrl = quotaCtx
     ? createLiveQuotaController({
         pool: deps.pool,
+        geminiKeys: deps.geminiKeys,
         account,
         inputFamily: quotaCtx.family,
         activeModel: quotaCtx.activeModel,
+        authMode: cfg.authMode,
+        useG1Credits: cfg.useG1Credits,
+        ...(quotaCtx.routeTier !== undefined ? { routeTier: quotaCtx.routeTier } : {}),
         emitNotice: (stepKey, text) => rec.append({ kind: 'step', stepKey, stepKind: 'subagent', text, raw: {} }),
         onTriggerKill: () => {
           if (attachedProc) attachedProc.kill('quota')
@@ -476,26 +454,14 @@ export function createAttemptRecorder(
         watchdog.trackStep(ev)
         rec.append(ev)
         reportDirectToolQuota(quotaCtrl, ev)
-        if (typeof onEvent === 'function') {
-          try {
-            onEvent(ev)
-          } catch {
-            // contained: a listener must never break the stream
-          }
-        }
+        safeEmitEvent(onEvent, ev)
       }
     },
     drain: (onEvent) => {
       for (const ev of parser.flush()) {
         if (ev.kind === 'result') noteResult(ev)
         rec.append(ev)
-        if (typeof onEvent === 'function') {
-          try {
-            onEvent(ev)
-          } catch {
-            // contained
-          }
-        }
+        safeEmitEvent(onEvent, ev)
       }
     },
     flushTracker: () => {

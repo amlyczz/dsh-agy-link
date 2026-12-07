@@ -14,7 +14,7 @@
 // DSH message list alone — retries and replays stay idempotent with no
 // mutable per-stream state.
 import { randomUUID } from 'node:crypto'
-import type { ModelFamily } from '../common/pool-types.ts'
+import type { ModelFamily, RouteTier } from '../common/pool-types.ts'
 import type { AgyEvent, RawUsage } from '../common/types.ts'
 import {
   AGY_CALL_PREFIX,
@@ -95,6 +95,8 @@ export class RunRecording {
   accountId: string | undefined = undefined
   /** Quota family serving this run. */
   family: ModelFamily | undefined = undefined
+  /** Waterfall tier serving this run. */
+  routeTier: RouteTier | undefined = undefined
 
   /**
    * Index of the event where the most recent span CUT (the last event the

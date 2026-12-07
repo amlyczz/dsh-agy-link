@@ -4,6 +4,7 @@ import { win, WRITE_TIMEOUT_MS } from '../api.ts';
 import type { AccountPoolData } from '../../common/pool-types.ts';
 import type { QuotaFamily } from '../../common/quota-bench.ts';
 import { type EffortLabels } from '../config-options.ts';
+import { resolveConsoleHealth, type ConsoleHealth } from '../health.ts';
 import { effortLabel } from '../../common/reasoning.ts';
 import { useAgyTranslation, type LocaleLike, type Translator } from '../hooks/useTranslation.ts';
 import { useAccounts } from '../hooks/useAccounts.ts';
@@ -17,7 +18,9 @@ import { S } from '../styles.ts';
 import { Button } from '../ui/Button.ts';
 import { Spinner } from '../ui/Spinner.ts';
 import { Toast, type ToastNotice, type ToastType } from '../ui/Toast.ts';
+import type { GeminiKeySavePayload } from '../../common/routing-types.ts';
 import { renderConsoleTabContent, type ConsoleTabId } from './ConsoleTabs.ts';
+import { AddGeminiKeyForm } from './GeminiKeyCard.ts';
 import { IMAGE_CLI_SAMPLE } from './ImageSettingsRows.ts';
 
 let rememberedConsoleTab: ConsoleTabId = 'accounts';
@@ -90,6 +93,7 @@ export function createSettingsSection(locale: LocaleLike): (props?: SettingsSect
 		const [expandedModels, setExpandedModels] = useState<Record<string, boolean>>({});
 		const [optimisticActiveByFamily, setOptimisticActiveByFamily] = useState<Partial<Record<QuotaFamily, string>>>({});
 		const [activeTab, setActiveTabState] = useState<ConsoleTabId>(() => rememberedConsoleTab);
+		const [addTab, setAddTab] = useState<'browser' | 'token' | 'api_key'>('browser');
 
 		const selectTab = (tab: ConsoleTabId): void => {
 			rememberedConsoleTab = tab;
@@ -136,27 +140,23 @@ export function createSettingsSection(locale: LocaleLike): (props?: SettingsSect
 		};
 
 		const toggleExpand = (accId: string) => setExpandedModels((prev) => ({ ...prev, [accId]: !prev[accId] }));
-		const authPhase = status?.auth?.phase ?? 'unknown';
-		const pool = status?.pool;
-		const catalogModels = status?.catalogModels ?? [];
-		const accounts = pool?.accounts ?? [];
-
-		if (status === null) {
-			return h('div', { style: { ...S.container!, minHeight: '120px', display: 'flex', alignItems: 'center', justifyContent: 'center' } },
-				h('span', { style: S.muted }, Spinner(), t('status.loading')),
+		if (!status) {
+			return h('div', { className: 'agy-console', style: S.container },
+				h('div', { style: { display: 'flex', alignItems: 'center', gap: '8px', padding: '16px', color: 'var(--agy-text-muted)', fontSize: '12.5px' } },
+					h(Spinner, { size: 14 }),
+					h('span', null, t('status.loading')),
+				),
 			);
 		}
+		const pool: AccountPoolData | undefined = status.pool ?? undefined;
+		const accounts = pool?.accounts ?? [];
+		const catalogModels = status.catalogModels ?? [];
+		const health = resolveConsoleHealth(status);
+		const isWarmupAllBusy = loadingAction === 'warmup:all' || (status.warmupState?.running === true && status.warmupState.scope === 'all');
+		const isRefreshAllBusy = loadingAction === 'refresh:all' || status.quotaRefreshAll === true;
 
 		return h('div', { className: 'agy-console', style: S.container },
-			renderHeader(t, authPhase === 'ok' || accounts.length > 0, auth.addingAccount, loadingAction !== null,
-				loadingAction === 'warmup:all' || (status.warmupState?.running === true && status.warmupState.scope === 'all'),
-				loadingAction === 'refresh:all' || status.quotaRefreshAll === true,
-				{
-					onAdd: () => { selectTab('accounts'); auth.setAddingAccount(true); },
-					onWarmupAll: () => void accountActions.warmupAccount(),
-					onRefreshAll: () => void accountActions.refreshQuota(),
-				},
-			),
+			_props?.isModal === true ? null : renderHeader(t, health),
 			h(Toast, { toast, onClose: clearToast, t }),
 			renderConsoleTabContent({
 				t, activeTab, onSelectTab: selectTab, status, pool, accounts,
@@ -164,7 +164,7 @@ export function createSettingsSection(locale: LocaleLike): (props?: SettingsSect
 				hiddenModelSet,
 				selectedModelSet,
 				loadingAction, effortLabels: effortLabels(t),
-				addAccountSection: renderAddAccountSection(t, auth, pool, loadingAction !== null, loadingAction),
+				addAccountSection: renderAddAccountSection(t, auth, pool, loadingAction, addTab, setAddTab, accountActions.saveGeminiKey),
 				proxyInputs, setProxyInputs, editingProxyId, setEditingProxyId,
 				aliasInputs, setAliasInputs, editingAliasId, setEditingAliasId,
 				expandedModels, toggleExpand, optimisticActiveByFamily,
@@ -172,44 +172,30 @@ export function createSettingsSection(locale: LocaleLike): (props?: SettingsSect
 				setCfg: config.setCfg, setMode: config.setMode, setSelectedModels: config.setSelectedModels,
 				setHiddenModels: (ids: ReadonlyArray<string>) => config.setCfg('hiddenModels', [...ids]),
 				copyImageCommand, showToast,
+				addingAccount: auth.addingAccount,
+				isWarmupAllBusy,
+				isRefreshAllBusy,
+				onAddAccount: () => { selectTab('accounts'); setAddTab('browser'); auth.setImportMode(false); auth.setAddingAccount(true); },
+				onAddApiKey: () => { selectTab('accounts'); setAddTab('api_key'); auth.setAddingAccount(true); },
+				onWarmupAll: () => void accountActions.warmupAccount(),
+				onRefreshAll: () => void accountActions.refreshQuota(),
 			}),
 		);
 	};
 }
 
-function renderHeader(
-	t: Translator,
-	isAuthed: boolean,
-	addingAccount: boolean,
-	isBusy: boolean,
-	isWarmupAllBusy: boolean,
-	isRefreshAllBusy: boolean,
-	actions: { onAdd: () => void; onWarmupAll: () => void; onRefreshAll: () => void },
-): unknown {
+function renderHeader(t: Translator, health: ConsoleHealth): unknown {
+	const badgeLabel = health.isReady
+		? t('status.ready')
+		: (health.state === 'warn' ? t('status.cooldown') : t('status.needsAuth'));
 	return h('div', { style: S.headerCard },
 		h('div', { style: { display: 'flex', alignItems: 'center', gap: '8px' } },
 			agyIcon(18),
 			h('span', { style: { fontWeight: 700, fontSize: '14px', color: 'var(--agy-text-primary)' } }, 'Antigravity'),
-			h('span', { style: isAuthed ? S.badgeReady : S.badgeUnready }, isAuthed ? t('status.ready') : t('status.needsAuth')),
-		),
-		h('div', { className: 'agy-header-actions', style: { display: 'flex', gap: '6px', alignItems: 'center', flexWrap: 'wrap', maxWidth: '100%' } },
-			!addingAccount ? h(Button, {
-				variant: 'primary', size: 'sm', className: 'agy-btn',
-				style: { gap: '4px', height: '24px', padding: '2px 8px', fontSize: '11.5px' },
-				onClick: actions.onAdd,
-			}, uiIcon('plus', 12, '#ffffff'), ` ${t('account.add')}`) : null,
-			h(Button, {
-				variant: 'default', size: 'sm', className: 'agy-btn',
-				style: { gap: '4px', height: '24px', padding: '2px 8px', fontSize: '11.5px' },
-				disabled: isBusy || isWarmupAllBusy,
-				onClick: actions.onWarmupAll,
-			}, ...(isWarmupAllBusy ? [Spinner(), t('header.warmingUp')] : [uiIcon('flame', 12, '#f97316'), ` ${t('header.warmup')}`])),
-			h(Button, {
-				variant: 'default', size: 'sm', className: 'agy-btn',
-				style: { gap: '4px', height: '24px', padding: '2px 8px', fontSize: '11.5px' },
-				disabled: isBusy || isRefreshAllBusy,
-				onClick: actions.onRefreshAll,
-			}, ...(isRefreshAllBusy ? [Spinner(), t('header.refreshing')] : [uiIcon('refresh', 12, 'var(--agy-text-btn)'), ` ${t('header.refreshQuota')}`])),
+			h('span', { style: health.isReady ? S.badgeReady : S.badgeUnready },
+				h('span', { style: { display: 'inline-block', width: '6px', height: '6px', borderRadius: '50%', background: health.color } }),
+				badgeLabel,
+			),
 		),
 	);
 }
@@ -218,9 +204,9 @@ function renderTokenImportForm(
 	t: Translator,
 	auth: ReturnType<typeof useAuthFlow>,
 	pool: AccountPoolData | undefined,
-	isBusy: boolean,
 	loadingAction: string | null,
 ): unknown {
+	const busy = loadingAction === 'pool:importToken';
 	return h('div', null,
 		h('div', { style: { display: 'flex', flexDirection: 'column', gap: '8px', marginBottom: '12px' } },
 			h('textarea', {
@@ -249,9 +235,9 @@ function renderTokenImportForm(
 			h(Button, {
 				variant: 'primary', className: 'agy-btn',
 				style: { gap: '4px' },
-				disabled: isBusy || !auth.tokenInput.trim(),
+				disabled: busy || !auth.tokenInput.trim(),
 				onClick: () => void auth.handleImportToken(),
-			}, ...(loadingAction === 'pool:importToken' ? [Spinner(), t('auth.importingToken')] : [uiIcon('arrowDown', 12, '#ffffff'), ` ${t('auth.importToken')}`])),
+			}, ...(busy ? [Spinner(), t('auth.importingToken')] : [uiIcon('arrowDown', 12, '#ffffff'), ` ${t('auth.importToken')}`])),
 			h(Button, {
 				variant: 'default', className: 'agy-btn',
 				onClick: () => void auth.handleCancelAddAccount(),
@@ -264,10 +250,10 @@ function renderBrowserOAuthForm(
 	t: Translator,
 	auth: ReturnType<typeof useAuthFlow>,
 	pool: AccountPoolData | undefined,
-	isBusy: boolean,
 	loadingAction: string | null,
 ): unknown {
 	const { flowPhase, poolAuth } = auth;
+	const busy = loadingAction === 'pool:beginAdd';
 	return h('div', null,
 		h('div', { style: { display: 'flex', flexDirection: 'column', gap: '8px', marginBottom: '12px' } },
 			h('input', {
@@ -289,9 +275,9 @@ function renderBrowserOAuthForm(
 			h(Button, {
 				variant: 'primary', className: 'agy-btn',
 				style: { gap: '4px' },
-				disabled: isBusy,
+				disabled: busy,
 				onClick: () => void auth.handleBeginAddAccount(),
-			}, ...(loadingAction === 'pool:beginAdd' ? [Spinner(), t('auth.openingBrowser')] : [uiIcon('externalLink', 12, '#ffffff'), ` ${t('auth.openBrowser')}`])),
+			}, ...(busy ? [Spinner(), t('auth.openingBrowser')] : [uiIcon('externalLink', 12, '#ffffff'), ` ${t('auth.openBrowser')}`])),
 			h(Button, {
 				variant: 'default', className: 'agy-btn',
 				onClick: () => void auth.handleCancelAddAccount(),
@@ -306,10 +292,10 @@ function renderBrowserOAuthForm(
 function renderWaitingCodeForm(
 	t: Translator,
 	auth: ReturnType<typeof useAuthFlow>,
-	isBusy: boolean,
 	loadingAction: string | null,
 ): unknown {
 	const { flowPhase, poolAuth } = auth;
+	const busy = loadingAction === 'pool:completeAdd';
 	return h('div', null,
 		h('div', { style: { display: 'flex', alignItems: 'center', color: 'var(--agy-text-secondary)', marginBottom: '8px', lineHeight: 1.5, fontSize: '12px' } },
 			Spinner(),
@@ -325,7 +311,7 @@ function renderWaitingCodeForm(
 		h('div', { style: { color: 'var(--agy-text-tertiary)', marginBottom: '6px', fontSize: '11px', fontWeight: 500 } },
 			t('auth.pasteHint'),
 		),
-		h('div', { style: { display: 'flex', gap: '8px' } },
+		h('div', { style: { display: 'flex', gap: '8px', flexWrap: 'wrap' } },
 			h('input', {
 				style: S.input,
 				value: auth.authCodeInput,
@@ -336,9 +322,9 @@ function renderWaitingCodeForm(
 			h(Button, {
 				variant: 'primary', className: 'agy-btn',
 				style: { gap: '4px' },
-				disabled: isBusy || !auth.authCodeInput.trim(),
+				disabled: busy || !auth.authCodeInput.trim(),
 				onClick: () => void auth.handleCompleteAddAccount(),
-			}, ...(loadingAction === 'pool:completeAdd' ? [Spinner(), t('auth.activating')] : [uiIcon('check', 12, '#ffffff'), ` ${t('auth.activate')}`])),
+			}, ...(busy ? [Spinner(), t('auth.activating')] : [uiIcon('check', 12, '#ffffff'), ` ${t('auth.activate')}`])),
 			h(Button, {
 				variant: 'default', className: 'agy-btn',
 				onClick: () => void auth.handleCancelAddAccount(),
@@ -351,37 +337,53 @@ function renderAddAccountSection(
 	t: Translator,
 	auth: ReturnType<typeof useAuthFlow>,
 	pool: AccountPoolData | undefined,
-	isBusy: boolean,
 	loadingAction: string | null,
+	addTab: 'browser' | 'token' | 'api_key',
+	setAddTab: (tab: 'browser' | 'token' | 'api_key') => void,
+	saveGeminiKey: (payload: GeminiKeySavePayload) => Promise<boolean>,
 ): unknown {
 	const { addingAccount, flowActive } = auth;
 	if (!addingAccount) return null;
-	return h('div', { style: S.authModal, role: 'group', 'aria-label': t('account.add') },
+	const activeAddTab = flowActive ? 'browser' : addTab;
+	return h('div', { style: S.authModal, role: 'group', 'aria-label': t('account.addCredential') },
 		h('div', { style: { display: 'flex', alignItems: 'center', justifyContent: 'space-between', marginBottom: '12px', flexWrap: 'wrap', gap: '8px' } },
 			h('div', { style: { fontWeight: 700, fontSize: '13.5px', display: 'flex', alignItems: 'center', gap: '6px', color: 'var(--agy-text-primary)' } },
-				uiIcon('plus', 13, 'var(--agy-btn-primary-bg)'),
-				t('account.add'),
+				uiIcon('plus', 13, 'var(--agy-bg-btn-primary)'),
+				activeAddTab === 'api_key' ? t('geminiKey.addBtn') : t('account.add'),
 			),
-			!flowActive ? h('div', { style: { display: 'flex', gap: '4px' } },
+			!flowActive ? h('div', { style: { display: 'flex', gap: '4px', flexWrap: 'wrap' } },
 				h(Button, {
-					variant: !auth.importMode ? 'primary' : 'default',
+					variant: activeAddTab === 'browser' ? 'primary' : 'default',
 					size: 'sm', className: 'agy-btn',
 					style: { height: '22px', fontSize: '11px', padding: '1px 8px' },
-					onClick: () => auth.setImportMode(false),
+					onClick: () => { setAddTab('browser'); auth.setImportMode(false); },
 				}, t('auth.browserTab')),
 				h(Button, {
-					variant: auth.importMode ? 'primary' : 'default',
+					variant: activeAddTab === 'token' ? 'primary' : 'default',
 					size: 'sm', className: 'agy-btn',
 					style: { height: '22px', fontSize: '11px', padding: '1px 8px' },
-					onClick: () => auth.setImportMode(true),
+					onClick: () => { setAddTab('token'); auth.setImportMode(true); },
 				}, t('auth.tokenTab')),
+				h(Button, {
+					variant: activeAddTab === 'api_key' ? 'primary' : 'default',
+					size: 'sm', className: 'agy-btn',
+					style: { height: '22px', fontSize: '11px', padding: '1px 8px' },
+					onClick: () => { setAddTab('api_key'); },
+				}, t('auth.apiKeyTab')),
 			) : null,
 		),
 		!flowActive
-			? (auth.importMode
-				? renderTokenImportForm(t, auth, pool, isBusy, loadingAction)
-				: renderBrowserOAuthForm(t, auth, pool, isBusy, loadingAction))
-			: renderWaitingCodeForm(t, auth, isBusy, loadingAction),
+			? (activeAddTab === 'api_key'
+				? h(AddGeminiKeyForm, {
+					t,
+					busy: loadingAction === 'config:geminiKey',
+					onSave: saveGeminiKey,
+					onCancel: () => { setAddTab('browser'); auth.setAddingAccount(false); },
+				})
+				: (activeAddTab === 'token' || auth.importMode)
+					? renderTokenImportForm(t, auth, pool, loadingAction)
+					: renderBrowserOAuthForm(t, auth, pool, loadingAction))
+			: renderWaitingCodeForm(t, auth, loadingAction),
 	);
 }
 

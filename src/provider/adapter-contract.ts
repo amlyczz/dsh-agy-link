@@ -10,6 +10,8 @@ import type { PluginConfig } from '../common/types.ts'
 import type { ModelCatalog } from '../host/models.ts'
 import type { SessionStore } from '../host/sessions.ts'
 import type { AccountPoolManager } from '../host/pool.ts'
+import type { GeminiKeyPoolManager } from '../host/gemini-key-pool.ts'
+import type { RoutingChangeBus } from '../common/routing-bus.ts'
 import type { ModelFamily } from '../common/pool-types.ts'
 import type { RunRecording } from '../host/recording.ts'
 import type { RunRegistry } from '../host/run-registry.ts'
@@ -23,6 +25,8 @@ export interface AgyAdapterDeps {
   catalog: ModelCatalog
   store: SessionStore
   pool?: AccountPoolManager
+  geminiKeys?: GeminiKeyPoolManager
+  routingBus?: RoutingChangeBus
   bin: () => string | null
   /** Shared semaphore for cross-session concurrency (ADR-12). */
   acquire: (signal?: AbortSignal) => Promise<() => void>

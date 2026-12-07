@@ -80,19 +80,21 @@ function chip(text: string, color: string, filled = false): unknown {
 
 function seatRow(seat: OrchestrationSeat): unknown {
   const color = seatColor(seat.role)
-  return h(
-    'div',
-    {
-      style: {
+  const seatRowStyle = {
         display: 'flex',
         alignItems: 'center',
-        gap: '8px',
+        flexWrap: 'wrap',
+        gap: '6px 8px',
         padding: '6px 8px',
         borderRadius: '6px',
         background: CARD,
         border: '1px solid ' + BORDER,
         borderLeft: '3px solid ' + color,
-      },
+      }
+  return h(
+    'div',
+    {
+      style: seatRowStyle,
     },
     chip(label[seat.role], color, true),
     h('span', { style: { color: TEXT, fontSize: '12px', fontWeight: 600, overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }, title: seat.model }, seat.short || seat.model || '—'),
@@ -320,7 +322,7 @@ export function OrchestrationPanel(props: OrchestrationPanelProps): unknown {
 
   const header = h(
     'div',
-    { style: { display: 'flex', alignItems: 'center', gap: '8px', padding: '10px 12px', borderBottom: '1px solid ' + BORDER } },
+    { style: { display: 'flex', alignItems: 'center', flexWrap: 'wrap', gap: '6px 8px', padding: '10px 12px', borderBottom: '1px solid ' + BORDER } },
     h('span', { style: { color: live ? EXECUTOR : MUTED, fontSize: '12px' }, title: live ? 'turn streaming' : 'idle' }, live ? '●' : '○'),
     h('span', { style: { color: TEXT, fontSize: '13px', fontWeight: 600 } }, '编排'),
     snap?.mode !== undefined ? chip(snap.mode, PLANNER) : null,
@@ -370,11 +372,6 @@ export function OrchestrationPanel(props: OrchestrationPanelProps): unknown {
       : null,
     section('本轮用量', undefined, [
       contextBar(snap.context, snap.seats),
-      h(
-        'div',
-        { style: { display: 'flex', flexWrap: 'wrap', gap: '10px', fontSize: '11px', color: MUTED } },
-        ...snap.seats.map((s) => h('span', { style: { color: seatColor(s.role) } }, label[s.role] + ' ↑' + formatTokens(s.inputTokens) + ' ↓' + formatTokens(s.outputTokens))),
-      ),
     ]),
   )
 }

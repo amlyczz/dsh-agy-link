@@ -21,7 +21,7 @@ export function renderDuplicateBadge(t: Translator, acc: ManagedAccount, account
 			...S.badgeTag!,
 			background: 'var(--agy-badge-email-bg)',
 			color: '#b45309',
-			borderColor: '#fcd34d',
+			border: '1px solid #fcd34d',
 			gap: '3px',
 			fontSize: '10px',
 			padding: '1px 5px',

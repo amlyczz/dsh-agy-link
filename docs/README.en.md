@@ -189,16 +189,15 @@ Common entry points: `/plugin`, the Antigravity settings panel, `DSH_AGY_*` envi
 - **A model rejects `--effort`?** The plugin learns the refusal, replays once without the flag, persists it to `effort-unsupported.json`, and hides unsupported levels for that model.
 - **Quotas not updating?** They poll hourly by default (`quotaPollIntervalMs`); press “Sync” on a card, click “Refresh Quota”, or run `/agy refresh-quota`.
 - **Windows console flash?** Set Windows Terminal's default terminal application to **Windows Console Host** and restart DSH; `suppressAgyAutoUpdate` also suppresses `agy`'s `--bg-updater` console chain on Windows by default.
+- **Switching to another provider fails with "All Antigravity accounts are unavailable" (#245)?** DSH compacts with the session's previous model first; set `compaction.summarizationProvider` + `summarizationModel` in DSH config to an always-available provider, or restore pool availability before switching.
+- **Long prompts truncated at the tail (#223)?** `agy` caps a single prompt around ~192 KB (including its own system prompt and tool schemas). Default `promptMaxBytes` is `150000`; lower it further (min `16000`) if truncation still occurs.
+- **Foreign MCP server in `agy` fails with `missing field: items`?** The bridge auto-wraps third-party `stdio` entries in `mcp_config.json`; `url`-based (HTTP/SSE) entries cannot be wrapped — remove duplicate foreign entries and route them through DSH's MCP bridge instead.
 
 ## 📚 Documentation
 
-- [CONFIGURATION.md](./CONFIGURATION.md) — Complete configuration keys, environment variables, and defaults
-- [ARCHITECTURE.md](./ARCHITECTURE.md) — Layering, provider pipeline, and the HTTP route modules
-- [AUTH.md](./AUTH.md) — PKCE OAuth, token import, keychain isolation, and redaction
-- [SECURITY-NOTES.md](./SECURITY-NOTES.md) — Threat model, route confinement, `/embed` CSP, and MCP bridge guardrails
-- [HEADLESS-PERMISSIONS.md](./HEADLESS-PERMISSIONS.md) — Least-privilege setup for `dsh headless`
-- [KNOWN-GAPS.md](./KNOWN-GAPS.md) — Platform limits, multimodal staging, and upstream behaviors
-- [DEVELOPMENT.md](./DEVELOPMENT.md) — Verification gates and refactoring guidelines
+- [CONFIGURATION.md](./CONFIGURATION.md) — Complete configuration keys, environment variables, defaults, and headless permissions
+- [ARCHITECTURE.md](./ARCHITECTURE.md) — Layering, provider pipeline, HTTP routes, and contribution guardrails
+- [SECURITY-NOTES.md](./SECURITY-NOTES.md) — Authentication & credential isolation, threat model, route confinement, and MCP bridge guardrails
 
 ## ⚠️ Disclaimer
 

@@ -2,6 +2,7 @@
 //
 // Split out of watcher.ts so the ACP report half can be its own module: the two
 // halves share exactly this shape and nothing else.
+import type { ResolvedBackgroundWork } from '../../common/background-types.ts'
 import type { WatchedTaskLog } from './brain-poll.ts'
 import type { ExtractedBackgroundSignals, WakeNoticeItem } from './schedule-parse.ts'
 
@@ -21,8 +22,10 @@ export interface SessionWatchState {
   brainDir: string | null
   hasActiveTasks: boolean
   seenMessageKeys: Set<string>
+  messageParseRetries: Map<string, number>
   knownTaskLogs: Map<string, WatchedTaskLog>
   knownSubagents: Map<string, string>
+  resolvedSubagents: Set<string>
   seenWakeKeys: Set<string>
   schedules: Map<string, PendingScheduleTimer>
   acpCleanups: Array<() => void>
@@ -47,6 +50,12 @@ export interface SessionWatchState {
   detachedTasks: Set<string>
   /** Standing ACP recurring cron schedules armed in agy. */
   recurringCrons: Set<string>
+  /** True while an autonomous post-turn ACP wave (thoughts/tools/text) is active. */
+  acpAutonomousActive: boolean
+  /** In-flight ACP toolCallIds observed after `session/prompt` returned. */
+  acpActiveTools: Set<string>
+  /** Timestamp (`Date.now()`) of the latest post-turn autonomous ACP activity. */
+  acpLastAutonomousAt: number
   /**
    * Turn generation the accumulated report belongs to. A report may only be
    * delivered while the session is still on that generation: the flush awaits
@@ -82,8 +91,10 @@ export function createWatchState(sessionKey: string): SessionWatchState {
     brainDir: null,
     hasActiveTasks: false,
     seenMessageKeys: new Set(),
+    messageParseRetries: new Map(),
     knownTaskLogs: new Map(),
     knownSubagents: new Map(),
+    resolvedSubagents: new Set(),
     seenWakeKeys: new Set(),
     schedules: new Map(),
     acpCleanups: [],
@@ -98,6 +109,9 @@ export function createWatchState(sessionKey: string): SessionWatchState {
     acpOutstanding: new Set(),
     detachedTasks: new Set(),
     recurringCrons: new Set(),
+    acpAutonomousActive: false,
+    acpActiveTools: new Set(),
+    acpLastAutonomousAt: 0,
     acpReportGen: 0,
     acpIdleTimer: null,
     acpLastReport: '',
@@ -115,6 +129,8 @@ export function isWatchStateIdle(st: SessionWatchState): boolean {
     st.schedules.size === 0
     && !st.hasActiveTasks
     && st.acpOutstanding.size === 0
+    && !st.acpAutonomousActive
+    && st.acpActiveTools.size === 0
     && st.acpReportTimer === null
     && st.acpToolGraceTimer === null
   )
@@ -122,7 +138,8 @@ export function isWatchStateIdle(st: SessionWatchState): boolean {
 
 /** True when any tracked subagent descriptor is still alive. */
 export function hasAliveSubagent(st: SessionWatchState): boolean {
-  for (const state of st.knownSubagents.values()) {
+  for (const [id, state] of st.knownSubagents) {
+    if (st.resolvedSubagents.has(id)) continue
     if (state === '' || state === 'SUBAGENT_STATE_ALIVE') return true
   }
   return false
@@ -138,18 +155,57 @@ export function recordStandingSignals(
   st: SessionWatchState,
   signals: ExtractedBackgroundSignals,
   transport: string,
+  resolvedInTurn?: ResolvedBackgroundWork,
+  alreadyCompletedTasks?: ReadonlySet<string>,
 ): void {
   for (const killed of signals.killedTaskIds) {
     const token = killed.toLowerCase()
     st.detachedTasks.delete(token)
     st.recurringCrons.delete(token)
   }
+  if (resolvedInTurn?.tasks) {
+    for (const t of resolvedInTurn.tasks) {
+      st.detachedTasks.delete(t.toLowerCase())
+      st.recurringCrons.delete(t.toLowerCase())
+    }
+  }
+  if (resolvedInTurn?.subagents) {
+    for (const id of resolvedInTurn.subagents) st.resolvedSubagents.add(id)
+  }
   for (const tool of signals.backgroundTools) {
-    if (tool.detached) st.detachedTasks.add((tool.taskId ?? tool.stepKey).toLowerCase())
+    if (!tool.detached) continue
+    const token = (tool.taskId ?? tool.stepKey).toLowerCase()
+    if (alreadyCompletedTasks?.has(token)) continue
+    st.detachedTasks.add(token)
   }
   if (transport === 'acp') {
     for (const cron of signals.recurringCrons) {
       st.recurringCrons.add((cron.taskId ?? cron.stepKey).toLowerCase())
     }
   }
+}
+
+/** Reset timers and transient watch collections for one session. */
+export function resetWatchState(st: SessionWatchState): void {
+  st.hasActiveTasks = false
+  st.expiresAt = 0
+  st.acpOutstanding.clear()
+  st.detachedTasks.clear()
+  st.recurringCrons.clear()
+  st.resolvedSubagents.clear()
+  st.messageParseRetries.clear()
+  st.acpAutonomousActive = false
+  st.acpActiveTools.clear()
+  st.acpLastAutonomousAt = 0
+  st.pendingNotices = []
+  st.acpReportText = ''
+  st.acpReportGen = 0
+  st.acpDeferredTools = []
+  if (st.acpReportTimer !== null) { clearTimeout(st.acpReportTimer); st.acpReportTimer = null }
+  if (st.acpToolGraceTimer !== null) { clearTimeout(st.acpToolGraceTimer); st.acpToolGraceTimer = null }
+  if (st.acpIdleTimer !== null) { clearTimeout(st.acpIdleTimer); st.acpIdleTimer = null }
+  for (const s of st.schedules.values()) clearTimeout(s.timer)
+  st.schedules.clear()
+  if (st.coalesceTimer !== null) { clearTimeout(st.coalesceTimer); st.coalesceTimer = null }
+  if (st.deferTimer !== null) { clearTimeout(st.deferTimer); st.deferTimer = null }
 }

@@ -12,7 +12,7 @@
 // active session is never killed at the 15-minute idle sweep.
 import { existsSync, readdirSync, readFileSync, statSync } from 'node:fs'
 import { join } from 'node:path'
-import type { ReadableRecordingLike } from '../../common/background-types.ts'
+import type { ReadableRecordingLike, ResolvedBackgroundWork } from '../../common/background-types.ts'
 import { findBrainDir } from '../../runtime/agy/db/paths.ts'
 import type { ProcessRow } from '../../runtime/agy/process-table.ts'
 import { listSubagentStates, taskIdFromMessage } from '../background/brain-poll.ts'
@@ -61,8 +61,9 @@ export function describeWorkerChildren(children: readonly ProcessRow[]): string 
 }
 
 /** True when any subagent descriptor under `brainDir` is still alive. */
-export function hasAliveSubagentInBrain(brainDir: string): boolean {
-  for (const state of listSubagentStates(brainDir).values()) {
+export function hasAliveSubagentInBrain(brainDir: string, resolvedSubagents?: ReadonlySet<string>): boolean {
+  for (const [id, state] of listSubagentStates(brainDir)) {
+    if (resolvedSubagents?.has(id)) continue
     if (state === '' || state === 'SUBAGENT_STATE_ALIVE') return true
   }
   return false
@@ -121,6 +122,7 @@ export interface PersistentSessionEntry {
   brainDir: string | null
   crons: Set<string>
   detachedTasks: Set<string>
+  resolvedSubagents: Set<string>
   oneShotUntil: number
 }
 
@@ -184,14 +186,16 @@ export class ActiveWorkGuard {
     recording: ReadableRecordingLike,
     accountHome?: string,
     now = Date.now(),
+    resolvedInTurn?: ResolvedBackgroundWork,
   ): void {
     if (this.disposed || acpSessionId === '') return
-    const signals = extractAttemptBackgroundSignals(recording, now)
+    const signals = extractAttemptBackgroundSignals(recording, now, resolvedInTurn)
     this.recordSignals({
       acpSessionId,
       sessionKey,
       brainDir: findBrainDir(acpSessionId, accountHome),
       signals,
+      ...(resolvedInTurn === undefined ? {} : { resolvedInTurn }),
       now,
     })
   }
@@ -201,9 +205,10 @@ export class ActiveWorkGuard {
     sessionKey: string
     brainDir?: string | null
     signals: ExtractedBackgroundSignals
+    resolvedInTurn?: ResolvedBackgroundWork
     now?: number
   }): void {
-    const { acpSessionId, sessionKey, signals } = opts
+    const { acpSessionId, sessionKey, signals, resolvedInTurn } = opts
     const now = opts.now ?? Date.now()
     if (this.disposed || acpSessionId === '') return
     let entry = this.sessions.get(acpSessionId)
@@ -214,13 +219,23 @@ export class ActiveWorkGuard {
         entry.crons.delete(token)
         entry.detachedTasks.delete(token)
       }
+      if (resolvedInTurn?.tasks) {
+        for (const t of resolvedInTurn.tasks) {
+          entry.detachedTasks.delete(t.toLowerCase())
+          entry.crons.delete(t.toLowerCase())
+        }
+      }
+      if (resolvedInTurn?.subagents) {
+        for (const id of resolvedInTurn.subagents) entry.resolvedSubagents.add(id)
+      }
     }
 
+    const resolvedSubSet = entry ? entry.resolvedSubagents : resolvedInTurn?.subagents
     const hasNewCrons = signals.recurringCrons.length > 0
     const detachedWithIds = signals.backgroundTools.filter((t) => t.detached && t.taskId !== undefined)
     const maxOneShotDelay = signals.schedules.reduce((m, s) => Math.max(m, s.delayMs), 0)
     const brainDir = opts.brainDir ?? entry?.brainDir ?? null
-    const hasSubagent = brainDir !== null && hasAliveSubagentInBrain(brainDir)
+    const hasSubagent = brainDir !== null && hasAliveSubagentInBrain(brainDir, resolvedSubSet)
 
     if (!entry && !hasNewCrons && detachedWithIds.length === 0 && maxOneShotDelay === 0 && !hasSubagent) return
 
@@ -231,6 +246,7 @@ export class ActiveWorkGuard {
         brainDir,
         crons: new Set(),
         detachedTasks: new Set(),
+        resolvedSubagents: new Set(resolvedInTurn?.subagents ?? []),
         oneShotUntil: 0,
       }
       this.sessions.set(acpSessionId, entry)
@@ -260,7 +276,7 @@ export class ActiveWorkGuard {
       for (const cronId of [...entry.crons]) {
         if (/^task-\d+$/i.test(cronId) && taskHasCompletedInBrain(entry.brainDir, cronId)) entry.crons.delete(cronId)
       }
-      if (hasAliveSubagentInBrain(entry.brainDir)) return true
+      if (hasAliveSubagentInBrain(entry.brainDir, entry.resolvedSubagents)) return true
     }
     if (entry.crons.size > 0 || entry.detachedTasks.size > 0) return true
     if (entry.oneShotUntil > now) return true

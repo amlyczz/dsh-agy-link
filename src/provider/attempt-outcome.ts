@@ -23,6 +23,7 @@ import {
   type AgyEvent,
   type PluginConfig,
 } from '../common/types.ts'
+import { isGeminiKeyAccountId } from '../common/pool-types.ts'
 import type { LiveQuotaFailoverState } from './quota-failover.ts'
 import { readAgyRunLogText, type AgyLogSnapshot } from '../host/agy-log.ts'
 import { IDLE_GRACE_NO_REPLY_NOTICE, recoverFinalReply } from './idle-grace-reply.ts'
@@ -105,6 +106,7 @@ async function acquireSlotLease(
   // fake IO and still exercise the handoff directly.
   if (process.env.NODE_TEST_CONTEXT !== undefined) return undefined
   const { cfg, account, signal } = input
+  if (isGeminiKeyAccountId(account?.id)) return undefined
   // On agy >= 1.5, isolated accounts pass SSH_CONNECTION so agy bypasses the
   // shared Windows Credential Manager completely — lock-free multi-account concurrency!
   if (process.platform === 'win32' && account?.dir && !account.systemHome) {
@@ -461,8 +463,10 @@ export async function handleAttemptOutcome(
       failure,
       store: deps.store,
       ...(deps.pool === undefined ? {} : { pool: deps.pool }),
+      ...(deps.geminiKeys === undefined ? {} : { geminiKeys: deps.geminiKeys }),
       ...(input.account === undefined ? {} : { account: input.account }),
       family: input.family,
+      ...(input.routeTier === undefined ? {} : { routeTier: input.routeTier }),
       persistBinding: input.persistBinding,
       sessionAccountKey: input.sessionAccountKey,
       ...(input.binding === undefined ? {} : { binding: input.binding }),
@@ -474,12 +478,8 @@ export async function handleAttemptOutcome(
       superseded,
       systemWatermarks: input.systemWatermarks,
       newlySentImageIds: input.newlySentImageIds,
-      rawErrText,
-      runLogText,
-      silentTimeout,
-      sessionKey,
-      quotaFailover,
-      cooledInLiveFamilies,
+      rawErrText, runLogText, silentTimeout, sessionKey,
+      quotaFailover, useG1CreditsGlobal: cfg.useG1Credits, cooledInLiveFamilies,
       clearNetworkStreak: (key) => deps.clearNetworkStreak(key),
       dropFailoverBudget: (key) => deps.dropFailoverBudget(key),
       clearRateLimitFailover: (key) => deps.clearRateLimitFailover(key),

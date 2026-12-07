@@ -13,6 +13,7 @@ import { BtwService, type BtwContextSnapshot, type BtwOneShotRequest, type BtwOn
 import { extractLiveRunProgress, extractRecentHistory, type SessionLike } from './commands/slash-context.ts'
 import { runAgyOnce } from './oneshot.ts'
 import type { AccountPoolManager } from './pool.ts'
+import type { GeminiKeyPoolManager } from './gemini-key-pool.ts'
 import type { ModelCatalog } from './models.ts'
 import type { SessionStore } from './sessions.ts'
 import type { CommandDeps } from './commands/shared.ts'
@@ -431,6 +432,7 @@ export function createBtwServiceForHost(opts: {
   cfg: () => PluginConfig
   bin: () => string | null
   pool: AccountPoolManager
+  geminiKeys?: GeminiKeyPoolManager
   catalog: ModelCatalog
   semaphore: Semaphore
   log: (msg: string) => void
@@ -457,6 +459,7 @@ export function createBtwServiceForHost(opts: {
       cfg: opts.cfg,
       bin: opts.bin,
       pool: () => opts.pool,
+      ...(opts.geminiKeys === undefined ? {} : { geminiKeys: () => opts.geminiKeys }),
       ...(opts.agyVersion === undefined ? {} : { agyVersion: opts.agyVersion }),
       ...(opts.resolveAgyVersion === undefined ? {} : { resolveAgyVersion: opts.resolveAgyVersion }),
       acquire: (sig) => opts.semaphore.acquire(sig),

@@ -13,7 +13,7 @@ import { EffortPolicy, resolveAttemptEffort } from '../provider/effort-policy.ts
 import { FailoverBudget } from '../provider/failover-budget.ts'
 import { SpawnLimiter } from '../provider/spawn-limiter.ts'
 import { listAvailableModels, resolveModelInfo, type ModelResolutionDeps } from '../provider/model-resolution.ts'
-import { providerRetryPolicyFor, streamWithEffortRetry, isRevivableFailure } from '../provider/retry-policy.ts'
+import { providerRetryPolicyFor, streamWithEffortRetry, isRevivableFailure, countRoutingSlots } from '../provider/retry-policy.ts'
 import { deliverContext } from '../provider/context-delivery.ts'
 export { calcPromptTokens, mergeSentImageIds } from '../provider/finalize.ts'
 import { selectSessionAccountWithWait } from '../provider/session-selection.ts'
@@ -27,7 +27,7 @@ import { buildAgyArgs, resolveAttemptOverrides, waitForRunSettle, type AttemptDe
 import { runAgyAttempt } from '../provider/attempt-outcome.ts'
 export { STATUS_NOTICE_BLOCK_INDEX, awaitWithNotices } from '../provider/notices.ts'
 export { AGY_PROMPT_SAFE_BYTES, AGY_SINGLE_MESSAGE_MAX_BYTES, buildDigest, collectUnsentImageRefs, elideMiddle, isRealUserMessage, isSyntheticHarnessMessage, latestUserMessageAny, latestUserTaskText, utf8Bytes } from '../provider/prompt-text.ts'
-import { Err, accountsShareSingleEgress, PROVIDER_ID, type PluginConfig } from '../common/types.ts'
+import { Err, routingPoolSharesSingleEgress, PROVIDER_ID, type PluginConfig, type RouteTier } from '../common/types.ts'
 import { isAgyLinkNoticeSource } from '../common/agy-link-source.ts'
 import { ActiveRunTracker, type LiveSessionAccount } from './active-runs.ts'
 import type { RunRecording } from './recording.ts'
@@ -60,6 +60,7 @@ export class AgyAdapter extends LlmAdapter {
   private readonly lastAccountSpawnTime = new Map<string, number>()
   private readonly minSpawnIntervalMs = 500
   private readonly spawnLimiter = new SpawnLimiter()
+  private readonly lastSessionRouteTier = new Map<string, RouteTier>()
 
   constructor(private readonly deps: AgyAdapterDeps) {
     super()
@@ -128,12 +129,14 @@ export class AgyAdapter extends LlmAdapter {
    * on every account and the turn still rotated the pool).
    */
   private sharesSingleEgress(): boolean {
-    // A pool account is seeded with a COPY of the system proxy while the
-    // primary account keeps an empty override, so the account comparison needs
-    // the same fallback the spawn path uses: config proxy, else detected system.
     const cfg = this.deps.getConfig()
-    const fallback = (cfg.proxyUrl ?? '').trim() || (detectSystemProxy() ?? '')
-    return accountsShareSingleEgress(this.deps.pool?.getAccounts() ?? [], fallback)
+    return routingPoolSharesSingleEgress({
+      authMode: cfg.authMode,
+      accounts: this.deps.pool?.getAccounts() ?? [],
+      ...(this.deps.geminiKeys ? { keys: this.deps.geminiKeys.getPool().keys } : {}),
+      globalProxy: (cfg.proxyUrl ?? '').trim() || (detectSystemProxy() ?? ''),
+      geminiBaseUrl: cfg.geminiBaseUrl,
+    })
   }
 
   /** Mark a session prompt as no longer in flight so retries are not debounced. */
@@ -146,14 +149,14 @@ export class AgyAdapter extends LlmAdapter {
 
   private claimFailover(sessionKey: string, code: string | undefined): boolean {
     return this.failover.claim(sessionKey, code, {
-      enabledAccounts: () => (this.deps.pool?.getAccounts() ?? []).filter((a) => a.enabled).length,
+      enabledAccounts: () => countRoutingSlots(this.deps.pool, this.deps.geminiKeys, this.deps.getConfig()),
       sharesSingleEgress: () => this.sharesSingleEgress(),
     })
   }
 
   /** Retry policy: fail fast on auth/abort, retry transient/account-scoped failures. */
   override providerRetryPolicy(_provider: string) {
-    return providerRetryPolicyFor(this.deps.pool)
+    return providerRetryPolicyFor(this.deps.pool, this.deps.geminiKeys, this.deps.getConfig())
   }
 
   override providerInfo(_provider: string): LlmProviderInfo {
@@ -164,6 +167,7 @@ export class AgyAdapter extends LlmAdapter {
     return {
       catalog: this.deps.catalog,
       pool: this.deps.pool,
+      ...(this.deps.geminiKeys === undefined ? {} : { geminiKeys: this.deps.geminiKeys }),
       getConfig: () => this.deps.getConfig(),
       isEffortUnsupported: (model: string) => this.isEffortUnsupported(model),
       warnOnce: (key: string, msg: string) => this.warnOnce(key, msg),
@@ -225,6 +229,8 @@ export class AgyAdapter extends LlmAdapter {
       learnEffortUnsupported: (model) => this.learnEffortUnsupported(model),
       catalogAdvertisesEffort: (model) => this.deps.catalog.advertisedEfforts(model).length > 0,
       pool: this.deps.pool,
+      ...(this.deps.geminiKeys === undefined ? {} : { geminiKeys: this.deps.geminiKeys }),
+      getConfig: () => this.deps.getConfig(),
       defaultModel: () => this.deps.getConfig().defaultModel,
     }, effective)
   }
@@ -349,13 +355,23 @@ export class AgyAdapter extends LlmAdapter {
       isTitle,
       sessionKey,
       warnOnce: (key: string, message: string) => this.warnOnce(key, message),
+      noteSessionRouteTier: (key, tier) => {
+        const prev = this.lastSessionRouteTier.get(key)
+        if (this.lastSessionRouteTier.size >= 512 && !this.lastSessionRouteTier.has(key)) {
+          const oldest = this.lastSessionRouteTier.keys().next().value
+          if (oldest !== undefined) this.lastSessionRouteTier.delete(oldest)
+        }
+        this.lastSessionRouteTier.set(key, tier)
+        return prev
+      },
     })
+    cfg = selection.effectiveCfg ?? cfg
     const account = selection.account
     let family = selection.family
     let activeModel = selection.activeModel
-    // The account is final here: record it as *the* in-use account for Google
-    // (or bootstrap when none is set) without hijacking it on Argon/Claude/GPT turns.
-    if (account && !isAux && !options.agyQuotaModel) this.deps.pool?.markAccountActive(account.id, family)
+    if (account && !isAux && !options.agyQuotaModel && (selection.routeTier === undefined || selection.routeTier === 'pool_free')) {
+      this.deps.pool?.markAccountActive(account.id, family)
+    }
     // Image callers need the account's HOME to find agy's artifact directory
     // (`<home>/.gemini/antigravity-cli/brain/<conversation>/`). The hook is
     // advisory: a throwing listener must never break a run.
@@ -518,6 +534,7 @@ export class AgyAdapter extends LlmAdapter {
     const attemptDeps: AttemptDeps = {
       acquire: (signal?: AbortSignal) => this.deps.acquire(signal),
       pool: this.deps.pool,
+      ...(this.deps.geminiKeys === undefined ? {} : { geminiKeys: this.deps.geminiKeys }),
       runs: this.deps.runs,
       store: this.deps.store,
       log: this.deps.log,
@@ -545,35 +562,22 @@ export class AgyAdapter extends LlmAdapter {
     }
     const attemptInput: AttemptInput = {
       bridgeRoute: lease?.bind(JSON.stringify([account?.id, permissionMode, options.agyTransport ?? cfg.transport, options.agySandbox ?? cfg.sandbox, options.agyAgent ?? cfg.agent, cfg.mcpBridgeScope, cfg.mcpToolAllowlist])),
-      cfg,
-      bin,
-      permissionMode: agyPermissionMode,
-      sessionKey,
-      workspaceRoot,
-      isAux,
+      cfg, bin, permissionMode: agyPermissionMode, sessionKey, workspaceRoot, isAux,
       isBackgroundAux: isCompaction || isTitle || isReview || isCustomAux,
-      account,
-      prompt,
-      model,
-      activeModel,
-      effort,
-      addDirs: plan.addDirs,
-      persistBinding,
-      binding,
-      messages,
+      account, prompt, model, activeModel, effort,
+      addDirs: plan.addDirs, persistBinding, binding, messages,
       newlySentImageIds: plan.newlySentImageIds, systemWatermarks: plannedWatermarks(plan),
       freshPromptPlan: cfg.forwardSystemPrompt ? () => planPrompt(true) : undefined,
       ...(plan.stagedImages.length > 0 ? { stagedImages: plan.stagedImages } : {}),
-      sessionAccountKey,
-      family,
-      signal: options.signal,
-      agyOnEvent: options.agyOnEvent,
+      sessionAccountKey, family,
+      ...(selection.routeTier === undefined ? {} : { routeTier: selection.routeTier }),
+      signal: options.signal, agyOnEvent: options.agyOnEvent,
       ...(options.agyQuotaModel === undefined ? {} : { quotaModel: options.agyQuotaModel }),
       ...(options.agyAvoidAccountIds === undefined ? {} : { avoidAccountIds: options.agyAvoidAccountIds }),
       ...resolveAttemptOverrides(options, cfg),
     }
     const pendingToken = !isAux && sessionKey !== '' && account !== undefined
-      ? this.activeRuns.setPending(sessionKey, account.id, family)
+      ? this.activeRuns.setPending(sessionKey, account.id, family, selection.routeTier)
       : undefined
     try {
       const rec = yield* runAgyAttempt(attemptDeps, attemptInput)

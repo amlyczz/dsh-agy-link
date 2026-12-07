@@ -4,7 +4,10 @@ import { join } from 'node:path'
 import { writeFileAtomicSync } from '../common/atomic-write.ts'
 import { dshHome, overridesPath, readOverrides, resolveConfig, stateDir } from '../common/config.ts'
 import { PROVIDER_ID, type PluginConfig } from '../common/types.ts'
-import type { ManagedAccount } from '../common/pool-types.ts'
+import { RoutingChangeBus } from '../common/routing-bus.ts'
+import { geminiKeyAccountId, isGeminiKeyAccountId, type ManagedAccount } from '../common/pool-types.ts'
+import { createCatalogDiscoverFn, readGeminiApiKey } from './gemini-key-store.ts'
+import { GeminiKeyPoolManager } from './gemini-key-pool.ts'
 import { BridgeSteps, enterHostStep } from './bridge-steps.ts'
 import { AgyAdapter } from './adapter.ts'
 import { AuthHelper } from './auth.ts'
@@ -23,7 +26,7 @@ import { QuotaService } from './quota.ts'
 import { createEffortUnsupportedStore } from './effort-unsupported-store.ts'
 import { WarmupService } from './warmup.ts'
 import { detectSystemProxy } from './wincred.ts'
-import { buildAgyEnv } from '../runtime/net/account-env.ts'
+import { buildAgyEnv, setGeminiApiKeyReader, setGeminiKeyCredentialsReader } from '../runtime/net/account-env.ts'
 import { StreamJsonParser } from './parser.ts'
 import { defaultMediaDir } from './media.ts'
 import { ImageService, runViaAdapter } from './image.ts'
@@ -35,7 +38,7 @@ import { BackgroundWakeWatcher, type AgentLike } from '../features/background/wa
 import { agyMcpConfigPath, acpMcpServer, mcpServerKey, registerBridgeMcpConfig, type BridgeRegistryState } from './mcp-bridge.ts'
 import { readAccountCredential } from './credential-backup.ts'
 import { ownsNativeSubagentApproval } from './acp-mcp-approval.ts'
-import { acquireCredentialSlot, prepareAccountTokenForSpawn, readPrimaryCredential, recoverPrimaryCredential, reinstallCredential } from './credential-slot.ts'
+import { prepareAccountTokenForSpawn, readPrimaryCredential, recoverPrimaryCredential, reinstallCredential } from './credential-slot.ts'
 import { buildCliQuotaDeps } from './quota-cli-deps.ts'
 import { createCachedConfigResolver } from './config-cache.ts'
 import { ACP_REPORT_RECORD_TYPE, createSessionRecords } from './session-records.ts'
@@ -124,7 +127,14 @@ export function createHostServices(ctx: Context, entryConfig: Record<string, unk
     return versionProbe
   }
   const store = new SessionStore(join(stateDir(), 'sessions.json'))
+  const routingBus = new RoutingChangeBus()
   const pool = new AccountPoolManager()
+  const geminiKeys = new GeminiKeyPoolManager()
+  pool.setPolicyGetter(() => getConfig().poolSelectionPolicy)
+  pool.onChange = () => routingBus.notify()
+  geminiKeys.onChange = () => routingBus.notify()
+  setGeminiApiKeyReader(readGeminiApiKey)
+  setGeminiKeyCredentialsReader((accountId) => geminiKeys.resolveCredentials(accountId, getConfig().geminiBaseUrl))
   for (const account of pool.getAccounts()) {
     if (account.dir && !account.systemHome) {
       readAccountCredential(join(account.dir, '.gemini', 'antigravity-cli', 'antigravity-oauth-token'), log)
@@ -154,15 +164,19 @@ export function createHostServices(ctx: Context, entryConfig: Record<string, unk
   const semaphore = new Semaphore(() => getConfig().maxConcurrent)
 
   const getDiscoveryEnv = (account?: ManagedAccount): NodeJS.ProcessEnv => {
+    const cfg = getConfig()
     const env = buildAgyEnv({
       ...(account === undefined ? {} : { account }),
-      cfg: getConfig(),
+      cfg,
       telemetryFlags: true,
     })
     // Prevent a user's AI Studio API key in shell env from polluting `agy models`
-    // subscription model discovery.
-    delete env.GEMINI_API_KEY
-    delete env.GOOGLE_API_KEY
+    // subscription model discovery unless running in key mode or discovering for a key slot.
+    if (cfg.authMode !== 'gemini_api_key' && !isGeminiKeyAccountId(account?.id)) {
+      delete env.GEMINI_API_KEY
+      delete env.GOOGLE_API_KEY
+      delete env.GOOGLE_GEMINI_BASE_URL
+    }
     return env
   }
 
@@ -223,82 +237,7 @@ export function createHostServices(ctx: Context, entryConfig: Record<string, unk
   }
 
   const catalog = new ModelCatalog(
-    async (signal, accountId) => {
-      const b = bin()
-      if (!b) throw new Error('agy binary not found')
-      const poolData = pool.getPoolData()
-      let candidateAccount: ManagedAccount | undefined
-      if (accountId) {
-        const targetAcc = pool.getAccount(accountId)
-        if (!targetAcc || !targetAcc.enabled || targetAcc.authRequired) {
-          throw new Error(`account ${accountId} is unavailable for model discovery`)
-        }
-        candidateAccount = targetAcc
-      } else {
-        const pickEnabled = (id?: string): ManagedAccount | undefined => {
-          if (!id) return undefined
-          const acc = pool.getAccount(id)
-          return acc && acc.enabled && !acc.authRequired ? acc : undefined
-        }
-        candidateAccount =
-          pickEnabled(pool.getActiveAccountId('google'))
-          ?? pickEnabled(poolData.lastActiveAccountId)
-          ?? pickEnabled(poolData.primaryAccountId)
-          ?? pool.getAccounts().find((a) => a.enabled && !a.authRequired)
-        if (!candidateAccount && pool.getAccounts().length > 0) {
-          throw new Error('no enabled account available for model discovery')
-        }
-      }
-
-      const probeModelsFor = async (acc: ManagedAccount | undefined) => {
-        const needsWinSlot =
-          process.platform === 'win32'
-          && process.env.NODE_TEST_CONTEXT === undefined
-          && Boolean(acc && acc.dir && !acc.systemHome)
-          && !supportsSshIsolation(version())
-        const lease = needsWinSlot
-          ? await acquireCredentialSlot(acc, pool, {
-              baseDir: pool.dir,
-              proxyUrl: acc?.proxyUrl || getConfig().proxyUrl || detectSystemProxy() || undefined,
-              log,
-              signal,
-              dispatchTimeoutMs: 8_000,
-              parallel: getConfig().parallelSameAccount,
-              respectExternalSignIn: getConfig().respectExternalSignIn,
-            })
-          : undefined
-        try {
-          return await probeProcess(b, ['models'], 30_000, signal, getDiscoveryEnv(acc), getConfig().suppressAgyAutoUpdate)
-        } finally {
-          lease?.release()
-        }
-      }
-
-      let probedAccount = candidateAccount
-      let out = await probeModelsFor(candidateAccount)
-      if (
-        !accountId
-        && (out.code !== 0 || out.stdout.includes('Please sign in') || /sign in|auth|not logged in/i.test(out.stderrTail))
-        && (!candidateAccount || !candidateAccount.dir)
-      ) {
-        const secondary = pool.getAccounts().find((a) => a.enabled && !a.authRequired && a.dir)
-        if (secondary) {
-          const secondaryOut = await probeModelsFor(secondary)
-          if (secondaryOut.code === 0 && secondaryOut.stdout.trim() !== '') {
-            out = secondaryOut
-            probedAccount = secondary
-          }
-        }
-      }
-      if (out.code !== 0 && out.stdout.trim() === '') {
-        throw new Error('agy models failed: ' + (out.stderrTail.trim() !== '' ? out.stderrTail.trim().slice(-200) : 'exit ' + String(out.code)))
-      }
-      return {
-        stdout: out.stdout,
-        stderr: out.stderrTail,
-        ...(probedAccount ? { accountId: probedAccount.id } : {}),
-      }
-    },
+    createCatalogDiscoverFn({ bin, version, pool, geminiKeys, getConfig, getDiscoveryEnv, log }),
     getConfig().fallbackModels,
     getConfig().modelsCacheTtlMs,
     notifyPicker,
@@ -314,7 +253,11 @@ export function createHostServices(ctx: Context, entryConfig: Record<string, unk
     notifyPicker()
     void catalog.forceRefreshAndNotify(newActiveId).catch(() => undefined)
   }
-  pool.onAccountRemoved = (removedId: string) => { acpPool.evictAccount(removedId, true) }
+  pool.onAccountRemoved = (removedId: string) => {
+    acpPool.evictAccount(removedId, true)
+    quota.forgetAccount(removedId)
+    quotaRefresher.forget(removedId)
+  }
 
   const bridgeSteps = new BridgeSteps()
   const bridgeState: BridgeRegistryState = { bridge: null, restores: [], log }
@@ -394,6 +337,14 @@ export function createHostServices(ctx: Context, entryConfig: Record<string, unk
     onDrainClosed: () => { void restorePrimarySlot('drain-closed') },
     onIdle: () => { void restorePrimarySlot('idle') },
   })
+  geminiKeys.onKeyChanged = (keyId) => {
+    acpPool.evictAccount(geminiKeyAccountId(keyId), false)
+    routingBus.notify()
+  }
+  geminiKeys.onKeyRemoved = (keyId) => {
+    acpPool.evictAccount(geminiKeyAccountId(keyId), true)
+    routingBus.notify()
+  }
   let adapter!: AgyAdapter
   const forcedPlan = createForcedPlanGuard()
   const backgroundWakeup = new BackgroundWakeWatcher({
@@ -447,6 +398,8 @@ export function createHostServices(ctx: Context, entryConfig: Record<string, unk
     catalog,
     store,
     pool,
+    geminiKeys,
+    routingBus,
     bin,
     acquire: (signal) => semaphore.acquire(signal),
     log,
@@ -455,8 +408,10 @@ export function createHostServices(ctx: Context, entryConfig: Record<string, unk
     getMediaBaseUrl: () => (webServerPort.current ? `http://127.0.0.1:${webServerPort.current}/plugins/agy-link/media` : null),
     // Non-forced: honours per-account cooldowns so a heal cannot stampede the
     // pool. Catalog re-discovery repairs `agy models` in the same pass.
-    onAccountUsed: (accountId) => { quotaRefresher.trigger(accountId) },
-    ensureFreshToken: (acc) => prepareAccountTokenForSpawn({ account: acc, quota, poolDir: pool.dir, log, respectExternalSignIn: getConfig().respectExternalSignIn }),
+    onAccountUsed: (accountId) => { if (!isGeminiKeyAccountId(accountId)) quotaRefresher.trigger(accountId) },
+    ensureFreshToken: (acc) => isGeminiKeyAccountId(acc.id)
+      ? Promise.resolve(true)
+      : prepareAccountTokenForSpawn({ account: acc, quota, poolDir: pool.dir, log, respectExternalSignIn: getConfig().respectExternalSignIn }),
     refreshQuota: async () => {
       await quota.refreshAllQuotas(false).catch(() => undefined)
       await catalog.forceRefreshAndNotify().catch(() => undefined)
@@ -495,6 +450,7 @@ export function createHostServices(ctx: Context, entryConfig: Record<string, unk
     appendAcpNotice,
     noteAcpReport: (sessionKey, text, seq) => backgroundWakeup.noteAcpReport(sessionKey, text, seq),
     reinstallCredentialSlot: (account) => {
+      if (isGeminiKeyAccountId(account.id)) return false
       const isPrimary = Boolean(account.systemHome || !account.dir)
       if (process.platform !== 'win32' || (!isPrimary && supportsSshIsolation(version()))) return false
       const raw = isPrimary
@@ -567,12 +523,12 @@ export function createHostServices(ctx: Context, entryConfig: Record<string, unk
   })
 
   const btw = createBtwServiceForHost({
-    cfg: getConfig, bin, pool, catalog, semaphore, log, agyVersion: version, resolveAgyVersion: resolveVersion,
+    cfg: getConfig, bin, pool, geminiKeys, catalog, semaphore, log, agyVersion: version, resolveAgyVersion: resolveVersion,
     effortUnsupported: () => effortStore.read(), onEffortUnsupported: rememberEffortGuarded,
     sessions: sessionsSvc, activeRun: (id) => adapter.activeRun(id), store,
   })
   return {
-    getConfig, log, notifyPicker, bin, version, resolveVersion, status, store, pool, quota, quotaRefresher, warmup, semaphore,
+    getConfig, log, notifyPicker, bin, version, resolveVersion, status, store, pool, geminiKeys, routingBus, quota, quotaRefresher, warmup, semaphore,
     catalog, auth, poolAuth, runs, adapter, acpPool, backgroundWakeup, ecosystem, imageService, translation, translationWorkers, btw, setOverride,
     armForcedPlan: forcedPlan.arm, clearForcedPlan: forcedPlan.clear, readSessionImage: (ref: import('./media.ts').MediaRefLike) => readSessionImage(ctx, dshHome(), ref),
     readEffortUnsupported: effortStore.read, rememberEffortUnsupported: rememberEffortGuarded,

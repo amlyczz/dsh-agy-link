@@ -3,9 +3,9 @@
 // self-contained and keep AccountPoolManager well within the file budget.
 import { existsSync, readdirSync, rmSync, statSync } from 'node:fs'
 import { join } from 'node:path'
-import { effectiveFamilyCooldown, effectiveFamilyQuota, type ManagedAccount, type ModelFamily } from '../../common/pool-types.ts'
-import { effectiveQuotaGateClearedAt, isAccountCriticalAuth } from '../../common/quota-bench.ts'
-import { LOW_QUOTA_5H, LOW_QUOTA_WEEKLY, nextQuotaResetAt } from './selection.ts'
+import { baseModelSlug, effectiveFamilyCooldown, effectiveFamilyQuota, type ManagedAccount, type ModelFamily } from '../../common/pool-types.ts'
+import { is5hQuotaBenched, isWeeklyQuotaBenched, effectiveQuotaGateClearedAt, isAccountCriticalAuth } from '../../common/quota-bench.ts'
+import { LOW_QUOTA_5H, LOW_QUOTA_WEEKLY } from './selection.ts'
 
 /** Get countdown in milliseconds until the earliest account in cooldown resets. */
 export function earliestResetCountdown(
@@ -32,25 +32,45 @@ export function earliestAvailableCountdown(
   accounts: readonly ManagedAccount[],
   family: ModelFamily,
   now = Date.now(),
+  model?: string,
 ): number | null {
   let earliest: number | null = null
   const bump = (at: number | null): void => {
     if (at === null || Number.isNaN(at) || at <= now) return
     if (earliest === null || at < earliest) earliest = at
   }
+  const parseFutureReset = (iso: string | undefined): number | null => {
+    if (typeof iso !== 'string' || iso === '') return null
+    const ms = Date.parse(iso)
+    return !Number.isNaN(ms) && ms > now ? ms : null
+  }
+  const slug = model ? baseModelSlug(model) : ''
   for (const acc of accounts) {
     if (!acc.enabled || isAccountCriticalAuth(acc)) continue
+    let accountUnblockAt: number | null = null
+    let indefiniteBlock = false
+    const requireAtLeast = (ms: number | null): void => {
+      if (ms === null) {
+        indefiniteBlock = true
+        return
+      }
+      if (accountUnblockAt === null || ms > accountUnblockAt) accountUnblockAt = ms
+    }
     const cd = effectiveFamilyCooldown(acc, family)
-    if (cd && cd.cooldownUntil > now) bump(cd.cooldownUntil)
+    if (cd && cd.cooldownUntil > now) requireAtLeast(cd.cooldownUntil)
+    if (slug !== '') {
+      const mcd = acc.modelCooldowns?.[slug]
+      if (mcd && mcd.cooldownUntil > now) requireAtLeast(mcd.cooldownUntil)
+    }
     const quota = effectiveFamilyQuota(acc, family)
-    if (quota === undefined) continue
     const clearedAt = effectiveQuotaGateClearedAt(acc, family)
-    if (clearedAt !== undefined && (quota.updatedAt ?? 0) <= clearedAt) continue
-    const drained5h = typeof quota.remainingFraction === 'number' && quota.remainingFraction <= LOW_QUOTA_5H
-      && typeof quota.resetTime === 'string' && Date.parse(quota.resetTime) > now
-    const drainedWeekly = typeof quota.weeklyFraction === 'number' && quota.weeklyFraction <= LOW_QUOTA_WEEKLY
-      && typeof quota.weeklyResetTime === 'string' && Date.parse(quota.weeklyResetTime) > now
-    if (drained5h || drainedWeekly) bump(nextQuotaResetAt(acc, family))
+    if (is5hQuotaBenched(quota, clearedAt, now)) {
+      requireAtLeast(parseFutureReset(quota?.resetTime))
+    }
+    if (isWeeklyQuotaBenched(quota, clearedAt, now)) {
+      requireAtLeast(parseFutureReset(quota?.weeklyResetTime))
+    }
+    if (!indefiniteBlock && accountUnblockAt !== null) bump(accountUnblockAt)
   }
   return earliest !== null ? Math.max(0, (earliest as number) - now) : null
 }

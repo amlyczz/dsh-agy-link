@@ -99,11 +99,21 @@ Scope selection takes effect when the bridge is enabled. It applies to discovery
 
 When a chat step includes host tools and either `mcpBridge` or `forwardSystemPrompt` is off, the host logs once per distinct set of tools and disabled settings. Both switches off produce an informational message. Exactly one switch off produces a warning. Each message explains how to enable the missing capability. `GET /plugins/agy-link/status` reports the most recent chat step's `bridgeDiagnostic.hostTools` and `bridgeDiagnostic.disabledSettings`. A healthy chat step clears it to `null`. In PTC the diagnostic identifies the projected `run_code` executor. Changing either setting remains an explicit user action.
 
+Third-party `stdio` MCP servers registered directly in `agy`'s own registry (`~/.gemini/config/mcp_config.json`) are automatically wrapped by the plugin's schema doctor to repair array declarations missing `items` that Google's validator rejects. `url`-based (HTTP/SSE) entries cannot be wrapped — remove duplicate foreign entries there and route them through DSH's MCP bridge instead.
+
 ### ACP tool approvals in DSH Desktop
 
 In `auto` and `accept-edits` modes, agy can request DSH approval for an MCP call even when the bridge has advertised it. DSH's default Full access preset pairs an unrestricted file sandbox with `approval: never`, so actions that require user approval are automatically declined.
 
 With `mcpUseHostToolPolicy: true`, agy can forward `subagent`, `send_message`, `wait_agent`, `list_agents`, and `list_subagent_models` from the current ACP server to DSH using a one-time relay permission. The bridge still checks its allowlist and the live step's admitted tools. The DSH executor applies its normal tool guards and approval policy before the tool runs. Other ACP tool requests follow their usual approval path. For interactive review, select an approval-enabled preset such as Workspace Write (`/permission workspace-write`).
+
+### Headless permissions (`dsh headless`)
+
+In non-interactive `plan` or `accept-edits` mode, directory or file reads outside the workspace can be automatically denied (`user denied permission`) because no interactive prompt can be answered. To grant narrow read access without opening arbitrary execution:
+
+1. Back up `agy`'s effective settings file (`~/.gemini/antigravity-cli/settings.json` on verified Linux/macOS/Windows setups, preserving existing entries).
+2. Append only the required narrow read rules to `permissions.allow`, for example `read_file(/path/to/dir)`.
+3. Keep `plan` for read-only verification; do not add `command(...)` rules or `--dangerously-skip-permissions` solely to enable directory reads.
 
 ## Network, quota and updates
 
@@ -209,3 +219,10 @@ Both are opt-out (only an explicit `false` hides anything), settable from **Sett
 | --- | --- | --- | --- |
 | `logRetentionDays` | `DSH_AGY_LOG_RETENTION_DAYS` | `7` | Host log retention |
 | `disableTelemetry` | `DSH_AGY_DISABLE_TELEMETRY` | `true` | Disable outbound telemetry |
+| `autoCompactOverride` | `DSH_AGY_AUTO_COMPACT_OVERRIDE` | `''` | Override agy auto-compact threshold (`AGY_CLI_AUTO_COMPACT_OVERRIDE`, e.g. `'80%'`, `'800K'`, `'700000'`; empty = default) |
+| `useG1Credits` | `DSH_AGY_USE_G1_CREDITS` | `false` | Allow falling back to Antigravity AI Credits when quota buckets are depleted |
+| `authMode` | `DSH_AGY_AUTH_MODE` | `google_pool` | Primary authentication mode: Google Account Pool (`google_pool`), Pool + AI Credits / Gemini Key Waterfall (`pool_fallback`), or isolated Gemini API Key Pool (`gemini_api_key`) |
+| `poolFallbackOrder` | `DSH_AGY_POOL_FALLBACK_ORDER` | `credits_then_key` | Fallback tier order inside `pool_fallback` mode: AI Credits first (`credits_then_key`) or Gemini API Key first (`key_then_credits`) |
+| `poolSelectionPolicy` | `DSH_AGY_POOL_SELECTION_POLICY` | `expiry_first` | Pool candidate ordering strategy: nearest reset expiry first (`expiry_first`) or explicit list priority order (`manual_order`) |
+| `credentialOrder` | `DSH_AGY_CREDENTIAL_ORDER` | `[]` | Unified mixed priority order across OAuth accounts (`accId`) and Gemini API Keys (`gemini_key:<id>`) |
+| `geminiBaseUrl` | `DSH_AGY_GEMINI_BASE_URL` | `''` | Default `GOOGLE_GEMINI_BASE_URL` endpoint override for Gemini API Key runs when a key entry does not define its own |

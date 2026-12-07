@@ -186,7 +186,7 @@ export function EcosystemPanel(props: EcosystemPanelProps): unknown {
 		summaryBadge('rl', t('eco.rules', { count: snap.rules.length })),
 	] : [];
 
-	return h('div', { style: { ...S.card, marginTop: '4px', marginBottom: 0, display: 'flex', flexDirection: 'column', gap: '8px' } },
+	return h('div', { style: { borderTop: '1px solid var(--agy-border-divider)', paddingTop: '8px', display: 'flex', flexDirection: 'column', gap: '8px' } },
 		h('div', { style: { display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: '8px', flexWrap: 'wrap', minWidth: 0 } },
 			h('div', { style: { display: 'flex', flexDirection: 'column', minWidth: 0, flex: '1 1 180px' } },
 				h('span', { style: { color: 'var(--agy-text-primary)', fontWeight: 600, fontSize: '12.5px' } }, t('eco.heading')),

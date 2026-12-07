@@ -108,7 +108,7 @@ test('planWarmupTargets deduplicates shared 3P openai when legacy description st
 
 test('WarmupService honors per-account discovered catalog: skips unsupported families and suppresses stale openai:parked failure', async () => {
   const dir = mkdtempSync(join(tmpdir(), 'warmup-retired-gpt-'))
-  const now = Date.parse('2026-12-04T19:15:00Z')
+  const now = Date.now()
   const dueReset = new Date(now + 7 * 24 * 3600_000).toISOString()
   try {
     const proAcc = makeAccount('pro-1', {

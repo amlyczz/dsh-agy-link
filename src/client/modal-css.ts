@@ -53,6 +53,7 @@ html.agy-modal-open body {
 	width: 100%;
 	max-width: 640px;
 	max-height: min(820px, calc(100vh - 68px));
+	box-sizing: border-box;
 	background: var(--agy-bg-panel);
 	border: 1px solid var(--agy-border-card);
 	border-radius: 14px;
@@ -70,7 +71,7 @@ html.agy-modal-open body {
 	   it worse (big fixed layer + shadow re-composited per frame). A 640px panel
 	   needs neither hint; plain overflow: hidden already clips it. */
 }
-.agy-modal-body { scrollbar-gutter: stable; overflow-anchor: none; }
+.agy-modal-body { scrollbar-gutter: stable both-edges; overflow-anchor: none; box-sizing: border-box; }
 /* While a scroll gesture is in flight (scroll-guard toggles html.agy-scrolling
    only when a console/overlay is open), pause every animated/transitioned class
    inside the console panel/body WITHOUT a universal '*' selector, avoiding

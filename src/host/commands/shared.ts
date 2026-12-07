@@ -11,6 +11,8 @@ import type { QuotaService } from '../quota.ts'
 import type { OneShotResult } from '../oneshot.ts'
 import type { EcosystemService } from '../../features/ecosystem/index.ts'
 import type { BackgroundWakeStatus } from '../../common/background-types.ts'
+import type { GeminiKeyPoolManager } from '../gemini-key-pool.ts'
+import type { RoutingChangeBus } from '../../common/routing-bus.ts'
 
 /**
  * ACP pool view for the status surfaces. The three drain/slot fields are
@@ -66,6 +68,9 @@ export interface CommandDeps {
   pool?: () => AccountPoolManager
   poolAuth?: () => PoolAuthFlow
   quota?: () => QuotaService
+  geminiKeys?: () => GeminiKeyPoolManager
+  routingBus?: () => RoutingChangeBus
+  onConfigWritten?: (key: string, value: unknown) => void
   lastRun: () => {
     processOk: boolean
     processCode: string
@@ -86,6 +91,9 @@ export interface CommandDeps {
   acpStatus?: () => AcpStatusView
   backgroundStatus?: () => BackgroundWakeStatus
   ecosystem?: () => EcosystemService
+  forkAcpSession?: (opts: { sessionId: string; cwd: string; signal?: AbortSignal }) => Promise<{ sessionId: string } | null>
+  evictAcpAccount?: (accountId: string) => void
+  evictAcpGeminiKeys?: (force?: boolean) => void
   activeRun?: (sessionId: string) => ActiveRunLike | undefined
   runOnce?: (req: {
     prompt: string
@@ -132,8 +140,14 @@ export const HELP = [
   '- `/agy clear-cooldown [id|alias] [family]` — reset cooldown timers (and any active low-quota bench)',
   '- `/agy remove-account <id|alias>` — delete an account slot',
   '- `/agy plan <id|alias> <pro|ultra|free|enterprise|auto>` — pin the plan badge (quota data cannot tell Pro from Ultra)',
+  '- `/agy credits [id|alias] [on|off|default|balance]` — toggle AI Credits overage or query credit balance',
+  '- `/agy reset-card [id|alias] [claim <resetId>]` — inspect or redeem banked quota reset cards',
   '- `/agy auth [id|alias|email]` — login to the primary or reauthenticate an existing account',
   '- `/agy auth-status` — check the current or most recent login result',
+  '- `/agy auth-mode <google_pool|pool_fallback|gemini_api_key>` — switch Google pool, pool + key waterfall fallback, or standalone Gemini API Key mode',
+  '- `/agy fallback-order <credits_then_key|key_then_credits>` — set L2 AI Credits vs L3 Gemini Key fallback order',
+  '- `/agy pool-policy <expiry_first|manual_order>` — select expiry-first vs manual account ordering',
+  '- `/agy gemini-key [status|list|add <key> [alias]|set <key>|use <id|alias>|enable|disable|rm|clear-cooldown|clear]` — manage `GEMINI_API_KEY` pool',
   '- `/agy auth-code <code>` — finish login by pasting the code (fallback)',
   '- `/agy import <refresh_token_or_json> [alias]` (`/agy import-token`) — import account via refresh token or JSON',
   '- `/agy models` — refresh and list discovered models',

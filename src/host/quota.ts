@@ -14,19 +14,16 @@ import { homedir } from 'node:os'
 import { type AccountPlanTier, type FamilyQuotaInfo, type ManagedAccount, type ModelFamily } from '../common/pool-types.ts'
 import type { AccountPoolManager } from './pool.ts'
 import {
-  acquireCrossProcessSlotLock,
   credentialFingerprint,
-  credentialSlotMutex,
   parseCredentialDoc,
   readPrimaryCredential,
   writePrimaryCredential,
 } from './credential-slot.ts'
-import { readAgyUsage, usageGroupsToFamilies, type AgyUsageGroup } from './agy-usage.ts'
+import { type AgyUsageGroup } from './agy-usage.ts'
+import { probeCliCreditsWithGate, probeCliUsageWithGate } from './cli-slot-gate.ts'
 import { probeCliPlanTierWithGate } from './agy-acp-tier.ts'
 import { createPlanTierReverify, type PlanTierReverify } from './plan-tier-reverify.ts'
-import { supportsSshIsolation } from '../runtime/agy/env.ts'
 import { buildAgyEnvWithProxy, pickProxy } from '../runtime/net/account-env.ts'
-import { CLI_USAGE_TIMEOUT_RETRY_MS } from '../common/timeouts.ts'
 import { CLI_TOKEN_SAFETY_MS, prepareCliToken as prepareCliTokenImpl } from '../features/quota/cli-token.ts'
 
 import {
@@ -35,6 +32,7 @@ import {
   type StoredToken,
 } from '../domain/quota/identity.ts'
 import {
+  parseBankedQuotaResets,
   type DiscoveredModelsResponse,
   type QuotaSummaryResponse,
   type UserQuotaResponse,
@@ -48,6 +46,7 @@ import {
 } from '../features/quota/pool-sweep.ts'
 import { EndpointHealth } from '../features/quota/endpoint-health.ts'
 import {
+  claimBankedQuotaReset,
   fetchAvailableModels as fetchAvailableModelsImpl,
   fetchQuotaSummary as fetchQuotaSummaryImpl,
   fetchUserInfo as fetchUserInfoImpl,
@@ -58,6 +57,7 @@ import {
   type QuotaSummaryFailure,
 } from '../features/quota/http.ts'
 import {
+  forgetCachedGrantToken,
   getStoredToken as getStoredTokenImpl,
   cliTokenSource,
   getValidAccessToken as getValidAccessTokenImpl,
@@ -79,20 +79,10 @@ export {
   summaryHasArgonGroup,
 } from '../domain/quota/buckets.ts'
 export type { QuotaGroupShape } from '../domain/quota/buckets.ts'
-export {
-  agyUserAgent,
-  AGY_UA_MIN_VERSION,
-  normalizeStoredToken,
-  sameCredentialGrant,
-  staggerJitterMs,
-} from '../domain/quota/identity.ts'
+export { agyUserAgent, AGY_UA_MIN_VERSION, normalizeStoredToken, sameCredentialGrant, staggerJitterMs } from '../domain/quota/identity.ts'
 export type { StoredToken } from '../domain/quota/identity.ts'
 export { OAUTH_USERINFO_URL } from '../features/quota/http.ts'
-export {
-  readLinuxSecretToken,
-  readMacKeychainToken,
-  readWindowsCredentialToken,
-} from '../features/quota/token.ts'
+export { readLinuxSecretToken, readMacKeychainToken, readWindowsCredentialToken } from '../features/quota/token.ts'
 // Quota backend response shapes live in the pure parse module; keep the two
 // historically public types re-exported from here.
 export type { UserQuotaBucket, UserQuotaResponse } from '../domain/quota/parse.ts'
@@ -107,16 +97,18 @@ export class QuotaService {
    * instead of first (see features/quota/endpoint-health.ts for the incident).
    */
   private readonly endpointHealth = new EndpointHealth()
-  /** accountId -> refusal behind the last empty summary (drives quotaUnavailable). */
-  private readonly summaryFailures = new Map<string, QuotaSummaryFailure | null>()
+  /** accountId -> active per-run summary failure sink (cleared in finally, never shared across runs). */
+  private readonly activeSummarySinks = new Map<string, (failure: QuotaSummaryFailure | null) => void>()
+  /** accountId -> in-flight refresh pipeline (single-flight per account). */
+  private readonly refreshInFlight = new Map<string, { force: boolean; promise: Promise<Partial<Record<ModelFamily, FamilyQuotaInfo>> | null> }>()
   /** accountIds with a refresh in flight (refcounted across single & queued pool sweeps). */
   private readonly refreshingCounts = new Map<string, number>()
   /** Active full-pool manual refresh depth so single-card sync never toggles header "Refreshing...". */
   private refreshAllDepth = 0
-  /** Last raw CLI `/usage` groups per accountId (used for planTier inference). */
-  private readonly lastCliUsageGroups = new Map<string, readonly AgyUsageGroup[]>()
   /** accountId -> don't spawn `agy /usage` again before this time (it timed out). */
   private readonly cliUsageSkipUntil = new Map<string, number>()
+  /** accountId -> don't spawn `agy -p /credits` again before this time. */
+  private readonly cliCreditsSkipUntil = new Map<string, number>()
   /** accountId -> don't spawn `agy acp` tier probe again before this time. */
   private readonly acpTierSkipUntil = new Map<string, number>()
   private readonly planTierReverify: PlanTierReverify = createPlanTierReverify() // ACP-verified tiers: when last verified (issue #250)
@@ -168,7 +160,7 @@ export class QuotaService {
         ? {
             accountScope,
             onSummaryFailure: (failure: QuotaSummaryFailure | null) => {
-              this.summaryFailures.set(accountScope, failure)
+              this.activeSummarySinks.get(accountScope)?.(failure)
             },
           }
         : {}),
@@ -213,90 +205,68 @@ export class QuotaService {
    * each account's own token and reports authentic quotas (including the dedicated
    * Gemini 4 Argon group for Pro/Ultra plans via the agy User-Agent).
    */
-  private async readCliUsageFamilies(
-    account: ManagedAccount,
-  ): Promise<Partial<Record<ModelFamily, FamilyQuotaInfo>> | null> {
-    const bin = this.cliDeps.bin?.()
-    if (!bin) return null
-    // The CLI path is anti-ban-preferred, but a probe that keeps timing out
-    // must not make every "同步" click pay 19s before the REST fallback runs.
-    // Skip it for a while after a failure, per account.
-    if (Date.now() < (this.cliUsageSkipUntil.get(account.id) ?? 0)) return null
-    const isIsolated = Boolean(account.dir && !account.systemHome)
-    if (isIsolated) {
-      // agy >= 1.5 with SSH_CONNECTION (injected by isolatedHomeEnv) bypasses
-      // the shared OS keyring / Windows Credential Manager and reads ONLY this
-      // account's isolated token file (verified live on Windows agy 1.5.12).
-      // Also safe on Linux/macOS where D-Bus / per-HOME isolation applies for
-      // free accounts (`no_summary_access`, issue #143).
-      const canIsolateCli =
-        supportsSshIsolation(this.agyVersion()) ||
-        (process.platform !== 'win32' && account.quotaUnavailable?.reason === 'no_summary_access')
-      if (!canIsolateCli) return null
-      if (!(await this.prepareCliToken(account, false))) return null
-      const env = buildAgyEnvWithProxy({
-        account,
-        proxy: pickProxy(account.proxyUrl, this.globalProxy()),
-      })
-      const groups = await readAgyUsage({
-        bin,
-        env,
-        timeoutMs: 20_000,
-        preemptAutoUpdate: this.cliDeps.preemptAutoUpdate?.(),
-      })
-      if (groups === null) {
-        this.cliUsageSkipUntil.set(account.id, Date.now() + CLI_USAGE_TIMEOUT_RETRY_MS)
-        return null
-      }
-      this.cliUsageSkipUntil.delete(account.id)
-      this.lastCliUsageGroups.set(account.id, groups)
-      return usageGroupsToFamilies(groups)
-    }
+  private async readCliUsageFamilies(account: ManagedAccount): Promise<Partial<Record<ModelFamily, FamilyQuotaInfo>> | null> {
+    return (await this.readCliUsageDetail(account))?.families ?? null
+  }
 
-    let releaseMutex: (() => void) | null = null
-    let releaseFileLock: (() => void) | null = null
-    if (process.platform === 'win32') {
-      try {
-        releaseMutex = await credentialSlotMutex.acquire({ timeoutMs: 4_000, pollMs: 500, shouldProceed: () => true })
-        releaseFileLock = await acquireCrossProcessSlotLock(this.pool.dir, { timeoutMs: 4_000, holder: 'quota-cli' })
-      } catch {
-        releaseMutex?.()
-        return null
-      }
+  private cliGateBase(account: ManagedAccount) {
+    return {
+      account,
+      bin: this.cliDeps.bin?.(),
+      agyVersion: this.agyVersion(),
+      env: buildAgyEnvWithProxy({ account, proxy: pickProxy(account.proxyUrl, this.globalProxy()) }),
+      preemptAutoUpdate: this.cliDeps.preemptAutoUpdate?.(),
+      poolDir: this.pool.dir,
+      cliSlotHoldsAccount: (a: ManagedAccount) => this.cliSlotHoldsAccount(a),
+      prepareCliToken: (a: ManagedAccount, sync?: boolean) => this.prepareCliToken(a, sync),
     }
+  }
 
-    try {
-      if (!(await this.cliSlotHoldsAccount(account))) return null
-      if (!(await this.prepareCliToken(account))) return null
-      const env = buildAgyEnvWithProxy({ account, proxy: pickProxy(account.proxyUrl, this.globalProxy()) })
-      const groups = await readAgyUsage({ bin, env, timeoutMs: 20_000, preemptAutoUpdate: this.cliDeps.preemptAutoUpdate?.() })
-      if (groups === null) {
-        this.cliUsageSkipUntil.set(account.id, Date.now() + CLI_USAGE_TIMEOUT_RETRY_MS)
-        return null
-      }
-      this.cliUsageSkipUntil.delete(account.id)
-      this.lastCliUsageGroups.set(account.id, groups)
-      return usageGroupsToFamilies(groups)
-    } finally {
-      try { releaseFileLock?.() } catch { /* ignore */ }
-      releaseMutex?.()
-    }
+  private readCliUsageDetail(account: ManagedAccount) {
+    return probeCliUsageWithGate({ ...this.cliGateBase(account), skipUntil: this.cliUsageSkipUntil })
+  }
+
+  /** Refresh live AI Credits balance for `account` via `agy -p /credits`. */
+  async refreshAccountCredits(account: ManagedAccount): Promise<number | null> {
+    const balance = await probeCliCreditsWithGate({ ...this.cliGateBase(account), skipUntil: this.cliCreditsSkipUntil })
+    if (balance !== null) this.pool.setAccountAiCredits(account.id, balance)
+    return balance
+  }
+
+  /** Claim a banked quota reset card via backend RPC and refresh the account snapshot. */
+  async claimBankedReset(account: ManagedAccount, resetId: string): Promise<{ ok: boolean; error?: string }> {
+    const id = resetId.trim()
+    if (!id) return { ok: false, error: 'resetId is required' }
+    const token = await this.getValidAccessToken(account)
+    if (!token) return { ok: false, error: 'missing valid access token — re-login required' }
+    const res = await claimBankedQuotaReset(this.httpDeps(account.id), token, id, this.proxyFor(account))
+    if (!res.ok) return { ok: false, error: res.error ?? 'claim failed' }
+    if (res.summary) this.pool.setAccountBankedResets(account.id, parseBankedQuotaResets(res.summary.bankedResets ?? res.summary.banked_resets))
+    await this.refreshAccountQuota(account, true).catch(() => null)
+    return { ok: true }
+  }
+
+  /** Forget all in-memory per-account state when an account leaves the pool. */
+  forgetAccount(accountId: string): void {
+    forgetCachedGrantToken(accountId)
+    this.tokenRefreshInFlight.delete(accountId)
+    this.activeSummarySinks.delete(accountId)
+    this.refreshingCounts.delete(accountId)
+    this.cliUsageSkipUntil.delete(accountId)
+    this.cliCreditsSkipUntil.delete(accountId)
+    this.acpTierSkipUntil.delete(accountId)
+    this.planTierReverify.forget(accountId)
   }
 
   /** Probe authoritative plan tier via `agy acp` under the same slot/SSH gates. */
   private readCliPlanTier(account: ManagedAccount): Promise<AccountPlanTier | null> {
     // Only a real answer restarts the re-verify window: a failed probe is
     // retried by the gate's own back-off, never counted as a fresh verification.
+    const base = this.cliGateBase(account)
     return probeCliPlanTierWithGate({
-      account,
-      bin: this.cliDeps.bin?.(),
-      agyVersion: this.agyVersion(),
-      env: buildAgyEnvWithProxy({ account, proxy: pickProxy(account.proxyUrl, this.globalProxy()) }),
-      preemptAutoUpdate: this.cliDeps.preemptAutoUpdate?.() !== false,
+      ...base,
+      preemptAutoUpdate: base.preemptAutoUpdate !== false,
       skipUntil: this.acpTierSkipUntil,
-      poolDir: this.pool.dir,
-      cliSlotHoldsAccount: (a) => this.cliSlotHoldsAccount(a),
-      prepareCliToken: (a, sync) => this.prepareCliToken(a, sync),
     }).then((tier) => {
       if (tier !== null) this.planTierReverify.markVerified(account.id)
       return tier
@@ -499,12 +469,30 @@ export class QuotaService {
   }
 
   async refreshAccountQuota(account: ManagedAccount, force = false): Promise<Partial<Record<ModelFamily, FamilyQuotaInfo>> | null> {
-    if (force) this.addRefreshing(account.id)
-    this.summaryFailures.delete(account.id)
+    const existing = this.refreshInFlight.get(account.id)
+    if (existing) {
+      if (!force || existing.force) return existing.promise
+      await existing.promise.catch(() => null)
+      const afterWait = this.refreshInFlight.get(account.id)
+      if (afterWait) return afterWait.promise
+    }
+    const runPromise = (async () => {
+      if (force) this.addRefreshing(account.id)
+      try {
+        return await this.runQuotaPipeline(account, force)
+      } finally {
+        if (force) this.removeRefreshing(account.id)
+        this.activeSummarySinks.delete(account.id)
+      }
+    })()
+    const entry = { force, promise: runPromise }
+    this.refreshInFlight.set(account.id, entry)
     try {
-      return await this.runQuotaPipeline(account, force)
+      return await runPromise
     } finally {
-      if (force) this.removeRefreshing(account.id)
+      if (this.refreshInFlight.get(account.id) === entry) {
+        this.refreshInFlight.delete(account.id)
+      }
     }
   }
 
@@ -519,10 +507,21 @@ export class QuotaService {
   }
 
   private async runQuotaPipeline(account: ManagedAccount, force: boolean): Promise<Partial<Record<ModelFamily, FamilyQuotaInfo>> | null> {
+    let summaryFailure: QuotaSummaryFailure | null = null
+    let cliGroups: readonly AgyUsageGroup[] | undefined
+    this.activeSummarySinks.set(account.id, (f) => { summaryFailure = f })
     const deps: QuotaRefreshDeps = {
       pool: this.pool,
       shouldUseCli: () => this.cliDeps.viaCli?.() !== false,
-      readCliUsageFamilies: (a) => this.readCliUsageFamilies(a),
+      readCliUsageFamilies: async (a) => {
+        const detail = await this.readCliUsageDetail(a)
+        if (!detail) return null
+        cliGroups = detail.groups
+        if (detail.bankedResets !== undefined) {
+          this.pool.setAccountBankedResets(a.id, detail.bankedResets)
+        }
+        return detail.families
+      },
       getValidAccessToken: (a) => this.getValidAccessToken(a),
       proxyFor: (a) => this.proxyFor(a),
       fetchUserInfo: (token, proxyUrl) => this.fetchUserInfo(token, proxyUrl, account.id),
@@ -534,10 +533,10 @@ export class QuotaService {
       readPrimaryCredential: (baseDir) => readPrimaryCredential(baseDir),
       writePrimaryCredential: (cred, baseDir) => writePrimaryCredential(cred, baseDir),
       credentialFingerprint: (raw) => credentialFingerprint(raw),
-      summaryFailure: () => this.summaryFailures.get(account.id) ?? null,
-      lastCliUsageGroups: () => this.lastCliUsageGroups.get(account.id),
+      summaryFailure: () => summaryFailure,
+      lastCliUsageGroups: () => cliGroups,
       readCliPlanTier: (a) => this.readCliPlanTier(a),
-      planTierReverifyDue: (a) => this.planTierReverify(a.id),
+      planTierReverifyDue: (a) => this.planTierReverify(a.id, a.planTierVerifiedAt),
     }
     return refreshAccountQuotaPipeline(deps, account, force)
   }

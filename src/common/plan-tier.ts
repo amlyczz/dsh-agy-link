@@ -21,6 +21,8 @@ export interface PlanTierGroupLike {
     name?: string
     displayName?: string
     window?: string
+    remainingFraction?: number
+    resetTime?: string
   }[]
 }
 
@@ -55,15 +57,32 @@ function isGeminiGroup(g: PlanTierGroupLike): boolean {
 function isUnmetered5hPlaceholder(q: FamilyQuotaInfo | undefined, now: number): boolean {
   if (typeof q?.remainingFraction !== 'number' || q.remainingFraction < 0.999) return false
   if (typeof q.resetTime !== 'string' || q.resetTime === '') return false
-  const ms = Date.parse(q.resetTime) - now
+  const refNow = typeof q.updatedAt === 'number' && Number.isFinite(q.updatedAt) && q.updatedAt > 0
+    ? q.updatedAt
+    : now
+  const ms = Date.parse(q.resetTime) - refNow
   return ms > 4.5 * 3_600_000 && ms < 5.2 * 3_600_000
+}
+
+/** True when a resetTime string encodes the Unix epoch-0 sentinel (`1970-01-01`). */
+export function isEpochZeroReset(resetTime?: string): boolean {
+  if (typeof resetTime !== 'string' || resetTime.trim() === '') return false
+  const ms = Date.parse(resetTime)
+  return Number.isFinite(ms) && ms <= 86_400_000
 }
 
 function hasFiveHourBucket(g: PlanTierGroupLike): boolean {
   return (g.buckets ?? []).some((b) => {
     const w = (b.window ?? b.id ?? b.bucketId ?? '').toLowerCase()
-    return w.includes('5h') || w.includes('five_hour') || w.includes('5-hour') || w.includes('five')
+    const is5hName = w.includes('5h') || w.includes('five_hour') || w.includes('5-hour') || w.includes('five')
+    return is5hName && !isEpochZeroReset(b.resetTime)
   })
+}
+
+function isPaidQuota5h(q: FamilyQuotaInfo | undefined, now: number): boolean {
+  if (!q || typeof q.remainingFraction !== 'number') return false
+  if (isEpochZeroReset(q.resetTime)) return false
+  return !isUnmetered5hPlaceholder(q, now)
 }
 
 function hasWeeklyBucket(g: PlanTierGroupLike): boolean {
@@ -116,9 +135,9 @@ export function collectPlanTierEvidence(input: {
 
   const has5h = geminiGroup
     ? hasFiveHourBucket(geminiGroup)
-    : (typeof quotas.google?.remainingFraction === 'number' && !isUnmetered5hPlaceholder(quotas.google, now)) ||
+    : isPaidQuota5h(quotas.google, now) ||
       groups.some((g) => hasFiveHourBucket(g)) ||
-      Object.values(quotas).some((q) => typeof q?.remainingFraction === 'number' && !isUnmetered5hPlaceholder(q, now))
+      Object.values(quotas).some((q) => isPaidQuota5h(q, now))
   const hasWeekly = geminiGroup
     ? hasWeeklyBucket(geminiGroup)
     : typeof quotas.google?.weeklyFraction === 'number' ||
@@ -126,6 +145,15 @@ export function collectPlanTierEvidence(input: {
       Object.values(quotas).some((q) => typeof q?.weeklyFraction === 'number')
 
   return { argonDedicated, has5h, hasWeekly }
+}
+
+/** True when groups or persisted quotas contain genuine paid 5-hour quota evidence. */
+export function hasPaidFiveHourEvidence(input: {
+  groups?: readonly PlanTierGroupLike[]
+  quotas?: Partial<Record<ModelFamily, FamilyQuotaInfo>>
+  now?: number
+}): boolean {
+  return collectPlanTierEvidence(input).has5h
 }
 
 export function inferAccountPlanTier(input: {
@@ -253,9 +281,14 @@ export function isStalePlanTier(
  * quota inference while allowing ACP or real downgrades to update it.
  */
 export function resolvePlanTierMutation(
-  current: { planTier?: AccountPlanTier; planTierSource?: AccountPlanTierSource },
+  current: {
+    planTier?: AccountPlanTier
+    planTierSource?: AccountPlanTierSource
+    quotaUnavailable?: QuotaUnavailableState
+  },
   nextTier: AccountPlanTier | undefined,
   source: AccountPlanTierSource = 'inferred',
+  opts?: { allowDowngrade?: boolean },
 ): { changed: boolean; planTier: AccountPlanTier | undefined; planTierSource: AccountPlanTierSource | undefined } {
   const normalized = nextTier === 'unknown' ? undefined : nextTier
   if (source === 'acp') {
@@ -266,13 +299,21 @@ export function resolvePlanTierMutation(
       planTierSource,
     }
   }
+  const allowDowngrade = opts?.allowDowngrade === true || current.quotaUnavailable?.reason === 'no_summary_access'
   if (current.planTierSource === 'acp') {
     if (normalized === current.planTier) {
       return { changed: false, planTier: current.planTier, planTierSource: current.planTierSource }
     }
-    if ((current.planTier === 'ultra' || current.planTier === 'enterprise') && normalized === 'pro') {
-      return { changed: false, planTier: current.planTier, planTierSource: current.planTierSource }
+    if (normalized === 'free' && allowDowngrade) {
+      return { changed: true, planTier: 'free', planTierSource: undefined }
     }
+    if (current.planTier === 'free' && (normalized === 'pro' || normalized === 'enterprise')) {
+      return { changed: true, planTier: normalized, planTierSource: undefined }
+    }
+    return { changed: false, planTier: current.planTier, planTierSource: current.planTierSource }
+  }
+  if ((current.planTier === 'pro' || current.planTier === 'enterprise') && normalized === 'free' && !allowDowngrade) {
+    return { changed: false, planTier: current.planTier, planTierSource: current.planTierSource }
   }
   const planTierSource: AccountPlanTierSource | undefined = undefined
   return {

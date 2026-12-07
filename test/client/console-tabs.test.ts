@@ -4,7 +4,7 @@ import assert from 'node:assert/strict'
 import { createRequire } from 'node:module'
 import test from 'node:test'
 
-import { defaultConfig } from '../../src/common/types/config.ts'
+import { defaultConfig } from '../../src/common/types.ts'
 import { defaultPoolData } from '../../src/common/pool-types.ts'
 import { zh } from '../../src/client/locales/zh.ts'
 import { en } from '../../src/client/locales/en.ts'
@@ -118,7 +118,7 @@ test('console tabs separate accounts, models/orchestrator, features, and runtime
 	assert.ok(accountsHtml.includes('role="tablist"'))
 	assert.ok(accountsHtml.includes('账号池 (1)'))
 	assert.ok(accountsHtml.includes(zh['section.poolSchedule']))
-	assert.ok(accountsHtml.includes(zh['config.warmupWindows']))
+	assert.ok(accountsHtml.includes(zh['config.warmupAdvanced']))
 	assert.equal(accountsHtml.includes(zh['config.orchestratorPlanner']), false)
 	assert.equal(accountsHtml.includes(zh['config.permissionMode']), false)
 
@@ -268,11 +268,19 @@ test('SettingsSection switches tabs interactively, remembers selection, and jump
 		})
 		assert.equal(container.querySelector('[data-tab="models"]')?.getAttribute('aria-selected'), 'true')
 
-		// Clicking "+ Add Google account" automatically returns to the accounts tab
-		const addBtn = Array.from(container.querySelectorAll('button')).find((b: any) => (b.textContent ?? '').includes(en['account.add'])) as HTMLButtonElement | undefined
+		// Switch to accounts tab and open warmup advanced disclosure + Add Google account flow
+		const accountsTabBtn2 = container.querySelector('[data-tab="accounts"]') as HTMLButtonElement | null
+		assert.ok(accountsTabBtn2)
+		await testUtils.act(async () => { accountsTabBtn2.click() })
+		assert.equal(accountsTabBtn2.getAttribute('aria-selected'), 'true')
+		const warmupAdvBtn = Array.from(container.querySelectorAll('button.agy-disclosure-btn')).find((b: any) => (b.textContent ?? '').includes(en['config.warmupAdvanced'])) as HTMLButtonElement | undefined
+		assert.ok(warmupAdvBtn)
+		await testUtils.act(async () => { warmupAdvBtn.click() })
+		assert.ok((container.textContent ?? '').includes(en['config.warmupWindows']))
+
+		const addBtn = Array.from(container.querySelectorAll('.agy-header-actions button')).find((b: any) => (b.textContent ?? '').includes(en['account.addCredential'])) as HTMLButtonElement | undefined
 		assert.ok(addBtn)
 		await testUtils.act(async () => { addBtn.click() })
-		assert.equal(container.querySelector('[data-tab="accounts"]')?.getAttribute('aria-selected'), 'true')
 		assert.ok((container.textContent ?? '').includes(en['auth.openBrowser']))
 		await testUtils.act(async () => { root2.unmount() })
 	} finally {
@@ -286,31 +294,55 @@ test('SettingsSection switches tabs interactively, remembers selection, and jump
 	}
 })
 
-test('AccountsPanel localizes priority tooltip and exposes aria-labels on reorder controls', () => {
+test('AccountsPanel localizes priority tooltip and exposes aria-labels on reorder controls', async () => {
+	const dom = new JSDOM('<!doctype html><html><body></body></html>', { url: 'http://localhost/' })
+	const prevDoc = (globalThis as any).document
+	const prevWin = (globalThis as any).window
+	const prevAct = (globalThis as any).IS_REACT_ACT_ENVIRONMENT
+	;(globalThis as any).document = dom.window.document
+	;(globalThis as any).window = dom.window
+	;(globalThis as any).IS_REACT_ACT_ENVIRONMENT = true
 	const p = baseTabProps('accounts', en)
 	const second = { ...p.accounts[0]!, id: 'acc_second', alias: 'Second' }
-	const html = renderToStaticMarkup(createElement('div', null, AccountsPanel({
-		t: p.t,
-		pool: p.pool,
-		accounts: [p.accounts[0]!, second],
-		accountModels: p.accountModels,
-		loadingAction: null,
-		proxyInputs: {},
-		setProxyInputs: () => {},
-		editingProxyId: null,
-		setEditingProxyId: () => {},
-		aliasInputs: {},
-		setAliasInputs: () => {},
-		editingAliasId: null,
-		setEditingAliasId: () => {},
-		expandedModels: {},
-		toggleExpand: () => {},
-		optimisticActiveByFamily: {},
-		handlers: p.accountHandlers,
-	} as never)))
-	assert.ok(html.includes('title="Priority #1"'))
-	assert.ok(html.includes('aria-label="Move up priority"'))
-	assert.ok(html.includes('aria-label="Move down priority"'))
+	const container = dom.window.document.createElement('div')
+	dom.window.document.body.appendChild(container)
+	const root = ReactDOMClient.createRoot(container)
+	try {
+		await testUtils.act(async () => {
+			root.render(createElement(AccountsPanel as never, {
+				t: p.t,
+				pool: p.pool,
+				accounts: [p.accounts[0]!, second],
+				accountModels: p.accountModels,
+				loadingAction: null,
+				proxyInputs: {},
+				setProxyInputs: () => {},
+				editingProxyId: null,
+				setEditingProxyId: () => {},
+				aliasInputs: {},
+				setAliasInputs: () => {},
+				editingAliasId: null,
+				setEditingAliasId: () => {},
+				expandedModels: {},
+				toggleExpand: () => {},
+				optimisticActiveByFamily: {},
+				handlers: p.accountHandlers,
+			} as never))
+		})
+		assert.ok(container.innerHTML.includes('title="Priority #1"'))
+		const menuBtns = Array.from(container.querySelectorAll('button[aria-label="More actions"]')) as HTMLButtonElement[]
+		assert.equal(menuBtns.length, 2)
+		await testUtils.act(async () => { menuBtns[1]!.click() })
+		assert.ok(container.querySelector('button[aria-label="Move up priority"]'))
+		await testUtils.act(async () => { menuBtns[0]!.click() })
+		assert.ok(container.querySelector('button[aria-label="Move down priority"]'))
+		await testUtils.act(async () => { root.unmount() })
+	} finally {
+		;(globalThis as any).document = prevDoc
+		;(globalThis as any).window = prevWin
+		;(globalThis as any).IS_REACT_ACT_ENVIRONMENT = prevAct
+		dom.window.close()
+	}
 })
 
 test('SettingsSection header stays calm during single-account sync/warmup and flips only for full-pool runs', async () => {
@@ -363,6 +395,167 @@ test('SettingsSection header stays calm during single-account sync/warmup and fl
 		assert.equal(headerButtons.some((t) => t.includes(en['header.refreshing'])), false)
 		assert.ok(headerButtons.some((t) => t.includes(en['header.warmup'])), 'single-account warmup must not turn header button into Warming up...')
 		assert.equal(headerButtons.some((t) => t.includes(en['header.warmingUp'])), false)
+		await testUtils.act(async () => { root.unmount() })
+	} finally {
+		disposeStatusPolling()
+		resetConsoleTabForTest()
+		Object.defineProperty(globalThis, 'fetch', { configurable: true, writable: true, value: prevFetch })
+		;(globalThis as any).document = prevDoc
+		;(globalThis as any).window = prevWin
+		;(globalThis as any).IS_REACT_ACT_ENVIRONMENT = prevAct
+		dom.window.close()
+	}
+})
+
+test('Accounts tab decouples routing strategy from unified OAuth + Gemini Key cards, guards empty-key mode, and moves mixed cards', async () => {
+	const dom = new JSDOM('<!doctype html><html><body></body></html>', { url: 'http://localhost/' })
+	const prevDoc = (globalThis as any).document
+	const prevWin = (globalThis as any).window
+	const prevAct = (globalThis as any).IS_REACT_ACT_ENVIRONMENT
+	;(globalThis as any).document = dom.window.document
+	;(globalThis as any).window = dom.window
+	;(globalThis as any).IS_REACT_ACT_ENVIRONMENT = true
+	const prevFetch = globalThis.fetch
+
+	const cfgWrites: Array<[string, unknown]> = []
+	const movedCredentials: Array<[string, number]> = []
+	const toasts: Array<[string, string | undefined]> = []
+
+	const pBase = baseTabProps('accounts', en)
+	const acc2 = { ...pBase.accounts[0]!, id: 'acc_two', alias: 'Second OAuth' }
+	pBase.pool = { ...pBase.pool!, accounts: [pBase.accounts[0]!, acc2] }
+	pBase.accounts = [pBase.accounts[0]!, acc2]
+	pBase.status = {
+		...pBase.status,
+		authMode: 'google_pool',
+		poolSelectionPolicy: 'manual_order',
+		credentialOrder: ['gemini_key:k1', 'acc_primary', 'gemini_api_key', 'acc_two'],
+		geminiKeyPool: {
+			activeKeyId: 'k1',
+			resolvedActiveKeyId: 'k1',
+			keys: [
+				{ id: 'gemini_api_key', alias: 'Legacy Key', masked: 'AIza...0001', baseUrl: '', enabled: true, createdAt: 1 },
+				{ id: 'k1', alias: 'Studio Key 1', masked: 'AIza...9999', baseUrl: 'https://relay.example.com', enabled: true, createdAt: 2 },
+			],
+		},
+	}
+
+	const container = dom.window.document.createElement('div')
+	dom.window.document.body.appendChild(container)
+	const root = ReactDOMClient.createRoot(container)
+	try {
+		// 1. Toolbar has NO authMode segmented switcher; all OAuth & Key cards render in unified credentialOrder across all 3 modes
+		for (const mode of ['google_pool', 'pool_fallback', 'gemini_api_key'] as const) {
+			const propsForMode: ConsoleTabsProps = {
+				...pBase,
+				status: { ...pBase.status, authMode: mode },
+				accountHandlers: {
+					...pBase.accountHandlers,
+					moveCredential: async (token, delta) => { movedCredentials.push([token, delta]) },
+				},
+			}
+			await testUtils.act(async () => {
+				root.render(createElement('div', null, renderConsoleTabContent(propsForMode)))
+			})
+			const toolbar = container.querySelector('.agy-toolbar')
+			assert.ok(toolbar)
+			assert.equal(toolbar.querySelector('.agy-seg-group'), null, 'toolbar must not render tab-like authMode switcher')
+
+			const selectEl = container.querySelector(`select[aria-label="${en['config.authMode']}"]`) as HTMLSelectElement | null
+			assert.ok(selectEl, 'routing strategy must render as a select in pool-schedule section')
+			assert.equal(selectEl.value, mode)
+
+			const aliases = Array.from(container.querySelectorAll('.agy-card-alias')).map((el: any) => (el.textContent ?? '').trim())
+			assert.deepEqual(aliases, ['Studio Key 1', 'Primary', 'Legacy Key', 'Second OAuth'])
+
+			const cards = Array.from(container.querySelectorAll('.agy-account-grid > div')) as Array<{ textContent?: string | null }>
+			assert.equal(cards.length, 4)
+			if (mode === 'google_pool') {
+				assert.ok((cards[0]?.textContent ?? '').includes(en['credential.inactiveInStrategy']))
+				assert.equal((cards[1]?.textContent ?? '').includes(en['credential.inactiveInStrategy']), false)
+			} else if (mode === 'gemini_api_key') {
+				assert.equal((cards[0]?.textContent ?? '').includes(en['credential.inactiveInStrategy']), false)
+				assert.ok((cards[1]?.textContent ?? '').includes(en['credential.inactiveInStrategy']))
+			} else {
+				assert.equal(cards.some((c) => (c.textContent ?? '').includes(en['credential.inactiveInStrategy'])), false)
+			}
+		}
+
+		// 2. Moving a Gemini Key card calls moveCredential with canonical token (`gemini_key:k1` / `gemini_api_key`)
+		await testUtils.act(async () => {
+			root.render(createElement('div', null, renderConsoleTabContent({
+				...pBase,
+				status: { ...pBase.status, authMode: 'pool_fallback' },
+				accountHandlers: {
+					...pBase.accountHandlers,
+					moveCredential: async (token, delta) => { movedCredentials.push([token, delta]) },
+				},
+			})))
+		})
+		const keyMoreBtns = Array.from(container.querySelectorAll(`.agy-account-grid > div button[aria-label="${en['account.moreActions']}"]`)) as HTMLButtonElement[]
+		assert.equal(keyMoreBtns.length, 4)
+		await testUtils.act(async () => { keyMoreBtns[2]!.click() })
+		const moveUpKeyBtn = container.querySelector(`button[aria-label="${en['account.moveUp']}"]`) as HTMLButtonElement | null
+		assert.ok(moveUpKeyBtn)
+		await testUtils.act(async () => { moveUpKeyBtn.click() })
+		assert.deepEqual(movedCredentials, [['gemini_api_key', -1]])
+
+		// 3. Guardrail: selecting gemini_api_key with 0 keys warns, opens Add Key form, and does NOT call setCfg
+		let openedAddKey = 0
+		const zeroKeyProps: ConsoleTabsProps = {
+			...pBase,
+			status: { ...pBase.status, authMode: 'google_pool', geminiKeyPool: { keys: [] }, geminiApiKey: { configured: false, masked: '', baseUrl: '' } },
+			setCfg: async (k, v) => { cfgWrites.push([k, v]) },
+			showToast: (text, type) => { toasts.push([text, type]) },
+			onAddApiKey: () => { openedAddKey += 1 },
+		}
+		await testUtils.act(async () => {
+			root.render(createElement('div', null, renderConsoleTabContent(zeroKeyProps)))
+		})
+		const selectZero = container.querySelector(`select[aria-label="${en['config.authMode']}"]`) as HTMLSelectElement
+		await testUtils.act(async () => {
+			Object.getOwnPropertyDescriptor(dom.window.HTMLSelectElement.prototype, 'value')?.set?.call(selectZero, 'gemini_api_key')
+			selectZero.dispatchEvent(new dom.window.Event('change', { bubbles: true }))
+		})
+		assert.equal(cfgWrites.length, 0, 'empty-key guardrail must prevent writing gemini_api_key')
+		assert.equal(openedAddKey, 1)
+		assert.ok(toasts.some(([text, type]) => text === en['authMode.needKeyFirst'] && type === 'warn'))
+
+		// 4. Full SettingsSection: single merged add button opens 3-tab form (including Gemini API Key)
+		disposeStatusPolling()
+		resetConsoleTabForTest()
+		const zeroKeyStatus: StatusPayload = {
+			...baseStatus(),
+			authMode: 'google_pool',
+			geminiKeyPool: { keys: [] },
+			geminiApiKey: { configured: false, masked: '', baseUrl: '' },
+		}
+		Object.defineProperty(globalThis, 'fetch', {
+			configurable: true,
+			writable: true,
+			value: async () => new Response(JSON.stringify(zeroKeyStatus), { status: 200, headers: { 'Content-Type': 'application/json' } }),
+		})
+		publishStatusSnapshot(zeroKeyStatus)
+		const locale = { bind: () => makeTranslator(en), subscribe: () => () => {} }
+		const AgySettingsSection = createSettingsSection(locale as never)
+		await testUtils.act(async () => {
+			root.render(createElement(AgySettingsSection as never))
+			await new Promise((r) => setTimeout(r, 15))
+		})
+		const headerActionBtns = Array.from(container.querySelectorAll('.agy-header-actions button')) as HTMLButtonElement[]
+		assert.equal(headerActionBtns.find((b) => (b.textContent ?? '').includes(en['geminiKey.addBtn'])), undefined, 'toolbar must not render a separate + Add Key button')
+		const addCredentialBtn = headerActionBtns.find((b) => (b.textContent ?? '').includes(en['account.addCredential']))
+		assert.ok(addCredentialBtn, 'toolbar should expose a single merged Add account / key action button')
+		await testUtils.act(async () => { addCredentialBtn.click() })
+		const formText = container.textContent ?? ''
+		assert.ok(formText.includes(en['auth.openBrowser']), 'merged add button should open the unified add form')
+		assert.ok(formText.includes(en['auth.browserTab']))
+		assert.ok(formText.includes(en['auth.tokenTab']))
+		assert.ok(formText.includes(en['auth.apiKeyTab']))
+		const apiKeyTabBtn = Array.from(container.querySelectorAll('button')).find((b: any) => (b.textContent ?? '').trim() === en['auth.apiKeyTab']) as HTMLButtonElement | undefined
+		assert.ok(apiKeyTabBtn, 'unified add form should expose Gemini API Key tab button')
+		await testUtils.act(async () => { apiKeyTabBtn.click() })
+		assert.ok(container.querySelector(`input[aria-label="${en['geminiKey.keyLabel']}"]`), 'switching to Gemini API Key tab must open the Gemini API Key input form')
 		await testUtils.act(async () => { root.unmount() })
 	} finally {
 		disposeStatusPolling()

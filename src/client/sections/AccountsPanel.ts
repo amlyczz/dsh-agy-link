@@ -6,7 +6,9 @@
 // busy scoping and host-derived progress survive modal close/reopen.
 
 import { accountHasFamilyAccess, buildAccountModelRows, type AccountModelDisplayItem } from '../../common/account-models.ts';
+import { resolveUnifiedCredentialOrder } from '../../common/credential-order.ts';
 import { accountHasArgon, argonSharesGoogleGroup, type AccountPlanTier, type AccountPoolData, type ManagedAccount } from '../../common/pool-types.ts';
+import type { AuthMode, GeminiKeySavePayload, GeminiKeySummary, PoolSelectionPolicy } from '../../common/routing-types.ts';
 import { renderDuplicateBadge } from './duplicate-badge.ts';
 import { resolveFamilyActiveIds, resolveFamilyPinnedIds } from './active-account-ids.ts';
 import { accountDisplayAlias as aliasOf, type AliasTranslator } from './account-alias.ts';
@@ -29,12 +31,16 @@ import type { Translator } from '../hooks/useTranslation.ts';
 import { renderFamilyQuotaBar, renderQuotaUnavailableNote } from './QuotaPanel.ts';
 import {
 	renderActionButtons,
+	renderActiveFamilyPill,
 	renderAliasEditor,
+	renderBankedResetsBar,
 	renderCardWarmupNote,
 	renderChildModels,
+	renderCollapsedHints,
 	renderProxyEditor,
 	type AccountsPanelHandlers,
 } from './AccountCardParts.ts';
+import { GeminiKeyCard } from './GeminiKeyCard.ts';
 
 export type { AccountsPanelHandlers };
 
@@ -60,6 +66,13 @@ export interface AccountsPanelProps {
 	toggleExpand: (accId: string) => void;
 	optimisticActiveId?: string | null;
 	optimisticActiveByFamily?: Partial<Record<QuotaFamily, string>>;
+	geminiKeys?: readonly GeminiKeySummary[];
+	activeGeminiKeyId?: string;
+	pinnedGeminiKeyId?: string;
+	geminiKeyManualPinAt?: number;
+	poolSelectionPolicy?: PoolSelectionPolicy;
+	credentialOrder?: readonly string[];
+	authMode?: AuthMode;
 	handlers: AccountsPanelHandlers;
 }
 
@@ -120,118 +133,172 @@ function renderFamilyBar(params: {
 	})
 }
 
-export function AccountsPanel(props: AccountsPanelProps): unknown {
+function renderOAuthAccountCard(params: {
+	props: AccountsPanelProps;
+	acc: ManagedAccount;
+	accIndex: number;
+	unifiedIndex: number;
+	unifiedTotal: number;
+	inactiveInStrategy: boolean;
+	activeIds: Partial<Record<QuotaFamily, string>>;
+	pinnedIds: Partial<Record<QuotaFamily, string>>;
+	now: number;
+}): unknown {
+	const { props, acc, accIndex, unifiedIndex, unifiedTotal, inactiveInStrategy, activeIds, pinnedIds, now } = params;
 	const {
 		t, pool, accounts, accountModels, loadingAction, quotaRefreshing = [], warmupState,
 		proxyInputs, setProxyInputs, editingProxyId, setEditingProxyId, aliasInputs, setAliasInputs,
-		editingAliasId, setEditingAliasId, expandedModels, toggleExpand,
-		optimisticActiveId, optimisticActiveByFamily, handlers,
+		editingAliasId, setEditingAliasId, expandedModels, toggleExpand, handlers,
 	} = props;
+	const accountActionBusy = (target: ManagedAccount, action: string): boolean => loadingAction === `${action}:${target.id}`;
+	const isPrimary = acc.id === pool?.primaryAccountId;
+	const authState = accountAuthState(acc);
+	const isAuthRequired = authState !== 'healthy';
+	const isFullyCooling = isAccountFullyCooling(acc, now);
+	const isSyncing = loadingAction === `refresh:${acc.id}` || (loadingAction === 'refresh:all' && acc.enabled) || quotaRefreshing.includes(acc.id);
+	const { isWarming, isWarmupQueued, accWarmup, unactivated, inLastRun } = resolveCardWarmupState(warmupState, loadingAction, acc.id);
+	const frameFamilies = QUOTA_FAMILIES.filter((fam) =>
+		(fam !== 'argon' || (!argonSharesGoogleGroup(acc) && acc.quotas.argon !== undefined)) &&
+		acc.enabled && !isAuthRequired && !isFamilyCooling(acc, fam, now) && activeIds[fam] === acc.id,
+	);
+	const pinnedFamilies = !inactiveInStrategy ? frameFamilies.filter((fam) => pinnedIds[fam] === acc.id) : [];
+	const predictedFamilies = !inactiveInStrategy ? frameFamilies.filter((fam) => pinnedIds[fam] !== acc.id) : [];
+	const hasPinnedFamily = pinnedFamilies.length > 0;
+	const hasPredictedFamily = !hasPinnedFamily && predictedFamilies.length > 0;
+	const dotColor = accountDotColor(acc.enabled, authState, isAuthRequired, isFullyCooling);
+	const isEditingProxy = editingProxyId === acc.id;
+	const isEditingAlias = editingAliasId === acc.id;
+	const isExpanded = expandedModels[acc.id] ?? false;
 
-	const accountActionBusy = (acc: ManagedAccount, action: string): boolean =>
-		loadingAction === `${action}:${acc.id}`;
+	const cardStyle = {
+		...S.card!,
+		cursor: 'default',
+		padding: '10px 14px',
+		marginBottom: '8px',
+		...(hasPinnedFamily ? {
+			border: '1px solid var(--dsw-alias-state-business-primary, #3b82f6)',
+			boxShadow: 'var(--agy-shadow-card-primary)',
+		} : hasPredictedFamily ? {
+			border: '1px dashed rgba(139, 92, 246, 0.55)',
+		} : {}),
+		...((!acc.enabled || inactiveInStrategy) ? { opacity: 0.72 } : {}),
+	};
+	const displayAlias = accountDisplayAlias(acc, accIndex, t);
+	const hasClaude = accountHasFamilyAccess(acc, 'anthropic', accountModels?.[acc.id], now);
+	const hasOpenAi = accountHasFamilyAccess(acc, 'openai', accountModels?.[acc.id], now);
+	const hasArgon = accountHasArgon(acc, undefined, accountModels?.[acc.id] !== undefined ? { source: 'discovered', models: accountModels[acc.id] } : undefined);
+	const childModels = buildAccountModelRows(acc, accountModels?.[acc.id]);
+	const canExpand = hasClaude || hasOpenAi || childModels.length > 0;
+	const renderQuotaBar = (label: string, familyKey: QuotaFamily): unknown =>
+		renderFamilyBar({ t, label, familyKey, acc, isSyncing, now, authRequired: isAuthRequired, activeIds, pinnedIds, loadingAction, unactivated, handlers });
+
+	return h('div', { key: acc.id, className: 'agy-card-hover', style: cardStyle },
+		renderCardHeader(t, acc, {
+			isPrimary, isAuthRequired, authState, dotColor, isEditingProxy, isSyncing, isWarming, isWarmupQueued, isEditingAlias,
+			inactiveInStrategy, pinnedFamilies, predictedFamilies, displayAlias, accountModelIds: accountModels?.[acc.id]?.map((m) => m.id),
+			accIndex, unifiedIndex, unifiedTotal, accounts, pool, loadingAction, accountActionBusy, handlers, setEditingProxyId, setEditingAliasId,
+		}),
+		h('div', { key: 'agy-body', style: S.quotaBox },
+			renderQuotaUnavailableNote(t, acc),
+			renderCardWarmupNote(t, accWarmup, inLastRun),
+			renderBankedResetsBar(t, acc, loadingAction, handlers),
+			renderQuotaBar('Gemini', 'google'),
+			(!argonSharesGoogleGroup(acc) && hasArgon) ? renderQuotaBar('Argon', 'argon') : null,
+			canExpand ? h(Button, {
+				variant: 'dashed',
+				style: { color: isExpanded ? 'var(--dsw-alias-state-business-primary, #3b82f6)' : 'var(--agy-text-secondary)', padding: '3px 8px', fontSize: '11px', margin: '4px 0 2px 0', gap: '4px' },
+				onClick: () => toggleExpand(acc.id),
+			},
+				uiIcon(isExpanded ? 'chevronUp' : 'chevronDown', 10),
+				h('span', null, t((hasClaude || hasOpenAi) ? (isExpanded ? 'account.collapseOthers' : 'account.expandOthers') : (isExpanded ? 'account.collapseModels' : 'account.expandModels'))),
+				...renderCollapsedHints({ t, acc, hasClaude, hasOpenAi, isExpanded, isAuthRequired, inactiveInStrategy, pinnedIds, activeIds, now }),
+			) : null,
+			canExpand && isExpanded ? h('div', { key: 'expanded-details' },
+				hasClaude ? renderQuotaBar('Claude', 'anthropic') : null,
+				hasOpenAi ? renderQuotaBar('GPT-OSS', 'openai') : null,
+				childModels.length > 0 ? renderChildModels(t, childModels) : null,
+			) : null,
+		),
+		isEditingAlias ? renderAliasEditor(t, acc, aliasInputs, setAliasInputs, setEditingAliasId, displayAlias, accountActionBusy, handlers) : null,
+		isEditingProxy ? renderProxyEditor(t, acc, pool, proxyInputs, setProxyInputs, setEditingProxyId, accountActionBusy, handlers) : null,
+	);
+}
+
+export function AccountsPanel(props: AccountsPanelProps): unknown {
+	const {
+		t, pool, accounts, loadingAction,
+		optimisticActiveId, optimisticActiveByFamily,
+		geminiKeys = [], activeGeminiKeyId, pinnedGeminiKeyId, geminiKeyManualPinAt,
+		poolSelectionPolicy, credentialOrder, authMode, handlers,
+	} = props;
 
 	const activeIds = resolveFamilyActiveIds(pool, optimisticActiveByFamily, optimisticActiveId);
 	const pinnedIds = resolveFamilyPinnedIds(pool, optimisticActiveByFamily, optimisticActiveId);
 	const now = Date.now();
+	const unified = resolveUnifiedCredentialOrder(accounts.map((a) => a.id), geminiKeys.map((k) => k.id), credentialOrder);
+	const accountMap = new Map(accounts.map((a, accIndex) => [a.id, { acc: a, accIndex }]));
+	const keyMap = new Map(geminiKeys.map((k) => [k.id, k]));
+	const isManualFallback = authMode === 'pool_fallback' && poolSelectionPolicy === 'manual_order';
+	const oauthGooglePinAt = Math.max(
+		pool?.activeAccountIds?.google ? (pool.manualPinAt ?? 0) : 0,
+		pool?.manualPinAtByFamily?.google ?? 0,
+		pool?.manualPinAtByFamily?.argon ?? 0,
+	);
+	const keyPinAt = pinnedGeminiKeyId ? (geminiKeyManualPinAt ?? 0) : 0;
+	const pinnedKey = pinnedGeminiKeyId ? keyMap.get(pinnedGeminiKeyId) : undefined;
+	const pinnedKeyReady = Boolean(
+		pinnedKey && pinnedKey.enabled && !pinnedKey.authInvalid && !(typeof pinnedKey.cooldownUntil === 'number' && pinnedKey.cooldownUntil > now),
+	);
+	const keyPreemptsGoogle = isManualFallback && !optimisticActiveByFamily?.google && !optimisticActiveId && pinnedKeyReady && keyPinAt > 0 && keyPinAt >= oauthGooglePinAt;
+	if (keyPreemptsGoogle) {
+		delete pinnedIds.google;
+		delete activeIds.google;
+	}
+	const hasReadyOAuth = accounts.some((a) => a.enabled && accountAuthState(a) === 'healthy' && !isFamilyCooling(a, 'google', now));
+	const unifiedTotal = unified.length;
+	const isOAuthInactive = authMode === 'gemini_api_key';
+	const isKeyInactive = authMode === undefined || authMode === 'google_pool';
+	const keyBusy = loadingAction === 'config:geminiKey';
+	const reorderBusy = loadingAction === 'pool:reorder';
+	const saveKey = (payload: GeminiKeySavePayload): Promise<unknown> =>
+		handlers.saveGeminiKey ? handlers.saveGeminiKey(payload) : Promise.resolve(false);
+	const moveKey = handlers.moveCredential;
 
-	return accounts.map((acc: ManagedAccount, accIndex: number) => {
-		const isPrimary = acc.id === pool?.primaryAccountId;
-		const authState = accountAuthState(acc);
-		const isAuthRequired = authState !== 'healthy';
-		const isFullyCooling = isAccountFullyCooling(acc, now);
-		const isSyncing = loadingAction === `refresh:${acc.id}` || (loadingAction === 'refresh:all' && acc.enabled) || quotaRefreshing.includes(acc.id);
-		const { isWarming, isWarmupQueued, accWarmup, unactivated, inLastRun } = resolveCardWarmupState(warmupState, loadingAction, acc.id);
-		// A real pin is "in use" (blue); an eligibility prediction uses a quieter accent.
-		const frameFamilies = QUOTA_FAMILIES.filter((fam) =>
-			(fam === 'google' || fam === 'argon') &&
-			(fam !== 'argon' || (!argonSharesGoogleGroup(acc) && acc.quotas.argon !== undefined)) &&
-			acc.enabled && !isAuthRequired && !isFamilyCooling(acc, fam, now) &&
-			activeIds[fam] === acc.id,
-		);
-		const hasPinnedFamily = frameFamilies.some((fam) => pinnedIds[fam] === acc.id);
-		const hasPredictedFamily = !hasPinnedFamily && frameFamilies.length > 0;
-		const dotColor = accountDotColor(acc.enabled, authState, isAuthRequired, isFullyCooling);
-		const isEditingProxy = editingProxyId === acc.id;
-		const isEditingAlias = editingAliasId === acc.id;
-		const isExpanded = expandedModels[acc.id] ?? false;
-
-		const cardStyle = {
-			...S.card!,
-			cursor: 'default',
-			padding: '10px 14px',
-			marginBottom: '8px',
-			...(hasPinnedFamily ? {
-				borderColor: 'var(--dsw-alias-state-business-primary, #3b82f6)',
-				boxShadow: 'var(--agy-shadow-card-primary)',
-			} : hasPredictedFamily ? {
-				// "预计使用": a quiet violet, no glow — never mistakable for "in use".
-				borderColor: 'rgba(139, 92, 246, 0.45)',
-			} : {}),
-			...(!acc.enabled ? { opacity: 0.72 } : {}),
-		};
-		const displayAlias = accountDisplayAlias(acc, accIndex, t);
-
-		const hasClaude = accountHasFamilyAccess(acc, 'anthropic', accountModels?.[acc.id], now);
-		const hasOpenAi = accountHasFamilyAccess(acc, 'openai', accountModels?.[acc.id], now);
-		// Argon is retired from the current line-up. A leftover `cooldowns.argon`
-		// entry from a role model the account can never serve must not materialise
-		// a phantom row (2026-12-04: Free card showed "Argon · — · 冷却中").
-		const hasArgon = accountHasArgon(
-			acc,
-			undefined,
-			accountModels?.[acc.id] !== undefined
-				? { source: 'discovered', models: accountModels[acc.id] }
-				: undefined,
-		);
-		const childModels = buildAccountModelRows(acc, accountModels?.[acc.id]);
-		const canExpand = hasClaude || hasOpenAi || childModels.length > 0;
-		const renderQuotaBar = (label: string, familyKey: QuotaFamily): unknown =>
-			renderFamilyBar({ t, label, familyKey, acc, isSyncing, now, authRequired: isAuthRequired, activeIds, pinnedIds, loadingAction, unactivated, handlers });
-		const collapsedCoolingNames = (['anthropic', 'openai'] as const)
-			.filter((fam) => (fam === 'anthropic' ? hasClaude : hasOpenAi) && isFamilyCooling(acc, fam, now))
-			.map((fam) => (fam === 'anthropic' ? 'Claude' : 'GPT-OSS'));
-
-		return h('div', {
-			key: acc.id,
-			className: 'agy-card-hover',
-			style: cardStyle,
-		},
-			renderCardHeader(t, acc, {
-				isPrimary, isAuthRequired, authState, dotColor, isEditingProxy, isSyncing, isWarming, isWarmupQueued, isEditingAlias,
-				displayAlias, accountModelIds: accountModels?.[acc.id]?.map((m) => m.id), accIndex, accounts, pool, loadingAction, accountActionBusy, handlers, setEditingProxyId, setEditingAliasId,
-			}),
-			h('div', { key: 'agy-body', style: S.quotaBox },
-				renderQuotaUnavailableNote(t, acc),
-				renderCardWarmupNote(t, accWarmup, inLastRun),
-				renderQuotaBar('Gemini', 'google'),
-				// Merged group: an extra argon row is not a second ledger (2026-11-25).
-				// A stale cooldown alone is not evidence of an Argon book either (2026-12-04).
-				(!argonSharesGoogleGroup(acc) && hasArgon) ? renderQuotaBar('Argon', 'argon') : null,
-				canExpand ? h(Button, {
-					variant: 'dashed',
-					style: {
-						color: isExpanded ? 'var(--dsw-alias-state-business-primary, #3b82f6)' : 'var(--agy-text-secondary)',
-						padding: '3px 8px', fontSize: '11px', margin: '4px 0 2px 0', gap: '4px',
-					},
-					onClick: () => toggleExpand(acc.id),
-				},
-					uiIcon(isExpanded ? 'chevronUp' : 'chevronDown', 10),
-					h('span', null, t((hasClaude || hasOpenAi) ? (isExpanded ? 'account.collapseOthers' : 'account.expandOthers') : (isExpanded ? 'account.collapseModels' : 'account.expandModels'))),
-					!isExpanded && collapsedCoolingNames.length > 0
-						? h('span', { style: { color: 'var(--agy-status-warn, #f59e0b)', fontWeight: 700 } }, t('account.collapsedCoolingHint', { families: collapsedCoolingNames.join(', ') }))
-						: null,
-				) : null,
-				canExpand && isExpanded ? h('div', { key: 'expanded-details' },
-					hasClaude ? renderQuotaBar('Claude', 'anthropic') : null,
-					hasOpenAi ? renderQuotaBar('GPT-OSS', 'openai') : null,
-					childModels.length > 0 ? renderChildModels(t, childModels) : null,
-				) : null,
-			),
-			isEditingAlias ? renderAliasEditor(t, acc, aliasInputs, setAliasInputs, setEditingAliasId, displayAlias, accountActionBusy, handlers) : null,
-			isEditingProxy ? renderProxyEditor(t, acc, pool, proxyInputs, setProxyInputs, setEditingProxyId, accountActionBusy, handlers) : null,
-		);
-	});
+	return h('div', { className: 'agy-account-grid' }, ...unified.map((ref, unifiedIndex) => {
+		if (ref.kind === 'gemini_key') {
+			const entry = keyMap.get(ref.id);
+			if (!entry) return null;
+			const isKeyPinned = isManualFallback ? (keyPreemptsGoogle && entry.id === pinnedGeminiKeyId) : (entry.id === pinnedGeminiKeyId);
+			const isKeyActive = isManualFallback ? (isKeyPinned || (!hasReadyOAuth && entry.id === activeGeminiKeyId)) : (entry.id === activeGeminiKeyId);
+			return h(GeminiKeyCard, {
+				key: ref.token,
+				t,
+				entry,
+				unifiedIndex,
+				unifiedTotal,
+				isActive: isKeyActive,
+				isPinned: isKeyPinned,
+				inactiveInStrategy: isKeyInactive,
+				busy: keyBusy,
+				reorderBusy,
+				onSave: saveKey,
+				...(moveKey ? { onMove: moveKey } : {}),
+			});
+		}
+		const found = accountMap.get(ref.id);
+		if (!found) return null;
+		return renderOAuthAccountCard({
+			props,
+			acc: found.acc,
+			accIndex: found.accIndex,
+			unifiedIndex,
+			unifiedTotal,
+			inactiveInStrategy: isOAuthInactive,
+			activeIds,
+			pinnedIds,
+			now,
+		});
+	}));
 }
 
 /** Theme-tokenized status dot color for an account card. */
@@ -257,9 +324,14 @@ interface CardHeaderCtx {
 	isSyncing: boolean;
 	isWarming: boolean;
 	isWarmupQueued: boolean;
+	inactiveInStrategy: boolean;
+	pinnedFamilies: readonly QuotaFamily[];
+	predictedFamilies: readonly QuotaFamily[];
 	displayAlias: string;
 	accountModelIds?: readonly string[];
 	accIndex: number;
+	unifiedIndex: number;
+	unifiedTotal: number;
 	accounts: ManagedAccount[];
 	pool: AccountPoolData | undefined;
 	loadingAction: string | null;
@@ -292,7 +364,7 @@ function renderPlanTierBadge(t: Translator, tier: AccountPlanTier | undefined): 
 			...S.badgeTag!,
 			background: c.bg,
 			color: c.text,
-			borderColor: c.border,
+			border: `1px solid ${c.border}`,
 			fontSize: '10px',
 			fontWeight: 700,
 			padding: '1px 6px',
@@ -326,12 +398,14 @@ function renderStatusBadges(t: Translator, acc: ManagedAccount, ctx: CardHeaderC
 		: undefined;
 	return [
 		renderPlanTierBadge(t, planTier),
+		renderActiveFamilyPill(t, ctx.pinnedFamilies, ctx.predictedFamilies),
 		acc.email ? h('span', {
+			className: 'agy-card-email',
 			style: {
 				...S.badgeTag!,
 				background: 'var(--agy-badge-email-bg)',
 				color: 'var(--agy-badge-email-text)',
-				borderColor: 'var(--agy-badge-email-border)',
+				border: '1px solid var(--agy-badge-email-border)',
 				gap: '4px',
 				fontSize: '11px',
 				padding: '1px 6px',
@@ -339,13 +413,39 @@ function renderStatusBadges(t: Translator, acc: ManagedAccount, ctx: CardHeaderC
 			},
 			title: acc.email,
 		}, uiIcon('mail', 10, 'var(--agy-badge-email-text)'), acc.email) : null,
+		(acc.aiCreditsBalance !== undefined || acc.useG1Credits === true) ? h('span', {
+			style: {
+				...S.badgeTag!,
+				background: 'rgba(139, 92, 246, 0.12)',
+				color: '#8b5cf6',
+				border: '1px solid rgba(139, 92, 246, 0.35)',
+				fontSize: '10px',
+				padding: '1px 5px',
+				whiteSpace: 'nowrap',
+			},
+			title: t('account.creditsOverride'),
+		}, acc.aiCreditsBalance !== undefined
+			? t('account.creditsBadgeBalance', { count: acc.aiCreditsBalance })
+			: t('account.creditsBadgeOn')) : null,
+		(typeof acc.creditsCooldown?.cooldownUntil === 'number' && acc.creditsCooldown.cooldownUntil > Date.now()) ? h('span', {
+			style: {
+				...S.badgeTag!,
+				background: 'var(--agy-warn-bg)',
+				color: 'var(--agy-warn-text)',
+				border: '1px solid var(--agy-warn-border)',
+				fontSize: '10px',
+				padding: '1px 5px',
+				whiteSpace: 'nowrap',
+			},
+			title: acc.creditsCooldown.reason || t('account.creditsCooling'),
+		}, `${t('account.creditsCooling')} ${Math.max(1, Math.ceil((acc.creditsCooldown.cooldownUntil - Date.now()) / 60_000))}m`) : null,
 		// Only render the dedicated-proxy pill when this account overrides the global proxy.
 		acc.proxyUrl ? h('span', {
 			style: {
 				...S.badgeTag!,
 				background: 'var(--agy-badge-proxy-bg)',
 				color: 'var(--agy-badge-proxy-text)',
-				borderColor: 'var(--agy-badge-proxy-border)',
+				border: '1px solid var(--agy-badge-proxy-border)',
 				gap: '4px',
 				fontSize: '10px',
 				padding: '1px 5px',
@@ -359,7 +459,7 @@ function renderStatusBadges(t: Translator, acc: ManagedAccount, ctx: CardHeaderC
 				...S.badgeTag!,
 				background: authColor.bg,
 				color: authColor.color,
-				borderColor: authColor.borderColor,
+				border: `1px solid ${authColor.borderColor}`,
 				gap: '3px',
 				fontSize: '10px',
 				padding: '1px 5px',
@@ -374,7 +474,7 @@ function renderStatusBadges(t: Translator, acc: ManagedAccount, ctx: CardHeaderC
 				...S.badgeTag!,
 				background: 'var(--agy-bg-subbox)',
 				color: 'var(--agy-text-secondary)',
-				borderColor: 'var(--agy-border-subbox)',
+				border: '1px solid var(--agy-border-subbox)',
 				gap: '3px',
 				fontSize: '10px',
 				padding: '1px 5px',
@@ -382,12 +482,16 @@ function renderStatusBadges(t: Translator, acc: ManagedAccount, ctx: CardHeaderC
 			},
 			title: t('status.disabled'),
 		}, uiIcon('power', 10, 'var(--agy-status-muted, #64748b)'), t('status.disabled')) : null,
+		ctx.inactiveInStrategy ? h('span', {
+			style: { ...S.badgeTag!, fontSize: '10px', padding: '1px 5px' },
+		}, t('credential.inactiveInStrategy')) : null,
 		renderDuplicateBadge(t, acc, ctx.accounts),
 	];
 }
 
 function renderHeaderBadges(t: Translator, acc: ManagedAccount, ctx: CardHeaderCtx): unknown {
-	const { isPrimary, dotColor, displayAlias, accIndex, accounts, handlers, isEditingAlias, setEditingAliasId } = ctx;
+	const { isPrimary, dotColor, displayAlias, unifiedIndex, isEditingAlias, setEditingAliasId } = ctx;
+	const priorityNum = unifiedIndex + 1;
 	return h('div', { className: 'agy-card-title-cluster', style: { display: 'flex', alignItems: 'center', gap: '6px', flexWrap: 'wrap', minWidth: 0 } },
 		h('span', {
 			style: {
@@ -397,28 +501,10 @@ function renderHeaderBadges(t: Translator, acc: ManagedAccount, ctx: CardHeaderC
 				padding: '1px 5px',
 				background: isPrimary ? 'var(--agy-badge-primary-bg)' : 'var(--agy-badge-tag-bg)',
 				color: isPrimary ? 'var(--agy-badge-primary-text)' : 'var(--agy-badge-tag-text)',
-				borderColor: isPrimary ? 'var(--agy-badge-primary-border)' : 'var(--agy-badge-tag-border)',
+				border: `1px solid ${isPrimary ? 'var(--agy-badge-primary-border)' : 'var(--agy-badge-tag-border)'}`,
 			},
-			title: t('account.priorityTitle', { num: accIndex + 1 }),
-		}, `#${accIndex + 1}`),
-		accounts.length > 1 ? h('div', {
-			style: { display: 'inline-flex', gap: '2px', alignItems: 'center' },
-		},
-			accIndex > 0 ? h(Button, {
-				variant: 'default', size: 'sm', className: 'agy-btn',
-				style: { padding: '1px 4px', fontSize: '10px', lineHeight: 1, height: '18px' },
-				title: t('account.moveUp'),
-				'aria-label': t('account.moveUp'),
-				onClick: () => void handlers.moveAccount(acc.id, -1),
-			}, uiIcon('arrowUp', 10)) : null,
-			accIndex < accounts.length - 1 ? h(Button, {
-				variant: 'default', size: 'sm', className: 'agy-btn',
-				style: { padding: '1px 4px', fontSize: '10px', lineHeight: 1, height: '18px' },
-				title: t('account.moveDown'),
-				'aria-label': t('account.moveDown'),
-				onClick: () => void handlers.moveAccount(acc.id, 1),
-			}, uiIcon('arrowDown', 10)) : null,
-		) : null,
+			title: t('account.priorityTitle', { num: priorityNum }),
+		}, `#${priorityNum}`),
 		h('span', {
 			className: 'agy-pulse-dot',
 			style: { color: dotColor, background: dotColor, boxShadow: '0 0 0 2px color-mix(in srgb, currentColor 22%, transparent)', marginLeft: '1px' },
@@ -473,7 +559,7 @@ function renderMetaRow(t: Translator, acc: ManagedAccount, ctx: CardHeaderCtx): 
 
 function renderCardHeader(t: Translator, acc: ManagedAccount, ctx: CardHeaderCtx): unknown {
 	const {
-		isEditingProxy, isAuthRequired, isSyncing, isWarming, isWarmupQueued, displayAlias, accounts, pool, loadingAction, accountActionBusy, handlers, setEditingProxyId,
+		isEditingProxy, isEditingAlias, isAuthRequired, isSyncing, isWarming, isWarmupQueued, displayAlias, accIndex, unifiedIndex, unifiedTotal, accounts, pool, loadingAction, accountActionBusy, handlers, setEditingProxyId, setEditingAliasId,
 	} = ctx;
 	return h('div', {
 		className: 'agy-card-header',
@@ -497,8 +583,8 @@ function renderCardHeader(t: Translator, acc: ManagedAccount, ctx: CardHeaderCtx
 		},
 			renderHeaderBadges(t, acc, ctx),
 			renderActionButtons(t, acc, {
-				isEditingProxy, isAuthRequired, isSyncing, isWarming, isWarmupQueued, displayAlias,
-				showRemove: accounts.length > 1, pool, loadingAction, accountActionBusy, handlers, setEditingProxyId,
+				accIndex, unifiedIndex, unifiedTotal, accounts, isEditingProxy, isEditingAlias, isAuthRequired, isSyncing, isWarming, isWarmupQueued, displayAlias,
+				pool, loadingAction, accountActionBusy, handlers, setEditingProxyId, setEditingAliasId,
 			}),
 		),
 		renderMetaRow(t, acc, ctx),

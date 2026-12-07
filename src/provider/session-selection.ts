@@ -1,16 +1,12 @@
-// One account selection for a turn, with the pool-reset wait made visible.
-//
-// Extracted from AgyAdapter.streamAttempt for the same reason
-// account-selection.ts was: the adapter owns the call site and the
-// post-selection side effects, this module owns the selection deps assembly and
-// the session-visible notice that keeps a long pool-reset wait from looking
-// like a freeze.
+// One account selection for a turn, with the pool-reset wait made visible
+// and transparent billing-tier transition notices.
 import type { StreamChunk } from '@deepseek-ai/dsh-llm'
+import type { RouteTier } from '../common/pool-types.ts'
 import type { PluginConfig } from '../common/types.ts'
 import type { AgyGenerateOptions } from '../common/protocol.ts'
 import type { AgyAdapterDeps } from './adapter-contract.ts'
 import { selectSessionAccount, type AccountSelectionResult } from './account-selection.ts'
-import { awaitWithNotices, describePoolResetWait } from './notices.ts'
+import { awaitWithNotices, describePoolResetWait, STATUS_NOTICE_BLOCK_INDEX } from './notices.ts'
 
 export interface SessionSelectionInput {
   deps: AgyAdapterDeps
@@ -22,27 +18,53 @@ export interface SessionSelectionInput {
   isTitle: boolean
   sessionKey: string
   warnOnce: (key: string, message: string) => void
+  noteSessionRouteTier?: (sessionKey: string, tier: RouteTier) => RouteTier | undefined
 }
 
-/**
- * Select the account (and family/model) for this turn.
- *
- * A drained pool can park the selection for up to `poolResetWaitMs`; the wait is
- * streamed as a session-visible notice on the reserved status block index, and
- * each session logs one WARN line. A fast selection emits nothing.
- */
+function describeTierTransitionNotice(
+  result: AccountSelectionResult,
+  authMode: PluginConfig['authMode'],
+  prevTier: RouteTier | undefined,
+): string | null {
+  const tier = result.routeTier
+  if (!tier) return null
+  const label = result.account?.alias || result.account?.email || result.account?.id || 'default'
+  const hints = result.bankedResetHints && result.bankedResetHints.length > 0
+    ? `（可用重置卡：${result.bankedResetHints.map((h) => `${h.alias} ×${h.count}`).join('、')}）`
+    : ''
+  if (tier === 'pool_credits' && prevTier !== 'pool_credits') {
+    return `[agy] 号池免费配额已用尽，当前回合自动启用 AI Credits 兜底（账号：${label}）${hints}。\n`
+  }
+  if (tier === 'gemini_api_key' && authMode === 'pool_fallback' && prevTier !== 'gemini_api_key') {
+    if (result.routeFallback === false) {
+      return prevTier !== undefined
+        ? `[agy] 当前回合按顺次策略切换至 Gemini API Key（${label}）。\n`
+        : null
+    }
+    return `[agy] 号池可用额度耗尽，当前回合自动切入 Gemini API Key 兜底（${label}；仅限 Gemini 模型，号池重置后将自动切回免费额度）${hints}。\n`
+  }
+  if (tier === 'pool_free' && (prevTier === 'pool_credits' || prevTier === 'gemini_api_key')) {
+    return `[agy] 号池免费配额已恢复，已自动切回账号：${label}。\n`
+  }
+  return null
+}
+
+/** Select the account (and family/model/tier) for this turn, streaming wait & tier-switch notices. */
 export async function* selectSessionAccountWithWait(
   input: SessionSelectionInput,
 ): AsyncGenerator<StreamChunk, AccountSelectionResult, void> {
-  const { deps, cfg, options, model, isAux, isCompaction, isTitle, sessionKey, warnOnce } = input
+  const { deps, cfg, options, model, isAux, isCompaction, isTitle, sessionKey, warnOnce, noteSessionRouteTier } = input
   const poolWait = { resetAt: 0, capMs: 0 }
   const work = selectSessionAccount({
     deps: {
       ...(deps.pool === undefined ? {} : { pool: deps.pool }),
+      ...(deps.geminiKeys === undefined ? {} : { geminiKeys: deps.geminiKeys }),
+      ...(deps.routingBus === undefined ? {} : { routingBus: deps.routingBus }),
+      getConfig: deps.getConfig,
       store: deps.store,
       ...(deps.syncSessionModel === undefined ? {}
         : { syncSessionModel: (id: string, m: string, effort?: string) => deps.syncSessionModel?.(id, m, effort) }),
-      ...(deps.refreshQuota === undefined ? {} : { refreshQuota: deps.refreshQuota }),  // #125 heal
+      ...(deps.refreshQuota === undefined ? {} : { refreshQuota: deps.refreshQuota }),
       poolWaitNotice: (countdownMs: number, capMs: number) => {
         poolWait.resetAt = Date.now() + countdownMs
         poolWait.capMs = capMs
@@ -62,13 +84,19 @@ export async function* selectSessionAccountWithWait(
     ...(options.agyAvoidAccountIds === undefined ? {} : { avoidAccountIds: options.agyAvoidAccountIds }),
     ...(options.signal === undefined ? {} : { signal: options.signal }),
   })
-  return yield* awaitWithNotices(work, {
+  const result = yield* awaitWithNotices(work, {
     intervalMs: 20_000,
     escalate: 2,
     maxIntervalMs: 120_000,
-    // Idle state (no pool wait handed to us yet) renders nothing: a fast pick
-    // must not put a blank status line into the transcript.
     notice: (waitedMs) =>
       poolWait.resetAt === 0 ? '' : describePoolResetWait(poolWait.resetAt - Date.now(), poolWait.capMs, waitedMs),
   })
+  if (!isAux && sessionKey !== '' && result.routeTier) {
+    const prevTier = noteSessionRouteTier?.(sessionKey, result.routeTier)
+    const notice = describeTierTransitionNotice(result, (result.effectiveCfg ?? cfg).authMode, prevTier)
+    if (notice !== null) {
+      yield { type: 'reasoning-delta', index: STATUS_NOTICE_BLOCK_INDEX, text: notice }
+    }
+  }
+  return result
 }

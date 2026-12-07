@@ -1,7 +1,9 @@
 import { isEffortId } from '../../../common/reasoning.ts'
+import { validateHttpBaseUrl } from '../../../common/proxy-validate.ts'
 import { MIN_WARMUP_INTERVAL_HOURS } from '../../../common/timeouts.ts'
 import type { HostServices } from '../../../host/services.ts'
 import { runRoute, sendJson, readBody, methodOf, type RawRes, type RouteRegistrar } from '../respond.ts'
+import { handleGeminiKeyConfig } from './gemini-key-route.ts'
 
 const PERMISSION_MODES = new Set(['skip', 'auto', 'plan', 'accept-edits'])
 const TRANSPORTS = new Set(['cli', 'acp'])
@@ -14,7 +16,7 @@ const BOOLEAN_KEYS = new Set([
   'respectExternalSignIn', 'macFileAuthOnly', 'auxNeutralWorkspace', 'builtInMediaPreviewOnly',
   'autoWarmup', 'autoTranslate', 'translateSkipSameModel', 'translateBindConversation',
   'showHeaderBadge', 'showTranslateAction', 'showOrchestration', 'nativeSubagents', 'poolWideCatalog',
-  'reapStrayAcp', 'agyReaper', 'mcpUseHostToolPolicy',
+  'reapStrayAcp', 'agyReaper', 'mcpUseHostToolPolicy', 'useG1Credits',
 ])
 
 const STRING_KEYS = new Set([
@@ -34,6 +36,7 @@ const STRING_ARRAY_LABELS: Record<string, string> = {
   selectedModels: 'model ids',
   warmupModels: 'model names',
   addDirs: 'directory paths',
+  credentialOrder: 'credential tokens',
 }
 
 const INT_BOUNDS: Record<string, [number, number, string]> = {
@@ -54,8 +57,8 @@ export function validateConfigValue(key: string, value: unknown): string | null 
     if (!Array.isArray(value) || !value.every((x) => typeof x === 'string')) {
       return `${key} must be an array of ${STRING_ARRAY_LABELS[key]}`
     }
-    if (key === 'addDirs' && value.some((x) => /[\r\n\0]/.test(x))) {
-      return 'addDirs entries must not contain control characters'
+    if ((key === 'addDirs' || key === 'credentialOrder') && value.some((x) => /[\r\n\0]/.test(x))) {
+      return `${key} entries must not contain control characters`
     }
     return null
   }
@@ -79,6 +82,34 @@ export function validateConfigValue(key: string, value: unknown): string | null 
     return typeof value === 'string' && PERMISSION_MODES.has(value)
       ? null
       : 'permissionMode must be skip, auto, plan, or accept-edits'
+  }
+  if (key === 'authMode') {
+    return value === 'google_pool' || value === 'pool_fallback' || value === 'gemini_api_key'
+      ? null
+      : 'authMode must be google_pool, pool_fallback, or gemini_api_key'
+  }
+  if (key === 'poolFallbackOrder') {
+    return value === 'credits_then_key' || value === 'key_then_credits'
+      ? null
+      : 'poolFallbackOrder must be credits_then_key or key_then_credits'
+  }
+  if (key === 'poolSelectionPolicy') {
+    return value === 'expiry_first' || value === 'manual_order'
+      ? null
+      : 'poolSelectionPolicy must be expiry_first or manual_order'
+  }
+  if (key === 'autoCompactOverride') {
+    if (typeof value !== 'string') return 'autoCompactOverride must be a string'
+    if (/[\r\n\0]/.test(value)) return 'autoCompactOverride must not contain control characters'
+    const t = value.trim()
+    if (t !== '' && !/^(?:\d+(?:\.\d+)?[KkMm]|\d+(?:\.\d+)?%|\d+)$/.test(t)) {
+      return 'autoCompactOverride must be empty, a token count (700000), K/M shorthand (800K), or percentage (80%)'
+    }
+    return null
+  }
+  if (key === 'geminiBaseUrl') {
+    if (typeof value !== 'string') return 'geminiBaseUrl must be a string'
+    return validateHttpBaseUrl(value, 'geminiBaseUrl')
   }
   if (key === 'mcpBridgeScope') return value === 'all' || value === 'host-only' ? null : 'mcpBridgeScope must be all or host-only'
   if (key === 'mcpConfigScope') return value === 'global' || value === 'workspace' || value === 'both' || value === 'acp' ? null : 'mcpConfigScope must be global, workspace, both, or acp'
@@ -137,6 +168,7 @@ function handleConfig(services: HostServices, req: unknown, res: unknown): void 
           'showHeaderBadge', 'showTranslateAction', 'showOrchestration', 'nativeSubagents', 'poolWideCatalog', 'selectedModels',
           'quotaPollIntervalMs', 'promptMaxBytes', 'builtInMediaPreviewOnly', 'scheduleReleaseSeconds', 'reapStrayAcp',
           'printTimeout', 'printTimeoutMs', 'agyIdleKillMs', 'agyReaper', 'cloudCodeUrl',
+          'autoCompactOverride', 'useG1Credits', 'authMode', 'poolFallbackOrder', 'poolSelectionPolicy', 'credentialOrder', 'geminiBaseUrl',
         ]
         if (!allowed.includes(key)) {
           sendJson(res as RawRes, 400, { error: 'key not settable' })
@@ -149,8 +181,8 @@ function handleConfig(services: HostServices, req: unknown, res: unknown): void 
         }
         setOverride(key, body.value)
         onConfigWritten(key, body.value)
-        // Keys that affect the model/effort catalog shown in DSH's picker must
-        // invalidate the host snapshot immediately so changes take effect without restart.
+        // Keys that affect the model/effort catalog or scheduler status shown in DSH
+        // must invalidate the host snapshot immediately so changes take effect without restart.
         if (
           key === 'hiddenModels'
           || key === 'selectedModels'
@@ -166,4 +198,5 @@ function handleConfig(services: HostServices, req: unknown, res: unknown): void 
 
 export function register(reg: RouteRegistrar, services: HostServices): void {
   reg({ kind: 'exact', path: '/plugins/agy-link/config', handler: (req, res) => handleConfig(services, req, res) })
+  reg({ kind: 'exact', path: '/plugins/agy-link/config/gemini-key', handler: (req, res) => handleGeminiKeyConfig(services, req, res) })
 }

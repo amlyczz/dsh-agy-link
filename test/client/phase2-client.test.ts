@@ -1,3 +1,4 @@
+import { createRequire } from 'node:module'
 import { renderToStaticMarkup } from '../helpers/client-render.ts'
 import test from 'node:test'
 import assert from 'node:assert/strict'
@@ -777,9 +778,10 @@ test('AccountsPanel shows collapsed cooling hint, host-synced spinners, explicit
 })
 
 
-// Inline rename: the account label IS the affordance — no separate "Rename"
-// button — and re-login stays available on a healthy account.
-test('AccountsPanel renames by clicking the label itself and always offers re-login', () => {
+// Inline rename: the account label IS the affordance — no separate inline "Rename"
+// button when overflow menu is closed — while re-login is prominent on authRequired
+// accounts and tucked inside the overflow menu on healthy accounts.
+test('AccountsPanel renames by clicking the label itself and offers re-login via overflow menu', async () => {
   const now = Date.now()
   const healthy = {
     id: 'acc_healthy',
@@ -806,7 +808,7 @@ test('AccountsPanel renames by clicking the label itself and always offers re-lo
   }) as never
 
   const edited: Array<string | null> = []
-  const panel = AccountsPanel({
+  const panelProps = {
     t,
     pool: { mode: 'sequential', accounts: [healthy], primaryAccountId: 'acc_primary' } as never,
     accounts: [healthy] as never,
@@ -821,7 +823,7 @@ test('AccountsPanel renames by clicking the label itself and always offers re-lo
     setEditingAliasId: (id: string | null) => { edited.push(id) },
     expandedModels: {},
     toggleExpand: () => {},
-    optimisticActiveId: null,
+    optimisticActiveByFamily: {},
     handlers: {
       moveAccount: async () => {},
       setActiveAccount: async () => {},
@@ -834,12 +836,13 @@ test('AccountsPanel renames by clicking the label itself and always offers re-lo
       saveAlias: async () => {},
       clearCooldown: async () => {},
     },
-  })
+  }
+  const panel = AccountsPanel(panelProps)
 
   const tree = JSON.stringify(panel)
-  assert.equal(tree.includes('RENAME_LABEL_SENTINEL'), false, 'no standalone Rename button may render')
+  assert.equal(tree.includes('RENAME_LABEL_SENTINEL'), false, 'no standalone Rename button renders on the closed card')
   assert.ok(tree.includes('RENAME_TITLE_SENTINEL'), 'the alias span carries the rename hint as its tooltip')
-  assert.ok(tree.includes('REAUTH_LABEL_SENTINEL'), 're-login must render on a healthy (non-authRequired) account')
+  assert.equal(tree.includes('REAUTH_LABEL_SENTINEL'), false, 're-login stays tucked inside overflow menu on healthy accounts')
 
   type El = { props?: { className?: string; onClick?: () => void; children?: unknown } }
   const findAlias = (node: unknown, depth = 0): El | null => {
@@ -861,6 +864,38 @@ test('AccountsPanel renames by clicking the label itself and always offers re-lo
   assert.equal(typeof alias.props?.onClick, 'function', 'the label must carry a click handler')
   alias.props!.onClick!()
   assert.deepEqual(edited, ['acc_healthy'], 'clicking the label opens that account\'s alias editor')
+
+  // Verify re-login IS exposed inside the overflow menu when opened
+  const req = createRequire(import.meta.url)
+  const { JSDOM } = req('jsdom') as { JSDOM: new (html?: string, opts?: Record<string, unknown>) => any }
+  const ReactDOMClient = req('react-dom/client') as any
+  const testUtils = req('react-dom/test-utils') as any
+  const ReactMod = req('react') as { createElement: (type: unknown, props?: unknown, ...children: unknown[]) => unknown }
+  const dom = new JSDOM('<!doctype html><html><body></body></html>', { url: 'http://localhost/' })
+  const prevDoc = (globalThis as any).document
+  const prevWin = (globalThis as any).window
+  const prevAct = (globalThis as any).IS_REACT_ACT_ENVIRONMENT
+  ;(globalThis as any).document = dom.window.document
+  ;(globalThis as any).window = dom.window
+  ;(globalThis as any).IS_REACT_ACT_ENVIRONMENT = true
+  const container = dom.window.document.createElement('div')
+  dom.window.document.body.appendChild(container)
+  const root = ReactDOMClient.createRoot(container)
+  try {
+    await testUtils.act(async () => {
+      root.render(ReactMod.createElement(AccountsPanel as never, panelProps))
+    })
+    const moreBtn = container.querySelector('button[aria-label="account.moreActions"]') as HTMLButtonElement | null
+    assert.ok(moreBtn)
+    await testUtils.act(async () => { moreBtn.click() })
+    assert.ok((container.textContent ?? '').includes('REAUTH_LABEL_SENTINEL'), 'overflow menu exposes re-login for healthy accounts')
+    await testUtils.act(async () => { root.unmount() })
+  } finally {
+    ;(globalThis as any).document = prevDoc
+    ;(globalThis as any).window = prevWin
+    ;(globalThis as any).IS_REACT_ACT_ENVIRONMENT = prevAct
+    dom.window.close()
+  }
 })
 
 test('AccountsPanel renders unactivated sliding-idle windows without 98% tick, isolates active vs queued warmup, and surfaces card errors', () => {

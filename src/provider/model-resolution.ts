@@ -6,7 +6,10 @@
 // advisory effort levels minus learned refusals) is unchanged.
 import type { LlmModelInfo, LlmResolvedModelInfo } from '@deepseek-ai/dsh-llm'
 import { PROVIDER_ID, type PluginConfig, defaultConfig } from '../common/types.ts'
-import { accountSupportsModel, modelMatches, type ManagedAccount } from '../common/pool-types.ts'
+import { accountSupportsModel, GEMINI_KEY_ACCOUNT_ID, geminiKeyAccountId, modelMatches, type ManagedAccount } from '../common/pool-types.ts'
+import { isGeminiApiKeyCompatibleModel } from '../common/routing-types.ts'
+import { hasGeminiApiKey } from '../host/gemini-key-store.ts'
+import type { GeminiKeyPoolManager } from '../host/gemini-key-pool.ts'
 import type { AccountPoolManager } from '../host/pool.ts'
 import { defaultEffortFor, findEntry, sanitizeCatalogEntries, type CatalogEntry, type ModelCatalog } from '../host/models.ts'
 import { effortLabel, normalizeEfforts } from '../common/reasoning.ts'
@@ -24,6 +27,7 @@ type SanitizedEntry = { id: string; name: string; efforts: string[] }
 export interface ModelResolutionDeps {
   catalog: ModelCatalog
   pool?: AccountPoolManager
+  geminiKeys?: GeminiKeyPoolManager
   getConfig: () => PluginConfig
   isEffortUnsupported: (model: string) => boolean
   warnOnce: (key: string, message: string) => void
@@ -48,7 +52,20 @@ export function listAvailableModels(deps: ModelResolutionDeps): readonly LlmMode
   // `selectAccount(family, model)` (PR #100), so a model owned by another
   // account is served by that account without a manual switch (issue #107).
   let models: readonly CatalogEntry[]
-  if (activeAcc && pool && !cfg.poolWideCatalog) {
+  const hasEnabledKey = deps.geminiKeys ? deps.geminiKeys.hasEnabledKey() : hasGeminiApiKey()
+  const useKeyCatalog = cfg.authMode === 'gemini_api_key' || (cfg.authMode === 'pool_fallback' && accounts.length === 0 && hasEnabledKey)
+  if (useKeyCatalog) {
+    const keyView = deps.geminiKeys?.getPublicView()
+    const keyTargetId = keyView?.activeKeyId ?? keyView?.resolvedActiveKeyId ?? keyView?.keys.find((k) => k.enabled)?.id
+    const keyCatId = keyTargetId ? geminiKeyAccountId(keyTargetId) : GEMINI_KEY_ACCOUNT_ID
+    const keyCat = deps.catalog.getAccountCatalog(keyCatId) ?? deps.catalog.getAccountCatalog(GEMINI_KEY_ACCOUNT_ID)
+    if (keyCat && keyCat.source === 'discovered' && keyCat.models.length > 0) {
+      models = keyCat.models
+    } else {
+      void deps.catalog.ensureAccountCatalog(keyCatId).catch(() => undefined)
+      models = deps.catalog.get().models.filter((m) => isGeminiApiKeyCompatibleModel(m.id))
+    }
+  } else if (activeAcc && pool && !cfg.poolWideCatalog) {
     models = deps.catalog.getModelsForAccount(activeAcc, pool)
     if (!deps.catalog.hasAccountCatalog(activeAcc.id)) {
       // Read path: throttled, change-only announcements. Never use the
@@ -66,7 +83,9 @@ export function listAvailableModels(deps: ModelResolutionDeps): readonly LlmMode
       'model catalog contained duplicate ids [' + dropped.join(', ') + '] — kept first occurrence so DSH does not drop the whole provider group (INVALID_CATALOG)',
     )
   }
-  const quotaScoped = quotaScopeAccounts(pool, accounts, activeAcc, cfg.poolWideCatalog)
+  const quotaScoped = useKeyCatalog
+    ? []
+    : quotaScopeAccounts(pool, accounts, activeAcc, cfg.poolWideCatalog)
   const visible = visibleEntries(entries, quotaScoped, cfg)
   return visible.map((m) => ({
     provider: PROVIDER_ID,
@@ -168,6 +187,7 @@ export function resolveModelInfo(deps: ModelResolutionDeps, model: string): LlmR
   const allModels = deps.catalog.getAllKnownModels(accounts)
   const entry = unionModels.find((m) => m.id === cleanId)
     ?? allModels.find((m) => m.id === cleanId)
+    ?? findEntry(deps.catalog.get(GEMINI_KEY_ACCOUNT_ID), cleanId)
     ?? findEntry(deps.catalog.get(activeAcc?.id), cleanId)
     ?? findEntry(deps.catalog.get(), cleanId)
     // A model may only be known from a quota snapshot (CLI-less host, issue
