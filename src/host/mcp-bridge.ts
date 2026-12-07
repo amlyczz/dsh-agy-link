@@ -29,7 +29,7 @@ import { extractBridgeContentBlocks, resolveBridgeCallTarget, resolveStepSchemas
 import { agyConfigHome, agyMcpConfigPath, mcpRegistryTargets, mcpServerKey } from './mcp-registry.ts'
 export { agyConfigHome, agyMcpConfigPath, mcpRegistryTargets, mcpServerKey } from './mcp-registry.ts'
 import { pruneBridgeEntries, pruneDeadBridgeEntries } from './mcp-registry-prune.ts'
-import { handleToolChangeRoute, ToolChangeHub } from './tool-change-hub.ts'
+import {  handleToolChangeRoute, ToolChangeHub, waitForToolChange } from './tool-change-hub.ts'
 /**
  * Every agy MCP registry file this plugin writes to: the global registry (plus
  * each pool account's isolated home, which needs its own copy) and/or the
@@ -168,6 +168,11 @@ export function startMcpBridge(opts: {
   log?: (msg: string) => void
   /** Max buffered request-body bytes (tests use a small value). */
   maxBodyBytes?: number
+  /**
+   * How long `/call` may wait for a step to rebind when a parallel sibling call
+   * lands in DSH 0.2.2's `toolSet.dispose()` window (issue #291).
+   */
+  callRebindWaitMs?: number
 }): Promise<McpBridge> {
   const toolPolicy = () => bridgeAllows(opts.scope?.() ?? 'all', opts.allowlist())
   const resolveSessionAgent = async (req: IncomingMessage): Promise<unknown> => {
@@ -193,8 +198,9 @@ export function startMcpBridge(opts: {
         return
       }
       if (await handleToolChangeRoute(toolChanges, req, res, parsedUrl, sendJson)) return
-      const step = opts.resolveStep?.(String(req.headers['x-dsh-route'] ?? ''))
-      const noStep = !!opts.resolveStep && !step
+      const route = String(req.headers['x-dsh-route'] ?? '')
+      let step = opts.resolveStep?.(route)
+      let noStep = !!opts.resolveStep && !step
       if ((req.method === 'GET' || req.method === 'POST') && (url === '/tools' || url === '/mcp/tools')) {
         const svc = opts.tools()
         if (!svc) {
@@ -238,6 +244,15 @@ export function startMcpBridge(opts: {
           return
         }
         const parsed = body.value as { dshName?: unknown; arguments?: unknown }
+        // `/tools` admitted this call a moment ago, so an unbound route here is
+        // the DSH 0.2.2 `step/end` dispose window, not a dead session: wait for
+        // the next bind instead of failing a call the client already holds a
+        // route for (issue #291). Bounded, and skipped when the bridge has no
+        // step resolver at all.
+        if (noStep && opts.resolveStep) {
+          await waitForToolChange(toolChanges, res, opts.callRebindWaitMs ?? 1_500)
+          step = opts.resolveStep(route); noStep = !step
+        }
         const svc = opts.tools()
         if (!svc) {
           sendJson(res, 503, { error: 'tools service unavailable' })
