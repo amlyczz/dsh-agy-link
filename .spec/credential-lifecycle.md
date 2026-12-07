@@ -125,3 +125,9 @@
 - **`oauth-personal` 消费级兼容**：`isNonConsumerCredential()` 在无 `project_id` / `wif_provider` 时将 `'consumer'` 与 `agy 1.5.20` 的 `'oauth-personal'` 同视为消费级凭据；`hasRefreshToken()` 先解包 `go-keyring-base64:` 再校验，`saveCredentialBackup()` 走原子替换写 `.bak`。
 - **锁顺序与幂等释放**：`AsyncMutex` 与 `SlotLease.release()` 严格幂等；`.credential-slot.lock` 仅在实际读写校验槽位时持有（绝不跨 `resolvePrimaryCredentialAt` 网络请求或 `drainPrimaryFastRuns` 持有），且使用 `nonce` + rename-verify 消除陈旧锁清理 TOCTOU；`recoverPrimarySlotAt`、`QuotaService.readCliUsageFamilies` 与 `probeCliPlanTierWithGate` 统一持有 `credentialSlotMutex` + `.credential-slot.lock`。
 - **锚点**：`test/domain/phase1-pool-quota-warmup-catalog.test.ts`。
+
+## 6. Gemini API Key 独立鉴权模式（`authMode: 'gemini_api_key'`）
+
+- **密钥隔离落盘**：明文密钥通过 `writeGeminiApiKey()` 原子写入 `stateDir()/gemini-api-key.secret`（权限 `0o600`），与 `settings.json` / `runtime-overrides.json` 及各 OAuth 账号目录完全隔离；HTTP `/status`、`/config/gemini-key`、`/agy gemini-key` 等所有出站响应仅允许暴露 `{ configured, masked, baseUrl }`，**严禁**回显原始密钥。
+- **专属 HOME 与环境变量注入**：`ensureGeminiKeyHome()` 在 `stateDir()/gemini-key-home/.gemini/antigravity-cli/settings.json` 原地维护 `"modelProvider": "gemini"`；仅当 `cfg.authMode === 'gemini_api_key'` 且密钥存在时，`buildAgyEnv()` 注入 `GEMINI_API_KEY`（及非空 `cfg.geminiBaseUrl` 对应的 `GOOGLE_GEMINI_BASE_URL`）。
+- **调度与槽位绕过**：`selectSessionAccount()` 在 `gemini_api_key` 模式下直选 `buildGeminiKeyAccount()`（`GEMINI_KEY_ACCOUNT_ID`，缺失密钥即抛 `Err.AUTH`），所有 `isGeminiKeyAccountId(id)` 路径均跳过 Windows 凭据槽、`ensureFreshToken` 与 OAuth 令牌校验。锚点：`test/host/gemini-key-mode.test.ts`。

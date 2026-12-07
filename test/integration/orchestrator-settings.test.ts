@@ -16,7 +16,7 @@ import {
 import { agySettingsFilePath, syncOrchestratorSettingsFileAt } from '../../src/runtime/agy/settings-sync.ts'
 import { prepareOrchestratorSettingsForAcp } from '../../src/features/acp/orchestrator-prep.ts'
 import { resolveConfig } from '../../src/common/config.ts'
-import { defaultConfig, type PluginConfig } from '../../src/common/types/config.ts'
+import { defaultConfig, type PluginConfig } from '../../src/common/types.ts'
 import { effortLabel } from '../../src/common/reasoning.ts'
 import { buildSpawnArgs, resolveEffectiveAgySettings, type AttemptDeps, type AttemptInput } from '../../src/provider/attempt.ts'
 import { runAgyAttempt } from '../../src/provider/attempt-outcome.ts'

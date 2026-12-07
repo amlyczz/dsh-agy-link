@@ -14,6 +14,27 @@ import { hasStandingBackgroundWork, type SessionWatchState } from './watch-state
 import type { WakeNoticeItem } from './schedule-parse.ts'
 
 const TERMINAL_TOOL_STATUS = new Set(['completed', 'failed', 'error', 'cancelled', 'canceled'])
+const AUTONOMOUS_TOOL_GRACE_FLOOR_MS = 6_000
+
+function cancelToolGrace(st: SessionWatchState): void {
+  if (st.acpToolGraceTimer !== null) {
+    clearTimeout(st.acpToolGraceTimer)
+    st.acpToolGraceTimer = null
+  }
+}
+
+function cancelReportTimer(st: SessionWatchState): void {
+  if (st.acpReportTimer !== null) {
+    clearTimeout(st.acpReportTimer)
+    st.acpReportTimer = null
+  }
+}
+
+function markAutonomousActivity(st: SessionWatchState): void {
+  st.acpAutonomousActive = true
+  st.acpLastAutonomousAt = Date.now()
+  cancelToolGrace(st)
+}
 
 /** What this module needs from the watcher (structural, no circular import). */
 export interface AcpWatchHost {
@@ -30,6 +51,8 @@ export interface AcpWatchHost {
   enqueueWake(st: SessionWatchState, item: WakeNoticeItem): void
   releaseAcp(st: SessionWatchState): void
   cancelMatchingScheduleTimers(st: SessionWatchState, item: WakeNoticeItem): void
+  /** Quietly reconcile disk completion files when an autonomous ACP report is presented directly. */
+  reconcileBrainOnDirectReport?(st: SessionWatchState): void
   /** Count one report that went straight into the transcript (no wake spent). */
   countDirectPresentation(): void
 }
@@ -44,13 +67,39 @@ export function attachAcpWatch(
   outstanding: readonly string[] = [],
 ): void {
   host.releaseAcp(st)
+  cancelReportTimer(st)
+  cancelToolGrace(st)
   st.acpReportText = ''
   st.acpReportGen = turnGen
   st.acpDeferredTools = []
   st.acpOutstanding = new Set(outstanding)
+  st.acpAutonomousActive = false
+  st.acpActiveTools.clear()
+  st.acpLastAutonomousAt = 0
   const unsub = proc.subscribeSession(sid, (update) => {
     if (host.disposed || st.generation !== turnGen || st.activeTurn) return
     const kind = typeof update.sessionUpdate === 'string' ? update.sessionUpdate : ''
+    if (kind === 'agent_thought_chunk') {
+      cancelReportTimer(st)
+      markAutonomousActivity(st)
+      if (st.acpDeferredTools.length > 0 && st.acpActiveTools.size === 0 && st.acpReportText.trim() === '') {
+        armAcpToolGrace(host, st, turnGen)
+      }
+      return
+    }
+    if (kind === 'tool_call') {
+      const callId = typeof update.toolCallId === 'string' ? update.toolCallId : ''
+      const status = typeof update.status === 'string' ? update.status.toLowerCase() : ''
+      if (TERMINAL_TOOL_STATUS.has(status)) {
+        if (callId !== '') st.acpActiveTools.delete(callId)
+        onToolUpdate(host, st, turnGen, update)
+      } else {
+        if (callId !== '') st.acpActiveTools.add(callId)
+        cancelReportTimer(st)
+        markAutonomousActivity(st)
+      }
+      return
+    }
     if (kind === 'tool_call_update') onToolUpdate(host, st, turnGen, update)
     else if (kind === 'agent_message_chunk') {
       const content = update.content as { text?: unknown } | undefined
@@ -60,6 +109,7 @@ export function attachAcpWatch(
         // delivery instead of waking once per chunk. Whitespace-only chunks are
         // kept: a lone "\n\n" is a paragraph break, and dropping it glued
         // separate paragraphs together.
+        markAutonomousActivity(st)
         st.acpReportText += text
         armAcpReportFlush(host, st, turnGen, host.acpReportSilenceMs)
       }
@@ -84,11 +134,29 @@ function onToolUpdate(
   update: Record<string, unknown>,
 ): void {
   const status = typeof update.status === 'string' ? update.status.toLowerCase() : ''
-  if (!TERMINAL_TOOL_STATUS.has(status)) return
   const title = typeof update.title === 'string' && update.title !== '' ? update.title : 'ACP background tool'
   const callId = typeof update.toolCallId === 'string' ? update.toolCallId : title
+  if (!TERMINAL_TOOL_STATUS.has(status)) {
+    if (status !== '' || (callId !== '' && st.acpActiveTools.has(callId))) {
+      if (callId !== '') st.acpActiveTools.add(callId)
+      cancelReportTimer(st)
+      markAutonomousActivity(st)
+    }
+    return
+  }
+  const wasActiveTool = callId !== '' && st.acpActiveTools.delete(callId)
+  if (wasActiveTool || st.acpAutonomousActive) {
+    st.acpAutonomousActive = true
+    st.acpLastAutonomousAt = Date.now()
+  }
   const wakeKey = `acp-tool:${callId}:${status}`
-  if (st.seenWakeKeys.has(wakeKey)) return
+  if (st.seenWakeKeys.has(wakeKey)) {
+    if (st.acpActiveTools.size === 0) {
+      if (st.acpReportText.trim() !== '') armAcpReportFlush(host, st, turnGen, host.acpReportSilenceMs)
+      else if (st.acpDeferredTools.length > 0) armAcpToolGrace(host, st, turnGen)
+    }
+    return
+  }
   st.seenWakeKeys.add(wakeKey)
   // A terminal status is the only proof that this call is done. Only then may
   // the ACP watch be released — after the report window.
@@ -105,14 +173,73 @@ function onToolUpdate(
   // narration arrives it becomes the single report, and the tool notice is
   // dropped instead of racing it into a second wake.
   st.acpDeferredTools.push(item)
-  if (st.acpToolGraceTimer !== null) return
+  if (st.acpActiveTools.size === 0) {
+    if (st.acpReportText.trim() !== '') armAcpReportFlush(host, st, turnGen, host.acpReportSilenceMs)
+    else armAcpToolGrace(host, st, turnGen)
+  }
+}
+
+/**
+ * Arm (or postpone) the mechanical tool/filesystem wake timer until all
+ * in-flight autonomous ACP tools settle and the quiet window expires.
+ */
+export function armAcpToolGrace(host: AcpWatchHost, st: SessionWatchState, turnGen: number): void {
+  if (host.disposed || st.generation !== turnGen || st.activeTurn) return
+  if (st.acpDeferredTools.length === 0) return
+  if (st.acpActiveTools.size > 0 || st.acpReportText.trim() !== '') {
+    cancelToolGrace(st)
+    return
+  }
+  const baseGrace = Math.max(0, host.acpToolGraceMs)
+  const effectiveGrace =
+    st.acpAutonomousActive && baseGrace >= 500
+      ? Math.max(baseGrace, AUTONOMOUS_TOOL_GRACE_FLOOR_MS)
+      : baseGrace
+  const elapsed = st.acpLastAutonomousAt > 0 ? Math.max(0, Date.now() - st.acpLastAutonomousAt) : effectiveGrace
+  const delayMs = st.acpAutonomousActive ? Math.max(baseGrace, effectiveGrace - elapsed) : baseGrace
+  cancelToolGrace(st)
   st.acpToolGraceTimer = setTimeout(() => {
     st.acpToolGraceTimer = null
     if (host.disposed || st.generation !== turnGen || st.activeTurn) return
+    if (st.acpActiveTools.size > 0 || st.acpReportText.trim() !== '') return
+    if (st.acpAutonomousActive && baseGrace >= 500 && st.acpLastAutonomousAt > 0) {
+      const quietMs = Date.now() - st.acpLastAutonomousAt
+      if (quietMs < effectiveGrace) {
+        armAcpToolGrace(host, st, turnGen)
+        return
+      }
+    }
+    st.acpAutonomousActive = false
     const pending = st.acpDeferredTools.splice(0, st.acpDeferredTools.length)
     for (const it of pending) host.enqueueWake(st, it)
-  }, host.acpToolGraceMs)
+  }, delayMs)
   st.acpToolGraceTimer.unref?.()
+}
+
+/**
+ * Defer a filesystem-polled wake notice while an ACP stream is attached so the
+ * agent's own autonomous response can narrate first without racing a duplicate wake.
+ */
+export function deferBrainNoticeForAcp(
+  host: AcpWatchHost,
+  st: SessionWatchState,
+  turnGen: number,
+  item: WakeNoticeItem,
+): void {
+  if (host.disposed || st.generation !== turnGen || st.activeTurn) return
+  if (
+    host.acpToolGraceMs === 0
+    && !st.acpAutonomousActive
+    && st.acpActiveTools.size === 0
+    && st.acpReportText.trim() === ''
+  ) {
+    host.enqueueWake(st, item)
+    return
+  }
+  host.cancelMatchingScheduleTimers(st, item)
+  st.acpDeferredTools.push(item)
+  if (st.acpReportTimer !== null && st.acpReportText.trim() !== '') return
+  if (st.acpActiveTools.size === 0) armAcpToolGrace(host, st, turnGen)
 }
 
 /**
@@ -125,7 +252,17 @@ export function armAcpIdleRelease(host: AcpWatchHost, st: SessionWatchState, tur
   st.acpIdleTimer = setTimeout(() => {
     st.acpIdleTimer = null
     if (host.disposed || st.generation !== turnGen) return
-    if (st.acpOutstanding.size > 0 || st.schedules.size > 0 || st.acpReportTimer !== null || hasStandingBackgroundWork(st)) return
+    if (
+      st.activeTurn
+      || st.acpOutstanding.size > 0
+      || st.schedules.size > 0
+      || st.acpReportTimer !== null
+      || st.acpToolGraceTimer !== null
+      || st.acpDeferredTools.length > 0
+      || st.acpAutonomousActive
+      || st.acpActiveTools.size > 0
+      || hasStandingBackgroundWork(st)
+    ) return
     st.hasActiveTasks = false
     host.releaseAcp(st)
   }, host.acpReportWindowMs)
@@ -159,16 +296,20 @@ export function armAcpReportFlush(
  * it) and a host that cannot write into the transcript.
  */
 export async function flushAcpReport(host: AcpWatchHost, st: SessionWatchState): Promise<void> {
+  if (st.acpActiveTools.size > 0) return
   const text = st.acpReportText.trim()
-  if (text === '') return
+  if (text === '') {
+    if (st.acpDeferredTools.length > 0) armAcpToolGrace(host, st, st.generation)
+    return
+  }
   st.acpReportText = ''
+  st.acpLastReport = text
   // The agent already narrated what these tools did; the mechanical notices
   // would only repeat it.
   st.acpDeferredTools = []
-  if (st.acpToolGraceTimer !== null) {
-    clearTimeout(st.acpToolGraceTimer)
-    st.acpToolGraceTimer = null
-  }
+  st.acpAutonomousActive = false
+  st.acpActiveTools.clear()
+  cancelToolGrace(st)
   const reportGen = st.acpReportGen
   const goalArmed = await Promise.resolve(host.hasArmedGoal?.(st.sessionKey) ?? false).catch(() => false)
   // Both awaits above can outlive the session state they were armed for: a
@@ -179,6 +320,10 @@ export async function flushAcpReport(host: AcpWatchHost, st: SessionWatchState):
     const shown = await host.presentAcpReport(st.sessionKey, text).catch(() => false as const)
     if (!stillOwns(host, st, reportGen)) return
     if (shown !== false) {
+      st.acpDeferredTools = []
+      st.acpAutonomousActive = false
+      st.acpActiveTools.clear()
+      cancelToolGrace(st)
       st.acpLastReport = text
       st.acpLastReportSeq = typeof shown === 'number' ? shown : 0
       host.countDirectPresentation()
@@ -190,9 +335,16 @@ export async function flushAcpReport(host: AcpWatchHost, st: SessionWatchState):
         label: 'ACP post-turn report',
         detail: text.slice(0, 240),
       })
+      host.reconcileBrainOnDirectReport?.(st)
       // A direct presentation spends no wake, so it must release the watch
       // itself once nothing else is still running.
-      if (st.schedules.size === 0 && st.acpOutstanding.size === 0 && !hasStandingBackgroundWork(st)) {
+      if (
+        st.schedules.size === 0
+        && st.acpOutstanding.size === 0
+        && !st.acpAutonomousActive
+        && st.acpActiveTools.size === 0
+        && !hasStandingBackgroundWork(st)
+      ) {
         st.hasActiveTasks = false
         host.releaseAcp(st)
       }

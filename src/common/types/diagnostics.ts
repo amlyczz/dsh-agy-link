@@ -18,10 +18,14 @@ export function looksLikeAuthFailure(text: string): boolean {
   )
 }
 
-/** Terminal Google account suspension (TOS_VIOLATION). Must NEVER auto-rotate across sibling accounts. */
+/** Terminal Google account suspension (TOS_VIOLATION). Must NEVER auto-rotate across sibling accounts or misfire on billing/prepaid 403s. */
 export function looksLikeTosViolation(text?: string): boolean {
   if (!text) return false
-  return /\bTOS_VIOLATION\b|violation of Terms of Service|This service has been disabled in this account/i.test(text)
+  if (/\bTOS_VIOLATION\b|violation of Terms of Service/i.test(text)) return true
+  if (looksLikePrepaidBalanceEmpty(text) || looksLikeAiCreditsLow(text) || /\b(?:billing|payment|prepaid|credits?)\b/i.test(text)) {
+    return false
+  }
+  return /This service has been disabled in this account/i.test(text)
 }
 
 /** Temporary Google account challenge (VALIDATION_REQUIRED) — recoverable via verification URL. */
@@ -70,6 +74,14 @@ export function extractAuthUrl(text: string): string | undefined {
 export function looksLikeAiCreditsLow(text?: string): boolean {
   if (!text) return false
   return /ai credits balance is too low|insufficient ai credits|out of ai credits|ai credits? (?:exhausted|depleted)/i.test(text)
+}
+
+/** Account/project prepaid quota/billing balance exhausted (agy 1.5.22+ non-ban billing 403/402). */
+export function looksLikePrepaidBalanceEmpty(text?: string): boolean {
+  if (!text) return false
+  return /prepaid (?:balance|credits?) (?:is )?(?:empty|exhausted|depleted|zero|0\b)|insufficient prepaid|no prepaid balance|quota balance (?:is )?(?:zero|empty)|billing account (?:is )?(?:suspended|inactive|disabled)|payment required/i.test(
+    text,
+  )
 }
 
 /**
@@ -128,6 +140,12 @@ export function looksLikeHardRateLimit(text?: string): boolean {
   )
 }
 
+/** Invalid or expired Gemini Developer API Key signature (`GEMINI_API_KEY`). */
+export function looksLikeInvalidGeminiApiKey(text?: string): boolean {
+  if (!text) return false
+  return /\bAPI_KEY_INVALID\b|api key not valid|invalid api key|api key expired|api_key_invalid|invalid_api_key/i.test(text)
+}
+
 /**
  * Failures that belong to the ACCOUNT (spent quota, refused region, broken
  * transport, capacity refusal, signed-out login) rather than to the request.
@@ -138,7 +156,7 @@ export function looksLikeHardRateLimit(text?: string): boolean {
  * merely repeats the same work on another account.
  */
 export function isAccountScopedFailure(code: string | undefined): boolean {
-  return code === 'RATE_LIMIT' || code === 'ELIGIBILITY' || code === 'NETWORK' || code === 'OVERLOADED' || code === 'AUTH'
+  return code === 'RATE_LIMIT' || code === 'QUOTA' || code === 'ELIGIBILITY' || code === 'NETWORK' || code === 'OVERLOADED' || code === 'AUTH'
 }
 
 /**

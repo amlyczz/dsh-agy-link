@@ -43,7 +43,11 @@ export async function runViaAdapter(adapter: AdapterLike, call: ImageAgentCall):
   const started = Date.now()
   const toolCalls: ImageAgentToolCall[] = []
   const subagents: Array<{ conversationId?: string; logUri?: string }> = []
-  const textParts: string[] = []
+  const stepTexts: string[] = []
+  let prevWasFragment = false
+  let prevStepKey: string | null = null
+  let sawAccount = false
+  let deltaText = ''
   let responseText = ''
   let conversationId: string | undefined
   let home: string | undefined
@@ -73,21 +77,44 @@ export async function runViaAdapter(adapter: AdapterLike, call: ImageAgentCall):
       ? {}
       : { agyAvoidAccountIds: call.excludeAccountIds }),
     agyOnAccount: (info: { id?: string; home?: string }) => {
-      if (accountId !== undefined && typeof info.id === 'string' && info.id !== accountId) {
+      if (sawAccount) {
         toolCalls.length = 0
         subagents.length = 0
-        textParts.length = 0
+        stepTexts.length = 0
+        prevWasFragment = false
+        prevStepKey = null
+        deltaText = ''
         responseText = ''
         conversationId = undefined
         failure = null
       }
+      sawAccount = true
       if (typeof info.id === 'string') accountId = info.id
       if (typeof info.home === 'string' && info.home !== '') home = info.home
     },
     agyOnEvent: (ev: AgyEvent) => {
       if (ev.kind === 'init' && ev.conversationId !== undefined) conversationId = ev.conversationId
       if (ev.kind === 'step') {
-        if (ev.stepKind === 'text' && ev.text !== '') textParts.push(ev.text)
+        if (ev.stepKind === 'text' && ev.text !== '') {
+          if (ev.fragment === true && prevWasFragment && stepTexts.length > 0) {
+            stepTexts[stepTexts.length - 1] += ev.text
+          } else if (
+            ev.fragment !== true &&
+            prevStepKey !== null &&
+            ev.stepKey === prevStepKey &&
+            stepTexts.length > 0 &&
+            ev.text.startsWith(stepTexts[stepTexts.length - 1]!)
+          ) {
+            stepTexts[stepTexts.length - 1] = ev.text
+          } else {
+            stepTexts.push(ev.text)
+          }
+          prevWasFragment = ev.fragment === true
+          prevStepKey = ev.stepKey
+        } else {
+          prevWasFragment = false
+          if (ev.stepKind !== 'text') prevStepKey = null
+        }
         const tc = toolCallFrom(ev)
         if (tc !== null) toolCalls.push(tc)
         for (const s of subagentsFrom(ev)) subagents.push(s)
@@ -103,7 +130,10 @@ export async function runViaAdapter(adapter: AdapterLike, call: ImageAgentCall):
 
   try {
     for await (const chunk of adapter.stream(options as unknown as GenerateOptions)) {
-      if (chunk.type === 'text-delta' && typeof chunk.text === 'string') textParts.push(chunk.text)
+      if (chunk.type === 'block-start' && chunk.blockType === 'text' && deltaText !== '' && !deltaText.endsWith('\n')) {
+        deltaText += '\n'
+      }
+      if (chunk.type === 'text-delta' && typeof chunk.text === 'string') deltaText += chunk.text
       if (chunk.type === 'finish') {
         const reason = chunk.reason
         if (reason?.kind === 'error' || reason?.kind === 'aborted') {
@@ -130,7 +160,8 @@ export async function runViaAdapter(adapter: AdapterLike, call: ImageAgentCall):
     clearTimeout(timer)
   }
 
-  const text = (textParts.join('\n').trim() || responseText).trim()
+  const parts = deltaText === '' ? stepTexts : [...stepTexts, deltaText]
+  const text = (parts.join('\n').trim() || responseText).trim()
   if (failure !== null) {
     const code = timedOut ? 'TIMEOUT' : (failure.code ?? 'AGY_ERROR')
     return {

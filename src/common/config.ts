@@ -2,7 +2,18 @@
 // entry config > defaults (spec ADR-13). The overrides file backs /agy
 // hot changes and survives restarts; the env is read per call so a changed
 // process environment is honored without reload.
-import { defaultConfig, type AgyTransportMode, type PermissionMode, type PluginConfig, type TranslateDisplayMode, type WarmupWindowMode } from './types.ts'
+import { defaultConfig, type PluginConfig } from './types.ts'
+import {
+  asAuthMode,
+  asAutoCompactOverride,
+  asGeminiBaseUrl,
+  asMode,
+  asPoolFallbackOrder,
+  asPoolSelectionPolicy,
+  asTranslateDisplay,
+  asTransport,
+  asWarmupWindows,
+} from './config-coercers.ts'
 import { MIN_WARMUP_INTERVAL_HOURS } from './timeouts.ts'
 import { readFileSync, existsSync } from 'node:fs'
 import { homedir } from 'node:os'
@@ -112,32 +123,6 @@ function asStringArray(v: unknown): string[] | undefined {
     out.push(s)
   }
   return out
-}
-
-const MODES: readonly PermissionMode[] = ['skip', 'auto', 'plan', 'accept-edits']
-
-function asMode(v: unknown): PermissionMode | undefined {
-  return typeof v === 'string' && (MODES as readonly string[]).includes(v)
-    ? (v as PermissionMode)
-    : undefined
-}
-
-function asTransport(v: unknown): AgyTransportMode | undefined {
-  if (typeof v !== 'string') return undefined
-  const s = v.trim().toLowerCase()
-  return s === 'cli' || s === 'acp' ? s : undefined
-}
-
-function asTranslateDisplay(v: unknown): TranslateDisplayMode | undefined {
-  if (typeof v !== 'string') return undefined
-  const s = v.trim().toLowerCase()
-  return s === 'card' || s === 'replace' ? s : undefined
-}
-
-function asWarmupWindows(v: unknown): WarmupWindowMode | undefined {
-  if (typeof v !== 'string') return undefined
-  const s = v.trim().toLowerCase()
-  return s === 'weekly' || s === '5h' || s === 'both' ? s : undefined
 }
 
 /** Layered config read; cheap enough to call per request (thunk pattern). */
@@ -287,6 +272,13 @@ export function resolveConfig(
     backgroundWakeupMaxPerSession: asNum(get('backgroundWakeupMaxPerSession')) ?? base.backgroundWakeupMaxPerSession,
     scheduleReleaseSeconds: asNum(get('scheduleReleaseSeconds')) ?? base.scheduleReleaseSeconds,
     builtInMediaPreviewOnly: asBool(get('builtInMediaPreviewOnly')) ?? base.builtInMediaPreviewOnly,
+    autoCompactOverride: asAutoCompactOverride(get('autoCompactOverride')) ?? base.autoCompactOverride,
+    useG1Credits: asBool(get('useG1Credits')) ?? base.useG1Credits,
+    authMode: asAuthMode(get('authMode')) ?? base.authMode,
+    poolFallbackOrder: asPoolFallbackOrder(get('poolFallbackOrder')) ?? base.poolFallbackOrder,
+    poolSelectionPolicy: asPoolSelectionPolicy(get('poolSelectionPolicy')) ?? base.poolSelectionPolicy,
+    credentialOrder: asStringArray(get('credentialOrder')) ?? base.credentialOrder,
+    geminiBaseUrl: asString(get('geminiBaseUrl')) ?? base.geminiBaseUrl,
   }
   // Env wins last (spec ADR-13).
   if (env.DSH_AGY_ENABLED !== undefined) cfg.enabled = asBool(env.DSH_AGY_ENABLED) ?? cfg.enabled
@@ -571,5 +563,19 @@ export function resolveConfig(
   const release = asNum(env.DSH_AGY_SCHEDULE_RELEASE_SECONDS)
   if (release !== undefined && release >= 0) cfg.scheduleReleaseSeconds = Math.floor(release)
   cfg.scheduleReleaseSeconds = Math.min(600, Math.max(0, Math.floor(cfg.scheduleReleaseSeconds)))
+  if (env.DSH_AGY_AUTO_COMPACT_OVERRIDE !== undefined) {
+    cfg.autoCompactOverride = asAutoCompactOverride(env.DSH_AGY_AUTO_COMPACT_OVERRIDE) ?? cfg.autoCompactOverride
+  }
+  if (env.DSH_AGY_USE_G1_CREDITS !== undefined) cfg.useG1Credits = asBool(env.DSH_AGY_USE_G1_CREDITS) ?? cfg.useG1Credits
+  if (env.DSH_AGY_AUTH_MODE !== undefined) cfg.authMode = asAuthMode(env.DSH_AGY_AUTH_MODE) ?? cfg.authMode
+  if (env.DSH_AGY_POOL_FALLBACK_ORDER !== undefined) cfg.poolFallbackOrder = asPoolFallbackOrder(env.DSH_AGY_POOL_FALLBACK_ORDER) ?? cfg.poolFallbackOrder
+  if (env.DSH_AGY_POOL_SELECTION_POLICY !== undefined) cfg.poolSelectionPolicy = asPoolSelectionPolicy(env.DSH_AGY_POOL_SELECTION_POLICY) ?? cfg.poolSelectionPolicy
+  if (env.DSH_AGY_CREDENTIAL_ORDER !== undefined) {
+    const list = asStringArray(env.DSH_AGY_CREDENTIAL_ORDER.split(','))
+    if (list) cfg.credentialOrder = list
+  }
+  if (env.DSH_AGY_GEMINI_BASE_URL !== undefined) {
+    cfg.geminiBaseUrl = asGeminiBaseUrl(env.DSH_AGY_GEMINI_BASE_URL) ?? cfg.geminiBaseUrl
+  }
   return cfg
 }

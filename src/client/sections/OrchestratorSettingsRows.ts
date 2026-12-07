@@ -76,7 +76,7 @@ export function renderOrchestratorRows(
 	}
 
 	return ROLE_SPECS.map((spec) => {
-		const busy = Boolean(loadingAction);
+		const busy = loadingAction === 'config:' + spec.modelKey || loadingAction === 'config:' + spec.effortKey;
 		const currentModel = spec.currentModel(status);
 		const currentEffort = spec.currentEffort(status);
 		const roleCatalog = orchestratorRoleModelsFor(spec.role, catalogModels);

@@ -51,6 +51,10 @@ export function OrchestrationButton(props: OrchestrationButtonProps): unknown {
   }
   const count = (n: number): unknown =>
     h('span', { style: { color: EXECUTOR, fontSize: '10.5px', fontWeight: 700 } }, String(n))
+  const orchLabel = (() => {
+    const v = props.t('orch.btn');
+    return v === 'orch.btn' ? '编排' : v;
+  })();
   if (snapshot === null) {
     return h(
       Button,
@@ -64,7 +68,7 @@ export function OrchestrationButton(props: OrchestrationButtonProps): unknown {
         onClick: open,
       },
       h('span', { style: { color: liveRunning > 0 ? EXECUTOR : 'var(--agy-text-secondary)', fontSize: '11px' } }, liveRunning > 0 ? '◐' : '◈'),
-      h('span', { style: { color: 'var(--agy-text-secondary)', fontSize: '10.5px' } }, '编排'),
+      h('span', { style: { color: 'var(--agy-text-secondary)', fontSize: '10.5px' } }, orchLabel),
       liveRunning > 0 ? count(liveRunning) : null,
     )
   }
@@ -90,7 +94,7 @@ export function OrchestrationButton(props: OrchestrationButtonProps): unknown {
       onClick: open,
     },
     h('span', { style: { color, fontSize: '11px' }, title: live ? '本轮进行中' : '上一轮已结束' }, live ? '◐' : '◈'),
-    h('span', { style: { color: 'var(--agy-text-secondary)', fontSize: '10.5px' } }, active === undefined ? '编排' : LABEL[active.role] ?? '编排'),
+    h('span', { style: { color: 'var(--agy-text-secondary)', fontSize: '10.5px' } }, active === undefined ? orchLabel : LABEL[active.role] ?? orchLabel),
     active !== undefined && active.short !== ''
       ? h('span', { style: { color, fontWeight: 700, fontSize: '10.5px' } }, active.short)
       : null,

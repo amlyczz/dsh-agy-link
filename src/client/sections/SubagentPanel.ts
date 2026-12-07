@@ -122,7 +122,7 @@ export function renderSubagentList(
 	now: number,
 ): unknown {
 	const running = items.filter((it) => it.running)
-	return h('div', { style: { display: 'flex', flexDirection: 'column', gap: '3px', padding: '8px', minWidth: '260px', maxWidth: '340px' } },
+	return h('div', { style: { display: 'flex', flexDirection: 'column', gap: '3px', padding: '8px', minWidth: 'min(260px, calc(100vw - 16px))', maxWidth: 'min(320px, calc(100vw - 16px))' } },
 		running.length > 0
 			? h('div', { style: { fontSize: '10px', fontWeight: 700, color: 'var(--agy-text-secondary)', margin: '0 2px 2px' } }, `${t('subagent.running')} ${running.length}`)
 			: null,

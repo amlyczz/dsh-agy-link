@@ -10,6 +10,15 @@ export interface ReadableRecordingLike {
   eventTimestampAt?(index: number): number | undefined
 }
 
+/** Injectable timing overrides for ACP in-turn async continuation holds (primarily tests). */
+export interface AcpAsyncHoldTiming {
+  pollMs?: number
+  nativeWakeGraceMs?: number
+  autonomousDrainMs?: number
+  autonomousTextQuietMs?: number
+  maxContinuations?: number
+}
+
 /**
  * The slice of `AcpProcess` a background watch needs: keep the session open
  * and listen to what it pushes after the turn returned.
@@ -17,6 +26,13 @@ export interface ReadableRecordingLike {
 export interface RetainableAcpProcess {
   isAlive(): boolean
   subscribeSession(sessionId: string, listener: (update: Record<string, unknown>) => void): () => void
+}
+
+export interface ResolvedBackgroundWork {
+  readonly tasks?: ReadonlySet<string>
+  readonly subagents?: ReadonlySet<string>
+  readonly swarms?: ReadonlySet<string>
+  readonly schedules?: ReadonlySet<string>
 }
 
 export interface BackgroundAttemptSettledInfo {
@@ -29,6 +45,7 @@ export interface BackgroundAttemptSettledInfo {
   readonly superseded: boolean
   readonly acpProcess?: RetainableAcpProcess
   readonly acpSessionId?: string
+  readonly resolvedInTurn?: ResolvedBackgroundWork
 }
 
 export interface BackgroundTurnObserver {

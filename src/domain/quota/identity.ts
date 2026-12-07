@@ -60,7 +60,7 @@ export function normalizeStoredToken(raw: Record<string, unknown>): StoredToken 
     parseExpiryMs(source.expiresAt) ??
     parseExpiryMs(source.expires_in ? Date.now() / 1000 + Number(source.expires_in) : undefined) ??
     parseExpiryMs(raw.expiry)
-  if (!accessToken) return null
+  if (!accessToken && !refreshToken) return null
   return { accessToken, refreshToken, expiryMs }
 }
 
@@ -104,7 +104,7 @@ export const AGY_UA_MIN_VERSION = '1.3.0'
 /** Used when the installed agy version is unknown or older than AGY_UA_MIN_VERSION. */
 const AGY_UA_FALLBACK_VERSION = '1.5.10'
 
-function semverAtLeast(candidate: string | null | undefined, floor: string): boolean {
+export function semverAtLeast(candidate: string | null | undefined, floor: string): boolean {
   if (!candidate) return false
   const a = candidate.match(/^(\d+)\.(\d+)\.(\d+)$/)
   const b = floor.match(/^(\d+)\.(\d+)\.(\d+)$/)

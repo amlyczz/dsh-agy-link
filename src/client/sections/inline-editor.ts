@@ -36,7 +36,7 @@ export function renderInlineEditor(t: Translator, opts: InlineEditorOptions): un
       border: '1px solid var(--agy-border-subbox)',
     },
   },
-    h('div', { style: { display: 'flex', gap: '8px' } },
+    h('div', { style: { display: 'flex', gap: '8px', flexWrap: 'wrap' } },
       h('input', {
         style: S.input,
         value: opts.value,

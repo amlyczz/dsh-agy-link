@@ -165,8 +165,12 @@ export interface WarmupResult {
   skipped?: boolean
   skipReason?: string
   terminal?: boolean
+  validationRequired?: boolean
 }
 
+export const FIVE_H_WINDOW_MS = 5 * 3_600_000
+export const SEVEN_DAYS_MS = 7 * 24 * 3_600_000
+export const SLIDING_IDLE_TOLERANCE_MS = 2 * 60_000
 export const SIX_DAYS_MS = 6 * 24 * 3600 * 1000
 export const FOUR_HOURS_MS = 4 * 3600 * 1000
 export const THIRTY_DAYS_MS = 30 * 24 * 3600 * 1000
@@ -249,86 +253,46 @@ export function skippedWarmupResult(
   }
 }
 
-function warmupDue(params: {
-  quota: FamilyQuotaInfo
+function windowWarmupDue(params: {
+  resetIso: string | undefined
+  updatedAt: number | undefined
+  windowMs: number
+  cooldownMs: number
   force: boolean
   ignoreFailureBackoff?: boolean
   now: number
   historyKey: string
   slidingIdle?: boolean
   isCoolingDown(key: string, cooldownMs: number): boolean
+  lastRecordedAt?(key: string): number | undefined
 }): { shouldWarm: boolean; failureKey: string } {
-  const { quota, force, ignoreFailureBackoff, now, historyKey, slidingIdle, isCoolingDown } = params
+  const { resetIso, updatedAt, windowMs, cooldownMs, force, ignoreFailureBackoff, now, historyKey, slidingIdle, isCoolingDown, lastRecordedAt } = params
   let shouldWarm = false
-  // `ignoreFailureBackoff` is only sent by the manual warmup button. A user who
-  // clicks "warm up" on a window that is still idle (100%) must get a probe:
-  // the success cooldown only records that a probe ran, not that the window
-  // started, so it must not swallow the click. Active windows never reach here.
-  const hasRecentWarmup = !ignoreFailureBackoff && isCoolingDown(historyKey, SIX_DAYS_MS)
+  const resetTs = resetIso ? Date.parse(resetIso) : Number.NaN
+  const windowExpired = Number.isFinite(resetTs) && now >= resetTs + 15_000
+  const lastSuccessAt = lastRecordedAt?.(historyKey)
+  // An expired reset boundary invalidates a success recorded BEFORE that reset,
+  // allowing expired windows to reactivate promptly on the next tick.
+  const expiredSupersedesCooldown =
+    windowExpired &&
+    lastSuccessAt !== undefined &&
+    lastSuccessAt < resetTs + 15_000
+  const hasRecentWarmup =
+    !ignoreFailureBackoff &&
+    !expiredSupersedesCooldown &&
+    isCoolingDown(historyKey, cooldownMs)
 
   if (force) {
     shouldWarm = true
   } else if (hasRecentWarmup && slidingIdle) {
     shouldWarm = !isCoolingDown(historyKey, SLIDING_IDLE_RETRY_MS)
   } else if (!hasRecentWarmup) {
-    if (slidingIdle) {
-      shouldWarm = true
-    } else if (!quota.weeklyResetTime) {
+    if (slidingIdle || !resetIso || !Number.isFinite(resetTs) || windowExpired) {
       shouldWarm = true
     } else {
-      const resetTs = Date.parse(quota.weeklyResetTime)
-      if (isNaN(resetTs)) {
+      const anchorMs = typeof updatedAt === 'number' && Number.isFinite(updatedAt) && updatedAt > 0 ? updatedAt : now
+      if (resetTs - anchorMs >= cooldownMs) {
         shouldWarm = true
-      } else {
-        const remainingMs = resetTs - now
-        // Wait 15s past resetTime so probes never fire before the old window actually expires.
-        if (now >= resetTs + 15_000 || remainingMs >= SIX_DAYS_MS) {
-          shouldWarm = true
-        }
-      }
-    }
-  }
-
-  const failureKey = `${historyKey}:failed`
-  if (shouldWarm && !force && !ignoreFailureBackoff && isCoolingDown(failureKey, FAILURE_BACKOFF_MS)) {
-    shouldWarm = false
-  }
-  return { shouldWarm, failureKey }
-}
-
-function warmup5hDue(params: {
-  quota: FamilyQuotaInfo
-  force: boolean
-  ignoreFailureBackoff?: boolean
-  now: number
-  historyKey: string
-  slidingIdle?: boolean
-  isCoolingDown(key: string, cooldownMs: number): boolean
-}): { shouldWarm: boolean; failureKey: string } {
-  const { quota, force, ignoreFailureBackoff, now, historyKey, slidingIdle, isCoolingDown } = params
-  let shouldWarm = false
-  // Manual click: see warmupDue.
-  const hasRecentWarmup = !ignoreFailureBackoff && isCoolingDown(historyKey, FOUR_HOURS_MS)
-
-  if (force) {
-    shouldWarm = true
-  } else if (hasRecentWarmup && slidingIdle) {
-    shouldWarm = !isCoolingDown(historyKey, SLIDING_IDLE_RETRY_MS)
-  } else if (!hasRecentWarmup) {
-    if (slidingIdle) {
-      shouldWarm = true
-    } else if (!quota.resetTime) {
-      shouldWarm = true
-    } else {
-      const resetTs = Date.parse(quota.resetTime)
-      if (isNaN(resetTs)) {
-        shouldWarm = true
-      } else {
-        const remainingMs = resetTs - now
-        // Wait 15s past resetTime so probes never fire before the old 5h window expires.
-        if (now >= resetTs + 15_000 || remainingMs >= FOUR_HOURS_MS) {
-          shouldWarm = true
-        }
       }
     }
   }
@@ -356,9 +320,10 @@ export function planWarmupTargets(params: {
   slidingIdleKeys?: ReadonlySet<string>
   now: number
   isCoolingDown(key: string, cooldownMs: number): boolean
+  lastRecordedAt?(key: string): number | undefined
   hasModelSpecificPark?: (identity: string, family: ModelFamily) => boolean
 }): WarmupPlan {
-  const { account, force, ignoreFailureBackoff, configuredModels, catalogModels, windows = 'weekly', slidingIdleKeys, now, isCoolingDown, hasModelSpecificPark } = params
+  const { account, force, ignoreFailureBackoff, configuredModels, catalogModels, windows = 'weekly', slidingIdleKeys, now, isCoolingDown, lastRecordedAt, hasModelSpecificPark } = params
   const identity = account.email || account.id
 
   if (configuredModels !== undefined && configuredModels.length === 0) {
@@ -393,7 +358,19 @@ export function planWarmupTargets(params: {
       if (weeklyFrac !== undefined && weeklyFrac >= 0.999) {
         const historyKey = `${identity}:${fam}:weekly`
         const slidingIdle = slidingIdleKeys?.has(historyKey) === true
-        const { shouldWarm, failureKey } = warmupDue({ quota: q, force, ignoreFailureBackoff, now, historyKey, slidingIdle, isCoolingDown })
+        const { shouldWarm, failureKey } = windowWarmupDue({
+          resetIso: q.weeklyResetTime,
+          updatedAt: q.updatedAt,
+          windowMs: SEVEN_DAYS_MS,
+          cooldownMs: SIX_DAYS_MS,
+          force,
+          ignoreFailureBackoff,
+          now,
+          historyKey,
+          slidingIdle,
+          isCoolingDown,
+          lastRecordedAt,
+        })
         if (shouldWarm) {
           const target: WarmupTarget = { family: fam, model, historyKey, failureKey, window: 'weekly', ...(slidingIdle ? { slidingIdle: true } : {}) }
           targets.push(target)
@@ -407,7 +384,19 @@ export function planWarmupTargets(params: {
       if (fiveHFrac !== undefined && fiveHFrac >= 0.999) {
         const historyKey = `${identity}:${fam}:5h`
         const slidingIdle = slidingIdleKeys?.has(historyKey) === true
-        const { shouldWarm, failureKey } = warmup5hDue({ quota: q, force, ignoreFailureBackoff, now, historyKey, slidingIdle, isCoolingDown })
+        const { shouldWarm, failureKey } = windowWarmupDue({
+          resetIso: q.resetTime,
+          updatedAt: q.updatedAt,
+          windowMs: FIVE_H_WINDOW_MS,
+          cooldownMs: FOUR_HOURS_MS,
+          force,
+          ignoreFailureBackoff,
+          now,
+          historyKey,
+          slidingIdle,
+          isCoolingDown,
+          lastRecordedAt,
+        })
         if (shouldWarm) {
           const existing = byFamilyModel.get(`${fam}:${model}`)
           if (existing) {

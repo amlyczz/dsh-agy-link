@@ -127,14 +127,14 @@ dsh plugin --profile web add dsh-agy-link
 #   /agy status
 
 # 3. 登录与添加账号：
-#   方式 A：点击顶部导航栏的 "AGY (n)" 徽标 → "➕ 添加 Google 账号"，浏览器一键登录（或切换至「导入 Token」）；
+#   方式 A：点击顶部导航栏的 "AGY (n)" 徽标 → "➕ 添加账号 / 密钥"，支持浏览器一键登录、导入 Token 或添加 Gemini API Key；
 #   方式 B：执行 /agy auth 为主账号发起登录，/agy pool 查看账号 ID，
 #           再用 /agy auth <账号 ID|别名|邮箱> 重新登录备用账号，/agy auth-status 查询结果。
 
 # 4. 在 /model 选择器中挑选 Antigravity (agy CLI) 模型，立即开启对话！
 ```
 
-> 无头运行（`dsh headless`）的权限预设与目录白名单见 [docs/HEADLESS-PERMISSIONS.md](./docs/HEADLESS-PERMISSIONS.md)。
+> 无头运行（`dsh headless`）的最小权限配置见 [docs/CONFIGURATION.md](./docs/CONFIGURATION.md)。
 
 ---
 
@@ -238,7 +238,7 @@ Windows 上所有 `agy.exe` 共用同一个凭据管理器条目 `gemini:antigra
 
 ## 🧩 架构与工作原理
 
-> 分层、依赖方向与各模块职责见 [docs/ARCHITECTURE.md](./docs/ARCHITECTURE.md)；开发与重构门禁见 [docs/DEVELOPMENT.md](./docs/DEVELOPMENT.md)。
+> 分层架构、模块职责与开发门禁见 [docs/ARCHITECTURE.md](./docs/ARCHITECTURE.md)。
 
 1. **ACP (`agy acp`) 与 CLI (`-p`) 双传输**：默认复用持久化 `agy acp` stdio JSON-RPC 会话池（主回合与 `isAux` 辅助请求均可复用，非持久化辅助会话结束后主动 `session/close` 回收），流前异常自动平滑回退 CLI；需要 `--settings` 编排或 `--json-schema` 时自动走 `agy -p`。
 2. **多账号沙箱与凭据租约**：主账号沿用系统 HOME / 钥匙串，备用账号在 `~/.dsh/agy-accounts/<id>` 独立隔离（写 `0600` + `.bak` 自动恢复）。Windows 上通过身份级引用计数租约接管全局 `gemini:antigravity` 凭据槽，实现同账号并发与安全跨号交接。
@@ -267,17 +267,23 @@ Windows 上所有 `agy.exe` 共用同一个凭据管理器条目 `gemini:antigra
 ### 配额进度条未及时更新？
 后台默认每小时轮询一次（`quotaPollIntervalMs`）。如需立即刷新，点击控制台卡片「同步」或右上角「刷新额度」，或在输入框执行 `/agy refresh-quota`。
 
+### 切换到其他 Provider 模型时提示 Antigravity 账号不可用（#245）？
+DSH 切换模型前会先用当前会话原本的模型执行上下文压缩；若 Antigravity 号池恰好耗尽就会阻断切换。在 DSH 配置中将 `compaction.summarizationProvider` / `summarizationModel` 指定为其他常驻可用模型，或在切走前先恢复号池可用即可。
+
+### 超长消息尾部内容被模型忽略或截断（#223）？
+`agy` 单条提示词物理上限约 `192 KB`（其自身系统提示、工具声明与 Skill 也会计入该预算）。插件默认 `promptMaxBytes` 为 `150000` 字节；若仍被截断，可继续调低该配置（最小 `16000`）。
+
+### 外置第三方 MCP 报错 `missing field: items`？
+插件会自动包装 `~/.gemini/config/mcp_config.json` 中的第三方 `stdio` 服务并修补缺少 `items` 的数组声明；但 `url` 形式（HTTP / SSE）的服务无法包装，建议移除 `agy` 侧重复外置配置并统一经由 DSH MCP 桥暴露。
+
 ---
 
 ## 📚 相关文档
 
-- [docs/CONFIGURATION.md](./docs/CONFIGURATION.md) — 全量配置键、环境变量与默认值参考（唯一真相源）
-- [docs/ARCHITECTURE.md](./docs/ARCHITECTURE.md) — 分层架构、Provider 流水线与 40 个 HTTP 路由模块
-- [docs/AUTH.md](./docs/AUTH.md) — PKCE OAuth、Token 导入、平台钥匙串隔离与脱敏机制
-- [docs/SECURITY-NOTES.md](./docs/SECURITY-NOTES.md) — 威胁模型、路由限域、`/embed` CSP 与 MCP 桥接边界
-- [docs/HEADLESS-PERMISSIONS.md](./docs/HEADLESS-PERMISSIONS.md) — `dsh headless` 最小权限配置指南
-- [docs/KNOWN-GAPS.md](./docs/KNOWN-GAPS.md) — 平台限制、多模态暂存与上游行为记录
-- [docs/DEVELOPMENT.md](./docs/DEVELOPMENT.md) — 门禁命令与开发重构规范
+- [docs/CONFIGURATION.md](./docs/CONFIGURATION.md) — 全量配置键、环境变量、默认值与无头最小权限参考（唯一真相源）
+- [docs/ARCHITECTURE.md](./docs/ARCHITECTURE.md) — 分层架构、Provider 流水线、HTTP 路由与开发门禁
+- [docs/SECURITY-NOTES.md](./docs/SECURITY-NOTES.md) — 认证与凭据隔离、威胁模型、路由限域、`/embed` CSP 与 MCP 桥接边界
+- [docs/README.en.md](./docs/README.en.md) — English documentation
 
 ---
 

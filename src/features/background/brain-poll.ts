@@ -17,6 +17,7 @@ export interface WatchedTaskLog {
 
 export interface BrainScanState {
   seenMessageKeys: Set<string>
+  messageParseRetries?: Map<string, number>
   knownTaskLogs: Map<string, WatchedTaskLog>
   knownSubagents: Map<string, string>
   seenWakeKeys: Set<string>
@@ -122,11 +123,14 @@ export function taskLogFromMessage(rawObj: unknown): string | undefined {
   const m = TASK_LOG_URI_RE.exec(content)
   const raw = m?.[1]
   if (raw === undefined || raw === '') return undefined
+  let decoded: string
   try {
-    return decodeURIComponent(raw)
+    decoded = decodeURIComponent(raw)
   } catch {
-    return raw
+    decoded = raw
   }
+  if (/^\/[A-Za-z]:/.test(decoded)) decoded = decoded.slice(1)
+  return decoded
 }
 
 export function summarizeWakeMessage(rawObj: unknown, fallbackName: string): { dedupKey: string; sender?: string; text: string } | null {
@@ -155,7 +159,12 @@ export function summarizeWakeMessage(rawObj: unknown, fallbackName: string): { d
  * Record everything already present so the first poll only reports what
  * arrived *after* the turn ended. Returns true when a subagent was still alive.
  */
-export function baselineSessionBrain(st: BrainScanState, brainDir: string): boolean {
+export function baselineSessionBrain(
+  st: BrainScanState,
+  brainDir: string,
+  outCompletedTasks?: Set<string>,
+  resolvedSubagents?: ReadonlySet<string>,
+): boolean {
   const msgBase = join(brainDir, '.system_generated', 'messages')
   for (const dir of [msgBase, join(msgBase, 'undelivered')]) {
     if (!existsSync(dir)) continue
@@ -164,8 +173,10 @@ export function baselineSessionBrain(st: BrainScanState, brainDir: string): bool
         if (!file.endsWith('.json')) continue
         st.seenMessageKeys.add(file.slice(0, -5))
         try {
-          const parsed = JSON.parse(readFileSync(join(dir, file), 'utf8')) as { id?: unknown }
+          const parsed = JSON.parse(readFileSync(join(dir, file), 'utf8')) as { id?: unknown; sender?: unknown }
           if (typeof parsed?.id === 'string' && parsed.id.trim() !== '') st.seenMessageKeys.add(parsed.id.trim())
+          const tId = taskIdFromMessage(parsed)
+          if (tId !== undefined) outCompletedTasks?.add(tId.toLowerCase())
         } catch {
           // ignore
         }
@@ -180,7 +191,9 @@ export function baselineSessionBrain(st: BrainScanState, brainDir: string): bool
       for (const file of readdirSync(tasksDir)) {
         if (!file.endsWith('.log')) continue
         const full = join(tasksDir, file)
-        st.knownTaskLogs.set(file, { file, path: full, terminalReported: TERMINAL_LOG_RE.test(readTailText(full)) })
+        const terminal = TERMINAL_LOG_RE.test(readTailText(full))
+        st.knownTaskLogs.set(file, { file, path: full, terminalReported: terminal })
+        if (terminal) outCompletedTasks?.add(file.slice(0, -4).toLowerCase())
       }
     } catch {
       // ignore
@@ -191,7 +204,7 @@ export function baselineSessionBrain(st: BrainScanState, brainDir: string): bool
   let hasAlive = false
   for (const [id, state] of subStates) {
     st.knownSubagents.set(id, state)
-    if (state === '' || state === 'SUBAGENT_STATE_ALIVE') hasAlive = true
+    if (!resolvedSubagents?.has(id) && (state === '' || state === 'SUBAGENT_STATE_ALIVE')) hasAlive = true
   }
   return hasAlive
 }
@@ -224,11 +237,27 @@ export function pollSessionBrainDir(
       for (const file of readdirSync(dir).filter((f) => f.endsWith('.json')).sort()) {
         const stem = file.slice(0, -5)
         if (st.seenMessageKeys.has(stem)) continue
-        st.seenMessageKeys.add(stem)
         let parsed: unknown
-        try { parsed = JSON.parse(readFileSync(join(dir, file), 'utf8')) } catch { continue }
+        try {
+          parsed = JSON.parse(readFileSync(join(dir, file), 'utf8'))
+          st.messageParseRetries?.delete(stem)
+        } catch {
+          const retryMap = (st.messageParseRetries ??= new Map())
+          const retries = (retryMap.get(stem) ?? 0) + 1
+          if (retries >= 3) {
+            st.seenMessageKeys.add(stem)
+            retryMap.delete(stem)
+          } else {
+            retryMap.set(stem, retries)
+          }
+          continue
+        }
         const summary = summarizeWakeMessage(parsed, stem)
-        if (!summary || st.seenMessageKeys.has(summary.dedupKey)) continue
+        if (!summary || st.seenMessageKeys.has(summary.dedupKey)) {
+          st.seenMessageKeys.add(stem)
+          continue
+        }
+        st.seenMessageKeys.add(stem)
         st.seenMessageKeys.add(summary.dedupKey)
         if (SERVER_STOP_NOTICE_RE.test(summary.text)) return { stoppedByServer: true }
         if (delivered.has(flatText(summary.text))) continue
@@ -308,4 +337,28 @@ export function pollSessionBrainDir(
     }
   }
   return { stoppedByServer: false }
+}
+
+/** Quietly reconcile completion files when an autonomous ACP report is presented directly. */
+export function reconcileSessionBrainOnDirectReport(
+  st: BrainScanState & {
+    brainDir: string | null
+    acpLastReport: string
+    detachedTasks: Set<string>
+    recurringCrons: Set<string>
+    hasActiveTasks: boolean
+  },
+  cancelMatchingScheduleTimers: (item: WakeNoticeItem) => void,
+): void {
+  if (!st.brainDir) return
+  const delivered = st.acpLastReport === '' ? [] : [st.acpLastReport]
+  const res = pollSessionBrainDir(st, st.brainDir, (item) => {
+    if (item.kind === 'task-log' && item.sender) st.detachedTasks.delete(item.sender.toLowerCase())
+    cancelMatchingScheduleTimers(item)
+  }, delivered)
+  if (res.stoppedByServer) {
+    st.hasActiveTasks = false
+    st.detachedTasks.clear()
+    st.recurringCrons.clear()
+  }
 }

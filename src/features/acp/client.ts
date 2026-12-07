@@ -21,7 +21,9 @@ import {
 import { runAcpTurn, type AcpPromptOptions } from './turn.ts'
 import { collectAdvertisedModelIds } from './session-models.ts'
 import {
+  AcpRpcError,
   applyAcpSessionConfig,
+  forkAcpSession,
   restoreAcpSession,
   type AcpOpenSessionResult,
   type AcpProcessOptions,
@@ -30,6 +32,7 @@ import {
   type AcpSessionOpsHost,
   type AcpStdioMcpServer,
 } from './session-ops.ts'
+export { AcpRpcError } from './session-ops.ts'
 export type { AcpOpenSessionResult, AcpProcessOptions, AcpSessionOpenStatus } from './session-ops.ts'
 import { buildAcpSpawnArgs, resolveAcpLogFile, spawnAcpChild } from './spawn.ts'
 
@@ -56,23 +59,13 @@ export class AcpProcess extends EventEmitter {
   private readonly permissionHandlers = new Map<string, (params: Record<string, unknown>) => Promise<AcpPermissionOutcome | null>>()
   private readonly permissionDeniers = new Map<string, (toolName: string) => boolean>()
   private readonly openSessions = new Set<string>()
-  // Last mode/model/effort actually applied per session. `set_config_option` is
-  // not idempotent on agy's side: every call logs `Switching model in session
-  // <sid> to: …` and re-runs the switch even when the value is identical (real
-  // logs show the same target three turns in a row). DSH opens the session
-  // again on every turn, so an unchanged turn used to re-apply its settings
-  // before each prompt (issue #167).
+  // Last applied mode/model/effort per session (`set_config_option` is not idempotent, #167).
   private readonly sessionConfigs = new Map<string, AcpSessionConfigState>()
   /** Advertised model ids per session (atomic `${model}-${effort}` switch). */
   private readonly sessionModels = new Map<string, Set<string>>()
   private buffer = ''
   private droppingOversizedLine = false
-  /**
-   * Rolling stderr window plus absolute character offsets, so a failure can be
-   * classified from THIS turn's stderr only. The previous transport fed the
-   * whole tail into every failure, which let one old warning poison later
-   * classifications.
-   */
+  /** Per-turn stderr window with absolute offsets so old warnings never poison later failures. */
   private stderrBuffer = ''
   private stderrStart = 0
   private stderrEnd = 0
@@ -85,6 +78,7 @@ export class AcpProcess extends EventEmitter {
   private alive = false
   private supportsInlineImages = false
   private supportsSysPromptAppend = false
+  private supportsSessionFork = false
   private activePrompts = 0
   private readonly rebuiltSessions = new Set<string>()
   private availableCommands: AvailableCommand[] = []
@@ -97,6 +91,7 @@ export class AcpProcess extends EventEmitter {
   }
 
   isAlive(): boolean { return this.alive && this.child !== null }
+  get canForkSession(): boolean { return this.supportsSessionFork }
   get advertisedCommands(): readonly AvailableCommand[] { return this.availableCommands }
   get observedPlanTier(): AccountPlanTier | undefined { return this.observedTier }
   /** Foreground prompts own the process until completion, timeout or cancellation. */
@@ -166,12 +161,7 @@ export class AcpProcess extends EventEmitter {
     }
   }
 
-  /**
-   * Reserve a per-process log path so `agy acp --log-file` writes somewhere the
-   * plugin owns and can read after an empty turn. agy logs the real cause of a
-   * silent failure (proxy connect errors, executor construction) only there —
-   * the JSON-RPC stream and stderr both stay empty.
-   */
+  /** Reserve per-process `--log-file` path owned by the plugin for empty-turn diagnostics. */
   private resolveLogFile(): string {
     if (this.logFile === null) {
       this.logFile = resolveAcpLogFile(this.opts.logFile, this.opts.logDir)
@@ -278,7 +268,7 @@ export class AcpProcess extends EventEmitter {
       p.cleanup?.()
       const resp = msg as unknown as JsonRpcResponse
       if (resp.error) {
-        p.reject(new Error(resp.error.message || `ACP error ${resp.error.code}`))
+        p.reject(new AcpRpcError(resp.error.message || `ACP error ${resp.error.code}`, resp.error.code))
       } else {
         p.resolve(resp.result ?? {})
       }
@@ -409,10 +399,12 @@ export class AcpProcess extends EventEmitter {
           const caps = (res.agentCapabilities ?? res.capabilities) as
             | {
                 promptCapabilities?: { image?: unknown }
+                sessionCapabilities?: { fork?: unknown }
                 _meta?: { antigravity?: { systemPrompt?: { append?: unknown } } }
               }
             | undefined
           this.supportsInlineImages = caps?.promptCapabilities?.image === true
+          this.supportsSessionFork = caps?.sessionCapabilities?.fork !== undefined && caps?.sessionCapabilities?.fork !== null
           this.supportsSysPromptAppend = caps?._meta?.antigravity?.systemPrompt?.append === true
           return res
         })
@@ -487,6 +479,21 @@ export class AcpProcess extends EventEmitter {
     this.sessionConfigs.set(sid, nextConfig)
     await this.assertIdentity(opts.signal)
     return { sessionId: sid, status, resumeFailed, ...(this.observedTier !== undefined ? { planTier: this.observedTier } : {}) }
+  }
+
+  async forkSession(opts: {
+    sessionId: string
+    cwd: string
+    addDirs?: readonly string[]
+    signal?: AbortSignal
+    mcpServers?: readonly AcpStdioMcpServer[]
+  }): Promise<{ sessionId: string; planTier?: AccountPlanTier } | null> {
+    await this.ensureInitialized(opts.signal)
+    if (!this.supportsSessionFork) return null
+    const forked = await forkAcpSession(this.sessionOpsHost(), opts)
+    if (!forked) return null
+    this.openSessions.add(forked.sessionId)
+    return { ...forked, ...(this.observedTier !== undefined ? { planTier: this.observedTier } : {}) }
   }
 
   /** Record advertised model ids and `_meta.antigravity.tier` from session responses. */

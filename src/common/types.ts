@@ -5,6 +5,7 @@
 // The declarations live in ./types/* grouped by concern; this file stays the
 // single import surface (and keeps every export's identity unchanged).
 export * from './types/config.ts'
+export { defaultConfig } from './types/config-defaults.ts'
 export * from './types/failures.ts'
 export * from './types/errors.ts'
 export * from './types/events.ts'

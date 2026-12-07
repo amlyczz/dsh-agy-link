@@ -3,6 +3,7 @@
 // rules and the phone-web overrides all target the same `agy-*` class names.
 
 import { MODAL_CSS } from './modal-css.ts'
+import { RESPONSIVE_CSS } from './responsive-css.ts'
 
 export const GLOBAL_CSS = `${MODAL_CSS}
 
@@ -56,7 +57,7 @@ export const GLOBAL_CSS = `${MODAL_CSS}
 
 	--agy-shadow-card: 0 1px 3px rgba(0, 0, 0, 0.05);
 	--agy-shadow-card-hover: 0 4px 12px rgba(0, 0, 0, 0.08);
-	--agy-shadow-card-primary: 0 0 0 1px #3b82f6, 0 4px 14px rgba(37, 99, 235, 0.12);
+	--agy-shadow-card-primary: inset 0 0 0 1px #3b82f6, 0 4px 12px rgba(37, 99, 235, 0.12);
 	--agy-shadow-modal: 0 20px 50px rgba(0, 0, 0, 0.18);
 	--agy-modal-backdrop: rgba(15, 23, 42, 0.5);
 
@@ -188,7 +189,7 @@ body.dark,
 
 	--agy-shadow-card: 0 2px 8px rgba(0, 0, 0, 0.3);
 	--agy-shadow-card-hover: 0 6px 16px rgba(0, 0, 0, 0.4);
-	--agy-shadow-card-primary: 0 0 16px rgba(59, 130, 246, 0.25);
+	--agy-shadow-card-primary: inset 0 0 0 1px #3b82f6, 0 0 14px rgba(59, 130, 246, 0.24);
 	--agy-shadow-modal: 0 25px 60px rgba(0, 0, 0, 0.8);
 	--agy-modal-backdrop: rgba(0, 0, 0, 0.75);
 
@@ -276,14 +277,19 @@ body.dark,
 
 .agy-spinner {
 	display: inline-block;
-	width: 12px;
-	height: 12px;
-	border: 2px solid currentColor;
+	width: 11px;
+	height: 11px;
+	border: 1.5px solid currentColor;
 	border-top-color: transparent;
 	border-radius: 50%;
 	animation: agy-spin 0.75s linear infinite;
-	vertical-align: -2px;
-	margin-right: 5px;
+	vertical-align: middle;
+	margin-right: 4px;
+	flex-shrink: 0;
+	box-sizing: border-box;
+}
+.agy-btn > .agy-spinner {
+	margin-right: 0;
 }
 .agy-pulse-dot {
 	display: inline-block;
@@ -310,41 +316,6 @@ html:not(.agy-scrolling) .agy-card-hover:hover {
 	opacity: 0.78;
 }
 
-/* Standalone enable/disable toggle (rows without a segment group). Class-based
-   so both states carry a real border, a hover affordance and a visible
-   clickable area — the old inline segBtn left the OFF state invisible. */
-.agy-toggle {
-	display: inline-flex;
-	align-items: center;
-	justify-content: center;
-	min-width: 58px;
-	padding: 4px 12px;
-	border-radius: 999px;
-	border: 1px solid var(--dsw-alias-border-l3, #94a3b8);
-	background: var(--dsw-alias-bg-layer-1, #f8fafc);
-	color: var(--dsw-alias-label-primary, #0f172a);
-	font-size: 11.5px;
-	font-weight: 600;
-	line-height: 1.5;
-	cursor: pointer;
-	transition: background 0.15s ease, border-color 0.15s ease, color 0.15s ease, filter 0.15s ease;
-}
-.agy-toggle:hover:not(:disabled) {
-	border-color: var(--dsw-alias-border-l4, #64748b);
-	background: var(--dsw-alias-interactive-bg-hover-solid, #e2e8f0);
-}
-.agy-toggle:disabled {
-	opacity: 0.55;
-	cursor: default;
-}
-.agy-toggle[data-on="true"] {
-	border-color: var(--dsw-alias-state-business-primary, #2563eb);
-	background: var(--dsw-alias-state-business-primary, #2563eb);
-	color: #ffffff;
-}
-.agy-toggle[data-on="true"]:hover:not(:disabled) {
-	filter: brightness(1.08);
-}
 .agy-progress-fill {
 	transition: width 0.4s cubic-bezier(0.16, 1, 0.3, 1);
 }
@@ -375,7 +346,12 @@ html:not(.agy-scrolling) .agy-card-hover:hover {
 	max-width: 100%;
 	box-sizing: border-box;
 	overflow-x: clip;
+	overflow-clip-margin: 10px;
 	overflow-anchor: none;
+	padding: 0 4px 4px 4px;
+}
+.agy-console *, .agy-console *::before, .agy-console *::after {
+	box-sizing: border-box;
 }
 /* Settings row: label absorbs squeeze with ellipsis; right controls wrap before overflowing. */
 .agy-row { min-width: 0; }
@@ -400,171 +376,5 @@ html:not(.agy-scrolling) .agy-card-hover:hover {
 select.agy-select { color-scheme: light; }
 body[data-ds-dark-theme] select.agy-select { color-scheme: dark; }
 
-/* ------------------------------------------------------------------
-   Phone web. Below 680px the console becomes a full-height sheet and
-   every inline flex row is allowed to wrap: the layout is written with
-   style attributes, and only an !important rule can beat those, so the
-   overrides here are deliberately blunt.
-   ------------------------------------------------------------------ */
-@media (max-width: 680px) {
-	.agy-session-status-label {
-		display: none !important;
-	}
-	.agy-session-status-btn {
-		padding: 4px 6px !important;
-		min-width: 0 !important;
-	}
-	.agy-modal-backdrop {
-		padding: 0 !important;
-		align-items: stretch !important;
-		justify-content: stretch !important;
-	}
-	.agy-modal-panel {
-		width: 100% !important;
-		max-width: none !important;
-		height: 100dvh !important;
-		max-height: 100dvh !important;
-		border: 0 !important;
-		border-radius: 0 !important;
-	}
-	.agy-modal-head {
-		padding: 12px 14px !important;
-		padding-top: max(12px, env(safe-area-inset-top)) !important;
-	}
-	.agy-modal-body {
-		padding: 14px 12px calc(18px + env(safe-area-inset-bottom)) !important;
-		-webkit-overflow-scrolling: touch;
-	}
-
-	/* Settings rows: label on its own line, controls underneath.
-	   The settings modal is PORTALED to <body>, outside .agy-console, so a
-	   console-scoped selector silently never applied there: the sheet went
-	   full-width while its rows kept the desktop two-column layout and
-	   overflowed. Target the shared row class instead. */
-	.agy-row {
-		flex-wrap: wrap !important;
-		flex-direction: column !important;
-		align-items: stretch !important;
-		gap: 8px !important;
-	}
-	.agy-row > * { min-width: 0 !important; }
-	/* Segmented controls fill the row; every segment shares the width. */
-	:is(.agy-console, .agy-modal-panel) [style*="agy-seg-group-border"] {
-		display: flex !important;
-		width: 100% !important;
-		box-sizing: border-box !important;
-	}
-	:is(.agy-console, .agy-modal-panel) [style*="agy-seg-group-border"] > button {
-		flex: 1 1 0 !important;
-		min-width: 0 !important;
-		padding-left: 6px !important;
-		padding-right: 6px !important;
-	}
-	/* Inputs shrink; buttons keep a comfortable tap area. */
-	:is(.agy-console, .agy-modal-panel) input { min-width: 0 !important; flex: 1 1 140px !important; }
-	/* Settings dropdowns share their row and stretch on a phone. */
-	:is(.agy-console, .agy-modal-panel) .agy-select { flex: 1 1 0 !important; min-width: 0 !important; max-width: none !important; height: 34px !important; }
-	:is(.agy-console, .agy-modal-panel) .agy-btn { min-height: 34px; }
-	/* The family label no longer reserves 140px of a 360px screen. */
-	:is(.agy-console, .agy-modal-panel) [style*="min-width: 140px"] { min-width: 0 !important; }
-	/* Per-model rows may wrap their value under the name. */
-	:is(.agy-console, .agy-modal-panel) .agy-submodel-row { flex-wrap: wrap; gap: 4px 8px; }
-
-	/* Quota line: window name, percentage badge, and reset info share the first row,
-	   the bar takes the second one — on narrow screens this keeps all info legible
-	   and avoids horizontal collision. */
-	.agy-quota-line {
-		display: grid !important;
-		grid-template-columns: auto 1fr auto auto !important;
-		grid-template-areas:
-			"label . pct reset"
-			"bar bar bar bar" !important;
-		align-items: center !important;
-		gap: 4px 6px !important;
-	}
-	.agy-quota-line > span:first-child {
-		grid-area: label;
-		width: auto !important;
-		white-space: nowrap !important;
-	}
-	.agy-quota-line > div:nth-child(2) {
-		grid-area: bar;
-		margin: 0 !important;
-		width: 100% !important;
-	}
-	.agy-quota-line > span:nth-child(3) {
-		grid-area: pct;
-	}
-	.agy-quota-line > div:nth-child(4) {
-		grid-area: reset;
-		width: auto !important;
-		min-width: 0 !important;
-		margin-left: 0 !important;
-	}
-
-	/* Header actions: the primary action keeps a full row, the two
-	   secondary ones share the next. */
-	.agy-header-actions {
-		display: grid !important;
-		grid-template-columns: 1fr 1fr;
-		gap: 6px;
-		width: 100%;
-	}
-	.agy-header-actions > button:first-child { grid-column: 1 / -1; }
-	.agy-header-actions > button { width: 100%; justify-content: center; }
-
-	/* Account actions: equal-width buttons instead of one ragged line. */
-	.agy-card-head {
-		display: contents !important;
-	}
-	.agy-card-title-cluster {
-		order: 1 !important;
-		margin-bottom: 2px !important;
-	}
-	.agy-card-meta {
-		order: 2 !important;
-		margin-bottom: 5px !important;
-		gap: 4px !important;
-	}
-	.agy-card-actions {
-		order: 3 !important;
-		display: grid !important;
-		grid-template-columns: repeat(auto-fit, minmax(68px, 1fr)) !important;
-		gap: 4px !important;
-		width: 100% !important;
-		align-items: stretch !important;
-	}
-	.agy-card-actions > button {
-		width: 100% !important;
-		justify-content: center !important;
-		min-height: 28px !important;
-	}
-	/* Micro move buttons stay compact on phone */
-	.agy-card-title-cluster .agy-btn { min-height: 18px !important; height: 18px !important; }
-}
-
-@media (max-width: 420px) {
-	.agy-console { font-size: 12.5px; }
-	.agy-modal-head {
-		padding: 10px 12px !important;
-		padding-top: max(10px, env(safe-area-inset-top)) !important;
-	}
-	.agy-modal-body { padding: 12px 10px calc(16px + env(safe-area-inset-bottom)) !important; }
-	.agy-console [style*="justify-content: space-between"] { gap: 6px !important; }
-	.agy-card-actions {
-		grid-template-columns: repeat(auto-fit, minmax(60px, 1fr)) !important;
-		gap: 3px !important;
-	}
-	.agy-card-actions > button {
-		padding: 2px 4px !important;
-		font-size: 10.5px !important;
-		min-height: 26px !important;
-	}
-	.agy-card-meta {
-		gap: 3px !important;
-	}
-	.agy-quota-line {
-		gap: 3px 6px !important;
-	}
-}
+${RESPONSIVE_CSS}
 `;

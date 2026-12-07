@@ -18,10 +18,14 @@ import {
   looksLikeTosViolation,
   parseResetDurationMs,
   shouldMarkAuthRequired,
+  looksLikeInvalidGeminiApiKey,
+  looksLikePrepaidBalanceEmpty,
+  type PluginConfig,
 } from '../common/types.ts'
-import { modelFamilyOf, type ManagedAccount, type ModelFamily } from '../common/pool-types.ts'
+import { modelFamilyOf, type ManagedAccount, type ModelFamily, type RouteTier } from '../common/pool-types.ts'
 import { parseModelNotRecognized } from '../provider/effort-policy.ts'
 import type { AccountPoolManager } from './pool.ts'
+import type { GeminiKeyPoolManager } from './gemini-key-pool.ts'
 import type { SlotUnavailableError } from './credential-slot.ts'
 
 export type SettlementPool = Pick<
@@ -161,4 +165,98 @@ export function settleSlotUnavailable(
   const isPrimaryAccount = Boolean(account.systemHome) || !account.dir
   if (err.target !== 'primary' || isPrimaryAccount) pool.markAuthRequired(account.id, err.message)
   else pool.advanceAccount(account.id, family, model)
+}
+
+export interface OneShotResult {
+  ok: boolean
+  text: string
+  conversationId: string | null
+  accountId?: string
+  error?: string
+  durationMs: number
+}
+
+export type SingleOneShotAttemptOutcome =
+  | { kind: 'done'; result: OneShotResult }
+  | { kind: 'retry'; error: string; durationMs: number }
+  | { kind: 'transient-retry'; error: string; durationMs: number }
+  | { kind: 'effort-refused'; refusedModel: string; durationMs: number }
+
+export function settleOneShotAttemptFailure(opts: {
+  cfg: PluginConfig
+  pool?: AccountPoolManager
+  geminiKeys?: GeminiKeyPoolManager
+  account?: ManagedAccount
+  routeTier: RouteTier
+  family: ModelFamily
+  model?: string
+  canRetry: boolean
+  conversationId: string | null
+  durationMs: number
+  rawErr: string
+  resultText: string
+  resultOk: boolean | null
+  resultError?: string
+  text: string
+  sawAuthFailure: boolean
+  effortRefusedModel: string | null
+}): SingleOneShotAttemptOutcome | null {
+  const { cfg, pool, geminiKeys, account, routeTier, family, model, canRetry, conversationId, durationMs, rawErr, resultText, resultOk, resultError, text, sawAuthFailure, effortRefusedModel } = opts
+  const accountTag = account ? { accountId: account.id } : {}
+  const facts = {
+    rawErr,
+    resultText,
+    resultOk,
+    ...(resultError !== undefined ? { resultError } : {}),
+    text,
+    sawAuthFailure,
+    effortRefusedModel,
+  }
+  if (routeTier === 'gemini_api_key') {
+    const f = settleRunFailure(undefined, undefined, family, model, facts)
+    if (f?.kind === 'effort') return { kind: 'effort-refused', refusedModel: f.refusedModel, durationMs }
+    const keyAuthBad = !looksLikeNetworkError(rawErr) && (
+      looksLikeInvalidGeminiApiKey(rawErr)
+      || sawAuthFailure
+      || (resultOk === false && looksLikeInvalidGeminiApiKey(resultText))
+    )
+    if (keyAuthBad) {
+      const msg = rawErr || 'Gemini API Key is invalid or expired'
+      if (geminiKeys && account) geminiKeys.markAuthInvalid(account.id, msg)
+      return canRetry
+        ? { kind: 'retry', error: msg, durationMs }
+        : { kind: 'done', result: { ok: false, text: '', conversationId, ...accountTag, error: msg, durationMs } }
+    }
+    if (!f) return null
+    if (f.kind === 'transient') return { kind: 'transient-retry', error: f.error, durationMs }
+    if (f.kind === 'quota' && geminiKeys && account) geminiKeys.recordFailure(account.id, f.error)
+    const retryable = f.kind === 'quota'
+    return retryable && canRetry
+      ? { kind: 'retry', error: f.error, durationMs }
+      : { kind: 'done', result: { ok: false, text: '', conversationId, ...accountTag, error: f.error, durationMs } }
+  }
+
+  const f = settleRunFailure(routeTier === 'pool_free' ? pool : undefined, routeTier === 'pool_free' ? account : undefined, family, model, facts)
+  if (!f) return null
+  if (f.kind === 'effort') return { kind: 'effort-refused', refusedModel: f.refusedModel, durationMs }
+  if (f.kind === 'transient') return { kind: 'transient-retry', error: f.error, durationMs }
+  if (routeTier === 'pool_credits' && pool && account) {
+    if (f.kind === 'quota') {
+      pool.recordCreditsFailure(account.id, f.error, {
+        depleted: looksLikePrepaidBalanceEmpty(rawErr),
+        useG1CreditsGlobal: cfg.useG1Credits,
+        family,
+      })
+    } else if (f.kind === 'model_unsupported') {
+      const bad = parseModelNotRecognized(rawErr) ?? model ?? ''
+      if (bad !== '') pool.markModelUnsupported?.(account.id, bad)
+      pool.recordCreditsFailure(account.id, f.error, { advanceOnly: true, useG1CreditsGlobal: cfg.useG1Credits, family })
+    } else if (f.kind !== 'tos' && f.kind !== 'non_consumable') {
+      pool.recordCreditsFailure(account.id, f.error, { advanceOnly: true, useG1CreditsGlobal: cfg.useG1Credits, family })
+    }
+  }
+  const retryable = f.kind !== 'tos' && f.kind !== 'non_consumable'
+  return retryable && canRetry
+    ? { kind: 'retry', error: f.error, durationMs }
+    : { kind: 'done', result: { ok: false, text: '', conversationId, ...accountTag, error: f.error, durationMs } }
 }

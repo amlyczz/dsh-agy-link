@@ -1,0 +1,361 @@
+// In-turn async continuation hold loop for ACP (issue #290).
+//
+// When `session/prompt` settles early on `end_turn` while non-daemon background
+// work is still active, this loop holds the current DSH turn open, pins the ACP
+// process, forwards `agy`'s native `<SYSTEM_MESSAGE>` stream updates live into
+// the same recording, and only falls back to a bounded in-turn continuation if
+// native wakeup stays silent past `nativeWakeGraceMs`.
+import { raceAbort } from '../../common/types.ts'
+import type { AcpAsyncHoldTiming } from '../../common/background-types.ts'
+import { AcpAsyncHoldTracker } from './bg-hold-tracker.ts'
+import type { AcpStreamState } from './protocol.ts'
+
+export { AcpAsyncHoldTracker, type AcpAsyncHoldTrackerOptions } from './bg-hold-tracker.ts'
+
+const TERMINAL_TOOL_STATUS = new Set(['completed', 'failed', 'error', 'cancelled', 'canceled'])
+
+const DEFAULT_HOLD_TIMING: Required<AcpAsyncHoldTiming> = {
+  pollMs: 500,
+  nativeWakeGraceMs: 6_000,
+  autonomousDrainMs: 600,
+  autonomousTextQuietMs: 3_500,
+  maxContinuations: 12,
+}
+
+function buildInTurnContinuePrompt(summary: string): string {
+  return (
+    `[In-turn async continuation] Pending background activity (${summary}) finished. ` +
+    'Inspect the result/messages, complete any remaining follow-up work, and deliver the final response.'
+  )
+}
+
+function formatHoldNotice(pending: readonly string[]): string {
+  const label = pending.length > 0 ? pending.join(', ') : 'background task'
+  return (
+    `[后台等待] 检测到后台异步任务（${label}）仍在执行，保持当前回合持续接收后续进展，完成后自动收尾。\n` +
+    `[Async hold] Keeping this turn open while background activity (${label}) finishes; subsequent updates will stream into this turn.\n`
+  )
+}
+
+function bumpStreamWave(streamState: AcpStreamState): void {
+  streamState.textSeq++
+  streamState.thoughtSeq++
+  if (streamState.accumulatedText !== '' && !streamState.accumulatedText.endsWith('\n')) {
+    streamState.accumulatedText += '\n\n'
+  }
+}
+
+export interface HoldProcLike {
+  isAlive(): boolean
+  subscribeSession(sessionId: string, listener: (update: Record<string, unknown>) => void): () => void
+  cancelSession(sessionId: string): void
+  once?(event: 'exit', listener: () => void): unknown
+  off?(event: 'exit', listener: () => void): unknown
+  removeListener?(event: 'exit', listener: () => void): unknown
+}
+
+export interface HoldPoolLike {
+  retainSession?(acpSessionId: string, sessionKey?: string): () => void
+}
+
+export interface HoldLoopOptions {
+  sid: string
+  sessionKey: string
+  pool?: HoldPoolLike | undefined
+  proc: HoldProcLike
+  tracker: AcpAsyncHoldTracker
+  initialResult: Record<string, unknown>
+  streamState: AcpStreamState
+  startedAt: number
+  idleMs: number
+  longToolIdleMs: number
+  maxTurnMs: number
+  signal?: AbortSignal | undefined
+  isCancelled: () => boolean
+  hasQuotaFailover: () => string | null
+  log?: ((msg: string) => void) | undefined
+  timing?: AcpAsyncHoldTiming | undefined
+  subTrackerFlush?: (() => void) | undefined
+  subTrackerPoll?: (() => void) | undefined
+  flushTranscriptUsage: () => number
+  flushBannerGate: () => void
+  handleAcpUpdate: (update: Record<string, unknown>) => void
+  emitHoldNotice: (stepKey: string, text: string, raw: unknown) => void
+  emitSyntheticText: (stepKey: string, text: string) => void
+  runFallbackPrompt: (promptText: string, remainingMaxTurnMs?: number) => Promise<Record<string, unknown>>
+  registerActivityHook: (fn: (() => void) | null) => void
+  onReleasePin?: (release: () => void) => void
+  now?: (() => number) | undefined
+}
+
+/**
+ * Keep an ACP turn open after an early `end_turn` whenever non-daemon async work
+ * (`task-NNN`, spawned subagent, `swarm`/`swarm_wait`, or un-released schedule)
+ * is still outstanding, consuming `agy`'s native `<SYSTEM_MESSAGE>` stream live.
+ */
+export async function holdAcpAsyncTurnIfNeeded(opts: HoldLoopOptions): Promise<Record<string, unknown>> {
+  const now = opts.now ?? Date.now
+  const timing: Required<AcpAsyncHoldTiming> = { ...DEFAULT_HOLD_TIMING, ...opts.timing }
+  opts.tracker.refreshFromDisk()
+  if (!opts.tracker.shouldHold(now())) return opts.initialResult
+
+  const pendingDesc = opts.tracker.describePending()
+  opts.log?.(`acp: holding turn open for async work (${pendingDesc.join(', ') || 'completion'})`)
+  opts.emitHoldNotice('acp-async-hold-1', formatHoldNotice(pendingDesc), {
+    kind: 'acp-async-hold',
+    pending: pendingDesc,
+  })
+  bumpStreamWave(opts.streamState)
+  opts.tracker.markHoldEntered(opts.streamState.accumulatedText)
+
+  const releasePin = opts.pool?.retainSession?.(opts.sid, opts.sessionKey)
+  if (releasePin && opts.onReleasePin) opts.onReleasePin(releasePin)
+  let currentResult = opts.initialResult
+  let procExited = !opts.proc.isAlive()
+  let lastActivityAt = now()
+  let wakeResolve: (() => void) | null = null
+  let wakeTimer: NodeJS.Timeout | null = null
+  const wakeLoop = (): void => {
+    if (wakeTimer !== null) {
+      clearTimeout(wakeTimer)
+      wakeTimer = null
+    }
+    const r = wakeResolve
+    wakeResolve = null
+    r?.()
+  }
+  const waitStep = (ms: number): Promise<void> =>
+    new Promise<void>((resolve) => {
+      wakeResolve = resolve
+      wakeTimer = setTimeout(() => {
+        wakeTimer = null
+        if (wakeResolve === resolve) wakeResolve = null
+        resolve()
+      }, Math.max(5, ms))
+      wakeTimer.unref?.()
+    })
+
+  let autonomousActive = false
+  let waveStartSeq = opts.tracker.beginAutonomousWave()
+  const openAutonomousTools = new Set<string>()
+  let sawAutonomousTextSinceTool = false
+  let sawUsageAfterText = false
+  let sawAutonomousTextChunk = false
+  let lastAutonomousUpdateAt = now()
+  let completedWaitSince: number | null = null
+  let continuations = 0
+  let unsub: (() => void) | null = null
+
+  const onHoldUpdate = (update: Record<string, unknown>): void => {
+    const ts = now()
+    lastActivityAt = ts
+    lastAutonomousUpdateAt = ts
+    const kind = typeof update.sessionUpdate === 'string' ? update.sessionUpdate : ''
+    if (kind === 'agent_thought_chunk') {
+      autonomousActive = true
+      openAutonomousTools.clear()
+      sawUsageAfterText = false
+    } else if (kind === 'agent_message_chunk') {
+      autonomousActive = true
+      openAutonomousTools.clear()
+      sawAutonomousTextSinceTool = true
+      sawAutonomousTextChunk = true
+      sawUsageAfterText = false
+    } else if (kind === 'tool_call' || kind === 'tool_call_update') {
+      autonomousActive = true
+      sawAutonomousTextSinceTool = false
+      sawUsageAfterText = false
+      const callId = typeof update.toolCallId === 'string' ? update.toolCallId : ''
+      const status = typeof update.status === 'string' ? update.status.toLowerCase() : ''
+      if (callId !== '') {
+        if (TERMINAL_TOOL_STATUS.has(status)) openAutonomousTools.delete(callId)
+        else openAutonomousTools.add(callId)
+      }
+    } else if (kind === 'usage_update') {
+      if (autonomousActive && openAutonomousTools.size === 0 && sawAutonomousTextSinceTool) {
+        sawUsageAfterText = true
+      }
+    }
+    opts.handleAcpUpdate(update)
+    if (kind === 'agent_message_chunk' || kind === 'tool_call' || kind === 'tool_call_update' || kind === 'usage_update') {
+      wakeLoop()
+    }
+  }
+
+  const subscribe = (): void => {
+    if (unsub === null) unsub = opts.proc.subscribeSession(opts.sid, onHoldUpdate)
+  }
+  const unsubscribe = (): void => {
+    if (unsub !== null) {
+      unsub()
+      unsub = null
+    }
+  }
+
+  const onExit = (): void => {
+    procExited = true
+    wakeLoop()
+  }
+  const onAbort = (): void => {
+    opts.proc.cancelSession(opts.sid)
+    wakeLoop()
+  }
+  opts.proc.once?.('exit', onExit)
+  opts.signal?.addEventListener('abort', onAbort, { once: true })
+  opts.registerActivityHook(() => {
+    lastActivityAt = now()
+  })
+  subscribe()
+
+  try {
+    const effectiveIdleMs = opts.longToolIdleMs > 0
+      ? Math.max(opts.idleMs, opts.longToolIdleMs)
+      : Math.max(opts.idleMs, 15 * 60_000)
+
+    for (;;) {
+      if (opts.signal?.aborted) {
+        opts.proc.cancelSession(opts.sid)
+        return { stopReason: 'cancelled' }
+      }
+      if (opts.isCancelled()) return currentResult
+      if (procExited || !opts.proc.isAlive()) break
+      const qfErr = opts.hasQuotaFailover()
+      if (qfErr !== null) throw new Error(qfErr)
+
+      opts.subTrackerPoll?.()
+      opts.flushTranscriptUsage()
+      if (opts.tracker.refreshFromDisk()) lastActivityAt = now()
+
+      const ts = now()
+      if ((opts.maxTurnMs > 0 && ts - opts.startedAt >= opts.maxTurnMs) || (effectiveIdleMs > 0 && ts - lastActivityAt >= effectiveIdleMs)) {
+        opts.log?.('acp: async hold reached idle/turn cap; settling turn')
+        break
+      }
+
+      if (autonomousActive) {
+        const quietFor = ts - lastAutonomousUpdateAt
+        const transcriptDone =
+          openAutonomousTools.size === 0 &&
+          opts.tracker.sawNewFinalPlannerSince(waveStartSeq) &&
+          quietFor >= timing.autonomousDrainMs
+        const acpDone =
+          openAutonomousTools.size === 0 &&
+          sawAutonomousTextSinceTool &&
+          ((sawUsageAfterText && quietFor >= timing.autonomousDrainMs) || quietFor >= timing.autonomousTextQuietMs)
+        const silentWaveDone =
+          !transcriptDone &&
+          !acpDone &&
+          openAutonomousTools.size === 0 &&
+          !sawAutonomousTextSinceTool &&
+          quietFor >= timing.autonomousTextQuietMs
+        if (transcriptDone || acpDone || silentWaveDone) {
+          opts.flushBannerGate()
+          opts.subTrackerFlush?.()
+          opts.flushTranscriptUsage()
+          opts.tracker.refreshFromDisk()
+          if (silentWaveDone && !opts.tracker.sawNewFinalPlannerSince(waveStartSeq)) {
+            autonomousActive = false
+            openAutonomousTools.clear()
+            sawAutonomousTextSinceTool = false
+            sawUsageAfterText = false
+            sawAutonomousTextChunk = false
+            waveStartSeq = opts.tracker.beginAutonomousWave()
+            if (opts.tracker.hasPendingWork(now())) {
+              completedWaitSince = null
+            } else if (opts.tracker.hasUnansweredCompletion()) {
+              completedWaitSince = completedWaitSince ?? ts
+            } else {
+              return currentResult
+            }
+          } else {
+            if (!sawAutonomousTextChunk && opts.tracker.sawNewFinalPlannerSince(waveStartSeq)) {
+              const synthetic = opts.tracker.latestPlannerContent().trim()
+              if (synthetic !== '') opts.emitSyntheticText(`acp-hold-reply-${continuations + 1}`, synthetic)
+            }
+            opts.tracker.finishAutonomousWave(true)
+            opts.tracker.refreshFromDisk()
+            if (opts.tracker.shouldHold(now()) && continuations < timing.maxContinuations) {
+              continuations += 1
+              autonomousActive = false
+              openAutonomousTools.clear()
+              sawAutonomousTextSinceTool = false
+              sawUsageAfterText = false
+              sawAutonomousTextChunk = false
+              completedWaitSince = null
+              waveStartSeq = opts.tracker.beginAutonomousWave()
+              bumpStreamWave(opts.streamState)
+            } else {
+              return currentResult
+            }
+          }
+        }
+      } else if (opts.tracker.hasPendingWork(ts)) {
+        completedWaitSince = null
+        waveStartSeq = opts.tracker.beginAutonomousWave()
+      } else if (opts.tracker.hasUnansweredCompletion() || completedWaitSince !== null) {
+        if (completedWaitSince === null) completedWaitSince = ts
+        if (opts.tracker.sawNewPlannerSince(waveStartSeq)) {
+          autonomousActive = true
+          lastAutonomousUpdateAt = ts
+        } else if (ts - completedWaitSince >= timing.nativeWakeGraceMs) {
+          if (continuations >= timing.maxContinuations) break
+          continuations += 1
+          const summary = opts.tracker.consumeCompletedSummary()
+          opts.log?.(`acp: native cascade wake absent after ${timing.nativeWakeGraceMs}ms for (${summary}); sending in-turn continuation`)
+          opts.tracker.beginAutonomousWave()
+          unsubscribe()
+          try {
+            const remMaxTurnMs = opts.maxTurnMs > 0 ? Math.max(1_000, opts.maxTurnMs - (now() - opts.startedAt)) : 0
+            currentResult = await raceAbort(
+              opts.runFallbackPrompt(buildInTurnContinuePrompt(summary), remMaxTurnMs),
+              opts.signal,
+              'ACP async continuation aborted',
+            )
+          } catch (err) {
+            if (opts.signal?.aborted) return { stopReason: 'cancelled' }
+            throw err
+          } finally {
+            subscribe()
+          }
+          opts.flushBannerGate()
+          opts.subTrackerFlush?.()
+          opts.flushTranscriptUsage()
+          opts.tracker.refreshFromDisk()
+          opts.tracker.finishAutonomousWave(true)
+          if (
+            opts.isCancelled() ||
+            opts.signal?.aborted ||
+            currentResult._agyScheduleRelease === true ||
+            currentResult.stopReason === 'error' ||
+            currentResult.stopReason === 'refusal' ||
+            currentResult.stopReason === 'cancelled' ||
+            currentResult.stopReason === 'canceled' ||
+            !opts.tracker.shouldHold(now())
+          ) {
+            return currentResult
+          }
+          waveStartSeq = opts.tracker.beginAutonomousWave()
+          bumpStreamWave(opts.streamState)
+          completedWaitSince = null
+          lastActivityAt = now()
+        }
+      } else {
+        return currentResult
+      }
+
+      await waitStep(timing.pollMs)
+    }
+    return currentResult
+  } finally {
+    if (wakeTimer !== null) {
+      clearTimeout(wakeTimer)
+      wakeTimer = null
+    }
+    unsubscribe()
+    opts.registerActivityHook(null)
+    opts.signal?.removeEventListener('abort', onAbort)
+    if (typeof opts.proc.off === 'function') opts.proc.off('exit', onExit)
+    else opts.proc.removeListener?.('exit', onExit)
+    if (!opts.onReleasePin) releasePin?.()
+  }
+}

@@ -1,9 +1,23 @@
 // One-shot text runner shared by the agy_ask tool: spawn agy, collect the
 // final response text (streamed text steps, else the result envelope), and
 // surface the conversation id so the caller can continue later.
-import { sleepWithAbort, transientRetryDelayMs, type PluginConfig } from '../common/types.ts'
-import { modelFamilyOf, type ManagedAccount, type ModelFamily } from '../common/pool-types.ts'
+import {
+  sleepWithAbort,
+  transientRetryDelayMs,
+  type AgyEvent,
+  type PluginConfig,
+} from '../common/types.ts'
+import {
+  isGeminiKeyAccountId,
+  modelFamilyOf,
+  type ManagedAccount,
+  type ModelFamily,
+  type RouteTier,
+} from '../common/pool-types.ts'
+import { isGeminiApiKeyCompatibleModel } from '../common/routing-types.ts'
+import { resolveWaterfallRoute } from '../domain/accounts/waterfall.ts'
 import type { AccountPoolManager } from './pool.ts'
+import type { GeminiKeyPoolManager } from './gemini-key-pool.ts'
 import {
   AbortedWaitError,
   SlotUnavailableError,
@@ -22,100 +36,18 @@ import {
 import { supportsSshIsolation } from '../runtime/agy/env.ts'
 import { buildAgyEnv } from '../runtime/net/account-env.ts'
 import { parseEffortUnsupported, sameModelId } from '../provider/effort-policy.ts'
-import { settleRunFailure, settleSlotUnavailable } from './run-settlement.ts'
-import { readFileSync } from 'node:fs'
-import { mkdtemp, readFile, realpath, rm, writeFile } from 'node:fs/promises'
-import { buildOrchestratorSettingsObject, isOrchestratorModel, mergeOrchestratorIntoAgySettings } from '../common/orchestrator.ts'
-import { resolveModelSlug } from './models.ts'
+import {
+  settleOneShotAttemptFailure,
+  settleSlotUnavailable,
+  type OneShotResult,
+  type SingleOneShotAttemptOutcome,
+} from './run-settlement.ts'
+import { resolveEffectiveAgySettings } from '../provider/attempt-settings.ts'
 import { parsePrintTimeoutMinutes } from '../common/config.ts'
-import { tmpdir } from 'node:os'
-import { isAbsolute, join, relative, resolve } from 'node:path'
-import type { AgyEvent } from '../common/types.ts'
+import { inlineFiles, schemaArgs } from './oneshot-files.ts'
 
-/** Per-file inline cap; larger files are truncated. */
-const INLINE_MAX_BYTES = 256 * 1024
-
-const SENSITIVE_INLINE_RE = /(?:^|[/\\])(?:\.env(?:\.[^/\\]+)?|antigravity-oauth-token|\.primary-credential\.json|id_rsa|id_ed25519)(?:$|[/\\])/i
-
-/** Truncate a buffer to <= max bytes without splitting a UTF-8 code point. */
-function truncateUtf8(buf: Buffer, max: number): Buffer {
-  if (buf.length <= max) return buf
-  let end = max
-  let i = end - 1
-  let back = 0
-  while (i >= 0 && (buf[i]! & 0xc0) === 0x80 && back < 3) {
-    i--
-    back++
-  }
-  if (i >= 0) {
-    const lead = buf[i]!
-    const need = lead >= 0xf0 ? 4 : lead >= 0xe0 ? 3 : lead >= 0xc0 ? 2 : 1
-    if (i + need > end) end = i
-  }
-  return buf.subarray(0, end)
-}
-
-/** Text-detection: anything that is very likely not binary. */
-function looksTextual(head: string): boolean {
-  if (head === '') return true
-  let suspicious = 0
-  const n = Math.min(head.length, 2000)
-  for (let i = 0; i < n; i++) {
-    const c = head.charCodeAt(i)
-    if (c === 0 || (c < 9 && c !== 0) || (c > 13 && c < 32)) suspicious++
-  }
-  return suspicious / n < 0.05
-}
-
-/**
- * Inline text files into the prompt (v0.2): each readable textual file inside
- * `cwd` becomes a fenced section. Paths escaping `cwd` (via `..`, symlinks, or
- * outside absolute paths) or naming sensitive credential files are refused.
- */
-export async function inlineFiles(
-  prompt: string,
-  paths: readonly string[],
-  cwd: string,
-): Promise<string> {
-  if (paths.length === 0) return prompt
-  const rootReal = await realpath(resolve(cwd)).catch(() => resolve(cwd))
-  const sections: string[] = []
-  for (const raw of paths) {
-    const candidate = isAbsolute(raw) ? resolve(raw) : resolve(cwd, raw)
-    let note = ''
-    let body = ''
-    try {
-      const targetReal = await realpath(candidate)
-      const rel = relative(rootReal, targetReal)
-      if (rel.startsWith('..') || isAbsolute(rel) || SENSITIVE_INLINE_RE.test(targetReal)) {
-        note = '(skipped: outside workspace boundary - ' + raw + ')'
-      } else {
-        const buf = await readFile(targetReal)
-        if (!looksTextual(buf.subarray(0, Math.min(buf.length, 4096)).toString('utf8'))) {
-          note = '(skipped: binary file - reference it by path and let agy read it with its own tools)'
-        } else if (buf.byteLength > INLINE_MAX_BYTES) {
-          note = '(truncated to the first ' + INLINE_MAX_BYTES + ' bytes)'
-          body = truncateUtf8(buf, INLINE_MAX_BYTES).toString('utf8')
-        } else {
-          body = buf.toString('utf8')
-        }
-      }
-    } catch {
-      note = '(skipped: unreadable - ' + raw + ')'
-    }
-    sections.push('--- file: ' + candidate + ' ' + note + ' ---' + '\n' + body)
-  }
-  return prompt + '\n\n' + sections.join('\n\n')
-}
-
-/** Write a JSON schema to a temp file; returns the --json-schema argv tail. */
-export async function schemaArgs(schema: unknown): Promise<{ args: string[]; cleanup: () => Promise<void> }> {
-  const text = JSON.stringify(schema)
-  const dir = await mkdtemp(join(tmpdir(), 'agy-schema-'))
-  const file = join(dir, 'schema.json')
-  await writeFile(file, text, 'utf8')
-  return { args: ['--json-schema', file], cleanup: () => rm(dir, { recursive: true, force: true }) }
-}
+export { inlineFiles, schemaArgs } from './oneshot-files.ts'
+export type { OneShotResult } from './run-settlement.ts'
 
 /**
  * Environment for one `agy -p` one-shot run (ask tool, title, translation
@@ -136,19 +68,11 @@ export function oneshotEnv(cfg: PluginConfig, account?: ManagedAccount): NodeJS.
   return buildAgyEnv({ ...(account === undefined ? {} : { account }), cfg, telemetryFlags: cfg.disableTelemetry })
 }
 
-export interface OneShotResult {
-  ok: boolean
-  text: string
-  conversationId: string | null
-  accountId?: string
-  error?: string
-  durationMs: number
-}
-
 export interface OneShotDeps {
   cfg: () => PluginConfig
   bin: () => string | null
   pool?: () => AccountPoolManager | undefined
+  geminiKeys?: () => GeminiKeyPoolManager | undefined
   agyVersion?: () => string | null
   resolveAgyVersion?: () => Promise<string | null>
   acquire?: (signal?: AbortSignal) => Promise<() => void>
@@ -166,17 +90,12 @@ export function shouldAcquireOneShotSlot(opts: {
   agyVersion: string | null
 }): boolean {
   if (opts.platform !== 'win32' || !opts.account) return false
+  if (isGeminiKeyAccountId(opts.account.id)) return false
   if (opts.account.dir && !opts.account.systemHome && supportsSshIsolation(opts.agyVersion)) {
     return false
   }
   return true
 }
-
-type SingleOneShotAttemptOutcome =
-  | { kind: 'done'; result: OneShotResult }
-  | { kind: 'retry'; error: string; durationMs: number }
-  | { kind: 'transient-retry'; error: string; durationMs: number }
-  | { kind: 'effort-refused'; refusedModel: string; durationMs: number }
 
 async function runSingleOneShotAttempt(opts: {
   deps: OneShotDeps
@@ -191,14 +110,16 @@ async function runSingleOneShotAttempt(opts: {
   timeoutMs: number
   signal?: AbortSignal
   pool?: AccountPoolManager
+  geminiKeys?: GeminiKeyPoolManager
   account?: ManagedAccount
+  routeTier: RouteTier
   family: ModelFamily
   model?: string
   canRetry: boolean
   onEvent?: (ev: AgyEvent) => void
   onAttemptStart?: () => void
 }): Promise<SingleOneShotAttemptOutcome> {
-  const { deps, cfg, bin, baseArgs, prompt, conversationId: reqCid, cwd, hasSchema, effort, timeoutMs, signal, pool, account, family, model, canRetry, onEvent, onAttemptStart } = opts
+  const { deps, cfg, bin, baseArgs, prompt, conversationId: reqCid, cwd, hasSchema, effort, timeoutMs, signal, pool, geminiKeys, account, routeTier, family, model, canRetry, onEvent, onAttemptStart } = opts
   const accountTag = account ? { accountId: account.id } : {}
   const args = [...baseArgs]
   if (reqCid && reqCid.trim() !== '') args.push('--conversation', reqCid.trim())
@@ -251,10 +172,11 @@ async function runSingleOneShotAttempt(opts: {
       }
       if (e instanceof SlotUnavailableError) {
         if (pool && account) {
-          settleSlotUnavailable(pool, account, family, model, e)
-          if (canRetry && pool.selectAccount(family, model) !== null) {
-            return { kind: 'retry', error: e.message, durationMs: 0 }
+          if (routeTier === 'pool_free') settleSlotUnavailable(pool, account, family, model, e)
+          else if (routeTier === 'pool_credits') {
+            pool.recordCreditsFailure(account.id, e.message, { advanceOnly: true, useG1CreditsGlobal: cfg.useG1Credits, family })
           }
+          if (canRetry) return { kind: 'retry', error: e.message, durationMs: 0 }
         }
         return { kind: 'done', result: { ok: false, text: '', conversationId: null, ...accountTag, error: e.message, durationMs: 0 } }
       }
@@ -262,7 +184,7 @@ async function runSingleOneShotAttempt(opts: {
       return { kind: 'done', result: { ok: false, text: '', conversationId: null, ...accountTag, error: msg, durationMs: 0 } }
     }
 
-    if (account && account.dir) ensureIsolatedKeychain(account.dir)
+    if (account && account.dir && !isGeminiKeyAccountId(account.id)) ensureIsolatedKeychain(account.dir)
 
     const parser = new StreamJsonParser()
     let streamedText = ''
@@ -349,7 +271,17 @@ async function runSingleOneShotAttempt(opts: {
       .join(' ')
       .trim()
 
-    const failure = settleRunFailure(pool, account, family, model, {
+    const failure = settleOneShotAttemptFailure({
+      cfg,
+      ...(pool !== undefined ? { pool } : {}),
+      ...(geminiKeys !== undefined ? { geminiKeys } : {}),
+      ...(account !== undefined ? { account } : {}),
+      routeTier,
+      family,
+      ...(model !== undefined ? { model } : {}),
+      canRetry,
+      conversationId,
+      durationMs: outcome.durationMs,
       rawErr,
       resultText,
       resultOk,
@@ -358,20 +290,7 @@ async function runSingleOneShotAttempt(opts: {
       sawAuthFailure: parser.stats.sawAuthFailure,
       effortRefusedModel: effort ? parseEffortUnsupported(rawErr) : null,
     })
-    if (failure !== null) {
-      if (failure.kind === 'effort') {
-        return { kind: 'effort-refused', refusedModel: failure.refusedModel, durationMs: outcome.durationMs }
-      }
-      if (failure.kind === 'transient') {
-        return { kind: 'transient-retry', error: failure.error, durationMs: outcome.durationMs }
-      }
-      // TOS is terminal and a non-consumable policy failure would fail on any account.
-      const retryable = failure.kind !== 'tos' && failure.kind !== 'non_consumable'
-      if (retryable && canRetry && pool && pool.selectAccount(family, model) !== null) {
-        return { kind: 'retry', error: failure.error, durationMs: outcome.durationMs }
-      }
-      return { kind: 'done', result: { ok: false, text: '', conversationId, ...accountTag, error: failure.error, durationMs: outcome.durationMs } }
-    }
+    if (failure !== null) return failure
 
     if (outcome.code !== 0 && text === '') {
       const envelopeError = parser.stats.lastResultError ?? ''
@@ -381,7 +300,9 @@ async function runSingleOneShotAttempt(opts: {
       return { kind: 'done', result: { ok: false, text: '', conversationId, ...accountTag, error: 'agy exited with code ' + outcome.code + (detail ? ': ' + detail : ''), durationMs: outcome.durationMs } }
     }
     if (text !== '') {
-      if (pool && account) pool.recordSuccess(account.id, family)
+      if (routeTier === 'gemini_api_key') geminiKeys?.recordSuccess(account?.id ?? '')
+      else if (routeTier === 'pool_credits') pool?.recordCreditsSuccess(account?.id ?? '')
+      else if (pool && account) pool.recordSuccess(account.id, family)
       return { kind: 'done', result: { ok: true, text, conversationId, ...accountTag, durationMs: outcome.durationMs } }
     }
     const emptyDetail = rawErr || toolErrors.join('; ') || `agy returned empty output (exit code ${outcome.code})`
@@ -437,17 +358,7 @@ export async function runAgyOnce(
   const agent = (req.agent ?? cfg.agent).trim()
   if (agent !== '') baseArgs.push('--agent', agent)
   const effectiveModel = (req.model ?? cfg.defaultModel ?? '').trim()
-  const resolvedModel = effectiveModel !== '' ? resolveModelSlug(effectiveModel) : ''
-  const orchestrator = isOrchestratorModel(resolvedModel)
-    ? buildOrchestratorSettingsObject(cfg)
-    : undefined
   const rawAgySettings = (req.agySettings ?? cfg.agySettings).trim()
-  const agySettings = mergeOrchestratorIntoAgySettings(
-    rawAgySettings === '' ? undefined : rawAgySettings,
-    orchestrator,
-    (filePath) => readFileSync(filePath, 'utf8'),
-  )
-  if (agySettings !== undefined) baseArgs.push('--settings', agySettings)
   if (effectiveModel !== '') baseArgs.push('--model', effectiveModel)
 
   let activeEffort = (req.effort ?? '').trim()
@@ -463,11 +374,36 @@ export async function runAgyOnce(
   }
   prompt = stripNulBytes(prompt)
 
+  if (cfg.authMode === 'gemini_api_key' && !isGeminiApiKeyCompatibleModel(effectiveModel)) {
+    return {
+      ok: false,
+      text: '',
+      conversationId: null,
+      error: `Model "${effectiveModel}" is not supported on Gemini Developer API keys (only Gemini models are compatible). Switch authMode or choose a Gemini model.`,
+      durationMs: 0,
+    }
+  }
+
   const pool = deps.pool?.()
+  const geminiKeys = deps.geminiKeys?.()
   const family = modelFamilyOf(effectiveModel || 'gemini')
-  const enabledCount = pool ? pool.getAccounts().filter((a) => a.enabled).length : 0
-  const maxAttempts = pool ? Math.min(Math.max(1, enabledCount), 17) : 1
-  const triedAccounts = new Set<string>()
+  const hasOAuthAccounts = pool ? pool.getAccounts().length > 0 : false
+  const hasEnabledKeys = geminiKeys ? geminiKeys.hasEnabledKey() : false
+  if (cfg.authMode === 'gemini_api_key' && !hasEnabledKeys) {
+    return {
+      ok: false,
+      text: '',
+      conversationId: null,
+      error: 'No enabled Gemini API Key is configured — add or enable a key via /agy gemini-key add <key> or the console.',
+      durationMs: 0,
+    }
+  }
+  const pooledRouting = cfg.authMode === 'gemini_api_key' || hasOAuthAccounts || (cfg.authMode === 'pool_fallback' && hasEnabledKeys)
+  const oauthEnabledCount = pool ? pool.getAccounts().filter((a) => a.enabled).length : 0
+  const keyEnabledCount = geminiKeys ? geminiKeys.getPool().keys.filter((k) => k.enabled).length : 0
+  const maxAttempts = pooledRouting ? Math.min(Math.max(1, oauthEnabledCount * 2 + keyEnabledCount), 24) : 1
+  const avoidAccounts = new Set<string>()
+  const triedTierSlots = new Set<string>()
   let totalDurationMs = 0
   let lastError = ''
   let effortRetried = false
@@ -487,9 +423,48 @@ export async function runAgyOnce(
         return { ok: false, text: '', conversationId: null, error: 'aborted', durationMs: totalDurationMs }
       }
       let account: ManagedAccount | undefined
-      if (pool && pool.getAccounts().length > 0) {
-        const selected = pool.selectAccount(family, effectiveModel || undefined)
-        if (!selected || triedAccounts.has(selected.id)) {
+      let routeTier: RouteTier = 'pool_free'
+      if (pooledRouting) {
+        const useUnifiedManual = cfg.authMode === 'pool_fallback' && cfg.poolSelectionPolicy === 'manual_order'
+        const modelArg = effectiveModel || undefined
+        const l1Pick = pool
+          ? () => {
+              const picked = avoidAccounts.size > 0 && typeof pool.findAccount === 'function'
+                ? pool.findAccount(family, modelArg, undefined, [...avoidAccounts]) ?? undefined
+                : pool.selectAccount(family, modelArg) ?? undefined
+              return picked && !avoidAccounts.has(picked.id) ? picked : undefined
+            }
+          : undefined
+        const decision = resolveWaterfallRoute({
+          cfg,
+          ...(pool && cfg.authMode !== 'gemini_api_key' ? { poolData: pool.getPoolData(), poolSource: pool } : {}),
+          ...(geminiKeys ? { keyPool: geminiKeys.getPool() } : {}),
+          family,
+          model: effectiveModel,
+          avoidAccountIds: [...avoidAccounts],
+          ...(!useUnifiedManual && l1Pick !== undefined ? { l1PickOverride: l1Pick } : {}),
+        })
+        if (decision.kind !== 'selected') {
+          return {
+            ok: false,
+            text: '',
+            conversationId: null,
+            error: lastError || (cfg.authMode === 'gemini_api_key'
+              ? 'All configured Gemini API keys are currently unavailable (cooling down, invalid, or disabled)'
+              : 'All Antigravity accounts are currently unavailable (cooling down, quota exhausted, or disabled)'),
+            durationMs: totalDurationMs,
+          }
+        }
+        routeTier = decision.tier
+        if (decision.tier === 'gemini_api_key') {
+          geminiKeys?.markActive(decision.key.id)
+          account = geminiKeys?.buildAccountForKey(decision.key, cfg.proxyUrl)
+        } else {
+          account = decision.account
+          if (decision.tier === 'pool_credits') pool?.markCreditsAccountActive?.(decision.account.id)
+        }
+        const slotKey = `${routeTier}:${account?.id ?? ''}`
+        if (!account || triedTierSlots.has(slotKey)) {
           return {
             ok: false,
             text: '',
@@ -498,11 +473,21 @@ export async function runAgyOnce(
             durationMs: totalDurationMs,
           }
         }
-        account = selected
-        triedAccounts.add(selected.id)
+        triedTierSlots.add(slotKey)
       }
 
-      const attemptArgs = activeEffort !== '' ? [...baseArgs, '--effort', activeEffort] : baseArgs
+      const agySettings = resolveEffectiveAgySettings({
+        activeModel: effectiveModel,
+        cfg,
+        routeTier,
+        ...(rawAgySettings !== '' ? { agySettings: rawAgySettings } : {}),
+        ...(account !== undefined ? { account } : {}),
+      })
+      const attemptArgs = [
+        ...baseArgs,
+        ...(agySettings !== undefined ? ['--settings', agySettings] : []),
+        ...(activeEffort !== '' ? ['--effort', activeEffort] : []),
+      ]
       const out = await runSingleOneShotAttempt({
         deps,
         cfg,
@@ -516,7 +501,9 @@ export async function runAgyOnce(
         timeoutMs,
         ...(req.signal !== undefined ? { signal: req.signal } : {}),
         ...(pool !== undefined ? { pool } : {}),
+        ...(geminiKeys !== undefined ? { geminiKeys } : {}),
         ...(account !== undefined ? { account } : {}),
+        routeTier,
         family,
         ...(effectiveModel !== '' ? { model: effectiveModel } : {}),
         canRetry: attempt + 1 < maxAttempts,
@@ -530,7 +517,7 @@ export async function runAgyOnce(
           effortRetried = true
           const failedEffort = activeEffort
           activeEffort = ''
-          if (account) triedAccounts.delete(account.id)
+          if (account) triedTierSlots.delete(`${routeTier}:${account.id}`)
           attempt--
           void failedEffort
           continue
@@ -553,14 +540,17 @@ export async function runAgyOnce(
           if (req.signal?.aborted) {
             return { ok: false, text: '', conversationId: null, error: 'aborted', durationMs: totalDurationMs }
           }
-          if (account) triedAccounts.delete(account.id)
+          if (account) triedTierSlots.delete(`${routeTier}:${account.id}`)
           attempt--
           continue
         }
-        if (pool && account && attempt + 1 < maxAttempts) {
-          pool.advanceAccount(account.id, family, effectiveModel || undefined)
-          const next = pool.selectAccount(family, effectiveModel || undefined)
-          if (next && !triedAccounts.has(next.id)) continue
+        if (pooledRouting && account && attempt + 1 < maxAttempts) {
+          if (routeTier === 'pool_free') pool?.advanceAccount(account.id, family, effectiveModel || undefined)
+          else if (routeTier === 'pool_credits') {
+            pool?.recordCreditsFailure(account.id, out.error, { advanceOnly: true, useG1CreditsGlobal: cfg.useG1Credits, family })
+          }
+          avoidAccounts.add(account.id)
+          continue
         }
         return {
           ok: false,
@@ -574,6 +564,14 @@ export async function runAgyOnce(
       if (out.kind === 'retry') {
         totalDurationMs += out.durationMs
         lastError = out.error
+        if (account) {
+          const allowL2Followup = routeTier === 'pool_free'
+            && cfg.authMode === 'pool_fallback'
+            && pool !== undefined
+            && !pool.isAccountEligibleForModel(account, family, effectiveModel || undefined)
+            && pool.isAccountCreditsEligible(account, family, cfg.useG1Credits, effectiveModel || undefined)
+          if (!allowL2Followup) avoidAccounts.add(account.id)
+        }
         continue
       }
       return { ...out.result, durationMs: totalDurationMs + out.result.durationMs }

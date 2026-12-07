@@ -20,7 +20,7 @@ export interface RuntimeControlsProps {
 	};
 }
 
-function boolRow(opts: {
+export function renderBoolConfigRow(opts: {
 	t: Translator;
 	title: string;
 	desc: string;
@@ -30,6 +30,7 @@ function boolRow(opts: {
 	setCfg: (key: string, value: unknown) => Promise<void>;
 }): unknown {
 	return h(Row, {
+		key: 'cfg-' + opts.cfgKey,
 		left: rowCaption(opts.title, opts.desc),
 		right: segGroup([
 			h(Button, {
@@ -47,6 +48,8 @@ function boolRow(opts: {
 		]),
 	});
 }
+
+const boolRow = renderBoolConfigRow;
 
 function renderPermissionModeRow(props: RuntimeControlsProps): unknown {
 	const { t, status, loadingAction, setCfg } = props;
@@ -73,7 +76,7 @@ function renderPermissionModeRow(props: RuntimeControlsProps): unknown {
 
 function renderTransportRow(props: RuntimeControlsProps): unknown {
 	const { t, status, loadingAction, setCfg } = props;
-	const transport = status.transport === 'acp' ? 'acp' : 'cli';
+	const transport = status.transport === 'cli' ? 'cli' : 'acp';
 	const acpInfo = status.acpStatus;
 	// The badge must describe the REAL machine, not just the pool's own map:
 	// `activeProcesses` excludes draining children and any stray `agy acp` the
@@ -112,6 +115,35 @@ function renderTransportRow(props: RuntimeControlsProps): unknown {
 					onClick: () => void setCfg('transport', 'acp'),
 				}, t('config.transportAcp')),
 			]),
+		),
+	});
+}
+
+function AutoCompactOverrideRow(props: RuntimeControlsProps): unknown {
+	const { t, status, loadingAction, setCfg } = props;
+	const saved = (status.autoCompactOverride ?? '').trim();
+	const [draft, setDraft] = useState<string | null>(null);
+	const value = draft ?? saved;
+	const busy = loadingAction === 'config:autoCompactOverride';
+	return h(Row, {
+		left: rowCaption(t('config.autoCompact'), t('config.autoCompactDesc')),
+		right: h('div', { style: { display: 'flex', alignItems: 'center', gap: '6px', flexWrap: 'wrap', maxWidth: '100%' } },
+			h('input', {
+				style: { ...S.input, width: '130px', maxWidth: '100%', padding: '3px 8px', fontSize: '11.5px' },
+				value,
+				placeholder: t('config.autoCompactPlaceholder'),
+				'aria-label': t('config.autoCompact'),
+				onChange: (e: { target?: { value?: string } }) => setDraft(e?.target?.value ?? ''),
+			}),
+			h(Button, {
+				variant: 'default', size: 'sm', className: 'agy-btn',
+				disabled: busy || value.trim() === saved,
+				onClick: () => void setCfg('autoCompactOverride', value.trim()).then(() => setDraft(null)),
+			}, t('config.save')),
+			saved !== '' ? h(Button, {
+				variant: 'default', size: 'sm', className: 'agy-btn', disabled: busy,
+				onClick: () => void setCfg('autoCompactOverride', '').then(() => setDraft(null)),
+			}, t('config.clear')) : null,
 		),
 	});
 }
@@ -243,10 +275,9 @@ export function RuntimeControlsSection(props: RuntimeControlsProps): unknown {
 			setCfg,
 		}),
 		renderTransportRow(props),
+		h(AutoCompactOverrideRow, { ...props }),
 		exclude?.imageTool ? null : renderImageToolRow(props),
 		exclude?.syncCustomizations ? null : renderSyncCustomizationsRow(props),
-		// Opt-in: an absent field means "off", so the switch must not claim to be
-		// on when the host never reported a value.
 		boolRow({
 			t,
 			title: t('config.backgroundWakeup'),
@@ -256,9 +287,6 @@ export function RuntimeControlsSection(props: RuntimeControlsProps): unknown {
 			loadingAction,
 			setCfg,
 		}),
-		// Reverse MCP bridge: experimental and off by default, but it MUST be
-		// reachable from the panel — it used to have no UI, no settable HTTP key,
-		// and a hand-edited runtime-overrides.json that never took effect (#196).
 		boolRow({
 			t,
 			title: t('config.mcpBridge'),
@@ -268,7 +296,7 @@ export function RuntimeControlsSection(props: RuntimeControlsProps): unknown {
 			loadingAction,
 			setCfg,
 		}),
-		h(Row, {
+		status.mcpBridge === true ? h(Row, {
 			left: rowCaption(t('config.mcpBridgeScope'), t('config.mcpBridgeScopeDesc')),
 			right: segGroup((['all', 'host-only'] as const).map(scope => h(Button, {
 				key: scope,
@@ -276,7 +304,7 @@ export function RuntimeControlsSection(props: RuntimeControlsProps): unknown {
 				disabled: loadingAction === 'config:mcpBridgeScope',
 				onClick: () => void setCfg('mcpBridgeScope', scope),
 			}, t(scope === 'all' ? 'config.mcpScopeAll' : 'config.mcpScopeHostOnly')))),
-		}),
+		}) : null,
 		boolRow({
 			t,
 			title: t('config.mcpSchemaDoctor'),
@@ -286,41 +314,6 @@ export function RuntimeControlsSection(props: RuntimeControlsProps): unknown {
 			loadingAction,
 			setCfg,
 		}),
-		// Issue #201: a user with a dedicated /btw plugin may not want this one
-		// registered. Off needs a restart (commands are registered at startup).
-		boolRow({
-			t,
-			title: t('config.btwEnabled'),
-			desc: t('config.btwEnabledDesc'),
-			cfgKey: 'btwEnabled',
-			value: status.btwEnabled !== false,
-			loadingAction,
-			setCfg,
-		}),
-		// The `/a*` shortcut family can crowd DSH's slash menu for users who mostly
-		// run other models. Off needs a restart (commands are registered at startup).
-		boolRow({
-			t,
-			title: t('config.slashCommandsEnabled'),
-			desc: t('config.slashCommandsEnabledDesc'),
-			cfgKey: 'slashCommandsEnabled',
-			value: status.slashCommandsEnabled !== false,
-			loadingAction,
-			setCfg,
-		}),
-		// Only the /tsl command entry: automatic and button-triggered translation
-		// keep working. Off needs a restart (commands are registered at startup).
-		boolRow({
-			t,
-			title: t('config.tslEnabled'),
-			desc: t('config.tslEnabledDesc'),
-			cfgKey: 'tslEnabled',
-			value: status.tslEnabled !== false,
-			loadingAction,
-			setCfg,
-		}),
-		// Keep media previews inside DSH (sidebar / lightbox) and hide host OS
-		// app launches. Remote Cloudflare/LAN browsers enforce this automatically.
 		boolRow({
 			t,
 			title: t('config.builtInMediaPreviewOnly'),

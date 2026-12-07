@@ -96,7 +96,7 @@ export function isQuotaBenched(acc: ManagedAccount, family: ModelFamily, now: nu
   if (clearedAt !== undefined && (quota.updatedAt ?? 0) <= clearedAt) return false
   const matched = quota.models.filter((m) => modelMatches(model, m.modelId))
   if (matched.length === 0) return false
-  return matched.every((m) => isWindowBenched(m.remainingFraction, m.resetTime ?? quota.resetTime, LOW_QUOTA_WEEKLY, now))
+  return matched.every((m) => isWindowBenched(m.remainingFraction, m.resetTime ?? quota.resetTime ?? quota.weeklyResetTime, LOW_QUOTA_WEEKLY, now))
 }
 
 /** True when any family on the account has an active local 429 cooldown timer. */

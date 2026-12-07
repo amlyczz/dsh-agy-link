@@ -28,8 +28,8 @@ index.ts           composition root (apply): wire services, commands, routes
 provider, transport or `index.ts`.
 
 The rule is enforced by `scripts/check-architecture.mjs` (import graph + cycle
-detection); size budgets are enforced by `scripts/check-budgets.mjs` with a
-ratchet in `scripts/budgets-allowlist.json`.
+detection); size budgets (≤ 600 lines per file and ≤ 120 lines per top-level
+function) are enforced by `scripts/check-budgets.mjs`.
 
 ## Provider pipeline
 
@@ -70,3 +70,14 @@ npm test             # full suite
 npm run test:coverage# Node built-in coverage with thresholds
 npm run verify       # all of the above except coverage
 ```
+
+## Development & contribution guardrails
+
+- **Freeze the public surface**: `AgyAdapter.stream`, `apply`, HTTP route paths/status/JSON contracts, command names, config keys, and CLI flags.
+- **Size budgets & refactoring**: Keep files ≤ 600 lines and top-level functions ≤ 120 lines; split stateless helpers instead of adding exemptions to `scripts/budgets-allowlist.json`. Keep one phase per commit (moves are behavior-preserving), format changed files only, and add a characterization test before refactoring complex functions.
+- **Where things live**:
+  - New provider stage → `src/provider/`
+  - New HTTP route → `src/transport/http/routes/` (add contract coverage in `test/transport/http-contract-*.test.ts`)
+  - New UI row → `src/client/sections/`, composing `src/client/ui/` primitives (no inline button styling outside `src/client/ui/`)
+  - New pure business rule → `src/domain/` (never import Node I/O)
+- **Authoritative engineering specs & test layout**: Internal invariants live in `.spec/README.md`, and test domain mapping / fast-loop usage lives in `test/README.md`.

@@ -109,6 +109,7 @@ agy 1.5.4 把生成图写到：
 
 - Adapter 返回的 finish 码直接映射：`ELIGIBILITY → IMAGE_REGION_UNSUPPORTED`、`RATE_LIMIT/QUOTA → NO_ACCOUNT`、`AUTH → AGY_AUTH`、`TIMEOUT → TIMEOUT`，其余 `AGY_ERROR`。
 - 服务层仅对 `IMAGE_NOT_FOUND / TIMEOUT / NO_ACCOUNT / IMAGE_REGION_UNSUPPORTED / AGY_ERROR` 重试；`BAD_PARAMS / IMAGE_INVALID / IMAGE_ASPECT_MISMATCH` 不重试。
+- **分片错误拼接与冷却防误清（issue #288 / PR #289，`src/features/image/adapter-runner.ts`, `src/features/image/service.ts`）**：`runViaAdapter` 连续拼接同文本块的 `text-delta` 与 `fragment: true` 文本步骤，不在分片间插入 `\n`（仅在新的 `text` `block-start` 或非文本步骤隔断时换行），避免截断长 `IMAGE_ERROR=` 429 额度重置窗口（如 `reset after 6h…`）；`ImageService.runAttempts` 仅在产物校验通过后才回调 `onModelSuccess`，杜绝 `ok: true` 但生图失败或无有效产物时误清 `modelCooldowns`。
 - 地区限制是**账号/出口级**的，不是模型 bug：同一个 prompt 在支持地区可用，不支持地区会被 Google 直接 400；换号/换代理即可。
 
 ## 9. 配置
@@ -126,6 +127,7 @@ agy 1.5.4 把生成图写到：
 ## 10. 测试锚点
 
 - `test/features/image/image.test.ts`：比例解析、文件名规整、提示词参数与回执契约、`IMAGE_PATH/IMAGE_ERROR` 解析、文本路径提取（不误抓 URL）、PNG/JPEG/GIF/WebP 头解析、比例容差、brain 目录发现、显式路径优先、`--out` 复制、地区错误→重试→`IMAGE_REGION_UNSUPPORTED`、比例不符、非图片产物、缺产物、参数先校验不 spawn、`--effort` 被拒后降级、CLI argv、`resolveImageTarget` 默认优先 `gemini-4-hydrogen` + `medium`。
+- `test/features/image/image-cli.test.ts`、`test/domain/model-cooldown.test.ts`：`dsh-agy-image` CLI 参数与退出码、`runViaAdapter` 分片 `IMAGE_ERROR` 行拼接保真、模型级 429 冷却与失败不误清 `modelCooldowns`。
 - `test/features/image/slash-bridge-and-image-tool.test.ts`：`agy_image` 工具执行与校验失败抛出、`/agy image` 命令引号/参数分词与错误提示。
 - `test/provider/adapter-*.test.ts`：`purpose:'image'` 的 prompt 原样、权限模式不被强制 plan、`agyOnEvent/agyOnAccount` 回调。
 - 真机：`node dist/cli-image.mjs -p … -a 16:9 -o /tmp/x.jpg`（会花额度）。

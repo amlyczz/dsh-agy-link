@@ -29,6 +29,9 @@ export function buildAgyCommandDeps(opts: {
     pool: () => pool,
     poolAuth: () => poolAuth,
     quota: () => quota,
+    geminiKeys: () => services.geminiKeys,
+    routingBus: () => services.routingBus,
+    onConfigWritten: (key, value) => services.onConfigWritten?.(key, value),
     lastRun: () => services.lastRun,
     imageService: () => imageService,
     readImage: readSessionImage,
@@ -36,11 +39,15 @@ export function buildAgyCommandDeps(opts: {
     acpStatus: () => acpPool.status(),
     backgroundStatus: () => backgroundWakeup.status(),
     ecosystem: () => ecosystem,
+    forkAcpSession: (opts) => acpPool.forkSession(opts),
+    evictAcpAccount: (id) => acpPool.evictAccount(id),
+    evictAcpGeminiKeys: (force) => acpPool.evictGeminiKeys(force),
     activeRun: (sessionId) => adapter.activeRun(sessionId),
     runOnce: (req) => runAgyOnce({
       cfg: getConfig,
       bin,
       pool: () => pool,
+      geminiKeys: () => services.geminiKeys,
       agyVersion: version,
       resolveAgyVersion: resolveVersion,
       acquire: (sig) => services.semaphore.acquire(sig),
@@ -75,7 +82,7 @@ export function agyCommandDefinition(deps: CommandDeps): CommandDefinition {
     recordInput: false,
     // Without `input`, DSH's composer treats `/agy <sub>` as an illegal bare
     // command and silently falls back to a normal chat message (issue #27).
-    input: { hint: '<status|pool|use|add-account|enable-account|disable-account|remove-account|refresh-quota|clear-cooldown|auth|auth-status|auth-code|import|image|goal|session|conversations|btw|fork|grill|learn|compact|mcp|plugins|agents|skills|sync-ecosystem|models|mode|sandbox|agent|settings|transport|wakeup|effort|dispatch|dispatch-retries|parallel|max-concurrent|workspace|add-dir|clear|doctor|help>', images: true },
+    input: { hint: '<status|pool|use|add-account|enable-account|disable-account|remove-account|refresh-quota|clear-cooldown|credits|reset-card|auth|auth-status|auth-code|import|auth-mode|fallback-order|pool-policy|gemini-key|image|goal|session|conversations|btw|fork|grill|learn|compact|mcp|plugins|agents|skills|sync-ecosystem|models|mode|sandbox|agent|settings|transport|wakeup|effort|dispatch|dispatch-retries|parallel|max-concurrent|workspace|add-dir|clear|doctor|help>', images: true },
     handler: (invocation) => handle(deps, invocation.rawInput, invocation),
   }
 }

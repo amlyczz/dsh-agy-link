@@ -1,7 +1,7 @@
 // Warmup cooldown history: durable per-key timestamps with write-then-rename
 // persistence. Re-reads before deciding so web + headless hosts do not fire the
 // same probe twice.
-import { existsSync, readFileSync } from 'node:fs'
+import { existsSync, readFileSync, statSync } from 'node:fs'
 import { join } from 'node:path'
 import { tryWriteFileAtomic } from '../../common/atomic-write.ts'
 import { stateDir } from '../../common/config.ts'
@@ -10,6 +10,8 @@ import { THIRTY_DAYS_MS } from './policy.ts'
 export class WarmupHistoryStore {
   private history = new Map<string, number>()
   private filePath: string
+  private loadedMtimeMs = -1
+  private loadedSize = -1
 
   constructor(filePath?: string) {
     this.filePath = filePath ?? join(stateDir(), 'warmup-history.json')
@@ -18,18 +20,27 @@ export class WarmupHistoryStore {
 
   load(): void {
     try {
-      if (existsSync(this.filePath)) {
-        const raw = readFileSync(this.filePath, 'utf8')
-        const data = JSON.parse(raw) as Record<string, unknown>
-        if (data && typeof data === 'object') {
-          // Reject non-numeric / NaN timestamps: `now - NaN < cooldown` is
-          // false, which would silently bypass every cooldown.
-          const next = new Map<string, number>()
-          for (const [key, value] of Object.entries(data)) {
-            if (typeof value === 'number' && Number.isFinite(value)) next.set(key, value)
-          }
-          this.history = next
+      if (!existsSync(this.filePath)) {
+        this.loadedMtimeMs = -1
+        this.loadedSize = -1
+        return
+      }
+      const st = statSync(this.filePath)
+      if (st.mtimeMs === this.loadedMtimeMs && st.size === this.loadedSize) {
+        return
+      }
+      const raw = readFileSync(this.filePath, 'utf8')
+      const data = JSON.parse(raw) as Record<string, unknown>
+      if (data && typeof data === 'object') {
+        // Reject non-numeric / NaN timestamps: `now - NaN < cooldown` is
+        // false, which would silently bypass every cooldown.
+        const next = new Map<string, number>()
+        for (const [key, value] of Object.entries(data)) {
+          if (typeof value === 'number' && Number.isFinite(value)) next.set(key, value)
         }
+        this.history = next
+        this.loadedMtimeMs = st.mtimeMs
+        this.loadedSize = st.size
       }
     } catch {
       // best-effort load
@@ -40,6 +51,14 @@ export class WarmupHistoryStore {
     this.pruneOldEntries()
     const obj = Object.fromEntries(this.history.entries())
     tryWriteFileAtomic(this.filePath, JSON.stringify(obj, null, 2))
+    try {
+      const st = statSync(this.filePath)
+      this.loadedMtimeMs = st.mtimeMs
+      this.loadedSize = st.size
+    } catch {
+      this.loadedMtimeMs = -1
+      this.loadedSize = -1
+    }
   }
 
   checkCooldown(key: string, cooldownMs: number, now = Date.now()): boolean {

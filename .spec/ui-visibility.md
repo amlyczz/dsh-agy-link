@@ -44,11 +44,15 @@
   不在客户端另建缓存或本地开关，避免与宿主状态分叉。
 - 运行时切换无需刷新页面：状态轮询推送新快照，已挂载组件重渲染。
 
-## 窄屏降级（不是开关，是渐进增强）
+## 窄屏降级与三档响应式布局（含 Samsung Galaxy Z Fold 适配）
 
-`src/client/global-css.ts` 在 `max-width: 680px` 下隐藏徽标的文字标签
-（`.agy-session-status-label`）并收紧内边距，只留状态圆点；于是默认开启
-也能缓解窄屏拥挤，需要完全去掉时再关 `showHeaderBadge`。
+- **状态健康单一真相源**：会话顶栏（`SessionStatus`）、控制台面板头（`SettingsSection`）与弹窗标题（`ConsoleDialogHeading`）共用 `src/client/health.ts` 的 `resolveConsoleHealth()`，保证 `google_pool` 与 `gemini_api_key` 在加载、就绪、冷却、ToS/认证异常下的颜色与文案完全一致。弹窗模式（`isModal: true`）跳过重复的 `S.headerCard` 头部卡，仅在嵌入式视图渲染紧凑状态行。
+- **三档响应与 Z Fold 适配（`src/client/responsive-css.ts`）**：
+  - **外屏/窄屏封面模式（`<= 520px` 与超窄 `<= 380px`）**：`SessionStatus` 在 `max-width: 680px` 隐藏 `.agy-session-status-label`；工具栏按钮与 `.agy-seg-group` 允许换行，`.agy-card-email` 单行省略截断，`max-width: 380px` 收紧容器与卡片内边距以维持一屏可读密度。
+  - **内屏展开分屏（`>= 720px`）**：`.agy-account-grid` 切换为双列网格，账号卡次要操作（重命名、原位重登、代理、AI Credits 覆盖/查余、上移/下移、启停、删除）统一收口到按需展开的 `AccountOverflowMenu`（`⋯`，Esc/失焦自动关闭），卡面只留核心动作。
+  - **桌面宽屏弹窗（`>= 960px`）与横屏折弯（`max-height: 720px`）**：弹窗在 `>= 960px` 扩展宽度，在矮横屏（`max-height: 720px`）压缩弹窗垂直留白并保持 `.agy-console-tabs` `position: sticky` 吸顶，悬停缩放规则仅在 `@media (hover: hover)` 启用，避免折叠屏触控粘连。
+- **面板降噪与按需请求**：Tab 1 折叠高级预热规则（`WarmupAdvancedBlock`，开启自动预热但未选模型时显示警示条）；Tab 4 将历史对话存储检查（`ConversationsStorageRow`）默认折叠且挂载期零网络请求，展开点击后再调 `/conversations/*`。
+- **验证锚点**：`test/client/zfold-responsive-and-ui-consistency.test.ts`、`test/client/console-flicker-guard.test.ts`、`test/client/client-account-card-style.test.ts`。
 
 ## 验证
 

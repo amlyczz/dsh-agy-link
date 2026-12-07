@@ -394,3 +394,104 @@ test('refreshAccountQuotaPipeline probes ACP tier on manual sync and first-time 
     cleanupTempDir(dir)
   }
 })
+
+test('idle paid Pro and Ultra accounts (100% 5h resetting in 5h) never flap to Free across manual/background polls', async () => {
+  const dir = mkdtempSync(join(tmpdir(), 'agy-idle-paid-tier-'))
+  try {
+    const pool = new AccountPoolManager(dir)
+    const proAcc = pool.createAccountSlot('dao')
+    const ultraAcc = pool.createAccountSlot('hand')
+    const corruptedAcc = pool.createAccountSlot('alb')
+    pool.setAccountPlanTier(corruptedAcc.id, 'free', 'inferred')
+
+    const makeIdleDeps = (accDir: string, email: string, acpResult: 'pro' | 'ultra' | null): QuotaRefreshDeps => {
+      const now = Date.now()
+      const reset5h = new Date(now + 4.99 * 3_600_000).toISOString()
+      const resetWeekly = new Date(now + 6 * 86_400_000).toISOString()
+      return {
+        pool,
+        shouldUseCli: () => true,
+        readCliUsageFamilies: async () => ({
+          google: {
+            remainingFraction: 1,
+            resetTime: reset5h,
+            weeklyFraction: 0.999,
+            weeklyResetTime: resetWeekly,
+            description: 'Models within this group: Gemini 4 Neon, Gemini 4 Argon',
+            updatedAt: now,
+          },
+        }),
+        lastCliUsageGroups: () => [
+          {
+            name: 'Gemini Models',
+            description: 'Models within this group: Gemini 4 Neon, Gemini 4 Argon',
+            buckets: [
+              { id: 'gemini-5h', window: '5h', remainingFraction: 1, resetTime: reset5h },
+              { id: 'gemini-weekly', window: 'weekly', remainingFraction: 0.999, resetTime: resetWeekly },
+            ],
+          },
+        ],
+        readCliPlanTier: async () => acpResult,
+        getValidAccessToken: async () => null,
+        proxyFor: () => undefined,
+        fetchUserInfo: async () => null,
+        fetchQuotaSummary: async () => null,
+        fetchAvailableModels: async () => null,
+        fetchUserQuota: async () => null,
+        getTokenFilePath: () => join(accDir, '.gemini', 'antigravity-cli', 'antigravity-oauth-token'),
+        detectEmailFromLogs: () => email,
+        readPrimaryCredential: () => null,
+        writePrimaryCredential: () => true,
+        credentialFingerprint: () => null,
+      }
+    }
+
+    // 1. Idle Pro stays Pro (planTierSource: 'acp') across manual sync + later background poll.
+    await refreshAccountQuotaPipeline(makeIdleDeps(proAcc.dir, 'dao@gmail.com', 'pro'), pool.getAccount(proAcc.id)!, true)
+    assert.equal(pool.getAccount(proAcc.id)?.planTier, 'pro')
+    assert.equal(pool.getAccount(proAcc.id)?.planTierSource, 'acp')
+    pool.getAccount(proAcc.id)!.quotas.google!.updatedAt = Date.now() - 60_000
+    await refreshAccountQuotaPipeline(makeIdleDeps(proAcc.dir, 'dao@gmail.com', 'pro'), pool.getAccount(proAcc.id)!, false)
+    assert.equal(pool.getAccount(proAcc.id)?.planTier, 'pro')
+    assert.equal(pool.getAccount(proAcc.id)?.planTierSource, 'acp')
+
+    // 2. Idle Ultra stays Ultra (planTierSource: 'acp') on background poll even without re-probing ACP.
+    pool.setAccountPlanTier(ultraAcc.id, 'ultra', 'acp')
+    await refreshAccountQuotaPipeline(makeIdleDeps(ultraAcc.dir, 'hand@gmail.com', null), pool.getAccount(ultraAcc.id)!, false)
+    assert.equal(pool.getAccount(ultraAcc.id)?.planTier, 'ultra')
+    assert.equal(pool.getAccount(ultraAcc.id)?.planTierSource, 'acp')
+
+    // 3. Previously corrupted 'free' idle Pro account self-heals on background poll via ACP probe.
+    await refreshAccountQuotaPipeline(makeIdleDeps(corruptedAcc.dir, 'alb@gmail.com', 'pro'), pool.getAccount(corruptedAcc.id)!, false)
+    assert.equal(pool.getAccount(corruptedAcc.id)?.planTier, 'pro')
+    assert.equal(pool.getAccount(corruptedAcc.id)?.planTierSource, 'acp')
+
+    // 4. REST transient partial failure (summary failed, only weekly model fallback) must not downgrade Pro -> Free.
+    const weeklyReset = new Date(Date.now() + 6 * 86_400_000).toISOString()
+    const restPartialDeps: QuotaRefreshDeps = {
+      pool,
+      shouldUseCli: () => false,
+      readCliUsageFamilies: async () => null,
+      getValidAccessToken: async () => 'tok-1',
+      proxyFor: () => undefined,
+      fetchUserInfo: async () => ({ email: 'dao@gmail.com' }),
+      fetchQuotaSummary: async () => null,
+      summaryFailure: () => ({ kind: 'network', status: 0, detail: 'ECONNRESET' }),
+      fetchAvailableModels: async () => ({
+        models: { 'gemini-4-neon': { quotaInfo: { remainingFraction: 0.99, resetTime: weeklyReset } } },
+      }),
+      fetchUserQuota: async () => null,
+      getTokenFilePath: () => join(proAcc.dir, '.gemini', 'antigravity-cli', 'antigravity-oauth-token'),
+      detectEmailFromLogs: () => 'dao@gmail.com',
+      readPrimaryCredential: () => null,
+      writePrimaryCredential: () => true,
+      credentialFingerprint: () => null,
+    }
+    pool.getAccount(proAcc.id)!.quotas.google!.updatedAt = Date.now() - 60_000
+    await refreshAccountQuotaPipeline(restPartialDeps, pool.getAccount(proAcc.id)!, false)
+    assert.equal(pool.getAccount(proAcc.id)?.planTier, 'pro')
+    assert.equal(pool.getAccount(proAcc.id)?.planTierSource, 'acp')
+  } finally {
+    cleanupTempDir(dir)
+  }
+})

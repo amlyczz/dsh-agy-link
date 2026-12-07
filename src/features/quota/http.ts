@@ -1,6 +1,7 @@
 // Quota HTTP I/O: endpoint fan-out for the summary / user-quota / available
 // models calls plus the OAuth userinfo lookup. URLs, headers, bodies and the
 // 401/403/network fallbacks match the previous QuotaService bodies.
+import { randomUUID } from 'node:crypto'
 import { looksLikeTosViolation, looksLikeValidationRequired } from '../../common/types.ts'
 import { agyUserAgent } from '../../domain/quota/identity.ts'
 import type {
@@ -225,6 +226,12 @@ export async function fetchQuotaSummary(
                 existingNames.add(name)
               }
             }
+            if (partialSummary.bankedResets === undefined && summary.bankedResets !== undefined) {
+              partialSummary.bankedResets = summary.bankedResets
+            }
+            if (partialSummary.banked_resets === undefined && summary.banked_resets !== undefined) {
+              partialSummary.banked_resets = summary.banked_resets
+            }
             deps.onSummaryFailure?.(null)
             return partialSummary
           }
@@ -358,4 +365,64 @@ export async function fetchAvailableModels(
     }
   }
   return null
+}
+
+/**
+ * Redeem a banked quota reset card via `POST /v1internal:claimBankedQuotaReset`.
+ * Generates a unique idempotency `requestId`; never calls `loadCodeAssist`.
+ */
+export async function claimBankedQuotaReset(
+  deps: Pick<QuotaHttpDeps, 'agyVersion' | 'accountScope' | 'getPreferredEndpointIndex' | 'endpointHealth'>,
+  accessToken: string,
+  resetId: string,
+  proxyUrl?: string,
+  fetchFn: (url: string, init?: RequestInit, proxyUrl?: string, accountScope?: string) => Promise<Response> = agyFetch,
+): Promise<{ ok: boolean; status?: number; error?: string; summary?: QuotaSummaryResponse }> {
+  const endpoints = orderEndpointsByHealth(
+    orderedEndpoints(deps.getPreferredEndpointIndex()),
+    'summary',
+    deps.endpointHealth,
+  )
+  const requestId = randomUUID()
+  let lastError: string | undefined
+  let lastStatus: number | undefined
+  for (const endpoint of endpoints) {
+    const healthKey = endpointHealthKey('summary', endpoint)
+    try {
+      const res = await fetchFn(`${endpoint}/v1internal:claimBankedQuotaReset`, {
+        method: 'POST',
+        headers: {
+          Authorization: `Bearer ${accessToken}`,
+          'Content-Type': 'application/json',
+          'User-Agent': agyUserAgent(deps.agyVersion()),
+        },
+        body: JSON.stringify({ resetId, requestId }),
+      }, proxyUrl, deps.accountScope)
+      if (res.ok) {
+        deps.endpointHealth?.noteSuccess(healthKey)
+        const body = (await res.json().catch(() => null)) as {
+          quotaSummary?: QuotaSummaryResponse
+          quota_summary?: QuotaSummaryResponse
+        } | null
+        const summary = body?.quotaSummary ?? body?.quota_summary
+        return { ok: true, ...(summary ? { summary } : {}) }
+      }
+      const text = await res.text().catch(() => '')
+      lastStatus = res.status
+      lastError = apiErrorStatus(text) ?? `HTTP ${res.status}`
+      if (res.status >= 400 && res.status < 500) {
+        deps.endpointHealth?.noteSuccess(healthKey)
+        break
+      }
+      deps.endpointHealth?.noteFailure(healthKey)
+    } catch (error) {
+      deps.endpointHealth?.noteFailure(healthKey)
+      lastError = networkFailureCode(error) ?? 'network error'
+    }
+  }
+  return {
+    ok: false,
+    ...(lastStatus !== undefined ? { status: lastStatus } : {}),
+    ...(lastError !== undefined ? { error: lastError } : {}),
+  }
 }

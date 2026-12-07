@@ -10,7 +10,6 @@ import { accountPollSuppressed, modelFamilyOf, type ManagedAccount } from '../..
 import { isAccountCriticalAuth, isFamilyCooling } from '../../common/quota-bench.ts'
 import type { PluginConfig } from '../../common/types.ts'
 import type {
-  WarmupAccountSummary,
   WarmupAuditEntry,
   WarmupLastRunSnapshot,
   WarmupStatusSnapshot,
@@ -47,60 +46,7 @@ import {
   type WarmupResult,
   type WarmupTarget,
 } from './policy.ts'
-
-function summarizeWarmupRun(
-  scope: 'all' | string,
-  startedAt: number,
-  results: readonly WarmupResult[],
-): WarmupLastRunSnapshot {
-  const byAccount = new Map<string, WarmupAccountSummary>()
-  let succeeded = 0
-  let skipped = 0
-  let failed = 0
-  for (const r of results) {
-    let entry = byAccount.get(r.accountId)
-    if (!entry) {
-      entry = {
-        accountId: r.accountId,
-        alias: r.alias || r.email || r.accountId,
-        probed: 0,
-        succeeded: 0,
-        skipped: 0,
-        failed: 0,
-      }
-      byAccount.set(r.accountId, entry)
-    }
-    if (r.skipped) {
-      entry.skipped += 1
-      skipped += 1
-      if (entry.probed === 0 && !entry.skipReason && r.skipReason) {
-        entry.skipReason = r.skipReason
-      }
-    } else if (r.success) {
-      entry.probed += 1
-      entry.succeeded += 1
-      succeeded += 1
-      delete entry.skipReason
-    } else {
-      entry.probed += 1
-      entry.failed += 1
-      failed += 1
-      delete entry.skipReason
-      if (r.error) entry.lastError = r.error
-    }
-  }
-  return {
-    scope,
-    startedAt,
-    finishedAt: Date.now(),
-    succeeded,
-    skipped,
-    failed,
-    accounts: [...byAccount.values()],
-  }
-}
-
-const MAX_RECENT_HISTORY = 50
+import { MAX_RECENT_HISTORY, refreshWarmedAccountsStaggered, summarizeWarmupRun } from './run-summary.ts'
 
 export class WarmupService {
   readonly history: WarmupHistoryStore
@@ -176,6 +122,10 @@ export class WarmupService {
       if (fam !== 'unknown') this.pool.recordSuccess?.(account.id, fam)
       this.pool.recordModelSuccess?.(account.id, model)
     } else {
+      if (res.status === 429) {
+        const fam = modelFamilyOf(model)
+        if (fam !== 'unknown') this.pool.recordFailure?.(account.id, fam, res.error || '429 Rate Limit')
+      }
       this.history.record(manualFailureKey, now)
     }
     return {
@@ -188,6 +138,7 @@ export class WarmupService {
       error: res.error,
       durationMs: res.durationMs,
       ...(res.terminal ? { terminal: true } : {}),
+      ...(res.validationRequired ? { validationRequired: true } : {}),
     }
   }
 
@@ -278,6 +229,9 @@ export class WarmupService {
           this.history.record(`${identity}:${target.family}:parked:${target.model}`, now)
           this.log(`[Warmup] ${target.model} is unavailable upstream — parking ${target.family} for 24h`)
         } else {
+          if (res.status === 429) {
+            this.pool.recordFailure?.(account.id, target.family, res.error || '429 Rate Limit')
+          }
           this.history.record(target.failureKey, now)
         }
       }
@@ -302,8 +256,9 @@ export class WarmupService {
         error: res.error,
         durationMs: res.durationMs,
         ...(res.terminal ? { terminal: true } : {}),
+        ...(res.validationRequired ? { validationRequired: true } : {}),
       })
-      if (res.terminal) break
+      if (res.terminal || res.validationRequired) break
       if (i < targets.length - 1) {
         await this.pause(warmupDelayMs())
       }
@@ -430,6 +385,7 @@ export class WarmupService {
         slidingIdleKeys: this.slidingIdleKeys,
         now,
         isCoolingDown: (key, cooldownMs) => this.history.checkCooldown(key, cooldownMs, now),
+        lastRecordedAt: (key) => this.history.lastRecordedAt(key),
         hasModelSpecificPark: (id, fam) => this.history.hasPrefix(`${id}:${fam}:parked:`),
       })
       if (plan.kind === 'skip') {
@@ -464,6 +420,41 @@ export class WarmupService {
     }
   }
 
+  private willWarmAccount(
+    account: ManagedAccount,
+    options: { force?: boolean; ignoreFailureBackoff?: boolean; now?: number },
+    now: number,
+  ): boolean {
+    if (!account.enabled || isAccountCriticalAuth(account)) return false
+    if (!options.force && accountPollSuppressed(account, now)) return false
+    const cfg = this.config()
+    const plan = planWarmupTargets({
+      account,
+      force: options.force === true,
+      ignoreFailureBackoff: options.ignoreFailureBackoff === true,
+      configuredModels: cfg.warmupModels,
+      catalogModels: this.discoveredCatalogModels(account.id),
+      windows: cfg.warmupWindows ?? 'weekly',
+      slidingIdleKeys: this.slidingIdleKeys,
+      now,
+      isCoolingDown: (key, cooldownMs) => this.history.checkCooldown(key, cooldownMs, now),
+      lastRecordedAt: (key) => this.history.lastRecordedAt(key),
+      hasModelSpecificPark: (id, fam) => this.history.hasPrefix(`${id}:${fam}:parked:`),
+    })
+    return plan.kind === 'targets' && plan.targets.length > 0
+  }
+
+  private refreshWarmedAccounts(accountIds: readonly string[]): Promise<void> {
+    return refreshWarmedAccountsStaggered({
+      accountIds,
+      getAccount: (id) => this.pool.getAccount?.(id),
+      refreshQuota: typeof this._quota?.refreshAccountQuota === 'function'
+        ? (acc, force) => this._quota!.refreshAccountQuota(acc, force)
+        : undefined,
+      pause: (ms) => this.pause(ms),
+    })
+  }
+
   /**
    * Warm up all eligible accounts sequentially, halting immediately if any
    * account hits a terminal `TOS_VIOLATION` (ban-sweep circuit breaker).
@@ -471,35 +462,43 @@ export class WarmupService {
   async warmupAllAccounts(options: { force?: boolean; ignoreFailureBackoff?: boolean; trigger?: WarmupAuditEntry['trigger']; now?: number } = {}): Promise<WarmupResult[]> {
     if (this.activeScope !== null) return []
     const startedAt = options.now ?? Date.now()
-    const accounts = this.pool.getAccounts().filter((a) =>
+    const initialAccounts = this.pool.getAccounts().filter((a) =>
       a.enabled && !isAccountCriticalAuth(a) && (options.force || !accountPollSuppressed(a, startedAt)),
     )
+    const initialById = new Map(initialAccounts.map((a) => [a.id, a]))
+    const accountIds = initialAccounts.map((a) => a.id)
     const allResults: WarmupResult[] = []
 
     this.activeScope = 'all'
-    this.activeAccountIds = accounts.map((a) => a.id)
+    this.activeAccountIds = accountIds
     this.currentAccountId = null
     this.activeStartedAt = startedAt
     this.activeCompleted = 0
-    this.activeTotal = accounts.length
+    this.activeTotal = accountIds.length
 
     try {
       // Hard ceiling on probes per run (enforced per target, not just per account). `0` disables the cap.
       const budget = Math.max(0, this.config().warmupMaxProbesPerRun ?? 0)
       let probesRan = 0
-      for (let i = 0; i < accounts.length; i++) {
-        const acc = accounts[i]!
+      for (let i = 0; i < accountIds.length; i++) {
+        const accId = accountIds[i]!
+        const accNow = options.now ?? Date.now()
+        const acc = this.pool.getAccount?.(accId) ?? initialById.get(accId)
+        if (!acc || !acc.enabled || isAccountCriticalAuth(acc) || (!options.force && accountPollSuppressed(acc, accNow))) {
+          this.activeCompleted = i + 1
+          continue
+        }
         if (budget > 0 && probesRan >= budget) {
-          for (const rest of accounts.slice(i)) {
-            allResults.push(skippedWarmupResult(rest, 'default', 'Run probe budget exhausted'))
+          for (const restId of accountIds.slice(i)) {
+            const rest = this.pool.getAccount?.(restId) ?? initialById.get(restId)
+            if (rest) allResults.push(skippedWarmupResult(rest, 'default', 'Run probe budget exhausted'))
           }
-          this.activeCompleted = accounts.length
-          this.log(`[Warmup] probe budget ${budget} reached — ${accounts.length - i} account(s) deferred to the next run`)
+          this.activeCompleted = accountIds.length
+          this.log(`[Warmup] probe budget ${budget} reached — ${accountIds.length - i} account(s) deferred to the next run`)
           break
         }
         this.currentAccountId = acc.id
         const remainingBudget = budget > 0 ? Math.max(1, budget - probesRan) : undefined
-        const accNow = options.now ?? Date.now()
         const res = await this.warmupAccount(acc, {
           ...options,
           now: accNow,
@@ -513,9 +512,15 @@ export class WarmupService {
           this.log('[agy-link] warmup: terminal TOS_VIOLATION detected — halting remaining pool warmup as sweep protection')
           break
         }
-        const moreToProbe = i < accounts.length - 1 && (budget === 0 || probesRan < budget)
-        if (moreToProbe && res.some((r) => !r.skipped)) {
-          await this.pause(warmupAccountGapMs())
+        const hasMoreBudget = budget === 0 || probesRan < budget
+        if (hasMoreBudget && res.some((r) => !r.skipped)) {
+          const anyFutureWillWarm = accountIds.slice(i + 1).some((nextId) => {
+            const nextAcc = this.pool.getAccount?.(nextId) ?? initialById.get(nextId)
+            return nextAcc !== undefined && this.willWarmAccount(nextAcc, options, options.now ?? Date.now())
+          })
+          if (anyFutureWillWarm) {
+            await this.pause(warmupAccountGapMs())
+          }
         }
       }
       return allResults
@@ -565,8 +570,14 @@ export class WarmupService {
       const trigger: WarmupAuditEntry['trigger'] = daily.due ? 'daily' : 'interval'
       if (daily.due && daily.dayKey !== '') this.history.record(dailyFiredKey(daily.dayKey), now)
       if (intervalDue) this.history.record('schedule:interval', now)
-      return this.warmupAllAccounts({ force: false, trigger, now })
+      const res = await this.warmupAllAccounts({ force: false, trigger, now })
+      const okIds = res.filter((r) => r.success && !r.skipped).map((r) => r.accountId)
+      if (okIds.length > 0) await this.refreshWarmedAccounts(okIds)
+      return res
     }
-    return this.warmupAllAccounts({ force: false, trigger: 'auto', now })
+    const res = await this.warmupAllAccounts({ force: false, trigger: 'auto', now })
+    const okIds = res.filter((r) => r.success && !r.skipped).map((r) => r.accountId)
+    if (okIds.length > 0) await this.refreshWarmedAccounts(okIds)
+    return res
   }
 }

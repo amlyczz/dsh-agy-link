@@ -134,6 +134,46 @@ export function accountsShareSingleEgress(
   return true
 }
 
+export interface EgressKeyEntry {
+  proxyUrl?: string
+  baseUrl?: string
+  enabled?: boolean
+}
+
+/**
+ * Shared single-egress check across both OAuth accounts and Gemini API Keys
+ * (distinguishing keys by both resolved proxy and upstream `baseUrl`).
+ */
+export function routingPoolSharesSingleEgress(opts: {
+  authMode: 'google_pool' | 'pool_fallback' | 'gemini_api_key'
+  accounts: readonly EgressAccount[]
+  keys?: readonly EgressKeyEntry[]
+  globalProxy?: string
+  geminiBaseUrl?: string
+}): boolean {
+  const fallback = (opts.globalProxy ?? '').trim()
+  if (opts.authMode === 'google_pool' || !opts.keys || opts.keys.length === 0) {
+    return opts.authMode === 'gemini_api_key' ? true : accountsShareSingleEgress(opts.accounts, fallback)
+  }
+  const egresses = new Set<string>()
+  if (opts.authMode !== 'gemini_api_key') {
+    for (const acc of opts.accounts) {
+      if (acc.enabled === false) continue
+      egresses.add(`${(acc.proxyUrl ?? '').trim() || fallback}|`)
+      if (egresses.size > 1) return false
+    }
+  }
+  const globalBase = (opts.geminiBaseUrl ?? '').trim()
+  for (const k of opts.keys) {
+    if (k.enabled === false) continue
+    const proxy = (k.proxyUrl ?? '').trim() || fallback
+    const base = (k.baseUrl ?? '').trim() || globalBase
+    egresses.add(`${proxy}|${base}`)
+    if (egresses.size > 1) return false
+  }
+  return true
+}
+
 /**
  * Evidence from agy's OWN per-run log that a stored credential was present but
  * could not be VALIDATED over the network — i.e. jitter wearing an auth costume.

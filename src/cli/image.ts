@@ -13,6 +13,7 @@ import { readFileSync, realpathSync } from 'node:fs'
 import { resolve as resolvePath } from 'node:path'
 import { join } from 'node:path'
 import { pathToFileURL } from 'node:url'
+import { PREFERRED_IMAGE_QUOTA_MODEL } from '../common/model-lineup.ts'
 import { resolveConfig, stateDir } from '../common/config.ts'
 import { type PermissionMode } from '../common/types.ts'
 import {
@@ -307,6 +308,8 @@ export function createDefaultImageService(
     run: (call) => runViaAdapter(adapter, call),
     catalog: () => catalog.get(),
     ...quotaHooks,
+    imageQuotaModel: () =>
+      catalog.get().models.find((m) => /image/i.test(m.id))?.id ?? PREFERRED_IMAGE_QUOTA_MODEL,
     ...(args.quiet ? {} : { log: (m: string) => writeErr('[image] ' + m + '\n') }),
   })
 }

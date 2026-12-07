@@ -33,6 +33,7 @@ export const S: Record<string, Record<string, unknown>> = {
 		flexWrap: 'wrap',
 		gap: '8px',
 		padding: '10px 14px',
+		boxSizing: 'border-box',
 		background: 'var(--agy-bg-header)',
 		border: '1px solid var(--agy-border-card)',
 		borderRadius: '8px',
@@ -94,6 +95,7 @@ export const S: Record<string, Record<string, unknown>> = {
 		borderRadius: '8px',
 		padding: '10px 14px',
 		marginBottom: '8px',
+		boxSizing: 'border-box',
 		color: 'var(--agy-text-primary)',
 		boxShadow: 'var(--agy-shadow-card)',
 		transition: 'border-color 0.12s ease',
@@ -104,15 +106,14 @@ export const S: Record<string, Record<string, unknown>> = {
 		borderRadius: '8px',
 		padding: '10px 14px',
 		marginBottom: '8px',
+		boxSizing: 'border-box',
 		color: 'var(--agy-text-primary)',
 		boxShadow: 'var(--agy-shadow-card)',
 		transition: 'border-color 0.12s ease',
 	},
 	quotaBox: {
-		background: 'var(--agy-bg-box)',
-		border: '1px solid var(--agy-border-box)',
-		borderRadius: '7px',
-		padding: '6px 8px',
+		borderTop: '1px solid var(--agy-border-divider)',
+		paddingTop: '6px',
 		marginTop: '6px',
 	},
 	progressBarBg: {
@@ -204,6 +205,7 @@ export const S: Record<string, Record<string, unknown>> = {
 		display: 'inline-flex',
 		flexWrap: 'wrap',
 		maxWidth: '100%',
+		boxSizing: 'border-box',
 		background: 'var(--agy-seg-group-bg)',
 		borderRadius: '7px',
 		padding: '3px',
@@ -241,6 +243,7 @@ export const S: Record<string, Record<string, unknown>> = {
 	input: {
 		flex: '1',
 		padding: '7px 12px',
+		boxSizing: 'border-box',
 		borderRadius: '6px',
 		border: '1.5px solid var(--agy-border-input)',
 		background: 'var(--agy-bg-input)',
@@ -249,11 +252,10 @@ export const S: Record<string, Record<string, unknown>> = {
 		outline: 'none',
 	},
 	muted: { color: 'var(--agy-text-tertiary)', fontSize: '11.5px' },
-	// Row descriptions: one line, ellipsised, full copy in the title tooltip.
-	// Long prose on every row is what made the settings page feel crowded.
+	// Row descriptions clamp to two lines so narrow cover viewports keep full legibility.
 	mutedLine: {
-		color: 'var(--agy-text-tertiary)', fontSize: '11.5px',
-		overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap',
+		color: 'var(--agy-text-tertiary)', fontSize: '11.5px', lineHeight: 1.4,
+		display: '-webkit-box', WebkitLineClamp: 2, WebkitBoxOrient: 'vertical', overflow: 'hidden',
 	},
 	// Right-hand control cluster of a settings row: the toggle and the dropdowns
 	// wrap as ONE unit, so a narrow panel moves them under the label instead of
@@ -278,6 +280,7 @@ export const S: Record<string, Record<string, unknown>> = {
 		WebkitAppearance: 'none',
 		height: '28px',
 		padding: '0 22px 0 8px',
+		boxSizing: 'border-box',
 		borderRadius: '6px',
 		border: '1px solid var(--agy-border-btn)',
 		backgroundColor: 'var(--agy-bg-input)',
@@ -318,7 +321,8 @@ export const S: Record<string, Record<string, unknown>> = {
 		alignItems: 'center',
 		gap: '4px',
 		padding: '4px',
-		marginBottom: '12px',
+		marginBottom: '0',
+		boxSizing: 'border-box',
 		background: 'var(--agy-seg-group-bg)',
 		border: '1px solid var(--agy-seg-group-border)',
 		borderRadius: '9px',
@@ -377,6 +381,7 @@ export const S: Record<string, Record<string, unknown>> = {
 		border: '1px solid var(--agy-border-card)',
 		borderRadius: '9px',
 		padding: '12px 14px',
+		boxSizing: 'border-box',
 		boxShadow: 'var(--agy-shadow-card)',
 		display: 'flex',
 		flexDirection: 'column',

@@ -1,6 +1,9 @@
 // Plugin identity, the user-facing config shape, and its defaults.
 
-import { DEFAULT_FALLBACK_MODELS, PREFERRED_CLAUDE, PREFERRED_GEMINI_HYDROGEN, type FallbackModelDef } from '../model-lineup.ts'
+import type { FallbackModelDef } from '../model-lineup.ts'
+import type { AuthMode, PoolFallbackOrder, PoolSelectionPolicy, RouteTier } from '../routing-types.ts'
+
+export type { AuthMode, PoolFallbackOrder, PoolSelectionPolicy, RouteTier }
 
 export const PROVIDER_ID = 'antigravity'
 export const PLUGIN_ID = 'agy-link'
@@ -420,180 +423,23 @@ export interface PluginConfig {
    * (e.g. Cloudflare Tunnel) automatically enforce this regardless of the flag.
    */
   builtInMediaPreviewOnly: boolean
+  /** Override for agy's `AGY_CLI_AUTO_COMPACT_OVERRIDE` (`80%`, `800K`, `0.5M`, token count, or empty = default). */
+  autoCompactOverride: string
+  /** Global AI Credits overage toggle synced to `settings.json` (`useG1Credits`). */
+  useG1Credits: boolean
+  /** Primary auth backend: Google Pool, Pool + Key Fallback, or Gemini API Key only. */
+  authMode: AuthMode
+  /** Fallback order inside `pool_fallback` mode (`credits_then_key` vs `key_then_credits`). */
+  poolFallbackOrder: PoolFallbackOrder
+  /** Pool candidate rotation strategy (`expiry_first` vs `manual_order`). */
+  poolSelectionPolicy: PoolSelectionPolicy
+  /** Unified mixed priority order across OAuth accounts (`accId`) and Gemini API Keys (`gemini_key:<id>`). */
+  credentialOrder: readonly string[]
+  /** Optional `GOOGLE_GEMINI_BASE_URL` used when `authMode === 'gemini_api_key'` or on L3 fallback. */
+  geminiBaseUrl: string
 }
 
 // The offline/signed-out lineup lives in `common/model-lineup.ts` — the single
 // place that names concrete agy models. Re-exported here so the historical
 // `common/types` import surface keeps working.
-export { DEFAULT_FALLBACK_MODELS }
-export type { FallbackModelDef }
-
-export function defaultConfig(): PluginConfig {
-  return {
-    enabled: true,
-    agyBin: '',
-    extraArgs: [],
-    permissionMode: 'skip',
-    sandbox: false,
-    agent: '',
-    agySettings: '',
-    // ACP is the default transport: the persistent `agy acp` channel keeps one
-    // process per account/session so background commands, subagents, timers and
-    // the cross-turn wake path survive the end of a turn, and it reports real
-    // per-call usage (#158). A pre-stream failure still falls back to the
-    // one-shot `-p` CLI automatically, so nothing is lost when ACP cannot start.
-    // Opt back into the CLI with `DSH_AGY_TRANSPORT=cli`,
-    // `/agy config transport cli` or the settings page.
-    transport: 'acp',
-    imageTool: true,
-    syncAccountCustomizations: true,
-    mediaMaxFileBytes: 20 * 1024 * 1024,
-    defaultModel: '',
-    // Explicit 'high' (not ''): effort-capable models default to the highest
-    // agy offers, and the per-model choice now lives in DSH's model menu.
-    defaultEffort: 'high',
-    orchestratorPlannerModel: '',
-    orchestratorPlannerEffort: '',
-    orchestratorExecutorModel: '',
-    orchestratorExecutorEffort: '',
-    timeoutMs: 600_000,
-    longToolIdleMinutes: 240,
-    maxTurnMinutes: 0,
-    idleGraceMinutes: 10,
-    // 4h preserves the pre-0.6.135 effective --print-timeout (it used to equal
-    // `longToolIdleMinutes: 240`). A shorter budget is opt-in.
-    printTimeout: '4h',
-    printTimeoutMs: 14_400_000,
-    agyIdleKillMs: 1_200_000,
-    agyReaper: true,
-    /**
-     * Hard cap (minutes) on waiting for the Windows credential slot before the
-     * dispatch releases, backs off and retries (dispatchRetries). Each attempt
-     * waits up to this long, so persistence ≈ (1 + dispatchRetries) × N
-     * minutes before the turn fails visibly. 0 = wait indefinitely (the wait
-     * stays abort-aware, poll-healed and heartbeat-logged).
-     */
-    dispatchTimeoutMinutes: 15,
-    /** Extra dispatch attempts after a credential-slot hard-cap timeout. */
-    dispatchRetries: 1,
-    /**
-     * Same-account credential-slot fast path (default true): sessions running
-     * on the account whose credential already sits in the Windows slot start
-     * immediately WITHOUT exclusivity — agy is a stateless CLI and handles
-     * concurrent processes natively. Only account SWITCHES serialize.
-     * false restores full-run slot exclusivity (one agy process at a time).
-     */
-    parallelSameAccount: true,
-    reapOrphanMcp: true,
-    reapStrayAcp: true,
-    respectExternalSignIn: true,
-    macFileAuthOnly: false,
-    /**
-     * Cross-session cap on concurrent agy request streams. 0 = UNLIMITED
-     * (default): native agy concurrency — agy is a stateless CLI and runs
-     * concurrent processes natively; Google rate limits and the account
-     * pool's cooldowns are the natural regulators. Set a positive number to
-     * re-introduce an admission bound.
-     */
-    maxConcurrent: 0,
-    contextWindowDefault: 1_048_576,
-    maxTokensDefault: 65_536,
-    forwardSystemPrompt: false,
-    auxNeutralWorkspace: true,
-    cloakSystemPrompt: true,
-    digestMaxChars: 8_000,
-    contextTransferMaxChars: 660_000,
-    contextTransferMaxBytes: 150_000,
-    contextTransferFileAboveBytes: 150_000,
-    promptMaxBytes: 150_000,
-    contextTransferFileMaxBytes: 2_000_000,
-    modelsCacheTtlMs: 300_000,
-    allowAuxiliary: true,
-    compactionMaxChars: 800_000,
-    workspaceRoot: '',
-    addDirs: [],
-    fallbackModels: DEFAULT_FALLBACK_MODELS,
-    hiddenModels: [],
-    // Empty = no allow-list: every model the account supports stays visible.
-    selectedModels: [],
-    askTool: false,
-    mediaDir: '',
-    mediaTtlMs: 86_400_000,
-    mediaMaxBytes: 10 * 1024 * 1024,
-    mediaMaxImages: 8,
-    mcpBridge: false,
-    mcpSchemaDoctor: true,
-    mcpBridgeScope: 'all',
-    mcpConfigScope: 'global',
-    mcpConfigPath: '',
-    mcpToolAllowlist: '',
-    mcpUseHostToolPolicy: false,
-    mcpAlwaysLoadMaxBytes: 0,
-    rateLimitPerMinute: 0,
-    autoFallbackModel: false,
-    logRetentionDays: 7,
-    disableTelemetry: true,
-    quotaPollIntervalMs: 60 * 60_000,
-    // A 5h quota window that is nearly drained gets benched by the low-quota
-    // guard well before its reset (LOW_QUOTA_5H), and the old 20s cap failed
-    // the whole turn while the reset was still minutes away (2026-11-27: 665s).
-    // Waiting is bounded, abort-aware and announced in the transcript; a reset
-    // beyond the cap still fails fast.
-    poolResetWaitMs: 15 * 60_000,
-    quotaViaCli: true,
-    proxyUrl: '',
-    cloudCodeUrl: '',
-    // Windows is where agy's `--bg-updater` grandchild flashes a console
-    // window; other platforms keep agy's own update behaviour by default.
-    suppressAgyAutoUpdate: process.platform === 'win32',
-    // Opt-in: this path sends direct REST probes to Google's internal
-    // endpoints, so it must never start probing on upgrade. Users enable it
-    // explicitly with `autoWarmup: true` / DSH_AGY_AUTO_WARMUP=1.
-    autoWarmup: false,
-    warmupModels: [PREFERRED_GEMINI_HYDROGEN, PREFERRED_CLAUDE],
-    warmupWindows: 'weekly',
-    warmupDailyTime: '',
-    warmupTimezone: '',
-    warmupIntervalHours: 0,
-    // Bounded by default so one click cannot probe an entire large pool.
-    warmupMaxProbesPerRun: 12,
-    // Translation is strictly opt-in: it spends quota on every completed
-    // turn, so the default must never silently start billing a user.
-    autoTranslate: false,
-    translateDisplay: 'card',
-    translateModel: PREFERRED_GEMINI_HYDROGEN,
-    // Default to 'low': real agy measurements give ~12s cold / ~4-9s warm at low
-    // vs ~33s at medium and ~45s at high, and plain-language rewriting needs
-    // conversational clarity rather than multi-step chain-of-thought reasoning.
-    translateEffort: 'low',
-    translateTargetLanguage: '中文（简体）',
-    translateMaxChars: 8_000,
-    translateMaxTokens: 4_096,
-    translateTimeoutMs: 120_000,
-    translateRetries: 2,
-    translateBindConversation: true,
-    translateSkipSameModel: true,
-    translateMinIntervalMs: 3_000,
-    showHeaderBadge: true,
-    showTranslateAction: true,
-    showOrchestration: true,
-    nativeSubagents: true,
-    poolWideCatalog: false,
-    imageModel: '',
-    imageEffort: 'medium',
-    imageTimeoutMs: 240_000,
-    imageMaxBytes: 20 * 1024 * 1024,
-    imageOutputDir: '',
-    imageRetries: 1,
-    btwEnabled: true,
-    btwModel: '',
-    btwEffort: 'medium',
-    slashCommandsEnabled: true,
-    tslEnabled: true,
-    backgroundWakeup: false,
-    backgroundWakeupTtlMinutes: 30,
-    backgroundWakeupMaxPerSession: 12,
-    scheduleReleaseSeconds: 10,
-    builtInMediaPreviewOnly: false,
-  }
-}
+export { DEFAULT_FALLBACK_MODELS, type FallbackModelDef } from '../model-lineup.ts'

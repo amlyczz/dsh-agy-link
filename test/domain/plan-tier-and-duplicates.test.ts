@@ -242,7 +242,27 @@ test('resolvePlanTierMutation, PoolAdmin, resetAccountIdentity, and PoolStore pr
   )
   assert.deepEqual(
     resolvePlanTierMutation({ planTier: 'ultra', planTierSource: 'acp' }, 'free', 'inferred'),
+    { changed: false, planTier: 'ultra', planTierSource: 'acp' },
+  )
+  assert.deepEqual(
+    resolvePlanTierMutation({ planTier: 'pro', planTierSource: 'acp' }, 'free', 'inferred'),
+    { changed: false, planTier: 'pro', planTierSource: 'acp' },
+  )
+  assert.deepEqual(
+    resolvePlanTierMutation({ planTier: 'ultra', planTierSource: 'acp' }, 'free', 'inferred', { allowDowngrade: true }),
     { changed: true, planTier: 'free', planTierSource: undefined },
+  )
+  assert.deepEqual(
+    resolvePlanTierMutation(
+      { planTier: 'pro', planTierSource: 'acp', quotaUnavailable: { reason: 'no_summary_access', since: 1, retryAfter: 2 } },
+      'free',
+      'inferred',
+    ),
+    { changed: true, planTier: 'free', planTierSource: undefined },
+  )
+  assert.deepEqual(
+    resolvePlanTierMutation({ planTier: 'ultra', planTierSource: 'acp' }, 'free', 'acp'),
+    { changed: true, planTier: 'free', planTierSource: 'acp' },
   )
 
   const dir = mkdtempSync(join(tmpdir(), 'agy-plan-tier-store-'))
@@ -292,9 +312,19 @@ test('resolvePlanTierMutation, PoolAdmin, resetAccountIdentity, and PoolStore pr
     assert.equal(loadedB.accounts[0]!.planTier, 'pro')
     assert.equal(loadedB.accounts[0]!.planTierSource, 'acp')
 
+    // Plain inferred 'free' cannot clobber ACP-verified 'pro'; allowDowngrade / ACP 'free' can.
     assert.equal(adminB.setAccountPlanTier('q98', 'free', 'inferred'), true)
+    assert.equal(loadedB.accounts[0]!.planTier, 'pro')
+    assert.equal(loadedB.accounts[0]!.planTierSource, 'acp')
+
+    assert.equal(adminB.setAccountPlanTier('q98', 'free', 'inferred', { allowDowngrade: true }), true)
     assert.equal(loadedB.accounts[0]!.planTier, 'free')
     assert.equal(loadedB.accounts[0]!.planTierSource, undefined)
+
+    adminB.setAccountPlanTier('q98', 'pro', 'acp')
+    assert.equal(adminB.setAccountPlanTier('q98', 'free', 'acp'), true)
+    assert.equal(loadedB.accounts[0]!.planTier, 'free')
+    assert.equal(loadedB.accounts[0]!.planTierSource, 'acp')
 
     adminB.setAccountPlanTier('q98', 'ultra', 'acp')
     adminB.resetAccountIdentity('q98', 'other@gmail.com')
@@ -303,4 +333,71 @@ test('resolvePlanTierMutation, PoolAdmin, resetAccountIdentity, and PoolStore pr
   } finally {
     rmSync(dir, { recursive: true, force: true })
   }
+})
+
+test('authoritative groups[] with idle 100% 5h bucket infers Pro while weekly-only + epoch-0 stays Free', () => {
+  const now = Date.now()
+  const reset5h = new Date(now + 5 * 3_600_000).toISOString()
+  const idlePaidGroups = [
+    {
+      name: 'Gemini Models',
+      description: 'Models within this group: Gemini 4 Neon, Gemini 4 Hydrogen',
+      buckets: [
+        { id: 'gemini-5h', window: '5h', remainingFraction: 1, resetTime: reset5h },
+        { id: 'gemini-weekly', window: 'weekly', remainingFraction: 0.999, resetTime: new Date(now + 6 * 86_400_000).toISOString() },
+      ],
+    },
+  ]
+  const idlePaidQuotas = {
+    google: {
+      remainingFraction: 1,
+      resetTime: reset5h,
+      weeklyFraction: 0.999,
+      weeklyResetTime: new Date(now + 6 * 86_400_000).toISOString(),
+      updatedAt: now,
+    },
+  } as never
+  assert.equal(inferAccountPlanTier({ groups: idlePaidGroups, quotas: idlePaidQuotas, now }), 'pro')
+
+  const freeGroupsWithEpochZero = [
+    {
+      name: 'Gemini Models',
+      description: 'Models within this group: Gemini 3.8 Flash',
+      buckets: [
+        { id: 'gemini-5h', window: '5h', remainingFraction: 1, resetTime: '1970-01-01T00:00:00Z' },
+        { id: 'gemini-weekly', window: 'weekly', remainingFraction: 0.95, resetTime: new Date(now + 6 * 86_400_000).toISOString() },
+      ],
+    },
+  ]
+  assert.equal(inferAccountPlanTier({ groups: freeGroupsWithEpochZero, now }), 'free')
+})
+
+test('updatedAt-anchored placeholder check stays stable across wall-clock drift and non-ACP pro resists bare free', () => {
+  const updatedAt = Date.UTC(2026, 11, 6, 18, 0, 0)
+  const snapshotQuotas = {
+    google: {
+      remainingFraction: 1,
+      resetTime: new Date(updatedAt + 4.9 * 3_600_000).toISOString(),
+      weeklyFraction: 0.9,
+      weeklyResetTime: new Date(updatedAt + 6 * 86_400_000).toISOString(),
+      updatedAt,
+    },
+  } as never
+  const atOneMin = inferAccountPlanTier({ quotas: snapshotQuotas, now: updatedAt + 60_000 })
+  const atFortyFiveMin = inferAccountPlanTier({ quotas: snapshotQuotas, now: updatedAt + 45 * 60_000 })
+  assert.equal(atOneMin, 'free')
+  assert.equal(atFortyFiveMin, atOneMin, 'wall-clock drift must not flip a static snapshot between Free and Pro')
+
+  assert.deepEqual(
+    resolvePlanTierMutation({ planTier: 'pro' }, 'free', 'inferred'),
+    { changed: false, planTier: 'pro', planTierSource: undefined },
+  )
+  assert.deepEqual(
+    resolvePlanTierMutation({ planTier: 'enterprise' }, 'free', 'inferred'),
+    { changed: false, planTier: 'enterprise', planTierSource: undefined },
+  )
+  assert.deepEqual(
+    resolvePlanTierMutation({ planTier: 'pro' }, 'free', 'inferred', { allowDowngrade: true }),
+    { changed: true, planTier: 'free', planTierSource: undefined },
+  )
 })

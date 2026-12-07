@@ -63,12 +63,80 @@ function applyPrimaryDismissalMerge(
     ...(baseMerged.lastActiveAccountId && droppedIds.has(baseMerged.lastActiveAccountId)
       ? { lastActiveAccountId: undefined }
       : {}),
+    ...(baseMerged.activeCreditsAccountId && droppedIds.has(baseMerged.activeCreditsAccountId)
+      ? { activeCreditsAccountId: undefined }
+      : {}),
     ...(activeAccountIds ? { activeAccountIds } : {}),
   }
 }
 
 function sameJson(a: unknown, b: unknown): boolean {
   return JSON.stringify(a) === JSON.stringify(b)
+}
+
+function applyScalarDiskAdoptions(
+  clone: ManagedAccount,
+  ourAcc: ManagedAccount,
+  diskAcc: ManagedAccount,
+  baseAcc: ManagedAccount | undefined,
+): boolean {
+  let touched = false
+  const diskTos = Boolean((diskAcc.authRequired && isTerminalAuthError(diskAcc.authError)) || diskAcc.quotaUnavailable?.reason === 'tos_violation')
+  const baseTos = Boolean((baseAcc?.authRequired && isTerminalAuthError(baseAcc.authError)) || baseAcc?.quotaUnavailable?.reason === 'tos_violation')
+  const ourTos = Boolean((ourAcc.authRequired && isTerminalAuthError(ourAcc.authError)) || ourAcc.quotaUnavailable?.reason === 'tos_violation')
+  if (diskTos && !baseTos && !ourTos) {
+    clone.authRequired = true
+    clone.authError = diskAcc.authError
+    clone.authMarkedAt = diskAcc.authMarkedAt
+    touched = true
+  }
+  const adoptAcpTier =
+    diskAcc.planTierSource === 'acp' && diskAcc.planTier !== undefined
+    && (diskAcc.planTier !== baseAcc?.planTier || baseAcc?.planTierSource !== 'acp')
+    && ourAcc.planTier === baseAcc?.planTier && ourAcc.planTierSource === baseAcc?.planTierSource
+  if (adoptAcpTier) {
+    clone.planTier = diskAcc.planTier
+    clone.planTierSource = diskAcc.planTierSource
+    if (diskAcc.planTierVerifiedAt !== undefined) clone.planTierVerifiedAt = diskAcc.planTierVerifiedAt
+    touched = true
+  }
+  if (baseAcc !== undefined && typeof diskAcc.enabled === 'boolean' && diskAcc.enabled !== baseAcc.enabled && ourAcc.enabled === baseAcc.enabled) {
+    clone.enabled = diskAcc.enabled
+    touched = true
+  }
+  if (baseAcc !== undefined && !sameJson(diskAcc.quotaUnavailable, baseAcc.quotaUnavailable) && sameJson(ourAcc.quotaUnavailable, baseAcc.quotaUnavailable)) {
+    if (diskAcc.quotaUnavailable === undefined) delete clone.quotaUnavailable
+    else clone.quotaUnavailable = diskAcc.quotaUnavailable
+    touched = true
+  }
+  if (baseAcc !== undefined && !sameJson(diskAcc.dedicatedGroups, baseAcc.dedicatedGroups) && sameJson(ourAcc.dedicatedGroups, baseAcc.dedicatedGroups)) {
+    if (diskAcc.dedicatedGroups === undefined) delete clone.dedicatedGroups
+    else clone.dedicatedGroups = [...diskAcc.dedicatedGroups]
+    touched = true
+  }
+  if (baseAcc !== undefined && diskAcc.useG1Credits !== baseAcc.useG1Credits && ourAcc.useG1Credits === baseAcc.useG1Credits) {
+    if (diskAcc.useG1Credits === undefined) delete clone.useG1Credits
+    else clone.useG1Credits = diskAcc.useG1Credits
+    touched = true
+  }
+  if ((diskAcc.aiCreditsUpdatedAt ?? 0) > (ourAcc.aiCreditsUpdatedAt ?? 0) && (diskAcc.aiCreditsUpdatedAt ?? 0) > (baseAcc?.aiCreditsUpdatedAt ?? 0)) {
+    clone.aiCreditsBalance = diskAcc.aiCreditsBalance
+    clone.aiCreditsUpdatedAt = diskAcc.aiCreditsUpdatedAt
+    touched = true
+  }
+  const dCredCd = diskAcc.creditsCooldown
+  const oCredCd = ourAcc.creditsCooldown
+  const bCredCd = baseAcc?.creditsCooldown
+  if (dCredCd && dCredCd.cooldownUntil > Date.now() && dCredCd.cooldownUntil > (oCredCd?.cooldownUntil ?? 0) && dCredCd.cooldownUntil !== (bCredCd?.cooldownUntil ?? 0)) {
+    clone.creditsCooldown = dCredCd
+    touched = true
+  }
+  if (baseAcc !== undefined && !sameJson(diskAcc.bankedResets, baseAcc.bankedResets) && sameJson(ourAcc.bankedResets, baseAcc.bankedResets)) {
+    if (diskAcc.bankedResets === undefined) delete clone.bankedResets
+    else clone.bankedResets = diskAcc.bankedResets
+    touched = true
+  }
+  return touched
 }
 
 function mergeAccountFromDisk(
@@ -111,28 +179,6 @@ function mergeAccountFromDisk(
       changed = true
     }
   }
-  const diskTos = Boolean(diskAcc.authRequired && isTerminalAuthError(diskAcc.authError))
-  const baseTos = Boolean(baseAcc?.authRequired && isTerminalAuthError(baseAcc.authError))
-  const adoptTos = diskTos && !baseTos && !ourAcc.authRequired
-  const adoptAcpTier =
-    diskAcc.planTierSource === 'acp'
-    && diskAcc.planTier !== undefined
-    && (diskAcc.planTier !== baseAcc?.planTier || baseAcc?.planTierSource !== 'acp')
-    && ourAcc.planTier === baseAcc?.planTier
-    && ourAcc.planTierSource === baseAcc?.planTierSource
-  const adoptEnabled =
-    baseAcc !== undefined
-    && typeof diskAcc.enabled === 'boolean'
-    && diskAcc.enabled !== baseAcc.enabled
-    && ourAcc.enabled === baseAcc.enabled
-  const adoptQuotaUnavail =
-    baseAcc !== undefined
-    && !sameJson(diskAcc.quotaUnavailable, baseAcc.quotaUnavailable)
-    && sameJson(ourAcc.quotaUnavailable, baseAcc.quotaUnavailable)
-  const adoptDedicated =
-    baseAcc !== undefined
-    && !sameJson(diskAcc.dedicatedGroups, baseAcc.dedicatedGroups)
-    && sameJson(ourAcc.dedicatedGroups, baseAcc.dedicatedGroups)
   let nextGateCleared = ourAcc.quotaGateClearedAt
   for (const [fam, dt] of Object.entries(diskAcc.quotaGateClearedAt ?? {}) as [ModelFamily, number | undefined][]) {
     if (typeof dt !== 'number') continue
@@ -143,12 +189,6 @@ function mergeAccountFromDisk(
       changed = true
     }
   }
-  if (
-    !changed && !adoptTos && !adoptAcpTier && !adoptEnabled && !adoptQuotaUnavail
-    && !adoptDedicated
-  ) {
-    return { acc: ourAcc, changed: false }
-  }
   const clone: ManagedAccount = {
     ...ourAcc,
     quotas: { ...nextQuot },
@@ -156,26 +196,10 @@ function mergeAccountFromDisk(
     ...(nextModelCd ? { modelCooldowns: { ...nextModelCd } } : {}),
     ...(nextGateCleared ? { quotaGateClearedAt: { ...nextGateCleared } } : {}),
   }
+  const scalarTouched = applyScalarDiskAdoptions(clone, ourAcc, diskAcc, baseAcc)
+  if (!changed && !scalarTouched) return { acc: ourAcc, changed: false }
   if (Object.keys(adoptedForReconcile).length > 0) {
     reconcileCooldownsFromQuota(clone, ourAcc.quotas, adoptedForReconcile, now)
-  }
-  if (adoptTos) {
-    clone.authRequired = true
-    clone.authError = diskAcc.authError
-    clone.authMarkedAt = diskAcc.authMarkedAt
-  }
-  if (adoptAcpTier) {
-    clone.planTier = diskAcc.planTier
-    clone.planTierSource = diskAcc.planTierSource
-  }
-  if (adoptEnabled) clone.enabled = diskAcc.enabled
-  if (adoptQuotaUnavail) {
-    if (diskAcc.quotaUnavailable === undefined) delete clone.quotaUnavailable
-    else clone.quotaUnavailable = diskAcc.quotaUnavailable
-  }
-  if (adoptDedicated) {
-    if (diskAcc.dedicatedGroups === undefined) delete clone.dedicatedGroups
-    else clone.dedicatedGroups = [...diskAcc.dedicatedGroups]
   }
   return { acc: clone, changed: true }
 }
@@ -242,6 +266,7 @@ export class PoolStore {
           const liveIds = new Set(parsed.accounts.map((a) => a.id))
           if (parsed.lastActiveAccountId && !liveIds.has(parsed.lastActiveAccountId)) parsed.lastActiveAccountId = undefined
           if (parsed.primaryAccountId && !liveIds.has(parsed.primaryAccountId)) parsed.primaryAccountId = undefined
+          if (parsed.activeCreditsAccountId && !liveIds.has(parsed.activeCreditsAccountId)) parsed.activeCreditsAccountId = undefined
           if (parsed.activeAccountIds) {
             for (const [fam, id] of Object.entries(parsed.activeAccountIds)) {
               if (!id || !liveIds.has(id)) delete parsed.activeAccountIds[fam as ModelFamily]
@@ -341,6 +366,13 @@ export class PoolStore {
               }
             }
           }
+          let nextCreditsActiveId = data.activeCreditsAccountId
+          if (base && onDisk.activeCreditsAccountId !== base.activeCreditsAccountId && data.activeCreditsAccountId === base.activeCreditsAccountId) {
+            nextCreditsActiveId = onDisk.activeCreditsAccountId && combinedIds.has(onDisk.activeCreditsAccountId)
+              ? onDisk.activeCreditsAccountId
+              : undefined
+            accountMerged = true
+          }
           if (foreign.length > 0 || accountMerged || adoptPrimaryDismissed || adoptPrimaryCleared) {
             const combined = adoptPrimaryCleared
               ? [
@@ -349,7 +381,12 @@ export class PoolStore {
                   ...foreign.filter((a) => !isPrimarySlotAccount(a)),
                 ]
               : [...nextAccounts, ...foreign]
-            merged = { ...data, accounts: combined, ...(nextActiveIds !== data.activeAccountIds ? { activeAccountIds: nextActiveIds } : {}) }
+            merged = {
+              ...data,
+              accounts: combined,
+              ...(nextActiveIds !== data.activeAccountIds ? { activeAccountIds: nextActiveIds } : {}),
+              ...(nextCreditsActiveId !== data.activeCreditsAccountId ? { activeCreditsAccountId: nextCreditsActiveId } : {}),
+            }
             if (adoptPrimaryCleared) {
               delete merged.primaryDismissed
               if (!merged.primaryAccountId) merged.primaryAccountId = foreign.find(isPrimarySlotAccount)?.id

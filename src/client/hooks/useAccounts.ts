@@ -4,11 +4,13 @@
 
 import type { ManagedAccount } from '../../common/pool-types.ts';
 import type { QuotaFamily } from '../../common/quota-bench.ts';
-import { postPool } from '../api.ts';
+import { moveUnifiedCredential, resolveUnifiedCredentialOrder } from '../../common/credential-order.ts';
+import { postJson, postPool } from '../api.ts';
 import type { StatusPayload } from '../status.ts';
 import type { ShowToast } from '../ui/Toast.ts';
 import type { Translator } from './useTranslation.ts';
 import { accountDisplayAlias, type AliasTranslator } from '../sections/account-alias.ts';
+import type { GeminiKeySavePayload } from '../../common/routing-types.ts';
 
 export interface AccountsDeps {
 	status: StatusPayload | null;
@@ -26,6 +28,8 @@ export interface AccountsDeps {
 export interface AccountActions {
 	reorderAccounts: (newIds: string[]) => Promise<void>;
 	moveAccount: (accId: string, delta: number) => Promise<void>;
+	reorderCredentials: (newTokens: string[]) => Promise<void>;
+	moveCredential: (token: string, delta: number) => Promise<void>;
 	setActiveAccount: (id: string, family?: QuotaFamily) => Promise<void>;
 	removeAccount: (id: string, alias: string) => Promise<void>;
 	toggleAccountEnabled: (acc: ManagedAccount) => Promise<void>;
@@ -34,6 +38,10 @@ export interface AccountActions {
 	saveProxy: (id: string) => Promise<void>;
 	saveAlias: (id: string) => Promise<void>;
 	clearCooldown: (id?: string, family?: QuotaFamily) => Promise<void>;
+	claimResetCard: (id: string, resetId: string) => Promise<void>;
+	setAccountCreditsOverride: (id: string, useG1Credits: boolean | null) => Promise<void>;
+	refreshAccountCredits: (id: string) => Promise<void>;
+	saveGeminiKey: (payload: GeminiKeySavePayload) => Promise<boolean>;
 }
 
 export function useAccounts(deps: AccountsDeps): AccountActions {
@@ -44,13 +52,14 @@ export function useAccounts(deps: AccountsDeps): AccountActions {
 		...reorderActions(deps, actionFailed),
 		...lifecycleActions(deps, actionFailed),
 		...quotaActions(deps, actionFailed),
+		...extrasActions(deps, actionFailed),
 	};
 }
 
 function reorderActions(
 	deps: AccountsDeps,
 	actionFailed: () => void,
-): Pick<AccountActions, 'reorderAccounts' | 'moveAccount'> {
+): Pick<AccountActions, 'reorderAccounts' | 'moveAccount' | 'reorderCredentials' | 'moveCredential'> {
 	const { status, refresh, showToast, setLoadingAction, t } = deps;
 
 	const reorderAccounts = async (newIds: string[]): Promise<void> => {
@@ -76,7 +85,30 @@ function reorderActions(
 		await reorderAccounts(ids);
 	};
 
-	return { reorderAccounts, moveAccount };
+	const reorderCredentials = async (newTokens: string[]): Promise<void> => {
+		setLoadingAction('pool:reorder');
+		const res = await postJson('/plugins/agy-link/config', { key: 'credentialOrder', value: newTokens });
+		setLoadingAction(null);
+		if (res && res.ok) {
+			await refresh();
+			showToast(t('account.reordered'), 'success');
+		} else {
+			actionFailed();
+		}
+	};
+
+	const moveCredential = async (token: string, delta: number): Promise<void> => {
+		const tokens = resolveUnifiedCredentialOrder(
+			(status?.pool?.accounts ?? []).map((a) => a.id),
+			(status?.geminiKeyPool?.keys ?? []).map((k) => k.id),
+			status?.credentialOrder,
+		).map((r) => r.token);
+		const next = moveUnifiedCredential(tokens, token, delta);
+		if (!next) return;
+		await reorderCredentials(next);
+	};
+
+	return { reorderAccounts, moveAccount, reorderCredentials, moveCredential };
 }
 
 function lifecycleActions(
@@ -218,21 +250,7 @@ function quotaActions(
 				showToast(t('warmup.alreadyRunning'), 'info');
 				return;
 			}
-			if (res?.pending === true) {
-				showToast(t('warmup.started'), 'info');
-				return;
-			}
-			const results: any[] = Array.isArray(res.results) ? res.results : [];
-			const skippedCount = results.filter((r) => r.skipped).length;
-			const successCount = results.filter((r) => r.success && !r.skipped).length;
-			const failedCount = results.length - skippedCount - successCount;
-			if (successCount > 0) {
-				showToast(id ? t('warmup.success') : t('warmup.allSuccess'), 'success');
-			} else if (skippedCount > 0 && failedCount === 0) {
-				showToast(t('warmup.skipped'), 'info');
-			} else {
-				actionFailed();
-			}
+			showToast(t('warmup.started'), 'info');
 		} finally {
 			setLoadingAction(null);
 		}
@@ -270,4 +288,88 @@ function quotaActions(
 	};
 
 	return { refreshQuota, warmupAccount, saveProxy, clearCooldown };
+}
+
+function extrasActions(
+	deps: AccountsDeps,
+	actionFailed: () => void,
+): Pick<AccountActions, 'claimResetCard' | 'setAccountCreditsOverride' | 'refreshAccountCredits' | 'saveGeminiKey'> {
+	const { refresh, showToast, setLoadingAction, t } = deps;
+
+	const claimResetCard = async (id: string, resetId: string): Promise<void> => {
+		setLoadingAction(`claimReset:${id}:${resetId}`);
+		try {
+			const res = await postPool('claim-reset', { id, resetId });
+			if (res === null || res?.ok === false) {
+				showToast(typeof res?.error === 'string' && res.error ? res.error : t('api.genericError'), 'error');
+				return;
+			}
+			await refresh();
+			showToast(t('account.resetClaimed'), 'success');
+		} finally {
+			setLoadingAction(null);
+		}
+	};
+
+	const setAccountCreditsOverride = async (id: string, useG1Credits: boolean | null): Promise<void> => {
+		setLoadingAction(`credits:${id}`);
+		try {
+			const res = await postPool('credits', { id, useG1Credits });
+			if (res === null || res?.ok === false) {
+				actionFailed();
+				return;
+			}
+			await refresh();
+			showToast(t('account.creditsSaved'), 'success');
+		} finally {
+			setLoadingAction(null);
+		}
+	};
+
+	const refreshAccountCredits = async (id: string): Promise<void> => {
+		setLoadingAction(`creditsCheck:${id}`);
+		try {
+			const res = await postPool('credits', { id, refresh: true });
+			if (res === null || res?.ok === false) {
+				actionFailed();
+				return;
+			}
+			await refresh();
+			showToast(
+				typeof res.balance === 'number'
+					? t('account.creditsBalanceToast', { count: res.balance })
+					: t('account.creditsCheckUnavailable'),
+				typeof res.balance === 'number' ? 'success' : 'info',
+			);
+		} finally {
+			setLoadingAction(null);
+		}
+	};
+
+	const saveGeminiKey = async (payload: GeminiKeySavePayload): Promise<boolean> => {
+		setLoadingAction('config:geminiKey');
+		try {
+			const res = await postJson('/plugins/agy-link/config/gemini-key', payload as Record<string, unknown>);
+			if (res === null || res?.ok === false) {
+				showToast(typeof res?.error === 'string' && res.error ? res.error : t('api.genericError'), 'error');
+				return false;
+			}
+			await refresh();
+			const msg = payload.action === 'add'
+				? t('geminiKey.keyAdded')
+				: payload.action === 'remove'
+					? t('geminiKey.keyRemoved')
+					: payload.action === 'clear-cooldown'
+						? t('geminiKey.cooldownCleared')
+						: (payload.action === 'update' || payload.action === 'enable' || payload.action === 'set-active' || payload.action === 'reorder')
+							? t('geminiKey.keyUpdated')
+							: payload.clear ? t('geminiKey.cleared') : t('geminiKey.saved');
+			showToast(msg, 'success');
+			return true;
+		} finally {
+			setLoadingAction(null);
+		}
+	};
+
+	return { claimResetCard, setAccountCreditsOverride, refreshAccountCredits, saveGeminiKey };
 }

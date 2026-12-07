@@ -4,8 +4,7 @@
 import { test } from 'node:test'
 import assert from 'node:assert/strict'
 import { agyLogTailText, withRunLogTail } from '../../src/provider/failure-log-tail.ts'
-import { Err } from '../../src/common/types.ts'
-import { defaultConfig } from '../../src/common/types/config.ts'
+import { defaultConfig, Err } from '../../src/common/types.ts'
 import { oneshotEnv } from '../../src/host/oneshot.ts'
 
 const RUN_LOG = [

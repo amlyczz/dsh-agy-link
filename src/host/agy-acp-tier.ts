@@ -9,13 +9,12 @@ import type { ChildProcess } from 'node:child_process'
 import { tmpdir } from 'node:os'
 import type { AccountPlanTier, ManagedAccount } from '../common/pool-types.ts'
 import { parseAcpPlanTier } from '../common/plan-tier.ts'
-import { CLI_USAGE_TIMEOUT_RETRY_MS } from '../common/timeouts.ts'
 import { spawnAcpChild } from '../features/acp/spawn.ts'
 import { consoleOutputEncoding, makeLineDecoder } from '../runtime/agy/console.ts'
-import { supportsSshIsolation, withAgyQuietEnv } from '../runtime/agy/env.ts'
+import { withAgyQuietEnv } from '../runtime/agy/env.ts'
 import { killTree } from '../runtime/agy/process.ts'
 import { preemptAgyAutoUpdate } from './auto-updater.ts'
-import { acquireCrossProcessSlotLock, credentialSlotMutex } from './credential-slot.ts'
+import { runWithCliSlotGate } from './cli-slot-gate.ts'
 
 export interface ReadAgyAcpPlanTierOptions {
   bin: string
@@ -187,52 +186,16 @@ export interface ProbeCliPlanTierDeps {
  * credential-slot lock gating and per-account timeout cooldown as `/usage`.
  */
 export async function probeCliPlanTierWithGate(deps: ProbeCliPlanTierDeps): Promise<AccountPlanTier | null> {
-  const { account, bin, skipUntil } = deps
-  if (!bin) return null
-  if (Date.now() < (skipUntil.get(account.id) ?? 0)) return null
   const reader = deps.readTier ?? readAgyAcpPlanTier
-  const isIsolated = Boolean(account.dir && !account.systemHome)
-  if (isIsolated) {
-    const canIsolateCli =
-      supportsSshIsolation(deps.agyVersion) ||
-      (process.platform !== 'win32' && account.quotaUnavailable?.reason === 'no_summary_access')
-    if (!canIsolateCli) return null
-    if (!(await deps.prepareCliToken(account, false))) return null
-    const tier = await reader({ bin, env: deps.env, preemptAutoUpdate: deps.preemptAutoUpdate })
-    if (tier === null) skipUntil.set(account.id, Date.now() + CLI_USAGE_TIMEOUT_RETRY_MS)
-    else skipUntil.delete(account.id)
-    return tier
-  }
-
-  let releaseMutex: (() => void) | null = null
-  let releaseFileLock: (() => void) | null = null
-  if (process.platform === 'win32') {
-    try {
-      releaseMutex = await credentialSlotMutex.acquire({
-        timeoutMs: 4_000,
-        pollMs: 500,
-        shouldProceed: () => true,
-      })
-      if (deps.poolDir) {
-        releaseFileLock = await acquireCrossProcessSlotLock(deps.poolDir, {
-          timeoutMs: 4_000,
-          holder: 'acp-tier-probe',
-        })
-      }
-    } catch {
-      releaseMutex?.()
-      return null
-    }
-  }
-  try {
-    if (!(await deps.cliSlotHoldsAccount(account))) return null
-    if (!(await deps.prepareCliToken(account, true))) return null
-    const tier = await reader({ bin, env: deps.env, preemptAutoUpdate: deps.preemptAutoUpdate })
-    if (tier === null) skipUntil.set(account.id, Date.now() + CLI_USAGE_TIMEOUT_RETRY_MS)
-    else skipUntil.delete(account.id)
-    return tier
-  } finally {
-    try { releaseFileLock?.() } catch { /* ignore */ }
-    releaseMutex?.()
-  }
+  return runWithCliSlotGate({
+    account: deps.account,
+    bin: deps.bin,
+    agyVersion: deps.agyVersion,
+    holder: 'acp-tier-probe',
+    skipUntil: deps.skipUntil,
+    poolDir: deps.poolDir,
+    cliSlotHoldsAccount: deps.cliSlotHoldsAccount,
+    prepareCliToken: deps.prepareCliToken,
+    run: () => reader({ bin: deps.bin!, env: deps.env, preemptAutoUpdate: deps.preemptAutoUpdate }),
+  })
 }

@@ -51,7 +51,7 @@ export function WarmupStatusBar(props: {
 				padding: '2px 7px',
 				gap: '5px',
 				color: '#f97316',
-				borderColor: 'rgba(249, 115, 22, 0.35)',
+				border: '1px solid rgba(249, 115, 22, 0.35)',
 				background: 'rgba(249, 115, 22, 0.08)',
 				maxWidth: '100%',
 				overflow: 'hidden',

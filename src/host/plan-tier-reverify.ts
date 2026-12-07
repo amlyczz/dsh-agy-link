@@ -12,20 +12,23 @@
 export const ACP_TIER_REVERIFY_MS = 24 * 60 * 60_000
 
 export interface PlanTierReverify {
-  /** True when `accountId` has never been verified, or its window has elapsed. */
-  (accountId: string): boolean
+  /** True when `accountId` has never been verified, or its window has elapsed (checks persisted timestamp too). */
+  (accountId: string, persistedVerifiedAt?: number): boolean
   /** Record that `accountId` was just verified by `agy acp`. */
   markVerified(accountId: string): void
   /** Drop an account's state (it was removed from the pool). */
   forget(accountId: string): void
 }
 
-/** In-memory, per-account windows over an injectable clock. */
+/** In-memory + persisted-timestamp per-account windows over an injectable clock. */
 export function createPlanTierReverify(now: () => number = Date.now, windowMs = ACP_TIER_REVERIFY_MS): PlanTierReverify {
   const verifiedAt = new Map<string, number>()
-  const isDue = (accountId: string): boolean => {
-    const at = verifiedAt.get(accountId)
-    return at === undefined || now() - at >= windowMs
+  const isDue = (accountId: string, persistedVerifiedAt?: number): boolean => {
+    const hasMem = verifiedAt.has(accountId)
+    if (!hasMem && persistedVerifiedAt === undefined) return true
+    const memAt = verifiedAt.get(accountId) ?? 0
+    const latest = Math.max(memAt, persistedVerifiedAt ?? 0)
+    return now() - latest >= windowMs
   }
   return Object.assign(isDue, {
     markVerified: (accountId: string) => {

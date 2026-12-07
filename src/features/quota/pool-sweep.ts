@@ -150,7 +150,7 @@ export async function sweepPoolQuotas(deps: PoolSweepDeps, force = false): Promi
   // Even on manual force refresh, never touch disabled or terminally TOS-banned
   // accounts: knocking on a banned account from the same proxy egress risks
   // correlating sibling accounts.
-  accounts = accounts.filter((acc) => acc.enabled && !isTerminalAuthError(acc.authError))
+  accounts = accounts.filter((acc) => acc.enabled && !isTerminalAuthError(acc.authError) && acc.quotaUnavailable?.reason !== 'tos_violation')
   const nextForceGapMs = (): number =>
     deps.forceStaggerMs?.() ??
     (process.env.NODE_TEST_CONTEXT !== undefined ? 0 : 400 + Math.floor(Math.random() * 450))

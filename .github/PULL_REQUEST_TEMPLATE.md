@@ -10,7 +10,7 @@
 
 - [ ] Implementation
 - [ ] Tests (node --test; fixtures under test/)
-- [ ] Docs updated (README.md — bilingual, 中文 first / docs/)
+- [ ] Docs / specs updated (user-facing: README.md / docs/; engineering invariants: .spec/)
 - [ ] `npm run check` + `npm test` + `npm run build` green
 
 ## Safety check

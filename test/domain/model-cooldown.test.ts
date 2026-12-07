@@ -10,10 +10,13 @@ import assert from 'node:assert/strict'
 import { mkdtempSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
-import { defaultConfig } from '../../src/common/types.ts'
+import { defaultConfig, type AgyEvent } from '../../src/common/types.ts'
+import type { StreamChunk } from '@deepseek-ai/dsh-llm'
 import { baseModelSlug, type ManagedAccount } from '../../src/common/pool-types.ts'
 import { isModelQuotaClear } from '../../src/domain/accounts/selection.ts'
 import { AccountPoolManager } from '../../src/host/pool.ts'
+import { createPoolQuotaHooks } from '../../src/provider/quota-failover.ts'
+import { runViaAdapter } from '../../src/features/image/adapter-runner.ts'
 import { ImageService } from '../../src/features/image/service.ts'
 
 const IMAGE = 'gemini-3.1-flash-image'
@@ -172,6 +175,104 @@ describe('ImageService model-scoped rotation', () => {
       assert.equal(pool.getActiveAccountId('google'), pointerBefore, 'the global sticky pointer must not move')
       assert.equal(pool.getAccount(a.id)?.cooldowns.google, undefined, 'no family cooldown')
       assert.ok(pool.getAccount(a.id)?.modelCooldowns?.[baseModelSlug(IMAGE)], 'only the image model cools down')
+    } finally {
+      rmSync(root, { recursive: true, force: true })
+    }
+  })
+
+  test('preserves full quota reset window from chunked IMAGE_ERROR and avoids premature onModelSuccess', async () => {
+    const root = mkdtempSync(join(tmpdir(), 'agy-img-chunked-429-'))
+    try {
+      const { pool, a, b } = twoAccounts(root)
+      pool.markAccountActive(a.id, 'google')
+      const okImg = pngFile(root)
+      const hooks = createPoolQuotaHooks(pool)
+      const successCalls: string[] = []
+      let attempts = 0
+      const fullErr =
+        'Encountered error in tool execution: image generation quota exceeded, try again later: '
+        + 'transport error (ResourceExhausted, HTTP 429): You have exhausted your capacity on this model. '
+        + 'Your quota will reset after 6h2m58s.: RESOURCE_EXHAUSTED (code 429): '
+        + 'You have exhausted your capacity on this model. Your quota will reset after 6h2m58s.'
+
+      const service = new ImageService({
+        cfg: () => ({ ...defaultConfig(), imageRetries: 0, imageModel: DRIVER }),
+        bin: () => '/fake/agy',
+        poolQuotaHops: hooks.poolQuotaHops,
+        imageQuotaModel: () => IMAGE,
+        onQuotaExhausted: hooks.onQuotaExhausted,
+        onModelSuccess: (accId, quotaModel) => {
+          successCalls.push(accId)
+          hooks.onModelSuccess(accId, quotaModel)
+        },
+        run: (call) =>
+          runViaAdapter(
+            {
+              async *stream(options) {
+                attempts++
+                const opts = options as unknown as Record<string, unknown>
+                const onAccount = opts.agyOnAccount as (info: { id?: string; home?: string }) => void
+                const onEvent = opts.agyOnEvent as (ev: AgyEvent) => void
+                const usable = pool
+                  .getAccounts()
+                  .find((acc) => acc.enabled && isModelQuotaClear(acc, 'google', IMAGE, Date.now()) && !(call.excludeAccountIds ?? []).includes(acc.id))
+                assert.ok(usable, 'must still have a usable account')
+                onAccount({ id: usable.id, home: root })
+                if (attempts === 1) {
+                  onEvent({ kind: 'step', stepKey: 's1', stepKind: 'text', text: 'IMAGE_ERROR=Encounter', fragment: true })
+                  onEvent({ kind: 'step', stepKey: 's1', stepKind: 'text', text: fullErr.slice('Encounter'.length), fragment: true })
+                  yield { type: 'text-delta', index: 0, text: 'IMAGE_ERROR=Encounter' } as unknown as StreamChunk
+                  yield { type: 'text-delta', index: 0, text: fullErr.slice('Encounter'.length) } as unknown as StreamChunk
+                } else {
+                  yield { type: 'text-delta', index: 0, text: 'IMAGE_PATH=' + okImg } as unknown as StreamChunk
+                }
+                yield { type: 'finish', reason: { kind: 'stop' } } as unknown as StreamChunk
+              },
+            },
+            call,
+          ),
+      })
+
+      const beforeMs = Date.now()
+      const res = await service.generate({ prompt: 'a cat' })
+      assert.equal(res.ok, true, res.error)
+      assert.equal(attempts, 2)
+      assert.deepEqual(successCalls, [b.id], 'failed ok:true 429 attempt must not invoke onModelSuccess')
+      const cd = pool.getAccount(a.id)?.modelCooldowns?.[baseModelSlug(IMAGE)]
+      assert.ok(cd, 'chunked 429 must record modelCooldown')
+      const remainingMs = cd.cooldownUntil - beforeMs
+      assert.ok(remainingMs > 5 * 3600_000, 'reset duration (~6h) must survive chunking rather than falling back to 15m; got ' + remainingMs + 'ms')
+    } finally {
+      rmSync(root, { recursive: true, force: true })
+    }
+  })
+
+  test('does not clear an existing modelCooldown when an ok:true run fails without a valid artifact', async () => {
+    const root = mkdtempSync(join(tmpdir(), 'agy-img-fail-no-clear-'))
+    try {
+      const { pool, a } = twoAccounts(root)
+      pool.recordModelFailure(a.id, IMAGE, 'prior 429', new Date(Date.now() + 3600_000).toISOString())
+      const hooks = createPoolQuotaHooks(pool)
+
+      const service = new ImageService({
+        cfg: () => ({ ...defaultConfig(), imageRetries: 0, imageModel: DRIVER }),
+        bin: () => '/fake/agy',
+        imageQuotaModel: () => IMAGE,
+        onModelSuccess: hooks.onModelSuccess,
+        run: async () => ({
+          ok: true,
+          text: 'IMAGE_ERROR=some tool failure',
+          accountId: a.id,
+          toolCalls: [],
+          subagents: [],
+          durationMs: 5,
+        }),
+      })
+
+      const res = await service.generate({ prompt: 'a cat' })
+      assert.equal(res.ok, false)
+      assert.equal(res.code, 'IMAGE_TOOL_ERROR')
+      assert.ok(pool.getAccount(a.id)?.modelCooldowns?.[baseModelSlug(IMAGE)], 'failed run must not clear pre-existing modelCooldown')
     } finally {
       rmSync(root, { recursive: true, force: true })
     }

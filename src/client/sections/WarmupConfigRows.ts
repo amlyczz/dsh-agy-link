@@ -93,7 +93,20 @@ export function warmupConfigRows(props: WarmupConfigProps): unknown[] {
 		{ id: 'both', label: t('config.warmupWindowBoth') },
 	];
 	const current = status.warmupWindows ?? 'weekly';
+	const emptyModels = (status.warmupModels ?? []).length === 0;
 	return [
+		status.autoWarmup === true && emptyModels ? h('div', {
+			key: 'warmup-empty-warn',
+			style: {
+				padding: '6px 9px',
+				borderRadius: '6px',
+				background: 'var(--agy-warn-bg)',
+				color: 'var(--agy-warn-text)',
+				border: '1px solid var(--agy-warn-border)',
+				fontSize: '11.5px',
+				fontWeight: 600,
+			},
+		}, t('warmup.emptyModelsWarn')) : null,
 		h(Row, {
 			key: 'warmup-windows',
 			left: rowCaption(t('config.warmupWindows'), t('config.warmupWindowsDesc')),

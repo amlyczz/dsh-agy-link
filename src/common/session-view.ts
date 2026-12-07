@@ -21,6 +21,7 @@ import {
   type AccountPoolData,
   type ManagedAccount,
   type ModelFamily,
+  type RouteTier,
 } from './pool-types.ts'
 import { isFamilyCooling, QUOTA_FAMILIES, type QuotaFamily } from './quota-bench.ts'
 
@@ -54,6 +55,12 @@ export interface SessionView {
   stale: boolean
   cooling: boolean
   eligible: boolean
+  /** Waterfall tier currently serving this session (`pool_free` / `pool_credits` / `gemini_api_key`). */
+  routeTier?: RouteTier
+  /** True when the session is currently running on a fallback tier (`pool_credits` or `gemini_api_key` in `pool_fallback`). */
+  fallback?: boolean
+  /** Cached AI Credits balance when serving L2 `pool_credits`. */
+  creditsBalance?: number | null
 }
 
 export const EMPTY_SESSION_VIEW: SessionView = {

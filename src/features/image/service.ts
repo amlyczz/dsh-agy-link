@@ -248,9 +248,6 @@ export class ImageService {
       }
 
       const reply = res.ok ? parseImageReply(res.text) : { error: undefined }
-      if (res.ok && quotaModel !== '' && res.accountId !== undefined && res.accountId !== '') {
-        this.deps.onModelSuccess?.(res.accountId, quotaModel)
-      }
       const quotaErr = detectHardQuotaError(res, reply.error)
       if (quotaErr !== null) {
         last = { ...last, ok: false, code: 'NO_ACCOUNT', error: quotaErr }
@@ -331,6 +328,10 @@ export class ImageService {
         return last
       }
 
+      if (quotaModel !== '' && res.accountId !== undefined && res.accountId !== '') {
+        this.deps.onModelSuccess?.(res.accountId, quotaModel)
+      }
+
       let finalPath = validated.path
       if (req.outPath !== undefined && req.outPath.trim() !== '') {
         try {
@@ -351,7 +352,7 @@ export class ImageService {
         model: target.model,
         effort,
         durationMs: last.durationMs,
-        attempt,
+        attempt: last.attempts,
         ...(res.conversationId === undefined ? {} : { conversationId: res.conversationId }),
         ...(res.accountId === undefined ? {} : { accountId: res.accountId }),
       })

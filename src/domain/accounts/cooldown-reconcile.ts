@@ -38,17 +38,25 @@ function windowRolledOver(
   newFraction: number | undefined,
   lowThreshold: number,
   cdRecordedAt: number | undefined,
+  now: number,
 ): boolean {
   if (typeof newFraction === 'number' && newFraction <= lowThreshold) return false
   const newResetMs = parseIsoMs(newResetStr)
   if (newResetMs === null) return false
   const prevResetMs = parseIsoMs(prevResetStr)
-  if (prevResetMs !== null && newResetMs - prevResetMs > QUOTA_WINDOW_MATCH_TOLERANCE_MS) {
+  if (
+    prevResetMs !== null &&
+    newResetMs - prevResetMs > QUOTA_WINDOW_MATCH_TOLERANCE_MS &&
+    (cdRecordedAt === undefined || newResetMs > cdRecordedAt)
+  ) {
     return true
   }
   if (cdRecordedAt !== undefined) {
     const windowStartMs = newResetMs - windowMs
-    if (cdRecordedAt < windowStartMs - QUOTA_WINDOW_MATCH_TOLERANCE_MS) {
+    if (
+      windowStartMs <= now + QUOTA_WINDOW_MATCH_TOLERANCE_MS &&
+      cdRecordedAt < windowStartMs - QUOTA_WINDOW_MATCH_TOLERANCE_MS
+    ) {
       return true
     }
   }
@@ -94,6 +102,7 @@ function isCooldownSuperseded(
     newQuota.remainingFraction,
     LOW_QUOTA_5H,
     cd.recordedAt,
+    now,
   )
   const rolledWeekly = windowRolledOver(
     prevQuota?.weeklyResetTime,
@@ -102,6 +111,7 @@ function isCooldownSuperseded(
     newQuota.weeklyFraction,
     LOW_QUOTA_WEEKLY,
     cd.recordedAt,
+    now,
   )
   const recovered5h =
     typeof prevQuota?.remainingFraction === 'number' &&
@@ -155,15 +165,25 @@ function reconcileModelCooldowns(
     if (numericFractions.length === 0) continue
     const minRemaining = Math.min(...numericFractions)
     const repReset = matched.find((m) => typeof m.resetTime === 'string' && m.resetTime !== '')?.resetTime
+    const repResetMs = parseIsoMs(repReset)
+    const isWeeklyScoped = repResetMs !== null && repResetMs - now > FIVE_HOUR_WINDOW_MS + 30 * 60_000
     const syntheticNew: FamilyQuotaInfo = {
-      remainingFraction: minRemaining,
-      ...(repReset !== undefined ? { resetTime: repReset } : {}),
+      ...(isWeeklyScoped
+        ? { weeklyFraction: minRemaining, ...(repReset !== undefined ? { weeklyResetTime: repReset } : {}) }
+        : { remainingFraction: minRemaining, ...(repReset !== undefined ? { resetTime: repReset } : {}) }),
       ...(newQuota.updatedAt !== undefined ? { updatedAt: newQuota.updatedAt } : {}),
     }
     const syntheticPrev: FamilyQuotaInfo | undefined = prevMatched
       ? {
-          ...(prevMatched.remainingFraction !== undefined ? { remainingFraction: prevMatched.remainingFraction } : {}),
-          ...(prevMatched.resetTime !== undefined ? { resetTime: prevMatched.resetTime } : {}),
+          ...(isWeeklyScoped
+            ? {
+                ...(prevMatched.remainingFraction !== undefined ? { weeklyFraction: prevMatched.remainingFraction } : {}),
+                ...(prevMatched.resetTime !== undefined ? { weeklyResetTime: prevMatched.resetTime } : {}),
+              }
+            : {
+                ...(prevMatched.remainingFraction !== undefined ? { remainingFraction: prevMatched.remainingFraction } : {}),
+                ...(prevMatched.resetTime !== undefined ? { resetTime: prevMatched.resetTime } : {}),
+              }),
           ...(prevQuota?.updatedAt !== undefined ? { updatedAt: prevQuota.updatedAt } : {}),
         }
       : undefined

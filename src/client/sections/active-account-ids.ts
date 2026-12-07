@@ -42,7 +42,7 @@ export function resolveFamilyPinnedIds(
 			optimisticActiveByFamily?.[fam] ??
 			(fam === 'google' ? optimisticActiveId ?? undefined : undefined) ??
 			(fam === 'google'
-				? (pool?.activeAccountId ?? pool?.activeAccountIds?.google ?? pool?.lastActiveAccountId)
+				? (pool?.activeAccountIds?.google ?? pool?.lastActiveAccountId)
 				: pool?.activeAccountIds?.[fam]);
 	}
 	return out;

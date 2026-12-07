@@ -42,6 +42,9 @@ export class AccountAuthFlags {
     if (data.lastActiveAccountId === id) {
       data.lastActiveAccountId = undefined
     }
+    if (data.activeCreditsAccountId === id) {
+      data.activeCreditsAccountId = undefined
+    }
     if (data.activeAccountIds) {
       for (const [fam, accId] of Object.entries(data.activeAccountIds)) {
         if (accId === id) delete data.activeAccountIds[fam as ModelFamily]
@@ -103,6 +106,12 @@ export class AccountAuthFlags {
     delete acc.authError
     delete acc.authMarkedAt
     delete acc.authReverifyAttempts
+    if (
+      force &&
+      (unavail === 'auth' || unavail === 'validation_required' || unavail === 'tos_violation')
+    ) {
+      delete acc.quotaUnavailable
+    }
     this.deps.authStrikes.delete(id)
     this.deps.persist()
   }
@@ -137,7 +146,7 @@ export class AccountAuthFlags {
     const healed: string[] = []
     for (const acc of data.accounts) {
       if (!acc.authRequired) continue
-      if (isTerminalAuthError(acc.authError)) continue
+      if (isTerminalAuthError(acc.authError) || isValidationRequiredAuthError(acc.authError)) continue
       const reason = acc.quotaUnavailable?.reason
       if (reason === 'validation_required' || reason === 'tos_violation') continue
       const markedAt = typeof acc.authMarkedAt === 'number' ? acc.authMarkedAt : 0

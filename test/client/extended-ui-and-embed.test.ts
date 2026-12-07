@@ -350,6 +350,7 @@ test('client sections (EcosystemPanel, RuntimeControlsRows, ImageSettingsRows, W
       agent: 'rev',
       imageModel: 'gemini-4-hydrogen',
       imageEffort: 'medium',
+      mcpBridge: true,
     }
 
     const runtimeHtml = renderToStaticMarkup(createElement(RuntimeControlsSection as never, { t, status, loadingAction: null, setCfg }))
@@ -357,6 +358,8 @@ test('client sections (EcosystemPanel, RuntimeControlsRows, ImageSettingsRows, W
     assert.match(runtimeHtml, /config\.permissionMode/)
     assert.match(runtimeHtml, /config\.mcpScopeAll/)
     assert.match(runtimeHtml, /config\.mcpScopeHostOnly/)
+    const runtimeOffHtml = renderToStaticMarkup(createElement(RuntimeControlsSection as never, { t, status: { ...status, mcpBridge: false }, loadingAction: null, setCfg }))
+    assert.equal(runtimeOffHtml.includes('config.mcpScopeAll'), false)
 
     const imageRowHtml = renderToStaticMarkup(createElement('div', null, renderImageRow(
       t,

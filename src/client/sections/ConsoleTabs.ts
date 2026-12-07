@@ -2,6 +2,7 @@
 // Separates high-frequency account/quota controls from model/orchestrator setup,
 // translation/image assistants, and low-frequency runtime/ecosystem settings.
 import type { AccountPoolData, ManagedAccount } from '../../common/pool-types.ts';
+import type { AuthMode } from '../../common/routing-types.ts';
 import type { QuotaFamily } from '../../common/quota-bench.ts';
 import { isOrchestratorModel } from '../../common/orchestrator.ts';
 import { modelMatches } from '../../common/pool-types.ts';
@@ -13,28 +14,32 @@ import {
 	type EffortLabels,
 } from '../config-options.ts';
 import type { Translator } from '../hooks/useTranslation.ts';
-import { h } from '../react.ts';
+import { h, useState } from '../react.ts';
 import { isUiVisible, type CatalogModelView, type StatusPayload } from '../status.ts';
 import { S } from '../styles.ts';
+import { uiIcon } from '../icons.ts';
 import { Button } from '../ui/Button.ts';
 import { Row, rowCaption } from '../ui/Row.ts';
 import { segGroup } from '../ui/SegGroup.ts';
 import { Select } from '../ui/Select.ts';
+import { Spinner } from '../ui/Spinner.ts';
 import type { ToastType } from '../ui/Toast.ts';
 import { AccountsPanel, type AccountsPanelHandlers } from './AccountsPanel.ts';
 import { renderBtwRow } from './BtwSettingsRows.ts';
 import { renderPoolWideCatalogRow } from './CatalogRows.ts';
+import { ConversationsStorageRow } from './ConversationsStorageRow.ts';
 import { EcosystemPanel } from './EcosystemPanel.ts';
 import { renderImageRow } from './ImageSettingsRows.ts';
 import { ModelsPanel } from './ModelsPanel.ts';
 import { renderOrchestratorRows } from './OrchestratorSettingsRows.ts';
+import { renderRoutingScheduleRows } from './RoutingPolicyRows.ts';
 import {
 	RuntimeControlsSection,
+	renderBoolConfigRow,
 	renderImageToolRow,
 	renderSyncCustomizationsRow,
 } from './RuntimeControlsRows.ts';
 import { renderHeaderBadgeRow, renderOrchestrationVisibilityRows, renderTranslateVisibilityRows } from './VisibilityRows.ts';
-import { warmupConfigRows } from './WarmupConfigRows.ts';
 import { WarmupStatusBar } from './WarmupStatusBar.ts';
 
 export type ConsoleTabId = 'accounts' | 'models' | 'features' | 'runtime';
@@ -71,6 +76,13 @@ export interface ConsoleTabsProps {
 	setHiddenModels: (ids: ReadonlyArray<string>) => Promise<void>;
 	copyImageCommand: () => void;
 	showToast: (text: string, type?: ToastType) => void;
+	addingAccount?: boolean;
+	isWarmupAllBusy?: boolean;
+	isRefreshAllBusy?: boolean;
+	onAddAccount?: () => void;
+	onAddApiKey?: () => void;
+	onWarmupAll?: () => void;
+	onRefreshAll?: () => void;
 }
 
 function sectionCard(key: string, title: string, children: unknown[], rightHead?: unknown): unknown {
@@ -151,14 +163,72 @@ export function renderConsoleTabBar(params: {
 	);
 }
 
+function SlashDocsDisclosure(props: { t: Translator }): unknown {
+	const { t } = props;
+	const [open, setOpen] = useState(false);
+	return h('div', { style: { display: 'flex', flexDirection: 'column', gap: '6px' } },
+		h('button', {
+			type: 'button',
+			className: 'agy-disclosure-btn',
+			onClick: () => setOpen((v) => !v),
+		}, `${t('slash.docsToggle')} ${open ? '▾' : '▸'}`),
+		open ? h('div', { style: { display: 'flex', flexDirection: 'column', gap: '8px' } },
+			h(Row, {
+				key: 'slash-direct',
+				left: rowCaption(t('slash.directTitle'), t('slash.directDesc')),
+				right: h('code', { style: { fontSize: '11px', color: 'var(--agy-text-secondary)', wordBreak: 'break-word' } }, t('slash.directList')),
+			}),
+			h(Row, {
+				key: 'slash-meta',
+				left: rowCaption(t('slash.metaTitle'), t('slash.metaDesc')),
+				right: h('code', { style: { fontSize: '11px', color: 'var(--agy-text-secondary)', wordBreak: 'break-word' } }, t('slash.metaList')),
+			}),
+		) : null,
+	);
+}
+
+function renderAccountsToolbar(p: ConsoleTabsProps): unknown {
+	const { t } = p;
+	return h('div', { className: 'agy-toolbar' },
+		h('div', { className: 'agy-header-actions', style: { display: 'flex', gap: '6px', alignItems: 'center', flexWrap: 'wrap', maxWidth: '100%' } },
+			(!p.addingAccount && p.onAddAccount) ? h(Button, {
+				variant: 'primary', size: 'sm', className: 'agy-btn',
+				style: { gap: '5px', height: '28px', padding: '3px 10px', fontSize: '12px' },
+				onClick: p.onAddAccount,
+			}, uiIcon('plus', 12, '#ffffff'), ` ${t('account.addCredential')}`) : null,
+			p.onWarmupAll ? h(Button, {
+				variant: 'default', size: 'sm', className: 'agy-btn',
+				style: { gap: '5px', height: '28px', padding: '3px 10px', fontSize: '12px' },
+				disabled: p.isWarmupAllBusy === true,
+				onClick: p.onWarmupAll,
+			}, ...(p.isWarmupAllBusy ? [Spinner(), t('header.warmingUp')] : [uiIcon('flame', 12, '#f97316'), ` ${t('header.warmup')}`])) : null,
+			p.onRefreshAll ? h(Button, {
+				variant: 'default', size: 'sm', className: 'agy-btn',
+				style: { gap: '5px', height: '28px', padding: '3px 10px', fontSize: '12px' },
+				disabled: p.isRefreshAllBusy === true,
+				onClick: p.onRefreshAll,
+			}, ...(p.isRefreshAllBusy ? [Spinner(), t('header.refreshing')] : [uiIcon('refresh', 12, 'var(--agy-text-btn)'), ` ${t('header.refreshQuota')}`])) : null,
+		),
+	);
+}
+
 function renderAccountsTab(p: ConsoleTabsProps): unknown {
-	const { t, status, pool, accounts, loadingAction, setCfg, setMode } = p;
+	const { t, status, pool, accounts, loadingAction, setCfg } = p;
+	const curMode: AuthMode = status.authMode === 'gemini_api_key'
+		? 'gemini_api_key'
+		: (status.authMode === 'pool_fallback' ? 'pool_fallback' : 'google_pool');
+	const geminiKeys = status.geminiKeyPool?.keys ?? [];
+	const activeGeminiKeyId = status.geminiKeyPool?.activeKeyId ?? status.geminiKeyPool?.resolvedActiveKeyId;
+	const pinnedGeminiKeyId = status.geminiKeyPool?.activeKeyId;
+	const geminiKeyManualPinAt = status.geminiKeyPool?.manualPinAt;
+	const totalCredentials = accounts.length + geminiKeys.length;
 
 	return h('div', { style: { display: 'flex', flexDirection: 'column', gap: '10px' } },
+		renderAccountsToolbar(p),
 		p.addAccountSection,
 		h('div', { style: { display: 'flex', alignItems: 'center', justifyContent: 'space-between', padding: '0 2px', gap: '8px', flexWrap: 'wrap' } },
 			h('span', { style: { fontWeight: 700, fontSize: '12.5px', color: 'var(--agy-text-primary)' } },
-				t('account.poolHeading', { count: accounts.length })),
+				t('account.poolHeading', { count: totalCredentials })),
 			h(WarmupStatusBar, { t, warmupState: status.warmupState ?? null, accounts }),
 		),
 		h(AccountsPanel, {
@@ -171,45 +241,33 @@ function renderAccountsTab(p: ConsoleTabsProps): unknown {
 			editingAliasId: p.editingAliasId, setEditingAliasId: p.setEditingAliasId,
 			expandedModels: p.expandedModels, toggleExpand: p.toggleExpand,
 			optimisticActiveByFamily: p.optimisticActiveByFamily,
+			geminiKeys,
+			...(activeGeminiKeyId !== undefined ? { activeGeminiKeyId } : {}),
+			...(pinnedGeminiKeyId !== undefined ? { pinnedGeminiKeyId } : {}),
+			...(geminiKeyManualPinAt !== undefined ? { geminiKeyManualPinAt } : {}),
+			...(status.poolSelectionPolicy !== undefined ? { poolSelectionPolicy: status.poolSelectionPolicy } : {}),
+			...(status.credentialOrder !== undefined ? { credentialOrder: status.credentialOrder } : {}),
+			authMode: curMode,
 			handlers: p.accountHandlers,
 		}),
-		sectionCard('pool-schedule', t('section.poolSchedule'), [
-			h(Row, {
-				key: 'pool-mode',
-				left: rowCaption(t('pool.label')),
-				right: segGroup([
-					h(Button, {
-						variant: 'segActive',
-						onClick: () => void setMode('sequential'),
-					}, t('pool.sequential')),
-				]),
-			}),
-			h(Row, {
-				key: 'auto-warmup',
-				left: rowCaption(t('config.autoWarmup'), t('config.autoWarmupDesc')),
-				right: segGroup([
-					h(Button, {
-						variant: status.autoWarmup === true ? 'segActive' : 'seg',
-						disabled: loadingAction === 'config:autoWarmup',
-						onClick: () => void setCfg('autoWarmup', true),
-					}, t('config.on')),
-					h(Button, {
-						variant: status.autoWarmup !== true ? 'segActive' : 'seg',
-						disabled: loadingAction === 'config:autoWarmup',
-						onClick: () => void setCfg('autoWarmup', false),
-					}, t('config.off')),
-				]),
-			}),
-			...warmupConfigRows({ t, status, loadingAction, setCfg }),
-		]),
+		sectionCard('pool-schedule', t('section.poolSchedule'), renderRoutingScheduleRows({
+			t,
+			status,
+			curMode,
+			loadingAction,
+			setCfg,
+			showToast: p.showToast,
+			...(p.onAddApiKey ? { onOpenAddApiKey: p.onAddApiKey } : {}),
+			onSaveGeminiKey: (payload) => (p.accountHandlers.saveGeminiKey ? p.accountHandlers.saveGeminiKey(payload) : Promise.resolve(false)),
+		})),
 	);
 }
 
-function renderDefaultEffortRow(p: ConsoleTabsProps): unknown {
-	const { t, status, catalogModels, loadingAction, setCfg, effortLabels } = p;
-	const value = status.defaultEffort;
-	const levels = catalogEfforts(catalogModels);
-	const configured = (value ?? '').trim().toLowerCase();
+function renderDefaultEffortRow(p: ConsoleTabsProps, visibleCatalog: ReadonlyArray<CatalogModelView>): unknown {
+	const { t, status, loadingAction, setCfg, effortLabels } = p;
+	const value = status.defaultEffort ?? '';
+	const levels = catalogEfforts(visibleCatalog);
+	const configured = value.trim().toLowerCase();
 	const shown = configured !== '' && !levels.includes(configured) ? [...levels, configured] : levels;
 	return h(Row, {
 		key: 'default-effort',
@@ -230,10 +288,9 @@ function renderDefaultEffortRow(p: ConsoleTabsProps): unknown {
 	});
 }
 
-function renderModelsTab(p: ConsoleTabsProps): unknown {
-	const { t, status, catalogModels, hiddenModelSet, selectedModelSet, loadingAction, setCfg } = p;
+function renderModelsTab(p: ConsoleTabsProps, visibleCatalog: ReadonlyArray<CatalogModelView>): unknown {
+	const { t, status, hiddenModelSet, selectedModelSet, loadingAction, setCfg } = p;
 	const showOrch = isUiVisible(status, 'showOrchestration');
-	const visibleCatalog = showOrch ? catalogModels : catalogModels.filter((m) => !isOrchestratorModel(m.id));
 	return h('div', { style: { display: 'flex', flexDirection: 'column', gap: '10px' } },
 		sectionCard('model-catalog', t('section.modelCatalog'), [
 			renderPoolWideCatalogRow({ t, status, loadingAction, setCfg }),
@@ -245,14 +302,14 @@ function renderModelsTab(p: ConsoleTabsProps): unknown {
 			),
 		]),
 		sectionCard('thinking-orch', t('section.thinkingOrchestrator'), [
-			renderDefaultEffortRow(p),
+			renderDefaultEffortRow(p, visibleCatalog),
 			...(showOrch ? renderOrchestratorRows(t, status, visibleCatalog, loadingAction, setCfg, p.effortLabels) : []),
 		]),
 	);
 }
 
-function renderFeaturesTab(p: ConsoleTabsProps): unknown {
-	const { t, status, catalogModels, loadingAction, setCfg, effortLabels } = p;
+function renderFeaturesTab(p: ConsoleTabsProps, visibleCatalog: ReadonlyArray<CatalogModelView>): unknown {
+	const { t, status, loadingAction, setCfg, effortLabels } = p;
 	return h('div', { style: { display: 'flex', flexDirection: 'column', gap: '10px' } },
 		sectionCard('translation', t('section.translation'), [
 			h(Row, {
@@ -278,7 +335,7 @@ function renderFeaturesTab(p: ConsoleTabsProps): unknown {
 						title: t('config.translateModelDesc'),
 						disabled: loadingAction === 'config:translateModel',
 						onChange: (e: { target?: { value?: string } }) => void setCfg('translateModel', e?.target?.value ?? ''),
-						options: translateModelOptions(status.translateModel ?? '', geminiCatalogModels(catalogModels), t('config.translateModelAuto')),
+						options: translateModelOptions(status.translateModel ?? '', geminiCatalogModels(visibleCatalog), t('config.translateModelAuto')),
 					}),
 					h(Select, {
 						value: status.translateEffort ?? '',
@@ -287,30 +344,48 @@ function renderFeaturesTab(p: ConsoleTabsProps): unknown {
 						style: { minWidth: '78px', maxWidth: '110px' },
 						disabled: loadingAction === 'config:translateEffort',
 						onChange: (e: { target?: { value?: string } }) => void setCfg('translateEffort', e?.target?.value ?? ''),
-						options: translateEffortOptions(status.translateEffort ?? '', effortLabels, status.translateModel ?? '', catalogModels),
+						options: translateEffortOptions(status.translateEffort ?? '', effortLabels, status.translateModel ?? '', visibleCatalog),
 					}),
 				),
 			}),
 			...renderTranslateVisibilityRows({ t, status, loadingAction, setCfg }),
+			renderBoolConfigRow({
+				t,
+				title: t('config.tslEnabled'),
+				desc: t('config.tslEnabledDesc'),
+				cfgKey: 'tslEnabled',
+				value: status.tslEnabled !== false,
+				loadingAction,
+				setCfg,
+			}),
 		]),
 		sectionCard('image-gen', t('section.imageGen'), [
-			renderImageRow(t, status, catalogModels, loadingAction, setCfg, p.copyImageCommand, effortLabels),
+			renderImageRow(t, status, visibleCatalog, loadingAction, setCfg, p.copyImageCommand, effortLabels),
 			renderImageToolRow({ t, status, loadingAction, setCfg }),
 		]),
 		sectionCard('btw', t('section.btw'), [
-			renderBtwRow(t, status, catalogModels, loadingAction, setCfg, effortLabels),
+			renderBtwRow(t, status, visibleCatalog, loadingAction, setCfg, effortLabels),
+			renderBoolConfigRow({
+				t,
+				title: t('config.btwEnabled'),
+				desc: t('config.btwEnabledDesc'),
+				cfgKey: 'btwEnabled',
+				value: status.btwEnabled !== false,
+				loadingAction,
+				setCfg,
+			}),
 		]),
 		sectionCard('slash-commands', t('section.slashCommands'), [
-			h(Row, {
-				key: 'slash-direct',
-				left: rowCaption(t('slash.directTitle'), t('slash.directDesc')),
-				right: h('code', { style: { fontSize: '11px', color: 'var(--agy-text-secondary)', wordBreak: 'break-word' } }, t('slash.directList')),
+			renderBoolConfigRow({
+				t,
+				title: t('config.slashCommandsEnabled'),
+				desc: t('config.slashCommandsEnabledDesc'),
+				cfgKey: 'slashCommandsEnabled',
+				value: status.slashCommandsEnabled !== false,
+				loadingAction,
+				setCfg,
 			}),
-			h(Row, {
-				key: 'slash-meta',
-				left: rowCaption(t('slash.metaTitle'), t('slash.metaDesc')),
-				right: h('code', { style: { fontSize: '11px', color: 'var(--agy-text-secondary)', wordBreak: 'break-word' } }, t('slash.metaList')),
-			}),
+			h(SlashDocsDisclosure, { t }),
 		]),
 		sectionCard('ui-display', t('section.uiDisplay'), [
 			renderHeaderBadgeRow({ t, status, loadingAction, setCfg }),
@@ -332,31 +407,36 @@ function renderRuntimeTab(p: ConsoleTabsProps): unknown {
 			renderSyncCustomizationsRow({ t, status, loadingAction, setCfg }),
 			h(EcosystemPanel, {
 				t, currentAgent: status.agent ?? '', loadingAction, setCfg, showToast,
-				defaultExpanded: true,
+				defaultExpanded: false,
 			}),
+			h(ConversationsStorageRow, { t, showToast }),
 		]),
 	);
 }
 
 export function renderConsoleTabContent(p: ConsoleTabsProps): unknown {
-	const visible = visibleModelCount(p.catalogModels, p.hiddenModelSet, p.selectedModelSet);
+	const showOrch = isUiVisible(p.status, 'showOrchestration');
+	const visibleCatalog = showOrch
+		? p.catalogModels
+		: p.catalogModels.filter((m) => !isOrchestratorModel(m.id));
+	const visible = visibleModelCount(visibleCatalog, p.hiddenModelSet, p.selectedModelSet);
 	const bar = renderConsoleTabBar({
 		t: p.t,
 		activeTab: p.activeTab,
 		onSelectTab: p.onSelectTab,
-		accountCount: p.accounts.length,
+		accountCount: p.accounts.length + (p.status.geminiKeyPool?.keys?.length ?? 0),
 		visibleModels: visible,
-		totalModels: p.catalogModels.length,
+		totalModels: visibleCatalog.length,
 	});
 	const body = p.activeTab === 'models'
-		? renderModelsTab(p)
+		? renderModelsTab(p, visibleCatalog)
 		: p.activeTab === 'features'
-			? renderFeaturesTab(p)
+			? renderFeaturesTab(p, visibleCatalog)
 			: p.activeTab === 'runtime'
 				? renderRuntimeTab(p)
 				: renderAccountsTab(p);
 	return h('div', { style: { display: 'flex', flexDirection: 'column' } },
-		bar,
+		h('div', { className: 'agy-console-tabs-wrap' }, bar),
 		h('div', {
 			role: 'tabpanel',
 			id: `agy-tabpanel-${p.activeTab}`,

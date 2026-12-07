@@ -34,8 +34,10 @@ import { scheduleBootMaintenance } from './host/boot-maintenance.ts'
 import { closeProxyAgents } from './host/net.ts'
 import { setRuntimeAgyVersion } from './host/oauth.ts'
 import { createHostServices } from './host/services.ts'
+import { createQuotaPoller } from './host/quota-poller.ts'
 import { registerRoutes, type WebServerLike } from './transport/http/router.ts'
 import { stopAgyReaper } from './runtime/agy/reaper.ts'
+import { handleRoutingConfigChange } from './host/routing-sync.ts'
 
 export const name = 'dsh-agy-link'
 // webServer and tools are optional: the plugin loads headless too.
@@ -322,6 +324,7 @@ export function apply(ctx: Context, entryConfig: Record<string, unknown> = {}): 
           cfg: getConfig,
           bin,
           pool: () => pool,
+          geminiKeys: () => services.geminiKeys,
           agyVersion: version,
           resolveAgyVersion: services.resolveVersion,
           acquire: (sig) => services.semaphore.acquire(sig),
@@ -401,14 +404,24 @@ export function apply(ctx: Context, entryConfig: Record<string, unknown> = {}): 
     }
   })
 
+  const quotaPoller = createQuotaPoller({
+    getConfig,
+    waitVersionProbe: () => versionProbePromise ?? Promise.resolve(),
+    getArgonSignature: () => pool.getAccounts().map((a) => Boolean(a.quotas?.argon)).join(','),
+    refreshAllQuotas: () => quota.refreshAllQuotas(),
+    notifyPicker,
+  })
+
   // The /config route is module-owning, so it calls back through this hook to
   // re-sync the ask/mirror tools after a config write (same as the old inline route).
-  services.onConfigWritten = (_key, _value) => {
+  services.onConfigWritten = (key, value) => {
     syncAdapterRegistration()
     syncAskTool()
     syncImageTool()
     syncMirrorTool()
     syncMcpBridge()
+    quotaPoller.sync()
+    handleRoutingConfigChange(services, key, value)
     // Scope / allowlist / always-load changes alter visible tools (#257).
     bridgeState.bridge?.noteToolsChanged()
   }
@@ -450,30 +463,12 @@ export function apply(ctx: Context, entryConfig: Record<string, unknown> = {}): 
   // Background quota refresh: 5s boot pass awaits `versionProbePromise` if in
   // flight so User-Agent carries the detected agy version from the first poll.
   ctx.effect(() => {
-    if (!getConfig().enabled) return () => undefined
-    const refresh = (): void => {
-      if (!getConfig().enabled) return
-      void (async () => {
-        if (versionProbePromise) await versionProbePromise.catch(() => undefined)
-        const prevArgon = pool.getAccounts().map((a) => Boolean(a.quotas?.argon)).join(',')
-        await quota.refreshAllQuotas()
-        const nextArgon = pool.getAccounts().map((a) => Boolean(a.quotas?.argon)).join(',')
-        if (prevArgon !== nextArgon) notifyPicker()
-      })().catch(() => undefined)
-    }
-    const boot = setTimeout(refresh, 5_000)
-    boot.unref?.()
-    const timer = setInterval(refresh, Math.max(60_000, getConfig().quotaPollIntervalMs))
-    timer.unref?.()
-    return () => {
-      clearTimeout(boot)
-      clearInterval(timer)
-    }
+    quotaPoller.sync()
+    return () => quotaPoller.stop()
   })
 
   // Fast self-heal for 需重新登录 flags; only flags past their own back-off run.
   ctx.effect(() => {
-    if (!getConfig().enabled) return () => undefined
     let running = false
     const timer = setInterval(() => {
       if (running || !getConfig().enabled) return
@@ -488,7 +483,6 @@ export function apply(ctx: Context, entryConfig: Record<string, unknown> = {}): 
   // timer. No boot pass: the 5s quota refresh needs time to produce trustworthy
   // weekly data first, and an upgrade must never probe on stale pool.json rows.
   ctx.effect(() => {
-    if (!getConfig().enabled) return () => undefined
     let running = false
     const checkWarmup = (): void => {
       if (running) return

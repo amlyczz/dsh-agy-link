@@ -7,6 +7,7 @@ import { methodOf, sendJson, type RawRes, type RouteRegistrar, type WebServerLik
 import { register as registerStatus } from './routes/status.ts'
 import { register as registerSessionView } from './routes/session-view.ts'
 import { register as registerPool } from './routes/pool.ts'
+import { register as registerPoolExtras } from './routes/pool-extras.ts'
 import { register as registerAuth } from './routes/auth.ts'
 import { register as registerConfig } from './routes/config.ts'
 import { register as registerTranslate } from './routes/translate.ts'
@@ -65,6 +66,7 @@ export function registerRoutes(webServer: WebServerLike, services: HostServices)
   registerStatus(reg, services)
   registerSessionView(reg, services)
   registerPool(reg, services)
+  registerPoolExtras(reg, services)
   registerAuth(reg, services)
   registerConfig(reg, services)
   registerTranslate(reg, services)

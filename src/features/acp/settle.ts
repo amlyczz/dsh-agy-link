@@ -3,6 +3,7 @@
 //
 // Split out of ./run-attempt.ts to keep that file inside the size budget; the
 // semantics are unchanged.
+import type { ResolvedBackgroundWork } from '../../common/background-types.ts'
 import type { ManagedAccount, ModelFamily } from '../../common/pool-types.ts'
 import {
   Err,
@@ -130,6 +131,8 @@ export interface AcpPromptOutcome {
    * handoff, so this one is surfaced instead of retried.
    */
   keyringJitter?: boolean
+  resolvedInTurn?: ResolvedBackgroundWork
+  releaseHoldPin?: () => void
 }
 
 export function buildAcpPromptOutcome(
@@ -137,6 +140,7 @@ export function buildAcpPromptOutcome(
   startedAt: number,
   stderr: string,
   cooledInLiveFamilies: AcpPromptOutcome['cooledInLiveFamilies'],
+  extras?: { resolvedInTurn?: ResolvedBackgroundWork; releaseHoldPin?: () => void },
 ): AcpPromptOutcome {
   return {
     failure,
@@ -147,6 +151,8 @@ export function buildAcpPromptOutcome(
     silentTimeout: false,
     empty: false,
     cooledInLiveFamilies,
+    ...(extras?.resolvedInTurn === undefined ? {} : { resolvedInTurn: extras.resolvedInTurn }),
+    ...(extras?.releaseHoldPin === undefined ? {} : { releaseHoldPin: extras.releaseHoldPin }),
   }
 }
 
@@ -187,8 +193,10 @@ export async function settleAcpOutcome(opts: {
     failure,
     store: deps.store,
     ...(deps.pool === undefined ? {} : { pool: deps.pool }),
+    ...(deps.geminiKeys === undefined ? {} : { geminiKeys: deps.geminiKeys }),
     ...(account === undefined ? {} : { account }),
     family: input.family,
+    ...(input.routeTier === undefined ? {} : { routeTier: input.routeTier }),
     persistBinding: input.persistBinding,
     sessionAccountKey: input.sessionAccountKey,
     ...(input.binding === undefined ? {} : { binding: input.binding }),
@@ -205,6 +213,7 @@ export async function settleAcpOutcome(opts: {
     runLogText,
     silentTimeout,
     sessionKey: input.sessionKey,
+    useG1CreditsGlobal: input.cfg.useG1Credits,
     ...(quotaFailover === undefined ? {} : { quotaFailover }),
     ...(cooledInLiveFamilies === undefined ? {} : { cooledInLiveFamilies }),
     clearNetworkStreak: (k) => deps.clearNetworkStreak(k),
@@ -261,7 +270,7 @@ export async function finishAcpAttempt(opts: {
     if (!input.isAux && sessionKey !== '') {
       const superseded = deps.isSuperseded(sessionKey, recorder.rec)
       if (!superseded) {
-        pool?.noteAttemptSettled(sid, sessionKey, recorder.rec, recorder.rec.accountHome)
+        pool?.noteAttemptSettled(sid, sessionKey, recorder.rec, recorder.rec.accountHome, undefined, result.resolvedInTurn)
       }
       deps.backgroundObserver?.onAttemptSettled?.({
         sessionKey,
@@ -273,8 +282,10 @@ export async function finishAcpAttempt(opts: {
         superseded,
         acpProcess: proc,
         acpSessionId: sid,
+        ...(result.resolvedInTurn === undefined ? {} : { resolvedInTurn: result.resolvedInTurn }),
       })
     }
+    result.releaseHoldPin?.()
   }
 }
 
@@ -358,5 +369,87 @@ export async function settleEarlyAbort(
     deps.clearInFlightPrompt(input.sessionKey, input.prompt)
     recorder.rec.settle(failure)
   }
+  return recorder.rec
+}
+
+function isTurnPoisoned(proc: AcpProcess, sid: string, res: AcpPromptOutcome): boolean {
+  return res.failure?.code === Err.TIMEOUT || (typeof proc.hasPendingPromptFor === 'function' ? proc.hasPendingPromptFor(sid) : proc.isBusy)
+}
+
+function retirePoisonedProc(pool: AcpSessionPool, proc: AcpProcess, sid: string, res: AcpPromptOutcome): void {
+  if (!isTurnPoisoned(proc, sid, res)) return
+  if (res.failure?.code === Err.TIMEOUT || proc.hasPendingPromptFor?.(sid)) proc.cancelSession?.(sid)
+  pool.retireProcess(proc, res.failure?.code === Err.TIMEOUT ? 'timeout' : 'busy-leftover')
+}
+
+function shouldRetryEmptyAcpOnCli(input: AttemptInput, result: AcpPromptOutcome): boolean {
+  const failure = result.failure
+  return (
+    failure !== null &&
+    result.empty &&
+    failure.kind !== 'aborted' &&
+    failure.code !== Err.TIMEOUT &&
+    // AUTH / RATE_LIMIT / ELIGIBILITY are account-scoped: CLI fallback runs the
+    // same account without settling cooldown/rotation, so let finishAcpAttempt handle it.
+    failure.code !== Err.AUTH &&
+    failure.code !== Err.RATE_LIMIT &&
+    failure.code !== Err.QUOTA &&
+    failure.code !== Err.ELIGIBILITY &&
+    // A keyring blip would simply repeat on the other transport, and the retry
+    // would pay a second credential hand-off for nothing.
+    result.keyringJitter !== true &&
+    !input.signal?.aborted
+  )
+}
+
+/** Finish settling after the first-output gate opens or settles immediately. */
+export async function settleDispatchedAcpAttempt(opts: {
+  pool: AcpSessionPool
+  deps: AttemptDeps
+  input: AttemptInput
+  recorder: ReturnType<typeof createAttemptRecorder>
+  slot: AttemptSlot
+  handoff: { onFirstEvent(): void } | null | undefined
+  proc: AcpProcess
+  sid: string
+  started: 'stream' | 'done' | 'timeout'
+  promptPromise: Promise<AcpPromptOutcome>
+}): Promise<RunRecording | null> {
+  const { pool, deps, input, recorder, slot, handoff, proc, sid, started, promptPromise } = opts
+  const { sessionKey } = input
+  if (started === 'done') {
+    const result = await promptPromise
+    // A turn that never emitted anything and then failed is a dead transport,
+    // not a model answer. Drop the bad process and let the caller re-run the
+    // same prompt over the CLI instead of surfacing a fake empty reply.
+    if (result.failure !== null && shouldRetryEmptyAcpOnCli(input, result)) {
+      deps.log?.(`acp turn produced no output (${result.failure.code}) — retiring process and retrying over CLI -p`)
+      recorder.stop()
+      deps.unregisterActiveRun(sessionKey, recorder.rec)
+      recorder.rec.settle(result.failure)
+      pool.retireProcess(proc, 'empty-fallback')
+      // Keep the slot held: the CLI re-run is the same turn and must read the
+      // same account. releaseOnce() in the caller is the single release point.
+      return null
+    }
+    handoff?.onFirstEvent()
+    retirePoisonedProc(pool, proc, sid, result)
+    await finishAcpAttempt({ pool, deps, input, recorder, slot, proc, sid, result })
+    return recorder.rec
+  }
+
+  handoff?.onFirstEvent()
+  void promptPromise
+    .then((result) => {
+      retirePoisonedProc(pool, proc, sid, result)
+      return finishAcpAttempt({ pool, deps, input, recorder, slot, proc, sid, result })
+    })
+    .catch((e: unknown) => {
+      recorder.stop()
+      deps.unregisterActiveRun(sessionKey, recorder.rec)
+      slot.releaseOnce()
+      deps.clearInFlightPrompt(sessionKey, input.prompt)
+      recorder.rec.settle({ kind: 'error', code: Err.AGY_ERROR, message: String(e) })
+    })
   return recorder.rec
 }

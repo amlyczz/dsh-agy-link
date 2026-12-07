@@ -1,6 +1,7 @@
 import { createHash } from 'node:crypto'
-import type { ReadableRecordingLike } from '../../common/background-types.ts'
+import type { ReadableRecordingLike, ResolvedBackgroundWork } from '../../common/background-types.ts'
 import type { PermissionMode } from '../../common/types.ts'
+import { GEMINI_KEY_ACCOUNT_ID, GEMINI_KEY_ACCOUNT_PREFIX } from '../../common/routing-types.ts'
 import { isWslUncPath } from '../../domain/credentials/docs.ts'
 import { slotGuardStats } from '../../domain/credentials/guards.ts'
 import { ActiveWorkGuard } from './active-work.ts'
@@ -305,6 +306,29 @@ export class AcpSessionPool {
     return this.evictMatching((k) => !k.startsWith(prefix), 'account-switch')
   }
 
+  private forceEvictMatching(pred: (k: string) => boolean): number {
+    let evicted = 0
+    for (const [k, p] of [...this.procs.entries()]) {
+      if (!pred(k)) continue
+      this.procs.delete(k)
+      this.closeProc(p, true)
+      evicted++
+    }
+    for (const [id, entry] of [...this.draining.entries()]) {
+      if (!pred(entry.key)) continue
+      this.draining.delete(id)
+      this.closeProc(entry.proc, true)
+      evicted++
+    }
+    this.stopSweepTimerIfEmpty()
+    return evicted
+  }
+
+  evictGeminiKeys(force = false): number {
+    const matchesKey = (k: string) => k.startsWith(GEMINI_KEY_ACCOUNT_ID + '|') || k.startsWith(GEMINI_KEY_ACCOUNT_PREFIX)
+    return force ? this.forceEvictMatching(matchesKey) : this.evictMatching(matchesKey, 'mode-switch')
+  }
+
   /**
    * Evict cached ACP processes belonging to a specific account (e.g. after
    * re-auth or deletion). With `force = true`, both live (including retained)
@@ -312,22 +336,9 @@ export class AcpSessionPool {
    */
   evictAccount(accountId?: string, force = false): number {
     const prefix = `${accountId || 'primary'}|`
-    if (!force) return this.evictMatching((k) => k.startsWith(prefix), 'reauth')
-    let evicted = 0
-    for (const [k, p] of [...this.procs.entries()]) {
-      if (!k.startsWith(prefix)) continue
-      this.procs.delete(k)
-      this.closeProc(p, true)
-      evicted++
-    }
-    for (const [id, entry] of [...this.draining.entries()]) {
-      if (!entry.key.startsWith(prefix)) continue
-      this.draining.delete(id)
-      this.closeProc(entry.proc, true)
-      evicted++
-    }
-    this.stopSweepTimerIfEmpty()
-    return evicted
+    return force
+      ? this.forceEvictMatching((k) => k.startsWith(prefix))
+      : this.evictMatching((k) => k.startsWith(prefix), 'reauth')
   }
 
   /**
@@ -357,8 +368,15 @@ export class AcpSessionPool {
     }
   }
 
-  noteAttemptSettled(sid: string, sessionKey: string, rec: ReadableRecordingLike, accountHome?: string, now = Date.now()): void {
-    this.activeWork.noteAttemptSettled(sid, sessionKey, rec, accountHome, now)
+  noteAttemptSettled(
+    sid: string,
+    sessionKey: string,
+    rec: ReadableRecordingLike,
+    accountHome?: string,
+    now = Date.now(),
+    resolvedInTurn?: ResolvedBackgroundWork,
+  ): void {
+    this.activeWork.noteAttemptSettled(sid, sessionKey, rec, accountHome, now, resolvedInTurn)
   }
   isSessionProtected(acpSessionId: string, now = Date.now()): boolean {
     return this.retainedSessions.has(acpSessionId) || this.activeWork.isSessionProtected(acpSessionId, now)
@@ -547,6 +565,19 @@ export class AcpSessionPool {
       lastSlotRecoveryAt: Math.max(this.lastSlotRecoveryAt ?? 0, guards.lastRecoveryAt ?? 0) || null,
       availableCommands: [...cmdMap.values()],
     }
+  }
+
+  async forkSession(opts: {
+    sessionId: string
+    cwd: string
+    addDirs?: readonly string[]
+    signal?: AbortSignal
+  }): Promise<{ sessionId: string; planTier?: import('../../common/pool-types.ts').AccountPlanTier } | null> {
+    const alive = [...this.procs.values()].filter((p) => p.isAlive())
+    const holder = alive.find((p) => p.hasOpenSession(opts.sessionId))
+      ?? alive.find((p) => p.canForkSession)
+    if (!holder) return null
+    return holder.forkSession(opts).catch(() => null)
   }
 
   dispose(): void {
