@@ -553,12 +553,15 @@ export class AgyAdapter extends LlmAdapter {
       minSpawnIntervalMs: this.minSpawnIntervalMs,
       spawnLimiter: this.spawnLimiter,
       ...(this.deps.runAcp === undefined ? {} : { runAcp: this.deps.runAcp }),
+      ...(this.deps.bindBridgeRoute === undefined ? {} : { bindBridgeRoute: this.deps.bindBridgeRoute }),
       ...(this.deps.agyVersion === undefined ? {} : { agyVersion: this.deps.agyVersion }),
       ...(this.deps.resolveAgyVersion === undefined ? {} : { resolveAgyVersion: this.deps.resolveAgyVersion }),
       ...(this.deps.backgroundObserver === undefined ? {} : { backgroundObserver: this.deps.backgroundObserver }),
       ...(this.deps.appendAcpNotice === undefined ? {} : { appendAcpNotice: this.deps.appendAcpNotice }),
       ...(this.deps.noteAcpReport === undefined ? {} : { noteAcpReport: this.deps.noteAcpReport }),
       ...(this.deps.reinstallCredentialSlot === undefined ? {} : { reinstallCredentialSlot: this.deps.reinstallCredentialSlot }),
+      ...(this.deps.hasPendingHumanSteer === undefined ? {} : { hasPendingHumanSteer: this.deps.hasPendingHumanSteer }),
+      ...(this.deps.subscribeHumanSteer === undefined ? {} : { subscribeHumanSteer: this.deps.subscribeHumanSteer }),
     }
     const attemptInput: AttemptInput = {
       bridgeRoute: lease?.bind(JSON.stringify([account?.id, permissionMode, options.agyTransport ?? cfg.transport, options.agySandbox ?? cfg.sandbox, options.agyAgent ?? cfg.agent, cfg.mcpBridgeScope, cfg.mcpToolAllowlist])),

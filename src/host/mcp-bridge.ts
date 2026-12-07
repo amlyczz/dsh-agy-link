@@ -26,10 +26,10 @@ import { randomBytes, randomUUID, timingSafeEqual } from 'node:crypto'
 import { readJsonBody } from './read-json-body.ts'
 import { AGY_MCP_SAFE_TOKEN_BUDGET, prepareMcpTools } from './mcp-schema.ts'
 import { extractBridgeContentBlocks, resolveBridgeCallTarget, resolveStepSchemas } from './mcp-ptc.ts'
-import { agyConfigHome, agyMcpConfigPath, mcpRegistryTargets, mcpServerKey } from './mcp-registry.ts'
+import { agyConfigHome, agyMcpConfigPath, applySchemaDoctor, BRIDGE_SERVER_KEY, invalidateToolStateCaches, makeRegistryRestore, mcpRegistryTargets, mcpServerKey, sanitizeShimPath, syncStandaloneSchemaDoctor, writePrivateMcpFile } from './mcp-registry.ts'
 export { agyConfigHome, agyMcpConfigPath, mcpRegistryTargets, mcpServerKey } from './mcp-registry.ts'
 import { pruneBridgeEntries, pruneDeadBridgeEntries } from './mcp-registry-prune.ts'
-import {  handleToolChangeRoute, ToolChangeHub, waitForToolChange } from './tool-change-hub.ts'
+import { createProcessRouteAliases, handleToolChangeRoute, ToolChangeHub, waitForToolChange } from './tool-change-hub.ts'
 /**
  * Every agy MCP registry file this plugin writes to: the global registry (plus
  * each pool account's isolated home, which needs its own copy) and/or the
@@ -38,21 +38,7 @@ import {  handleToolChangeRoute, ToolChangeHub, waitForToolChange } from './tool
  */
 
 export { pruneDeadBridgeEntries } from './mcp-registry-prune.ts'
-import {
-  annotateDeferredRetry,
-  DEFER_EXECUTE_TOOL_NAME,
-  isDeferredToolSignal,
-  resolveDeferActivationArgs,
-} from './mcp-defer.ts'
-import {
-  applySchemaDoctor,
-  BRIDGE_SERVER_KEY,
-  invalidateToolStateCaches,
-  makeRegistryRestore,
-  sanitizeShimPath,
-  syncStandaloneSchemaDoctor,
-  writePrivateMcpFile,
-} from './mcp-registry.ts'
+import { annotateDeferredRetry, DEFER_EXECUTE_TOOL_NAME, isDeferredToolSignal, resolveDeferActivationArgs } from './mcp-defer.ts'
 import { unwrapForeignServers } from './mcp-sanitize.ts'
 import { homedir } from 'node:os'
 
@@ -93,6 +79,8 @@ export interface McpBridge {
   noteToolsChanged(): void
   /** Current change counter (tests/diagnostics). */
   toolsEpoch(): number
+  /** Bind a persistent process route token to the active step route for one turn. */
+  bindProcessRoute(processRoute: string, stepRoute: string): () => void
   close(): Promise<void>
 }
 
@@ -188,6 +176,8 @@ export function startMcpBridge(opts: {
   const token = randomBytes(24).toString('hex')
   const toolChanges = new ToolChangeHub()
   const noteToolsChanged = (): void => toolChanges.noteChanged()
+  const routeAliases = createProcessRouteAliases(noteToolsChanged)
+  const bindProcessRoute = routeAliases.bind
   const server: Server = createServer((req, res) => {
     void (async () => {
       const parsedUrl = new URL(req.url ?? '/', 'http://127.0.0.1')
@@ -198,8 +188,9 @@ export function startMcpBridge(opts: {
         return
       }
       if (await handleToolChangeRoute(toolChanges, req, res, parsedUrl, sendJson)) return
-      const route = String(req.headers['x-dsh-route'] ?? '')
-      let step = opts.resolveStep?.(route)
+      const rawRoute = String(req.headers['x-dsh-route'] ?? '')
+      const resolveBoundStep = () => opts.resolveStep?.(routeAliases.resolve(rawRoute))
+      let step = resolveBoundStep()
       let noStep = !!opts.resolveStep && !step
       if ((req.method === 'GET' || req.method === 'POST') && (url === '/tools' || url === '/mcp/tools')) {
         const svc = opts.tools()
@@ -251,7 +242,7 @@ export function startMcpBridge(opts: {
         // step resolver at all.
         if (noStep && opts.resolveStep) {
           await waitForToolChange(toolChanges, res, opts.callRebindWaitMs ?? 1_500)
-          step = opts.resolveStep(route); noStep = !step
+          step = resolveBoundStep(); noStep = !step
         }
         const svc = opts.tools()
         if (!svc) {
@@ -421,7 +412,9 @@ export function startMcpBridge(opts: {
         port,
         noteToolsChanged,
         toolsEpoch: () => toolChanges.current(),
+        bindProcessRoute,
         close: () => new Promise<void>((done) => {
+          routeAliases.clear()
           toolChanges.releaseAll()
           server.close(() => done())
         }),

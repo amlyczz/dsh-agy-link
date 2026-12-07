@@ -21,6 +21,7 @@ import type { AcpSessionNotice, AttemptDeps, AttemptInput, AttemptSlot } from '.
 
 export interface AgyAdapterDeps {
   enterBridgeStep?: (options: AgyGenerateOptions) => BridgeLease | undefined
+  bindBridgeRoute?: (processRoute: string, stepRoute: string) => () => void
   getConfig: () => PluginConfig
   catalog: ModelCatalog
   store: SessionStore
@@ -133,4 +134,8 @@ export interface AgyAdapterDeps {
    * account we dispatched.
    */
   reinstallCredentialSlot?: (account: ManagedAccount) => boolean
+  /** True when the session's `agent.inbox.nextStep` holds a human steer waiting to run. */
+  hasPendingHumanSteer?: (sessionKey: string) => boolean
+  /** Subscribe to newly arrived human `next-step` steer messages for a session. */
+  subscribeHumanSteer?: (sessionKey: string, onSteer: () => void) => () => void
 }

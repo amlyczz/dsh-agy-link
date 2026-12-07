@@ -245,6 +245,7 @@ test('writeMcpConfig routes foreign servers through the shim and restores them o
       close: async () => undefined,
       noteToolsChanged: () => undefined,
       toolsEpoch: () => 0,
+      bindProcessRoute: () => () => {},
     })
     const written = JSON.parse(readFileSync(cfgFile, 'utf8')) as { mcpServers: Record<string, Record<string, unknown>> }
     assert.ok(written.mcpServers['dsh-tools-4301'], 'bridge entry must still be published')
@@ -283,6 +284,7 @@ test('writeMcpConfig leaves foreign servers alone when the shim is not built', (
       close: async () => undefined,
       noteToolsChanged: () => undefined,
       toolsEpoch: () => 0,
+      bindProcessRoute: () => () => {},
     }, (m) => logs.push(m))
     const written = JSON.parse(readFileSync(cfgFile, 'utf8')) as { mcpServers: Record<string, unknown> }
     assert.deepEqual(written.mcpServers.godot, spec, 'without the shim, wrapping would break the server')
@@ -312,7 +314,7 @@ test('writeMcpConfig leaves foreign servers unwrapped when schemaDoctor is false
     writeFileSync(cfgFile, JSON.stringify({ mcpServers: { godot: spec } }, null, 2) + '\n', 'utf8')
     const restore = writeMcpConfig(
       cfgFile,
-      { bridgeScript, token: 'tk', url: 'http://127.0.0.1:4303', port: 4303, close: async () => undefined, noteToolsChanged: () => undefined, toolsEpoch: () => 0 },
+      { bridgeScript, token: 'tk', url: 'http://127.0.0.1:4303', port: 4303, close: async () => undefined, noteToolsChanged: () => undefined, toolsEpoch: () => 0, bindProcessRoute: () => () => {} },
       undefined,
       false,
     )

@@ -21,3 +21,33 @@ export function collectAdvertisedModelIds(result: Record<string, unknown>): Set<
   }
   return ids
 }
+
+export function extractCurrentModelId(result: Record<string, unknown>): string | undefined {
+  const models = result.models
+  if (models === null || typeof models !== 'object') return undefined
+  const id = (models as Record<string, unknown>).currentModelId
+  return typeof id === 'string' && id.trim() !== '' ? id.trim() : undefined
+}
+
+/**
+ * Seed applied model/effort state from `models.currentModelId` returned by
+ * `session/new|resume|load` so `applyAcpSessionConfig` skips redundant RPCs.
+ */
+export function prefillSessionConfigFromCurrentModel(
+  currentModelId: string | undefined,
+  advertised: ReadonlySet<string> | undefined,
+  requestedModel: string,
+  requestedEffort: string,
+): { mode: string; model: string; effort: string } | undefined {
+  if (!currentModelId || requestedModel === '') return undefined
+  const atomicId = requestedEffort !== '' && !requestedModel.endsWith('-' + requestedEffort)
+    ? `${requestedModel}-${requestedEffort}`
+    : requestedModel
+  if (currentModelId === atomicId) {
+    return { mode: '', model: requestedModel, effort: requestedEffort }
+  }
+  if (currentModelId === requestedModel && (requestedEffort === '' || !advertised?.has(atomicId))) {
+    return { mode: '', model: requestedModel, effort: '' }
+  }
+  return undefined
+}

@@ -1421,7 +1421,13 @@ test('purgeStaleIsolatedKeychain: healthy keychain kept, throwing run purges it,
     // Healthy: settings update succeeds → not stale, file kept.
     assert.equal(purgeStaleIsolatedKeychain(dir, 'darwin', () => undefined), false)
     assert.equal(existsSync(kcPath), true)
-    // Locked/corrupt: settings update throws → purge deletes it.
+    // Locked/corrupt: unlock-keychain or set-keychain-settings throws → purge deletes it.
+    assert.equal(purgeStaleIsolatedKeychain(dir, 'darwin', (_f, args) => {
+      if (args[0] === 'unlock-keychain') throw new Error('errSecAuthFailed')
+      return undefined
+    }), true)
+    assert.equal(existsSync(kcPath), false)
+    writeFileSync(kcPath, 'stale')
     assert.equal(purgeStaleIsolatedKeychain(dir, 'darwin', (_f, args) => {
       if (args[0] === 'set-keychain-settings') throw new Error('locked')
       return undefined

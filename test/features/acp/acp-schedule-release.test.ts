@@ -225,11 +225,13 @@ test('#225 runAcpAttempt arms the release only with backgroundWakeup and records
           } as unknown as AcpProcess
         },
       })
+      const settledInfos: Array<{ scheduleReleased?: boolean }> = []
       const deps: AttemptDeps = {
         acquire: async () => () => {}, runs: new RunRegistry(), store, clearInFlightPrompt: () => {},
         registerActiveRun: () => {}, unregisterActiveRun: () => {}, isSuperseded: () => false,
         noteNetworkFailure: () => 0, clearNetworkStreak: () => {}, dropFailoverBudget: () => {}, clearRateLimitFailover: () => {},
         sharesSingleEgress: () => false, lastAccountSpawnTime: new Map(), minSpawnIntervalMs: 0,
+        backgroundObserver: { onAttemptSettled: (info) => settledInfos.push({ scheduleReleased: info.scheduleReleased }) },
       }
       const input: AttemptInput = {
         cfg: { ...defaultConfig(), transport: 'acp', permissionMode: 'skip', backgroundWakeup },
@@ -257,6 +259,7 @@ test('#225 runAcpAttempt arms the release only with backgroundWakeup and records
       if (backgroundWakeup) {
         assert.ok(notice, 'the release is explained in the transcript')
         assert.match((notice as { text: string }).text, /\[定时巡检\] 已设置 120s/)
+        assert.equal(settledInfos[0]?.scheduleReleased, true, 'settled observer learns scheduleReleased=true')
       } else {
         assert.equal(notice, undefined, 'the hook is never invoked without the release being armed')
       }

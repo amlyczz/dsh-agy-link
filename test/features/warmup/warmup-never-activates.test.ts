@@ -27,7 +27,7 @@ test('writeMcpConfig prunes legacy dsh-tools entries that carry no DSH_MCP_PID',
         godot: { type: 'stdio', command: 'godot-mcp', args: [] },
       },
     }))
-    writeMcpConfig(file, { bridgeScript: '/nonexistent/bridge.mjs', token: 'tk', url: 'http://127.0.0.1:4300', port: 4300, close: async () => undefined, noteToolsChanged: () => undefined, toolsEpoch: () => 0 })
+    writeMcpConfig(file, { bridgeScript: '/nonexistent/bridge.mjs', token: 'tk', url: 'http://127.0.0.1:4300', port: 4300, close: async () => undefined, noteToolsChanged: () => undefined, toolsEpoch: () => 0, bindProcessRoute: () => () => {} })
     const keys = Object.keys(JSON.parse(readFileSync(file, 'utf8')).mcpServers).sort()
     assert.deepEqual(keys, ['dsh-tools-1', 'dsh-tools-4300', 'godot'])
   } finally {

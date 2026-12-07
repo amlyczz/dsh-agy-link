@@ -430,6 +430,7 @@ test('oneshot confines inlineFiles to workspace, joins fragments cleanly, diagno
       close: async () => {},
       noteToolsChanged: () => undefined,
       toolsEpoch: () => 0,
+      bindProcessRoute: () => () => {},
     })
     const after = JSON.parse(readFileSync(mcpFile, 'utf8')) as { mcpServers: Record<string, unknown> }
     assert.ok('user-custom' in after.mcpServers)

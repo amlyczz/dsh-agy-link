@@ -1,8 +1,11 @@
 import assert from 'node:assert/strict'
+import { EventEmitter } from 'node:events'
 import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { describe, test } from 'node:test'
+import type { Context } from '@deepseek-ai/cordis'
+import { agyLinkNoticeSource } from '../../../src/common/agy-link-source.ts'
 import type { AcpAsyncHoldTiming } from '../../../src/common/background-types.ts'
 import type { ManagedAccount } from '../../../src/common/pool-types.ts'
 import { defaultConfig, type AgyEvent } from '../../../src/common/types.ts'
@@ -19,6 +22,7 @@ import {
 import { extractAttemptBackgroundSignals } from '../../../src/features/background/schedule-parse.ts'
 import type { RunRecording } from '../../../src/host/recording.ts'
 import { RunRegistry } from '../../../src/host/run-registry.ts'
+import { hasPendingHumanNextStep, subscribeHumanNextStep } from '../../../src/host/service-helpers.ts'
 import { SessionStore } from '../../../src/host/sessions.ts'
 import type { AttemptDeps, AttemptInput, AttemptSlot } from '../../../src/provider/attempt.ts'
 
@@ -62,11 +66,13 @@ function makeMockController(
   onPrompt: (opts: AcpPromptOptions, index: number) => Promise<Record<string, unknown>>,
 ) {
   let alive = true
+  let cancelCount = 0
   let promptIdx = 0
   const promptTexts: string[] = []
   const subscribers = new Map<string, Set<(u: Record<string, unknown>) => void>>()
   return {
     promptTexts,
+    get cancelCount() { return cancelCount },
     pushAutonomous: (update: Record<string, unknown>) => {
       const set = subscribers.get(sid)
       if (!set) return
@@ -103,7 +109,7 @@ function makeMockController(
         set.add(fn)
         return () => { subscribers.get(subSid)?.delete(fn) }
       },
-      cancelSession: () => {},
+      cancelSession: () => { cancelCount += 1 },
       closeSession: async () => {},
     }) as unknown as AcpProcess,
   }
@@ -626,5 +632,142 @@ describe('ACP async-hold regression suite', () => {
       pool?.dispose()
       rmSync(env.root, { recursive: true, force: true })
     }
+  })
+
+  test('human next-step steer arriving mid-hold yields immediately without calling cancelSession', async () => {
+    const env = setupEnv('agy-hold-steer-mid-')
+    const sid = 'conv-steer-mid'
+    const brainDir = env.makeBrainDir(sid)
+    let pool: AcpSessionPool | null = null
+    try {
+      let fireSteer: (() => void) | null = null
+      let steerQueued = false
+      const ctrl = makeMockController(sid, async (opts) => {
+        opts.onUpdate({
+          sessionUpdate: 'tool_call',
+          toolCallId: 'tc-long',
+          title: 'run_command',
+          rawInput: { CommandLine: 'python3 long_job.py' },
+          status: 'in_progress',
+        })
+        writeFileSync(
+          join(brainDir, '.system_generated', 'logs', 'transcript.jsonl'),
+          [
+            JSON.stringify({
+              type: 'PLANNER_RESPONSE',
+              status: 'DONE',
+              tool_calls: [{ name: 'run_command', args: { CommandLine: '"python3 long_job.py"' } }],
+            }),
+            JSON.stringify({
+              type: 'GENERIC',
+              status: 'RUNNING',
+              content: `Tool is running as a background task with task id: ${sid}/task-888\nTask Description: python3 long_job.py`,
+            }),
+          ].join('\n') + '\n',
+        )
+        opts.onUpdate({ sessionUpdate: 'agent_message_chunk', content: { type: 'text', text: 'Waiting on long_job.py.' } })
+        setTimeout(() => {
+          steerQueued = true
+          fireSteer?.()
+        }, 25)
+        return { stopReason: 'end_turn' }
+      })
+      pool = new AcpSessionPool({ bin: () => 'agy', cfg: () => defaultConfig(), createProcess: ctrl.createProcess })
+      const deps: AttemptDeps = {
+        ...makeAttemptDeps(env.store, new RunRegistry()),
+        acpHoldTiming: { pollMs: 5_000, nativeWakeGraceMs: 5_000, autonomousDrainMs: 25, autonomousTextQuietMs: 65, maxContinuations: 4 },
+        hasPendingHumanSteer: () => steerQueued,
+        subscribeHumanSteer: (_sessionKey, cb) => {
+          fireSteer = cb
+          return () => { fireSteer = null }
+        },
+      }
+      const started = Date.now()
+      const rec = await runAcpAttempt(pool, deps, makeAttemptInput(env.root, env.account, 'sess-steer-mid'), dummySlot)
+      assert.ok(rec)
+      const events = await waitSettled(rec)
+      const elapsed = Date.now() - started
+      assert.ok(elapsed < 1_000, `expected immediate steer yield instead of waiting 5s poll; took ${elapsed}ms`)
+      assert.equal(ctrl.cancelCount, 0, 'yielding for human steer must NEVER cancel active ACP background tasks')
+      assert.equal(ctrl.promptTexts.length, 1)
+      const res = events.findLast((e): e is Extract<AgyEvent, { kind: 'result' }> => e.kind === 'result')
+      assert.ok(res && res.ok)
+    } finally {
+      pool?.dispose()
+      rmSync(env.root, { recursive: true, force: true })
+    }
+  })
+
+  test('pre-existing human next-step steer skips async hold without hold notice or cancelSession', async () => {
+    const env = setupEnv('agy-hold-steer-pre-')
+    const sid = 'conv-steer-pre'
+    const brainDir = env.makeBrainDir(sid)
+    let pool: AcpSessionPool | null = null
+    try {
+      const ctrl = makeMockController(sid, async (opts) => {
+        opts.onUpdate({
+          sessionUpdate: 'tool_call',
+          toolCallId: 'tc-long',
+          title: 'run_command',
+          rawInput: { CommandLine: 'sleep 30' },
+          status: 'in_progress',
+        })
+        writeFileSync(
+          join(brainDir, '.system_generated', 'logs', 'transcript.jsonl'),
+          JSON.stringify({
+            type: 'GENERIC',
+            status: 'RUNNING',
+            content: `Tool is running as a background task with task id: ${sid}/task-889\nTask Description: sleep 30`,
+          }) + '\n',
+        )
+        opts.onUpdate({ sessionUpdate: 'agent_message_chunk', content: { type: 'text', text: 'Started sleep.' } })
+        return { stopReason: 'end_turn' }
+      })
+      pool = new AcpSessionPool({ bin: () => 'agy', cfg: () => defaultConfig(), createProcess: ctrl.createProcess })
+      const deps: AttemptDeps = {
+        ...makeAttemptDeps(env.store, new RunRegistry()),
+        hasPendingHumanSteer: () => true,
+      }
+      const rec = await runAcpAttempt(pool, deps, makeAttemptInput(env.root, env.account, 'sess-steer-pre'), dummySlot)
+      assert.ok(rec)
+      const events = await waitSettled(rec)
+      assert.equal(events.some((e) => e.kind === 'step' && e.stepKey === 'acp-async-hold-1'), false, 'must skip hold notice when human steer is already queued')
+      assert.equal(ctrl.cancelCount, 0)
+    } finally {
+      pool?.dispose()
+      rmSync(env.root, { recursive: true, force: true })
+    }
+  })
+
+  test('hasPendingHumanNextStep and subscribeHumanNextStep filter notices and foreign sessions', () => {
+    const emitter = new EventEmitter()
+    const nextStepMessages: unknown[] = []
+    const fakeCtx = {
+      get: (k: string) => (k === 'agents' ? { get: (id: unknown) => (id === 'sess-1' ? { inbox: { nextStep: nextStepMessages } } : undefined) } : undefined),
+      on: (_ev: string, fn: (subject: unknown, event: unknown) => void) => {
+        emitter.on('session/event', fn)
+        return () => { emitter.off('session/event', fn) }
+      },
+    } as unknown as Context
+
+    assert.equal(hasPendingHumanNextStep(fakeCtx, 'sess-1'), false)
+    nextStepMessages.push({ source: agyLinkNoticeSource('wake') })
+    assert.equal(hasPendingHumanNextStep(fakeCtx, 'sess-1'), false, 'plugin wakeup notices are not human steers')
+    nextStepMessages.push({ source: { kind: 'user' } })
+    assert.equal(hasPendingHumanNextStep(fakeCtx, 'sess-1'), true)
+    assert.equal(hasPendingHumanNextStep(fakeCtx, 'sess-other'), false)
+
+    let hits = 0
+    const unsub = subscribeHumanNextStep(fakeCtx, 'sess-1', () => { hits += 1 })
+    emitter.emit('session/event', { id: 'sess-other' }, { type: 'agent/inbox/spliced', data: { target: 'next-step', inserted: [{ source: { kind: 'user' } }] } })
+    emitter.emit('session/event', { id: 'sess-1' }, { type: 'agent/inbox/spliced', data: { target: 'next-turn', inserted: [{ source: { kind: 'user' } }] } })
+    emitter.emit('session/event', { id: 'sess-1' }, { type: 'agent/inbox/spliced', data: { target: 'next-step', inserted: [{ source: agyLinkNoticeSource('wake') }] } })
+    assert.equal(hits, 0)
+
+    emitter.emit('session/event', { id: 'sess-1' }, { type: 'agent/inbox/spliced', data: { target: 'next-step', inserted: [{ source: { kind: 'user' } }] } })
+    assert.equal(hits, 1)
+    unsub()
+    emitter.emit('session/event', { id: 'sess-1' }, { type: 'agent/inbox/spliced', data: { target: 'next-step', inserted: [{ source: { kind: 'user' } }] } })
+    assert.equal(hits, 1)
   })
 })

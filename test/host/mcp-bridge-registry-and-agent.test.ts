@@ -44,8 +44,8 @@ test('each bridge publishes under its own key and leaves foreign entries alone',
   const file = join(dir, 'gemini', 'mcp_config.json')
   writeFileSync(join(dir, 'keep.txt'), 'x')
   try {
-    const restoreA = writeMcpConfig(file, { bridgeScript: BRIDGE_SCRIPT, token: 'tk-a', url: 'http://127.0.0.1:4101', port: 4101, close: async () => undefined, noteToolsChanged: () => undefined, toolsEpoch: () => 0 })
-    const restoreB = writeMcpConfig(file, { bridgeScript: BRIDGE_SCRIPT, token: 'tk-b', url: 'http://127.0.0.1:4102', port: 4102, close: async () => undefined, noteToolsChanged: () => undefined, toolsEpoch: () => 0 })
+    const restoreA = writeMcpConfig(file, { bridgeScript: BRIDGE_SCRIPT, token: 'tk-a', url: 'http://127.0.0.1:4101', port: 4101, close: async () => undefined, noteToolsChanged: () => undefined, toolsEpoch: () => 0, bindProcessRoute: () => () => {} })
+    const restoreB = writeMcpConfig(file, { bridgeScript: BRIDGE_SCRIPT, token: 'tk-b', url: 'http://127.0.0.1:4102', port: 4102, close: async () => undefined, noteToolsChanged: () => undefined, toolsEpoch: () => 0, bindProcessRoute: () => () => {} })
 
     const read = (): Record<string, { env?: Record<string, string> }> =>
       (JSON.parse(readFileSync(file, 'utf8')) as { mcpServers: Record<string, { env?: Record<string, string> }> }).mcpServers
@@ -76,7 +76,7 @@ test('writeMcpConfig preserves an existing registry and its foreign servers', ()
   const original = '{\n  "mcpServers": {\n    "other": {\n      "command": "other-bin"\n    }\n  },\n  "sentinel": "keep exact bytes"\n}\n'
   writeFileSync(file, original)
   try {
-    const restore = writeMcpConfig(file, { bridgeScript: BRIDGE_SCRIPT, token: 'tk', url: 'http://127.0.0.1:4200', port: 4200, close: async () => undefined, noteToolsChanged: () => undefined, toolsEpoch: () => 0 })
+    const restore = writeMcpConfig(file, { bridgeScript: BRIDGE_SCRIPT, token: 'tk', url: 'http://127.0.0.1:4200', port: 4200, close: async () => undefined, noteToolsChanged: () => undefined, toolsEpoch: () => 0, bindProcessRoute: () => () => {} })
     const merged = JSON.parse(readFileSync(file, 'utf8')) as { mcpServers: Record<string, unknown>; sentinel: string }
     assert.equal(merged.sentinel, 'keep exact bytes')
     assert.ok('other' in merged.mcpServers, 'foreign servers survive the merge')

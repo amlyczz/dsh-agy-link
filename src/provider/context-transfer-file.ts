@@ -17,16 +17,20 @@ export async function writeContextTransferFile(sessionKey: string, body: string)
   try {
     await mkdir(dir, { recursive: true })
     await sweepDir(dir, CONTEXT_FILE_TTL_MS)
+    if ((await lstat(file).catch(() => null))?.isFile()) {
+      const now = new Date()
+      try { await utimes(file, now, now) } catch { /* read-only or busy; file is already valid */ }
+      return file
+    }
     await writeFile(temp, body, { flag: 'wx', mode: 0o400 })
     try {
       await rename(temp, file)
     } catch (error) {
-      // Windows cannot replace an existing read-only file. Its content hash
-      // is identical; renew its lease, or use our completed private copy.
-      if (process.platform !== 'win32' || !(await lstat(file).catch(() => null))?.isFile()) throw error
+      // Existing read-only file on Windows or concurrent writer won the race: renew lease and keep deterministic path.
+      if (!(await lstat(file).catch(() => null))?.isFile()) throw error
       const now = new Date()
-      try { await utimes(file, now, now) } catch { return temp }
-      await rm(temp, { force: true })
+      try { await utimes(file, now, now) } catch { /* keep deterministic existing path */ }
+      await rm(temp, { force: true }).catch(() => {})
     }
     return file
   } catch {

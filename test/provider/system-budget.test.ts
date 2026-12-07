@@ -1,5 +1,5 @@
 import assert from 'node:assert/strict'
-import { readFileSync, statSync } from 'node:fs'
+import { existsSync, readFileSync, rmSync, statSync } from 'node:fs'
 import { dirname, join } from 'node:path'
 import { test } from 'node:test'
 import type { Message } from '@deepseek-ai/dsh-llm'
@@ -86,8 +86,38 @@ test('250 KB DSH SDK is the only archive; role instructions, index and the exact
   const next = await f.send(system, 'resume')
   assert.equal(next.prompt, 'resume')
   assert.ok(next.args.includes(dirname(path)))
-  f.store.set('sdk', { ...bound, prefixFilesExpireAt: Date.now() - 1, updatedAt: Date.now() })
-  assert.match((await f.send(system, 'after expiry')).prompt, /read declarations at /)
+  const beforeRenewal = Date.now()
+  rmSync(path, { force: true })
+  assert.equal(existsSync(path), false)
+  f.store.set('sdk', { ...bound, prefixFilesExpireAt: beforeRenewal - 1, updatedAt: beforeRenewal })
+  const afterExpiry = await f.send(system, 'after expiry')
+  assert.equal(afterExpiry.prompt, 'after expiry')
+  assert.doesNotMatch(afterExpiry.prompt, /System instructions:/)
+  assert.equal(existsSync(path), true, 'expired deterministic archive must be silently recreated')
+  assert.equal(readFileSync(path, 'utf8'), sdk)
+  assert.ok(afterExpiry.args.includes(dirname(path)), '--add-dir must keep context-transfer authorized')
+  const renewed = await waitFor(() => {
+    const exp = f.binding()?.prefixFilesExpireAt
+    return exp && exp > beforeRenewal ? exp : undefined
+  })
+  assert.ok(renewed > beforeRenewal, 'prefixFilesExpireAt must be renewed into the future')
+
+  // Even when a small snapshot changes on the exact turn prefixFilesExpireAt expires,
+  // the deleted 250 KB SDK archive is silently recreated without re-injecting System instructions.
+  const beforeSnapExpiry = Date.now()
+  rmSync(path, { force: true })
+  assert.equal(existsSync(path), false)
+  f.store.set('sdk', { ...f.binding()!, prefixFilesExpireAt: beforeSnapExpiry - 1, updatedAt: beforeSnapExpiry })
+  const withSnapChange = await f.send(system, 'after expiry with snapshot', [snapshot('note', 'fresh note')])
+  assert.match(withSnapChange.prompt, /^Current DSH context \(supersedes previous snapshots\):\nfresh note\n\nafter expiry with snapshot$/)
+  assert.doesNotMatch(withSnapChange.prompt, /System instructions:/)
+  assert.equal(existsSync(path), true, 'expired archive must be recreated even when snapshots changed on the same turn')
+  assert.equal(readFileSync(path, 'utf8'), sdk)
+  const renewedAgain = await waitFor(() => {
+    const exp = f.binding()?.prefixFilesExpireAt
+    return exp && exp > beforeSnapExpiry ? exp : undefined
+  })
+  assert.ok(renewedAgain > beforeSnapExpiry)
 })
 
 test('source hashes are bounded and an omitted source is sent when reintroduced', () => {

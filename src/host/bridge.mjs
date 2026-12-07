@@ -86,8 +86,8 @@ function formatHttpError(res) {
   return 'HTTP ' + String(res.status) + ': ' + text
 }
 
-async function fetchTools() {
-  const res = await post('/tools', {})
+async function fetchTools(signal) {
+  const res = await post('/tools', {}, signal)
   if (res.status !== 200) throw new Error('bridge /tools failed: ' + formatHttpError(res))
   if (!res.body || typeof res.body !== 'object' || !Array.isArray(res.body.tools)) {
     throw new Error('bridge /tools returned invalid JSON payload: ' + formatHttpError(res))
@@ -150,6 +150,11 @@ function send(msg) {
 let toolsEpoch = -1
 let watchingTools = false
 const toolWatch = new AbortController()
+let lastToolsKey = null
+
+function publicTools(tools) {
+  return tools.map(({ _dshName, ...t }) => t)
+}
 
 async function watchTools() {
   while (!toolWatch.signal.aborted) {
@@ -158,10 +163,20 @@ async function watchTools() {
       if (toolWatch.signal.aborted) break
       if (res.status === 200 && res.body && typeof res.body.epoch === 'number') {
         const next = res.body.epoch
-        if (toolsEpoch !== -1 && next !== toolsEpoch) {
+        if (toolsEpoch === -1) {
+          toolsEpoch = next
+          continue
+        }
+        if (next !== toolsEpoch) {
+          const snapshot = await fetchTools(toolWatch.signal)
+          if (toolWatch.signal.aborted) break
+          toolsEpoch = next
+          if (snapshot.reason === 'no-step-binding') continue
+          const nextKey = JSON.stringify(publicTools(snapshot.tools))
+          if (ROUTE !== '' && lastToolsKey !== null && nextKey === lastToolsKey) continue
+          lastToolsKey = nextKey
           send({ jsonrpc: '2.0', method: 'notifications/tools/list_changed' })
         }
-        toolsEpoch = next
         continue
       }
     } catch {
@@ -186,8 +201,10 @@ async function handle(id, method, params) {
   }
   if (method.startsWith('notifications/')) return;
   if (method === 'tools/list') {
-    const tools = await listTools()
-    send({ jsonrpc: '2.0', id, result: { tools: tools.map(({ _dshName, ...t }) => t) } })
+    const res = await fetchTools()
+    const pub = publicTools(res.tools)
+    if (res.reason !== 'no-step-binding') lastToolsKey = JSON.stringify(pub)
+    send({ jsonrpc: '2.0', id, result: { tools: pub } })
     return;
   }
   if (method === 'tools/call') {

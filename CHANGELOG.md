@@ -1,5 +1,31 @@
 # Changelog
 
+## 0.6.141 (2026-12-07)
+
+### English
+
+- **Fix(acp, mcp-bridge, prompt): optimize multi-turn ACP prompt cache hit rate under `mcpBridge` (issue #295, thanks @Kanade-Tachibana2525).**
+  - `AcpSessionPool.keyFor()` in `src/features/acp/pool.ts` now keys bridged non-aux session peers by explicit `|session:<sha256>` (preventing ambient `DSH_MCP_SESSION` leakage or cross-turn process splits when `DSH_MCP_ROUTE` rotates) paired with dynamic per-turn `bindProcessRoute` aliasing in `src/host/tool-change-hub.ts` and `src/host/mcp-bridge.ts`, keeping `no-step-binding` / `403` isolation outside active turns.
+  - `src/host/bridge.mjs` suppresses redundant `notifications/tools/list_changed` emissions on `no-step-binding` windows and identical routed tool schemas.
+  - `writeContextTransferFile()` uses deterministic `sha256` archive paths with `utimes` lease renewal, and `buildPromptPlan()` / `deliverSystemPrompt()` silently re-stage expired prefix archives via `refreshDelta` (including when snapshots change on the same turn) instead of discarding `sentSystemHash` / `sentSnapshotHashes` and re-injecting `System instructions:`.
+  - `restoreAcpSession()` polls `session/load` replay in `100ms` steps up to `1500ms`; `AcpProcess.openSession()` prefills `sessionConfigs` from `models.currentModelId` via `prefillSessionConfigFromCurrentModel()`; `runAcpPrompt()` avoids unnecessary end-of-turn `transcript.jsonl` wait loops when `usage_update` already flushed; and `reportAcpCacheTurn()` logs `status=` / `model=` with Orchestrator seat-switch attribution.
+- **Fix(acp, background): yield ACP async hold immediately when a human `next-step` steer arrives.** `holdAcpAsyncTurnIfNeeded()` in `src/features/acp/bg-hold.ts` checks `hasPendingHumanSteer` and subscribes via `subscribeHumanSteer` (`hasPendingHumanNextStep` / `subscribeHumanNextStep` in `src/host/service-helpers.ts`, filtering `agent/inbox/spliced` `next-step` human messages and excluding `agy-link` notices) to yield the turn immediately without calling `cancelSession`, so interactive steers no longer stall behind or kill running background tasks.
+- **Fix(acp, background): stop `scheduleRelease` turns from waking early on delayed `Run schedule (completed)` ACP frames (issue #296, thanks @yuukakaridesu).** Threads `scheduleReleased` through `AcpPromptOutcome` / `BackgroundAttemptSettledInfo` into `BackgroundWakeWatcher.onAttemptSettled()`, skips attaching `acpWatch` when a `scheduleRelease` turn only owns `schedule` timers, removes the extra `2s` delay offset on `scheduleReleased` timers, and ignores managed `schedule` / `Run schedule` terminal `tool_call_update` frames in `src/features/background/acp-watch.ts`.
+- **Fix(macos, keychain): prevent isolated macOS keychains from hanging on GUI `SecurityAgent` prompts (issue #292, thanks @shy113).** Runs non-interactive `security unlock-keychain -p ''` before `set-keychain-settings` in `purgeStaleIsolatedKeychain()` (`src/runtime/agy/keychain.ts`) and before `find-generic-password` in `restoreTokenFromMacKeychain()` (`src/host/boot-hygiene.ts`) and `getStoredToken()` (`src/features/quota/token.ts`) so locked or corrupt isolated keychains fail fast and self-heal.
+- **Fix(mcp): drain in-flight stdio requests on EOF and enforce a 32 MiB HTTP response ceiling (PR #294, thanks @CaFeZn).** `src/host/bridge.mjs` stops only the parked `/tools/wait` watch when stdin closes and rejects HTTP responses exceeding `MAX_RESPONSE_BYTES` (`32 MiB`) cleanly.
+
+### 中文
+
+- **修复(ACP / MCP 桥接 / 提示词)：优化 `mcpBridge` 模式下的多轮 ACP Prompt Cache 命中率（issue #295，感谢 @Kanade-Tachibana2525）。**
+  - `AcpSessionPool.keyFor()`（`src/features/acp/pool.ts`）对非辅助会话改用显式 `|session:<sha256>` 进程键（避免环境 `DSH_MCP_SESSION` 污染或每轮 `DSH_MCP_ROUTE` 轮换导致跨轮拆进程），并配合 `src/host/tool-change-hub.ts` 与 `src/host/mcp-bridge.ts` 的 `bindProcessRoute` 每轮动态别名绑定，同时保留步间 `no-step-binding` / `403` 隔离。
+  - `src/host/bridge.mjs` 抑制 `no-step-binding` 窗口及工具集合未变化时的无效 `notifications/tools/list_changed` 推送。
+  - `writeContextTransferFile()` 采用确定性 `sha256` 归档路径并刷新 `utimes` 租约；`buildPromptPlan()` / `deliverSystemPrompt()` 在 `prefixFilesExpireAt` 过期后通过 `refreshDelta` 静默重建归档（含同轮快照变化场景），不再清空已确认哈希重注 `System instructions:`。
+  - `restoreAcpSession()` 将 `session/load` 重放等待改为 `100ms` 步进、上限 `1500ms`；`AcpProcess.openSession()` 通过 `prefillSessionConfigFromCurrentModel()` 从 `models.currentModelId` 预填模型配置以跳过冗余 RPC；`runAcpPrompt()` 在 `usage_update` 已刷新后跳过多余轮询等待；`reportAcpCacheTurn()` 的 `[cache]` 日志补充 `status=`、`model=` 与 Orchestrator 切座归因。
+- **修复(ACP / 后台任务)：ACP 异步等待期间感知人类 `next-step` 插话并立即让出回合。** `holdAcpAsyncTurnIfNeeded()`（`src/features/acp/bg-hold.ts`）结合 `hasPendingHumanNextStep` / `subscribeHumanNextStep`（`src/host/service-helpers.ts`，监听 `agent/inbox/spliced` `next-step` 人类消息并排除 `agy-link` 通知）在人类插话到达时立即结束当前异步等待且不调用 `cancelSession`，避免交互插话被卡住或误杀后台任务。
+- **修复(ACP / 后台唤醒)：阻止 `scheduleRelease` 释放回合后被补发的 `Run schedule (completed)` 提前唤醒（issue #296，感谢 @yuukakaridesu）。** 将 `scheduleReleased` 透传至 `BackgroundWakeWatcher.onAttemptSettled()`：仅含 `schedule` 定时器的释放回合直接释放 `acpWatch` 并去掉 `2s` 额外延迟；存在其他后台任务时也在 `src/features/background/acp-watch.ts` 中忽略已被 `st.schedules` 接管的 `schedule` / `Run schedule` 终态尾包。
+- **修复(macOS / 钥匙串)：避免隔离钥匙串卡死在 `SecurityAgent` 弹窗并恢复自愈（issue #292，感谢 @shy113）。** 在 `purgeStaleIsolatedKeychain()`（`src/runtime/agy/keychain.ts`）、`restoreTokenFromMacKeychain()`（`src/host/boot-hygiene.ts`）与 `getStoredToken()`（`src/features/quota/token.ts`）中先执行非交互式 `security unlock-keychain -p ''`，使损坏或带未知密码的隔离钥匙串快速失败并立即删除重建。
+- **修复(MCP)：支持 stdio EOF 排空在途请求并限制单次 HTTP 响应体积上限为 32 MiB（PR #294，感谢 @CaFeZn）。** `src/host/bridge.mjs` 在标准输入关闭时仅中止长连接目录监听，确保已接收调用正常回写并拦截超过 `32 MiB` 的响应。
+
 ## 0.6.140 (2026-12-07)
 
 ### English

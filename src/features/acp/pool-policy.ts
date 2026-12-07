@@ -2,6 +2,7 @@
 // well below the 600-line file budget.
 
 export const BRIDGED_SCOPE_MARKER = '|scope:'
+export const BRIDGED_SESSION_MARKER = '|session:'
 export const DEFAULT_ACP_IDLE_TTL_MS = 15 * 60_000
 
 export interface PoolVictimCandidate {
@@ -39,7 +40,7 @@ export function pickPoolCapacityVictim<T extends PoolVictimCandidate>(
 
   for (const [k, p] of entries) {
     if (p.isBusy || p.hasActivePrompt?.() === true || opts.isBusy?.(p) === true) continue
-    if (k.includes(BRIDGED_SCOPE_MARKER)) {
+    if (k.includes(BRIDGED_SCOPE_MARKER) || k.includes(BRIDGED_SESSION_MARKER)) {
       if (!opts.isRetained(p) && p.lastUsedAt < oldestScopedFreeAt) {
         oldestScopedFreeAt = p.lastUsedAt
         oldestScopedFree = k

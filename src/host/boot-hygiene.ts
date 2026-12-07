@@ -23,7 +23,13 @@ import type { HostServices } from './services.ts'
  * When the disk token file is absent, recover it from the keychain so the account
  * is not falsely quarantined as auth_required.
  */
-export function restoreTokenFromMacKeychain(accDir: string, tokenFile: string, log?: (msg: string) => void): string | null {
+export function restoreTokenFromMacKeychain(
+  accDir: string,
+  tokenFile: string,
+  log?: (msg: string) => void,
+  run: (file: string, args: readonly string[], env: NodeJS.ProcessEnv) => string = (file, args, env) =>
+    execFileSync(file, args, { encoding: 'utf8', env, timeout: 3000, windowsHide: true }),
+): string | null {
   if (process.platform !== 'darwin' || macFileAuthOnly()) return null
   const candidates = [
     join(accDir, 'Library', 'Keychains', 'login.keychain-db'),
@@ -31,12 +37,10 @@ export function restoreTokenFromMacKeychain(accDir: string, tokenFile: string, l
   ]
   const targetKc = candidates.find((p) => existsSync(p))
   if (!targetKc) return null
+  const env = { ...process.env, HOME: accDir }
   try {
-    const raw = execFileSync('security', ['find-generic-password', '-s', 'gemini', '-a', 'antigravity', '-w', targetKc], {
-      encoding: 'utf8',
-      timeout: 3000,
-      windowsHide: true,
-    }).trim()
+    run('security', ['unlock-keychain', '-p', '', targetKc], env)
+    const raw = run('security', ['find-generic-password', '-s', 'gemini', '-a', 'antigravity', '-w', targetKc], env).trim()
     if (!raw) return null
     const jsonStr = unwrapGoKeyringPayload(raw)
     if (!hasRefreshToken(jsonStr)) return null

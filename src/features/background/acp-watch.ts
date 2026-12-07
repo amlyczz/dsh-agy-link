@@ -16,6 +16,12 @@ import type { WakeNoticeItem } from './schedule-parse.ts'
 const TERMINAL_TOOL_STATUS = new Set(['completed', 'failed', 'error', 'cancelled', 'canceled'])
 const AUTONOMOUS_TOOL_GRACE_FLOOR_MS = 6_000
 
+/** True when a terminal `schedule` update belongs to a timer already owned by DSH `st.schedules` (issue #296). */
+function isManagedScheduleTool(st: SessionWatchState, callId: string, title: string): boolean {
+  if (callId !== '' && st.schedules.has(callId)) return true
+  return st.schedules.size > 0 && /^(?:run\s+)?schedule\b/i.test(title.trim())
+}
+
 function cancelToolGrace(st: SessionWatchState): void {
   if (st.acpToolGraceTimer !== null) {
     clearTimeout(st.acpToolGraceTimer)
@@ -162,6 +168,13 @@ function onToolUpdate(
   // the ACP watch be released — after the report window.
   st.acpOutstanding.delete(callId)
   if (st.acpOutstanding.size === 0) armAcpIdleRelease(host, st, turnGen)
+  if (isManagedScheduleTool(st, callId, title)) {
+    if (st.acpActiveTools.size === 0) {
+      if (st.acpReportText.trim() !== '') armAcpReportFlush(host, st, turnGen, host.acpReportSilenceMs)
+      else if (st.acpDeferredTools.length > 0) armAcpToolGrace(host, st, turnGen)
+    }
+    return
+  }
   const item: WakeNoticeItem = {
     kind: 'acp',
     label: `${title} (${status})`,

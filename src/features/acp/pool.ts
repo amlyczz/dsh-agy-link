@@ -101,11 +101,13 @@ export class AcpSessionPool {
     }
   }
 
-  private keyFor(opts: { env?: NodeJS.ProcessEnv; accountId?: string; mode: PermissionMode; sandbox: boolean; agent: string; settingsTag?: string; cwd?: string }): string {
+  private keyFor(opts: { env?: NodeJS.ProcessEnv; sessionKey?: string; accountId?: string; mode: PermissionMode; sandbox: boolean; agent: string; settingsTag?: string; cwd?: string }): string {
     const scope = opts.env?.DSH_MCP_ROUTE
     const wsl = process.platform === 'win32' && isWslUncPath(opts.cwd) ? '|wsl' : ''
     const base = `${opts.accountId || 'primary'}|${opts.mode}|${opts.sandbox ? '1' : '0'}|${opts.agent}|${opts.settingsTag ?? ''}${wsl}`
-    return scope ? base + '|scope:' + createHash('sha256').update(scope).digest('hex') : base
+    if (!scope) return base
+    const sessionId = opts.sessionKey?.trim() || ''
+    return base + (sessionId !== '' ? '|session:' + createHash('sha256').update(sessionId).digest('hex') : '|scope:' + createHash('sha256').update(scope).digest('hex'))
   }
 
   private drainBudgetMs(): number {
@@ -148,6 +150,7 @@ export class AcpSessionPool {
     bin: string
     cwd: string
     env?: NodeJS.ProcessEnv
+    sessionKey?: string
     accountId?: string
     mode: PermissionMode
     sandbox: boolean
@@ -217,8 +220,8 @@ export class AcpSessionPool {
   }
 
   /**
-   * Oldest process first: idle un-scoped > retained un-scoped; idle `|scope:`
-   * peers are evicted once the bridged bound is reached (issue #271 item 3).
+   * Oldest process first: idle un-scoped > retained un-scoped; idle `|scope:` /
+   * `|session:` peers are evicted once the bridged bound is reached (issue #271 item 3).
    * Busy peers, peers with live worker children and protected sessions are
    * never candidates.
    */

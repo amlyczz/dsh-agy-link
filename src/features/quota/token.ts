@@ -301,6 +301,7 @@ export async function getStoredToken(
     const targetKc = candidates.find((p) => existsSync(p))
     if (targetKc) {
       try {
+        await execFileT('security', ['unlock-keychain', '-p', '', targetKc], 3000)
         const raw = (await execFileT('security', ['find-generic-password', '-s', 'gemini', '-a', 'antigravity', '-w', targetKc], 3000)).trim()
         if (raw) {
           const tok = parseGoKeyringPayload(raw)

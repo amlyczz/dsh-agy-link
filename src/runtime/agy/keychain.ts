@@ -105,6 +105,9 @@ export function purgeStaleIsolatedKeychain(
   if (!existsSync(kc)) return false
   const env = { ...process.env, HOME: dir }
   try {
+    // Non-interactive empty-password unlock first so locked/wrong-passphrase
+    // keychains fail fast instead of popping SecurityAgent on set-keychain-settings.
+    run('security', ['unlock-keychain', '-p', '', kc], env)
     // Attempt silent settings update without prompt
     run('security', ['set-keychain-settings', kc], env)
     return false // healthy and accessible, not stale
@@ -114,7 +117,7 @@ export function purgeStaleIsolatedKeychain(
     if (e?.code === 'ETIMEDOUT' || e?.killed === true || e?.signal === 'SIGTERM' || /timed?\s*out/i.test(String(err))) {
       return false
     }
-    // Failed to update settings — locked with unknown passphrase or corrupted
+    // Failed to unlock or update settings — locked with unknown passphrase or corrupted
     try {
       run('security', ['delete-keychain', kc], env)
     } catch {

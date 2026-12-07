@@ -180,24 +180,39 @@ test('purgeStaleIsolatedKeychain unregisters and deletes un-unlockable keychains
     const kc = join(kcDir, 'login.keychain-db')
     writeFileSync(kc, 'corrupt-or-locked-content')
 
-    // Scenario 1: set-keychain-settings succeeds -> not stale, preserved
+    // Scenario 1: unlock-keychain -p '' + set-keychain-settings succeed -> not stale, preserved
     const calls1: string[] = []
     const runOk = (_file: string, args: readonly string[]) => { calls1.push(args.join(' ')) }
     assert.equal(purgeStaleIsolatedKeychain(dir, 'darwin', runOk), false)
-    assert.equal(calls1.length, 1)
-    assert.match(calls1[0] ?? '', /set-keychain-settings/)
+    assert.equal(calls1.length, 2)
+    assert.match(calls1[0] ?? '', /^unlock-keychain -p {2}/)
+    assert.match(calls1[1] ?? '', /^set-keychain-settings/)
     assert.equal(existsSync(kc), true)
 
-    // Scenario 2: set-keychain-settings throws (locked with secret or corrupted) -> purged!
+    // Scenario 2: unlock-keychain -p '' throws auth error (issue #292) -> purged immediately without SecurityAgent
     const calls2: string[] = []
-    const runThrow = (_file: string, args: readonly string[]) => {
+    const runUnlockFail = (_file: string, args: readonly string[]) => {
       calls2.push(args.join(' '))
+      if (args[0] === 'unlock-keychain') throw new Error('errSecAuthFailed')
+    }
+    assert.equal(purgeStaleIsolatedKeychain(dir, 'darwin', runUnlockFail), true)
+    assert.equal(calls2.length, 2)
+    assert.match(calls2[0] ?? '', /^unlock-keychain/)
+    assert.match(calls2[1] ?? '', /^delete-keychain/)
+    assert.equal(existsSync(kc), false, 'locked/un-unlockable keychain file must be deleted from disk')
+
+    // Scenario 3: set-keychain-settings throws (corrupted) -> purged!
+    writeFileSync(kc, 'corrupt-or-locked-content')
+    const calls3: string[] = []
+    const runThrow = (_file: string, args: readonly string[]) => {
+      calls3.push(args.join(' '))
       if (args[0] === 'set-keychain-settings') throw new Error('settings failed')
     }
     assert.equal(purgeStaleIsolatedKeychain(dir, 'darwin', runThrow), true)
-    assert.equal(calls2.length, 2)
-    assert.match(calls2[0] ?? '', /set-keychain-settings/)
-    assert.match(calls2[1] ?? '', /delete-keychain/)
+    assert.equal(calls3.length, 3)
+    assert.match(calls3[0] ?? '', /^unlock-keychain/)
+    assert.match(calls3[1] ?? '', /^set-keychain-settings/)
+    assert.match(calls3[2] ?? '', /^delete-keychain/)
     assert.equal(existsSync(kc), false, 'corrupted keychain file must be deleted from disk')
   } finally {
     rmSync(dir, { recursive: true, force: true })

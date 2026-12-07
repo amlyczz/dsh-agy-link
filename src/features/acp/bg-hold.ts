@@ -85,6 +85,8 @@ export interface HoldLoopOptions {
   runFallbackPrompt: (promptText: string, remainingMaxTurnMs?: number) => Promise<Record<string, unknown>>
   registerActivityHook: (fn: (() => void) | null) => void
   onReleasePin?: (release: () => void) => void
+  hasPendingHumanSteer?: (() => boolean) | undefined
+  subscribeHumanSteer?: ((onSteer: () => void) => () => void) | undefined
   now?: (() => number) | undefined
 }
 
@@ -98,6 +100,10 @@ export async function holdAcpAsyncTurnIfNeeded(opts: HoldLoopOptions): Promise<R
   const timing: Required<AcpAsyncHoldTiming> = { ...DEFAULT_HOLD_TIMING, ...opts.timing }
   opts.tracker.refreshFromDisk()
   if (!opts.tracker.shouldHold(now())) return opts.initialResult
+  if (opts.hasPendingHumanSteer?.()) {
+    opts.log?.('acp: skipping async hold — pending human steer in next-step inbox')
+    return opts.initialResult
+  }
 
   const pendingDesc = opts.tracker.describePending()
   opts.log?.(`acp: holding turn open for async work (${pendingDesc.join(', ') || 'completion'})`)
@@ -205,6 +211,17 @@ export async function holdAcpAsyncTurnIfNeeded(opts: HoldLoopOptions): Promise<R
   opts.registerActivityHook(() => {
     lastActivityAt = now()
   })
+  let steerTriggered = false
+  const unsubSteer = opts.subscribeHumanSteer?.(() => {
+    steerTriggered = true
+    wakeLoop()
+  })
+  const flushForEarlyYield = (): void => {
+    opts.flushBannerGate()
+    opts.subTrackerFlush?.()
+    opts.flushTranscriptUsage()
+    opts.tracker.refreshFromDisk()
+  }
   subscribe()
 
   try {
@@ -218,6 +235,11 @@ export async function holdAcpAsyncTurnIfNeeded(opts: HoldLoopOptions): Promise<R
         return { stopReason: 'cancelled' }
       }
       if (opts.isCancelled()) return currentResult
+      if (steerTriggered || opts.hasPendingHumanSteer?.()) {
+        flushForEarlyYield()
+        opts.log?.('acp: yielding async hold early for pending human steer (next-step)')
+        return currentResult
+      }
       if (procExited || !opts.proc.isAlive()) break
       const qfErr = opts.hasQuotaFailover()
       if (qfErr !== null) throw new Error(qfErr)
@@ -299,6 +321,11 @@ export async function holdAcpAsyncTurnIfNeeded(opts: HoldLoopOptions): Promise<R
           lastAutonomousUpdateAt = ts
         } else if (ts - completedWaitSince >= timing.nativeWakeGraceMs) {
           if (continuations >= timing.maxContinuations) break
+          if (steerTriggered || opts.hasPendingHumanSteer?.()) {
+            flushForEarlyYield()
+            opts.log?.('acp: yielding async hold early for pending human steer (next-step)')
+            return currentResult
+          }
           continuations += 1
           const summary = opts.tracker.consumeCompletedSummary()
           opts.log?.(`acp: native cascade wake absent after ${timing.nativeWakeGraceMs}ms for (${summary}); sending in-turn continuation`)
@@ -325,6 +352,8 @@ export async function holdAcpAsyncTurnIfNeeded(opts: HoldLoopOptions): Promise<R
           if (
             opts.isCancelled() ||
             opts.signal?.aborted ||
+            steerTriggered ||
+            opts.hasPendingHumanSteer?.() ||
             currentResult._agyScheduleRelease === true ||
             currentResult.stopReason === 'error' ||
             currentResult.stopReason === 'refusal' ||
@@ -351,6 +380,7 @@ export async function holdAcpAsyncTurnIfNeeded(opts: HoldLoopOptions): Promise<R
       clearTimeout(wakeTimer)
       wakeTimer = null
     }
+    unsubSteer?.()
     unsubscribe()
     opts.registerActivityHook(null)
     opts.signal?.removeEventListener('abort', onAbort)

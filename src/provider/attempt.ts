@@ -92,6 +92,8 @@ export interface AttemptDeps {
   spawnLimiter?: SpawnLimiter
   /** Optional persistent ACP attempt driver injected by host. */
   runAcp?: (deps: AttemptDeps, input: AttemptInput, slot: AttemptSlot) => Promise<RunRecording | null>
+  /** Bind a persistent ACP process MCP route to the active step route for one turn. */
+  bindBridgeRoute?: (processRoute: string, stepRoute: string) => () => void
   /** Feed live model ids advertised by ACP session open responses into ModelCatalog. */
   onAcpModels?: (modelIds: readonly string[], accountId?: string) => void
   /** Cached `agy --version` string (enables lock-free SSH_CONNECTION isolation on Windows agy >= 1.5). */
@@ -132,6 +134,10 @@ export interface AttemptDeps {
     reason?: string
     signal?: AbortSignal
   }) => Promise<'allowed-once' | 'rejected' | 'cancelled' | 'unavailable'>
+  /** True when the session's `agent.inbox.nextStep` holds a human steer waiting to run. */
+  hasPendingHumanSteer?: (sessionKey: string) => boolean
+  /** Subscribe to newly arrived human `next-step` steer messages for a session. */
+  subscribeHumanSteer?: (sessionKey: string, onSteer: () => void) => () => void
 }
 
 /** One user-visible ACP channel notice. */

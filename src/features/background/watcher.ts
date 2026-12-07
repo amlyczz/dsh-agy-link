@@ -259,13 +259,18 @@ export class BackgroundWakeWatcher implements BackgroundTurnObserver, AcpWatchHo
     st.hasActiveTasks = st.hasActiveTasks || hasPendingTasks
 
     const turnGen = st.generation
+    const scheduleReleased = info.scheduleReleased === true
     for (const s of signals.schedules) {
-      this.armScheduleTimer(st, turnGen, s.stepKey, Math.min(s.delayMs, ttlMs), s.prompt, s.timerCondition, info.transport)
+      this.armScheduleTimer(st, turnGen, s.stepKey, Math.min(s.delayMs, ttlMs), s.prompt, s.timerCondition, info.transport, scheduleReleased)
     }
 
     if (info.transport === 'acp' && info.acpProcess && info.acpSessionId && keepsAcpAlive) {
-      const outstanding = signals.backgroundTools.filter((t) => !t.detached).map((t) => t.stepKey)
-      this.attachAcpWatch(st, info.acpProcess, info.acpSessionId, turnGen, outstanding)
+      if (scheduleReleased && !hasPendingTasks) {
+        this.releaseAcp(st)
+      } else {
+        const outstanding = signals.backgroundTools.filter((t) => !t.detached).map((t) => t.stepKey)
+        this.attachAcpWatch(st, info.acpProcess, info.acpSessionId, turnGen, outstanding)
+      }
     }
 
     if (hasPendingTasks && st.brainDir) {
@@ -340,10 +345,11 @@ export class BackgroundWakeWatcher implements BackgroundTurnObserver, AcpWatchHo
     prompt: string,
     timerCondition: string,
     transport: string,
+    scheduleReleased = false,
   ): void {
     const existing = st.schedules.get(key)
     if (existing) clearTimeout(existing.timer)
-    const effectiveDelay = transport === 'acp' ? delayMs + 2_000 : delayMs
+    const effectiveDelay = transport === 'acp' && !scheduleReleased ? delayMs + 2_000 : delayMs
     const timer = setTimeout(() => {
       st.schedules.delete(key)
       if (this.disposed || st.generation !== turnGen) return

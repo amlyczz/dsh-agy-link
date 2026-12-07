@@ -6,6 +6,7 @@ import { existsSync, readFileSync, readdirSync } from 'node:fs'
 import { join } from 'node:path'
 import { createUserMessage, type GenerateOptions, type StreamChunk } from '@deepseek-ai/dsh-llm'
 import { Err, PROVIDER_ID, type PluginConfig } from '../common/types.ts'
+import { isAgyLinkNoticeSource } from '../common/agy-link-source.ts'
 import type { MediaRefLike } from './media.ts'
 import type { TranslationRunnerRequest, TranslationRunnerResult } from '../features/translation/types.ts'
 import type { TranslationWorkerPool } from '../features/translation/worker.ts'
@@ -545,4 +546,50 @@ export function collectSessionCwds(sessionsSvc: unknown): string[] {
     // ignore
   }
   return list
+}
+
+function isHumanNextStepMessage(msg: unknown): boolean {
+  if (msg === null || typeof msg !== 'object') return false
+  const source = (msg as { source?: { kind?: unknown; form?: unknown } }).source
+  return source?.kind === 'user' && !isAgyLinkNoticeSource(source)
+}
+
+/** True when DSH's `agent.inbox.nextStep` currently holds an un-claimed human steer message. */
+export function hasPendingHumanNextStep(ctx: Context, sessionId: string): boolean {
+  if (sessionId === '') return false
+  try {
+    const agents = (ctx.get('agents') as { get(id: unknown): { inbox?: { nextStep?: readonly unknown[] } } | undefined } | undefined)
+      ?? (ctx as unknown as { agents?: { get(id: unknown): { inbox?: { nextStep?: readonly unknown[] } } | undefined } }).agents
+    const nextStep = agents?.get(sessionId)?.inbox?.nextStep
+    return Array.isArray(nextStep) && nextStep.some(isHumanNextStepMessage)
+  } catch {
+    return false
+  }
+}
+
+/** Notify `onSteer` whenever a human message is spliced into `agent.inbox` (`next-step`) for `sessionId`. */
+export function subscribeHumanNextStep(ctx: Context, sessionId: string, onSteer: () => void): () => void {
+  if (sessionId === '' || typeof ctx.on !== 'function') return () => {}
+  try {
+    const unlisten = ctx.on(
+      'session/event',
+      (subject: unknown, event: unknown) => {
+        try {
+          const ev = event as { type?: unknown; data?: { target?: unknown; inserted?: unknown } } | null
+          if (ev === null || ev.type !== 'agent/inbox/spliced' || ev.data?.target !== 'next-step') return
+          const session = subject as { id?: unknown } | null
+          const id = session?.id === undefined || session?.id === null ? '' : String(session.id)
+          if (id !== sessionId) return
+          const inserted = ev.data.inserted
+          if (Array.isArray(inserted) && inserted.some(isHumanNextStepMessage)) onSteer()
+        } catch {
+          // contained
+        }
+      },
+      { global: true },
+    )
+    return typeof unlisten === 'function' ? unlisten : () => {}
+  } catch {
+    return () => {}
+  }
 }

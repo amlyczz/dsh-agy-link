@@ -48,12 +48,14 @@ import {
   createBtwServiceForHost,
   createForcedPlanGuard,
   findSessionLogFile,
+  hasPendingHumanNextStep,
   readSessionImage,
   requestDshApproval,
   resolveSessionGoal,
   resolveSessionPendingModel,
   resolveSessionPlanMode,
   runTranslationStream,
+  subscribeHumanNextStep,
   syncSessionModelSelection,
 } from './service-helpers.ts'
 
@@ -394,6 +396,7 @@ export function createHostServices(ctx: Context, entryConfig: Record<string, unk
       // instead of firing before bind or during a held `agy_tool` replay cut.
       return enterHostStep(ctx, bridgeSteps, options, mcpServerKey(bridge.port), () => bridge.noteToolsChanged())
     },
+    bindBridgeRoute: (processRoute, stepRoute) => bridgeState.bridge?.bindProcessRoute(processRoute, stepRoute) ?? (() => {}),
     getConfig,
     catalog,
     store,
@@ -449,6 +452,8 @@ export function createHostServices(ctx: Context, entryConfig: Record<string, unk
     backgroundObserver: backgroundWakeup,
     appendAcpNotice,
     noteAcpReport: (sessionKey, text, seq) => backgroundWakeup.noteAcpReport(sessionKey, text, seq),
+    hasPendingHumanSteer: (sessionId) => hasPendingHumanNextStep(ctx, sessionId),
+    subscribeHumanSteer: (sessionId, onSteer) => subscribeHumanNextStep(ctx, sessionId, onSteer),
     reinstallCredentialSlot: (account) => {
       if (isGeminiKeyAccountId(account.id)) return false
       const isPrimary = Boolean(account.systemHome || !account.dir)

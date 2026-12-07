@@ -14,30 +14,12 @@ function previewWithReference(text: string, pointer: string, room: number): stri
   return trimToUtf8Bytes(text, half, false) + pointer + tail.toString('utf8', start)
 }
 
-export async function deliverSystemPrompt(
-  delta: SystemDelta, live: string, routing: string, sessionKey: string, stagedDirs: string[], slashBytes: number,
-  maxBytes: number, latestUserText?: string,
-): Promise<{ prompt: string; expiresAt?: number }> {
-  let expiresAt = delta.nextPrefixFilesExpireAt
-  if (expiresAt && !stagedDirs.includes(defaultContextTransferDir())) stagedDirs.push(defaultContextTransferDir())
-  async function archive(body: string): Promise<string> {
-    expiresAt ??= Date.now() + CONTEXT_FILE_TTL_MS
-    const path = await writeContextTransferFile(sessionKey, body)
-    if (!path) throw new Error('Unable to stage the full prompt for agy. Retry after checking the context-transfer directory.')
-    const dir = dirname(path)
-    if (!stagedDirs.includes(dir)) stagedDirs.push(dir)
-    return path
-  }
-
-  let { system, snapshots } = delta
-  const fixedBytes = utf8Bytes(routing) + slashBytes
-  const archiveLive = async () => 'Read and answer the complete current request in this file:\n' + await archive(live)
-  if (utf8Bytes(live) + fixedBytes > maxBytes && latestUserText && latestUserText !== live && live.endsWith(latestUserText)) {
-    const preceding = live.slice(0, -latestUserText.length)
-    live = 'Earlier context for this request: ' + await archive(preceding) + '\n\n' + latestUserText
-  }
-  if (utf8Bytes(live) + fixedBytes > maxBytes) live = await archiveLive()
-  const budget = systemPrefixBudget(maxBytes, live, fixedBytes)
+async function spillPrefix(
+  initial: { system: string; snapshots: string[] },
+  budget: number,
+  archive: (body: string) => Promise<string>,
+): Promise<{ system: string; snapshots: string[] }> {
+  let { system, snapshots } = initial
   const size = () => utf8Bytes(systemPrefix(system, snapshots))
   if (size() > budget) {
     for (const block of findSdkBlocks(system)) {
@@ -68,6 +50,37 @@ export async function deliverSystemPrompt(
       const pointer = '\n[Read the complete system instructions at ' + await archive(system) + ']\n'
       system = previewWithReference(system, pointer, budget - utf8Bytes(systemPrefix(pointer, snapshots)))
     }
+  }
+  return { system, snapshots }
+}
+
+export async function deliverSystemPrompt(
+  delta: SystemDelta, live: string, routing: string, sessionKey: string, stagedDirs: string[], slashBytes: number,
+  maxBytes: number, latestUserText?: string, refreshDelta?: SystemDelta,
+): Promise<{ prompt: string; expiresAt?: number }> {
+  let expiresAt = delta.nextPrefixFilesExpireAt
+  if (expiresAt && !stagedDirs.includes(defaultContextTransferDir())) stagedDirs.push(defaultContextTransferDir())
+  async function archive(body: string): Promise<string> {
+    expiresAt ??= Date.now() + CONTEXT_FILE_TTL_MS
+    const path = await writeContextTransferFile(sessionKey, body)
+    if (!path) throw new Error('Unable to stage the full prompt for agy. Retry after checking the context-transfer directory.')
+    const dir = dirname(path)
+    if (!stagedDirs.includes(dir)) stagedDirs.push(dir)
+    return path
+  }
+
+  const fixedBytes = utf8Bytes(routing) + slashBytes
+  const archiveLive = async () => 'Read and answer the complete current request in this file:\n' + await archive(live)
+  if (utf8Bytes(live) + fixedBytes > maxBytes && latestUserText && latestUserText !== live && live.endsWith(latestUserText)) {
+    const preceding = live.slice(0, -latestUserText.length)
+    live = 'Earlier context for this request: ' + await archive(preceding) + '\n\n' + latestUserText
+  }
+  if (utf8Bytes(live) + fixedBytes > maxBytes) live = await archiveLive()
+  const budget = systemPrefixBudget(maxBytes, live, fixedBytes)
+  const { system, snapshots } = await spillPrefix(delta, budget, archive)
+  if (refreshDelta) {
+    // Re-stage expired deterministic archives without re-injecting System instructions.
+    await spillPrefix(refreshDelta, budget, archive)
   }
   const compose = () => routing + [systemPrefix(system, snapshots), live].filter(Boolean).join('\n\n')
   if (utf8Bytes(compose()) + slashBytes > maxBytes) {

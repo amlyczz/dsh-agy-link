@@ -95,6 +95,11 @@ export class AcpTranscriptUsageTailer {
     this.offset = this.initialOffset()
   }
 
+  /** True once `transcript.jsonl` exists on disk for this conversation. */
+  hasFile(): boolean {
+    return existsSync(this.filePath)
+  }
+
   private initialOffset(): number {
     try {
       if (!existsSync(this.filePath)) return 0

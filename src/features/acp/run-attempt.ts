@@ -135,12 +135,16 @@ async function runAcpPrompt(opts: {
     learnWindow: (model, size) => noteContextWindow(model, size),
   })
   wiring.resume()
-  const flushTranscriptUsage = (): number =>
-    flushTranscriptUsageSamples(
-      usageTailer,
-      (ev) => recorder.rec.append(ev),
-      (s) => wiring.noteTranscriptSample(s),
-    )
+  let lastSampleModel: string | undefined
+  let flushedAfterContent = false
+  const flushTranscriptUsage = (): number => {
+    const n = flushTranscriptUsageSamples(usageTailer, (ev) => recorder.rec.append(ev), (s) => {
+      if (s.model) lastSampleModel = s.model
+      wiring.noteTranscriptSample(s)
+    })
+    if (n > 0) flushedAfterContent = true
+    return n
+  }
 
   const unbindPermission = bindAcpPermissionBridge(proc, sid, input, deps, streamState.dshApprovalRejections)
   let warnedRestrictedSubagent = false
@@ -189,6 +193,9 @@ async function runAcpPrompt(opts: {
       const updateKind = typeof update.sessionUpdate === 'string' ? update.sessionUpdate : ''
       if (updateKind === 'tool_call' || updateKind === 'tool_call_update' || updateKind === 'usage_update') {
         flushTranscriptUsage()
+      }
+      if (updateKind === 'agent_message_chunk' || updateKind === 'agent_thought_chunk' || updateKind === 'tool_call' || updateKind === 'tool_call_update') {
+        flushedAfterContent = false
       }
       wiring.noteUpdate(update)
       for (const ev of acpUpdateToAgyEvents(sid, update, streamState)) {
@@ -276,13 +283,17 @@ async function runAcpPrompt(opts: {
         runFallbackPrompt: (promptText, remMs) => runOnePrompt(promptText, false, remMs),
         onReleasePin: (fn) => { releaseHoldPin = fn },
         registerActivityHook: (fn) => { keepaliveHold = fn },
+        ...(input.sessionKey !== '' && deps.hasPendingHumanSteer ? { hasPendingHumanSteer: () => deps.hasPendingHumanSteer!(input.sessionKey) } : {}),
+        ...(input.sessionKey !== '' && deps.subscribeHumanSteer ? { subscribeHumanSteer: (cb: () => void) => deps.subscribeHumanSteer!(input.sessionKey, cb) } : {}),
       })
       liveQf = quotaCtrl.failoverState()
       if (liveQf !== null) throw new Error(liveQf.rawErrorText)
     }
     if (usageTailer && !input.signal?.aborted && !isCancelled()) {
-      for (let attempt = 0; attempt < 4 && flushTranscriptUsage() === 0; attempt++) {
-        await new Promise((r) => setTimeout(r, 40))
+      flushTranscriptUsage()
+      for (let attempt = 0; !flushedAfterContent && attempt < (usageTailer.hasFile() ? 10 : 3); attempt++) {
+        await new Promise((r) => setTimeout(r, 50))
+        flushTranscriptUsage()
       }
     }
     const canRetryTurn = () => !input.isAux && !input.signal?.aborted && !quotaCancelled && !isCancelled() && result._agyScheduleRelease !== true
@@ -312,6 +323,7 @@ async function runAcpPrompt(opts: {
       reportAcpCacheTurn({
         deps, input, sessionStatus, lastUsage: recorder.rec.lastUsage,
         envelopeUsage: resEv.kind === 'result' ? resEv.usage : undefined, selfHealed,
+        ...(lastSampleModel ? { observedModel: lastSampleModel } : {}),
       })
     }
     const quotaBanner = resEv.kind === 'result'
@@ -343,7 +355,11 @@ async function runAcpPrompt(opts: {
       if (danglingBanner !== null) failedBanner = danglingBanner
       throw new Error(buildEmptyAcpTurnMessage(roundStderr(), roundLog(), textOnly))
     }
-    return buildAcpPromptOutcome(null, startedAt, roundStderr(), quotaCtrl.cooledFamilies(), { ...(resolvedInTurn ? { resolvedInTurn } : {}), ...(releaseHoldPin ? { releaseHoldPin } : {}) })
+    return buildAcpPromptOutcome(null, startedAt, roundStderr(), quotaCtrl.cooledFamilies(), {
+      ...(resolvedInTurn ? { resolvedInTurn } : {}),
+      ...(releaseHoldPin ? { releaseHoldPin } : {}),
+      ...(result._agyScheduleRelease === true ? { scheduleReleased: true } : {}),
+    })
   } catch (err) {
     subTracker?.flush()
     if (!input.signal?.aborted && !recorder.rec.isAbortRequested) {
@@ -447,18 +463,17 @@ export async function runAcpAttempt(
   // Gate 2 allows one self-heal on wrong-account mismatch, plus one retry after pre-stream auth refresh.
   let identityRetried = false
   let authRetried = false
+  let unbindRoute: (() => void) | undefined
+  const releaseRoute = (): void => { unbindRoute?.(); unbindRoute = undefined }
   for (;;) {
     try {
       const mergedSessionDirs = mergeAddDirs(input.addDirs, cfg.addDirs)
       const procAddDirs = mergeAddDirs(cfg.mediaDir !== '' ? [cfg.mediaDir] : [], cfg.addDirs)
       proc = pool.acquireProcess({
-        bin: input.bin,
-        cwd: workspaceRoot,
-        env,
+        bin: input.bin, cwd: workspaceRoot, env,
+        ...(sessionKey !== '' && !input.isAux ? { sessionKey } : {}),
         ...(account ? { accountId: account.id } : {}),
-        mode: input.permissionMode,
-        sandbox: input.sandbox ?? cfg.sandbox,
-        agent: (input.agent ?? cfg.agent).trim(),
+        mode: input.permissionMode, sandbox: input.sandbox ?? cfg.sandbox, agent: (input.agent ?? cfg.agent).trim(),
         ...(procAddDirs.length > 0 ? { addDirs: procAddDirs } : {}),
         preemptAutoUpdate: cfg.suppressAgyAutoUpdate,
         ...(account?.email ? { expectedEmail: account.email } : {}),
@@ -466,18 +481,17 @@ export async function runAcpAttempt(
         ...(settingsTag === undefined ? {} : { settingsTag }),
         usesSharedSlot,
       })
+      releaseRoute()
+      if (proc.processRoute && input.bridgeRoute && proc.processRoute !== input.bridgeRoute) {
+        unbindRoute = deps.bindBridgeRoute?.(proc.processRoute, input.bridgeRoute)
+      }
       const resumeId = input.persistBinding ? input.binding?.conversationId : undefined
-      // Returning to the original cwd preserves agy's system-prompt prefix and
-      // keeps Google prompt cache hit rate high across turns.
+      // Returning to the original cwd preserves agy's system-prompt prefix and cache hit rate.
       const sessionCwd = resumeId && input.binding?.cwd ? input.binding.cwd : workspaceRoot
       const opened = await proc.openSession({
-        cwd: sessionCwd,
-        ...(resumeId ? { resumeId } : {}),
-        addDirs: mergedSessionDirs,
-        ...(mcpServers ? { mcpServers } : {}),
+        cwd: sessionCwd, ...(resumeId ? { resumeId } : {}), addDirs: mergedSessionDirs, ...(mcpServers ? { mcpServers } : {}),
         model: resolveModelSlug(input.activeModel || cfg.defaultModel),
-        ...(input.effort ? { effort: input.effort } : {}),
-        mode: input.permissionMode,
+        ...(input.effort ? { effort: input.effort } : {}), mode: input.permissionMode,
         ...(input.systemPromptAppend ? { systemPromptAppend: input.systemPromptAppend } : {}),
         ...(input.signal ? { signal: input.signal } : {}),
       })
@@ -489,14 +503,11 @@ export async function runAcpAttempt(
         prompt = rebuilt.prompt
       }
       const verifiedTier = opened.planTier ?? proc.observedPlanTier
-      if (account && verifiedTier !== undefined) {
-        deps.pool?.setAccountPlanTier?.(account.id, verifiedTier, 'acp')
-      }
-      if (Array.isArray(proc.advertisedModelIds) && proc.advertisedModelIds.length > 0) {
-        deps.onAcpModels?.(proc.advertisedModelIds, account?.id)
-      }
+      if (account && verifiedTier !== undefined) deps.pool?.setAccountPlanTier?.(account.id, verifiedTier, 'acp')
+      if (Array.isArray(proc.advertisedModelIds) && proc.advertisedModelIds.length > 0) deps.onAcpModels?.(proc.advertisedModelIds, account?.id)
       break
     } catch (err) {
+      releaseRoute()
       const msg = err instanceof Error ? err.message : String(err)
       if (input.signal?.aborted) {
         return settleEarlyAbort(deps, input, slot, input.binding?.conversationId ?? null, msg)
@@ -531,67 +542,52 @@ export async function runAcpAttempt(
     }
   }
 
-  if (input.signal?.aborted) {
-    proc.cancelSession(sid)
-    return settleEarlyAbort(deps, input, slot, sid, 'request aborted after ACP session opened')
-  }
+  let promptPromise: Promise<AcpPromptOutcome>
+  let recorder!: ReturnType<typeof createAttemptRecorder>
+  let handoff!: ReturnType<AttemptSlot['armHandoff']>
+  let gate!: Promise<'stream' | 'done' | 'timeout'>
+  try {
+    if (input.signal?.aborted) {
+      releaseRoute()
+      proc.cancelSession(sid)
+      return settleEarlyAbort(deps, input, slot, sid, 'request aborted after ACP session opened')
+    }
 
-  // Subagent tracking is owned solely by `runAcpPrompt`'s `subTracker` (with quotaCtrl + wiring);
-  // passing `false` here prevents spawning a duplicate tracker on every ACP turn.
-  const recorder = createAttemptRecorder(deps, cfg, account, sid, false)
-  beginOrchestrationTurn(input.isAux, sessionKey, sid)
-  recorder.rec.family = input.family
-  recorder.setTrackerSession?.(input.sessionKey)
-  recorder.streamCid = sid
-  recorder.rec.requestAbort = () => {
-    recorder.rec.markAbortRequested()
-    proc.cancelSession(sid)
-  }
-  if (!input.isAux && sessionKey !== '') {
-    deps.registerActiveRun(sessionKey, recorder.rec)
-  }
-  // Fallback path returns `null` keeping the slot held so CLI -p re-runs on the same account.
-  const handoff = slot.armHandoff()
+    // Subagent tracking is owned solely by `runAcpPrompt`'s `subTracker` (with quotaCtrl + wiring);
+    // passing `false` here prevents spawning a duplicate tracker on every ACP turn.
+    recorder = createAttemptRecorder(deps, cfg, account, sid, false)
+    beginOrchestrationTurn(input.isAux, sessionKey, sid)
+    recorder.rec.family = input.family
+    recorder.setTrackerSession?.(input.sessionKey)
+    recorder.streamCid = sid
+    recorder.rec.requestAbort = () => { recorder.rec.markAbortRequested(); proc.cancelSession(sid) }
+    if (!input.isAux && sessionKey !== '') deps.registerActiveRun(sessionKey, recorder.rec)
+    // Fallback path returns `null` keeping the slot held so CLI -p re-runs on the same account.
+    handoff = slot.armHandoff()
 
-  const initEv = { kind: 'init' as const, conversationId: sid, raw: { transport: 'acp' } }
-  recorder.rec.append(initEv)
-  input.agyOnEvent?.(initEv)
+    const initEv = { kind: 'init' as const, conversationId: sid, raw: { transport: 'acp' } }
+    recorder.rec.append(initEv)
+    input.agyOnEvent?.(initEv)
 
-  // Watch only until the first sign of life: after that the turn is genuinely
-  // streaming and must be handed back immediately.
-  let gateSettled = false
-  let releaseGate: (value: 'stream' | 'done' | 'timeout') => void = () => {}
-  const gate = new Promise<'stream' | 'done' | 'timeout'>((resolve) => {
-    releaseGate = resolve
-  })
-  const settleGate = (value: 'stream' | 'done' | 'timeout'): void => {
-    if (gateSettled) return
-    gateSettled = true
-    releaseGate(value)
-  }
-  const gateTimer = setTimeout(() => settleGate('timeout'), FIRST_OUTPUT_GATE_MS)
-  gateTimer.unref?.()
+    // Watch only until the first sign of life: after that the turn is streaming and handed back immediately.
+    let gateSettled = false
+    let releaseGate: (value: 'stream' | 'done' | 'timeout') => void = () => {}
+    gate = new Promise<'stream' | 'done' | 'timeout'>((resolve) => { releaseGate = resolve })
+    const settleGate = (value: 'stream' | 'done' | 'timeout'): void => { if (!gateSettled) { gateSettled = true; releaseGate(value) } }
+    const gateTimer = setTimeout(() => settleGate('timeout'), FIRST_OUTPUT_GATE_MS)
+    gateTimer.unref?.()
 
-  const promptPromise = runAcpPrompt({
-    pool,
-    deps,
-    input,
-    recorder,
-    proc,
-    sid,
-    prompt,
-    hasBackgroundWork: pool.isSessionProtected(sid),
-    sessionStatus: openedStatus,
-    onFirstOutput: () => {
-      persistInterimAcpBinding({ deps, input, recorder, sid })
-      settleGate('stream')
-    },
-  })
-  const finishGate = (): void => {
-    clearTimeout(gateTimer)
-    settleGate('done')
+    promptPromise = runAcpPrompt({
+      pool, deps, input, recorder, proc, sid, prompt,
+      hasBackgroundWork: pool.isSessionProtected(sid), sessionStatus: openedStatus,
+      onFirstOutput: () => { persistInterimAcpBinding({ deps, input, recorder, sid }); settleGate('stream') },
+    }).finally(releaseRoute)
+    const finishGate = (): void => { clearTimeout(gateTimer); settleGate('done') }
+    promptPromise.then(finishGate, finishGate)
+  } catch (err) {
+    releaseRoute()
+    throw err
   }
-  promptPromise.then(finishGate, finishGate)
 
   const started = await gate
   return settleDispatchedAcpAttempt({ pool, deps, input, recorder, slot, handoff, proc, sid, started, promptPromise })

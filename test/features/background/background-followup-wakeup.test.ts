@@ -928,6 +928,129 @@ describe('cross-turn background wakeup, slice 3: ACP session retention and post-
       watcher.dispose()
     }
   })
+
+  test('issue #296: scheduleReleased skips acpWatch when no other tasks exist and fires only when timer expires', async () => {
+    const proc = fakeAcp()
+    const followups: string[] = []
+    let retained = 0
+    const watcher = new BackgroundWakeWatcher({
+      getConfig: () => ({ ...defaultConfig(), backgroundWakeup: true }),
+      coalesceMs: 20,
+      acpToolGraceMs: 0,
+      retainAcpSession: () => { retained += 1; return () => {} },
+      resolveAgent: async () => ({
+        status: 'idle',
+        inbox: { nextTurn: [] },
+        followup: (m) => followups.push((m.content[0] as { text?: string })?.text ?? ''),
+      }),
+    })
+    try {
+      const rec = new RunRecording()
+      rec.append({
+        kind: 'step',
+        stepKey: 'tc-sched-296',
+        stepKind: 'tool',
+        state: 'DONE',
+        text: '[scheduled] 1s timer',
+        tool: { name: 'schedule', args: { DurationSeconds: 0.2, Prompt: 'check 600s timer' } },
+      })
+      rec.append({ kind: 'result', ok: true, response: 'Timer set.', conversationId: 'conv-296', usage: {}, raw: null })
+      rec.settle(null)
+
+      watcher.onAttemptSettled({
+        sessionKey: 'sess-296',
+        conversationId: 'conv-296',
+        transport: 'acp',
+        recording: rec,
+        failure: null,
+        superseded: false,
+        acpProcess: proc,
+        acpSessionId: 'sid-296',
+        scheduleReleased: true,
+      })
+
+      assert.equal(proc.subscribed, 0, 'pure scheduleRelease must not attach acpWatch for cancelled Run schedule tail frames')
+      assert.equal(retained, 0)
+      assert.equal(watcher.status().pendingTimers, 1)
+
+      // Even if a listener were attached, delayed Run schedule completion must never wake early.
+      await new Promise((r) => setTimeout(r, 250))
+      assert.equal(followups.length, 0)
+
+      await new Promise((r) => setTimeout(r, 380))
+      assert.equal(followups.length, 1)
+      assert.ok(followups[0]?.includes('check 600s timer'))
+    } finally {
+      watcher.dispose()
+    }
+  })
+
+  test('issue #296: acpWatch ignores delayed Run schedule (completed) when co-occurring with another background task', async () => {
+    const proc = fakeAcp()
+    const followups: string[] = []
+    const watcher = new BackgroundWakeWatcher({
+      getConfig: () => ({ ...defaultConfig(), backgroundWakeup: true }),
+      coalesceMs: 20,
+      acpToolGraceMs: 0,
+      acpReportSilenceMs: 20,
+      retainAcpSession: () => () => {},
+      resolveAgent: async () => ({
+        status: 'idle',
+        inbox: { nextTurn: [] },
+        followup: (m) => followups.push((m.content[0] as { text?: string })?.text ?? ''),
+      }),
+    })
+    try {
+      const rec = new RunRecording()
+      rec.append({
+        kind: 'step',
+        stepKey: 'tc-sched-mixed',
+        stepKind: 'tool',
+        state: 'DONE',
+        text: '[scheduled] 10s timer',
+        tool: { name: 'schedule', args: { DurationSeconds: 10, Prompt: 'timer still active' } },
+      })
+      rec.append({
+        kind: 'step',
+        stepKey: 'tc-bg-mixed',
+        stepKind: 'tool',
+        state: 'ACTIVE',
+        text: '',
+        tool: { name: 'run_command', args: { CommandLine: 'npm run build' } },
+      })
+      rec.append({ kind: 'result', ok: true, response: 'Building and waiting.', conversationId: 'conv-296-mix', usage: {}, raw: null })
+      rec.settle(null)
+
+      watcher.onAttemptSettled({
+        sessionKey: 'sess-296-mix',
+        conversationId: 'conv-296-mix',
+        transport: 'acp',
+        recording: rec,
+        failure: null,
+        superseded: false,
+        acpProcess: proc,
+        acpSessionId: 'sid-296-mix',
+        scheduleReleased: true,
+      })
+
+      assert.equal(proc.subscribed, 1)
+      assert.equal(watcher.status().pendingTimers, 1)
+
+      // Both exact callId match and "Run schedule" title match must be ignored while st.schedules owns the timer.
+      proc.push('sid-296-mix', { sessionUpdate: 'tool_call_update', toolCallId: 'tc-sched-mixed', title: 'Run schedule', status: 'completed' })
+      proc.push('sid-296-mix', { sessionUpdate: 'tool_call_update', toolCallId: 'tc-sched-alias', title: 'Run schedule', status: 'completed' })
+      await new Promise((r) => setTimeout(r, 120))
+      assert.equal(followups.length, 0, 'Run schedule terminal update from cancelSession must not wake the session')
+
+      // Real background tool completion still wakes normally.
+      proc.push('sid-296-mix', { sessionUpdate: 'tool_call_update', toolCallId: 'tc-bg-mixed', title: 'npm run build', status: 'completed' })
+      await new Promise((r) => setTimeout(r, 120))
+      assert.equal(followups.length, 1)
+      assert.ok(followups[0]?.includes('npm run build'))
+    } finally {
+      watcher.dispose()
+    }
+  })
 })
 
 

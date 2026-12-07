@@ -113,3 +113,32 @@ export async function waitForToolChange(
     res.off('close', abortOnClose)
   }
 }
+
+/**
+ * Dynamic per-turn alias table mapping a long-lived ACP process's fixed
+ * `DSH_MCP_ROUTE` token to the active step's route token. Binding wakes
+ * `/tools/wait` waiters; unbinding restores `no-step-binding` / `403` isolation
+ * without broadcasting an empty-tool churn event.
+ */
+export function createProcessRouteAliases(noteChanged: () => void): {
+  bind: (processRoute: string, stepRoute: string) => () => void
+  resolve: (rawRoute: string) => string
+  clear: () => void
+} {
+  const aliases = new Map<string, string>()
+  return {
+    bind(processRoute: string, stepRoute: string): () => void {
+      if (!processRoute || !stepRoute) return () => {}
+      aliases.set(processRoute, stepRoute)
+      noteChanged()
+      let released = false
+      return () => {
+        if (released) return
+        released = true
+        if (aliases.get(processRoute) === stepRoute) aliases.delete(processRoute)
+      }
+    },
+    resolve: (rawRoute: string): string => aliases.get(rawRoute) ?? rawRoute,
+    clear: (): void => { aliases.clear() },
+  }
+}

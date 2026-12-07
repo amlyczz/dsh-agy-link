@@ -184,6 +184,7 @@ export interface AcpPromptOutcome {
   keyringJitter?: boolean
   resolvedInTurn?: ResolvedBackgroundWork
   releaseHoldPin?: () => void
+  scheduleReleased?: boolean
 }
 
 export function buildAcpPromptOutcome(
@@ -191,7 +192,7 @@ export function buildAcpPromptOutcome(
   startedAt: number,
   stderr: string,
   cooledInLiveFamilies: AcpPromptOutcome['cooledInLiveFamilies'],
-  extras?: { resolvedInTurn?: ResolvedBackgroundWork; releaseHoldPin?: () => void },
+  extras?: { resolvedInTurn?: ResolvedBackgroundWork; releaseHoldPin?: () => void; scheduleReleased?: boolean },
 ): AcpPromptOutcome {
   return {
     failure,
@@ -204,6 +205,7 @@ export function buildAcpPromptOutcome(
     cooledInLiveFamilies,
     ...(extras?.resolvedInTurn === undefined ? {} : { resolvedInTurn: extras.resolvedInTurn }),
     ...(extras?.releaseHoldPin === undefined ? {} : { releaseHoldPin: extras.releaseHoldPin }),
+    ...(extras?.scheduleReleased === undefined ? {} : { scheduleReleased: extras.scheduleReleased }),
   }
 }
 
@@ -334,6 +336,7 @@ export async function finishAcpAttempt(opts: {
         acpProcess: proc,
         acpSessionId: sid,
         ...(result.resolvedInTurn === undefined ? {} : { resolvedInTurn: result.resolvedInTurn }),
+        ...(result.scheduleReleased === true ? { scheduleReleased: true } : {}),
       })
     }
     result.releaseHoldPin?.()

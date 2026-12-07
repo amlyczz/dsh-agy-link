@@ -13,11 +13,17 @@ export function reportAcpCacheTurn(args: {
   lastUsage: RawUsage | null
   envelopeUsage: RawUsage | undefined
   selfHealed: boolean
+  observedModel?: string
 }): void {
-  const { deps, input, sessionStatus, lastUsage, envelopeUsage, selfHealed } = args
+  const { deps, input, sessionStatus, lastUsage, envelopeUsage, selfHealed, observedModel } = args
   const stats = summarizeCacheTurn(lastUsage ?? envelopeUsage)
+  const actualModel = observedModel?.trim() || ''
+  const effectiveModel = actualModel || input.model
+  const prevModel = input.sessionKey !== '' ? cacheMetrics.snapshot().lastBySession[input.sessionKey]?.model : undefined
+  const seatModelSwitched = actualModel !== '' && prevModel !== undefined && prevModel !== '' && prevModel !== actualModel
   const modelSwitched =
-    input.binding?.model !== undefined && input.model !== '' && input.binding.model !== input.model
+    (input.binding?.model !== undefined && input.model !== '' && input.binding.model !== input.model) ||
+    seatModelSwitched
   // A binding under ANOTHER account for this same DSH session means the pool
   // moved us mid-session: that costs a full cold prefill, so name it.
   const accountSwitched =
@@ -34,6 +40,7 @@ export function reportAcpCacheTurn(args: {
     retried: selfHealed,
     ...(idleMs === undefined ? {} : { idleMs }),
   })
-  cacheMetrics.record({ at: Date.now(), reason, stats, sessionKey: input.sessionKey, model: input.model })
-  deps.log?.('[cache] ' + formatCacheTurn(stats, reason))
+  cacheMetrics.record({ at: Date.now(), reason, stats, sessionKey: input.sessionKey, model: effectiveModel })
+  const meta = ` status=${sessionStatus}${effectiveModel ? ` model=${effectiveModel}` : ''}`
+  deps.log?.('[cache] ' + formatCacheTurn(stats, reason) + meta)
 }

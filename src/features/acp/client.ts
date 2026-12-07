@@ -19,7 +19,7 @@ import {
   type JsonRpcResponse,
 } from './protocol.ts'
 import { runAcpTurn, type AcpPromptOptions } from './turn.ts'
-import { collectAdvertisedModelIds } from './session-models.ts'
+import { collectAdvertisedModelIds, extractCurrentModelId, prefillSessionConfigFromCurrentModel } from './session-models.ts'
 import {
   AcpRpcError,
   applyAcpSessionConfig,
@@ -63,6 +63,8 @@ export class AcpProcess extends EventEmitter {
   private readonly sessionConfigs = new Map<string, AcpSessionConfigState>()
   /** Advertised model ids per session (atomic `${model}-${effort}` switch). */
   private readonly sessionModels = new Map<string, Set<string>>()
+  private readonly sessionCurrentModels = new Map<string, string>()
+  readonly processRoute: string | undefined
   private buffer = ''
   private droppingOversizedLine = false
   /** Per-turn stderr window with absolute offsets so old warnings never poison later failures. */
@@ -88,6 +90,7 @@ export class AcpProcess extends EventEmitter {
 
   constructor(private readonly opts: AcpProcessOptions) {
     super()
+    this.processRoute = opts.env?.DSH_MCP_ROUTE
   }
 
   isAlive(): boolean { return this.alive && this.child !== null }
@@ -215,6 +218,7 @@ export class AcpProcess extends EventEmitter {
       this.openSessions.clear()
       this.sessionConfigs.clear()
       this.sessionModels.clear()
+      this.sessionCurrentModels.clear()
       this.emit('exit', code, sig)
     })
     child.on('error', (err) => {
@@ -466,16 +470,12 @@ export class AcpProcess extends EventEmitter {
       sid = typeof r.sessionId === 'string' ? r.sessionId : ''
       if (sid === '') throw new Error('ACP session/new returned empty sessionId')
       this.rememberModels(sid, r)
-      if (opts.resumeId && sid !== opts.resumeId) {
-        this.rebuiltSessions.add(sid)
-      }
+      if (opts.resumeId && sid !== opts.resumeId) this.rebuiltSessions.add(sid)
     }
     this.openSessions.add(sid)
-    const nextConfig = await applyAcpSessionConfig(this.sessionOpsHost(), sid, this.sessionConfigs.get(sid), {
-      mode: opts.mode ?? this.opts.permissionMode,
-      model: opts.model?.trim() ?? '',
-      effort: opts.effort?.trim() ?? '',
-    }, opts.signal)
+    const reqModel = opts.model?.trim() ?? '', reqEffort = opts.effort?.trim() ?? ''
+    const prevConfig = this.sessionConfigs.get(sid) ?? prefillSessionConfigFromCurrentModel(this.sessionCurrentModels.get(sid), this.sessionModels.get(sid), reqModel, reqEffort)
+    const nextConfig = await applyAcpSessionConfig(this.sessionOpsHost(), sid, prevConfig, { mode: opts.mode ?? this.opts.permissionMode, model: reqModel, effort: reqEffort }, opts.signal)
     this.sessionConfigs.set(sid, nextConfig)
     await this.assertIdentity(opts.signal)
     return { sessionId: sid, status, resumeFailed, ...(this.observedTier !== undefined ? { planTier: this.observedTier } : {}) }
@@ -496,10 +496,12 @@ export class AcpProcess extends EventEmitter {
     return { ...forked, ...(this.observedTier !== undefined ? { planTier: this.observedTier } : {}) }
   }
 
-  /** Record advertised model ids and `_meta.antigravity.tier` from session responses. */
+  /** Record advertised model ids, currentModelId and `_meta.antigravity.tier` from session responses. */
   private rememberModels(sid: string, r: Record<string, unknown>): void {
     const ids = collectAdvertisedModelIds(r)
     if (ids.size > 0) this.sessionModels.set(sid, ids)
+    const currentModelId = extractCurrentModelId(r)
+    if (currentModelId !== undefined) this.sessionCurrentModels.set(sid, currentModelId)
     const tier = parseAcpPlanTier(r)
     if (tier !== undefined) this.observedTier = tier
   }
@@ -553,6 +555,7 @@ export class AcpProcess extends EventEmitter {
     this.openSessions.delete(sessionId)
     this.sessionConfigs.delete(sessionId)
     this.sessionModels.delete(sessionId)
+    this.sessionCurrentModels.delete(sessionId)
     this.rebuiltSessions.delete(sessionId)
     this.sessionListeners.delete(sessionId)
     this.permissionHandlers.delete(sessionId)

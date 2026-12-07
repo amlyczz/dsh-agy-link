@@ -46,6 +46,7 @@ export interface BackgroundAttemptSettledInfo {
   readonly acpProcess?: RetainableAcpProcess
   readonly acpSessionId?: string
   readonly resolvedInTurn?: ResolvedBackgroundWork
+  readonly scheduleReleased?: boolean
 }
 
 export interface BackgroundTurnObserver {

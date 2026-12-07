@@ -120,7 +120,13 @@ export async function restoreAcpSession(
     const r = await host.request('session/load', baseParams, 30_000, signal)
     const sid = typeof r.sessionId === 'string' && r.sessionId !== '' ? r.sessionId : sessionId
     host.rememberModels(sid, r)
-    if (replayed === 0) await sleepWithAbort(300, signal)
+    const LOAD_REPLAY_STEP_MS = 100
+    const LOAD_REPLAY_MAX_MS = 1500
+    let waitedMs = 0
+    while (replayed === 0 && cachedReadTokens === 0 && waitedMs < LOAD_REPLAY_MAX_MS) {
+      await sleepWithAbort(LOAD_REPLAY_STEP_MS, signal)
+      waitedMs += LOAD_REPLAY_STEP_MS
+    }
     if (signal?.aborted) throw new Error('ACP session/load aborted')
     if (replayed === 0 && cachedReadTokens === 0) {
       void host.closeSession(sid)
