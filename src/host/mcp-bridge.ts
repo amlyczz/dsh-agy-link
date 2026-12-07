@@ -15,7 +15,7 @@ import { isStepDisposed } from './bridge-steps.ts'
 //     an opaque capability. A process ID or declared session ID is not proof
 //     of ownership of a model step.
 
-import { bridgeAllows, projectBridgeTools, INTERNAL_TOOL_NAMES } from '../common/bridge-tools.ts'
+import { bridgeAllows, projectBridgeTools, INTERNAL_TOOL_NAMES, toolNameBudget } from '../common/bridge-tools.ts'
 import type { PluginConfig } from '../common/types.ts'
 export { toMcpName } from '../common/bridge-tools.ts'
 import type { BridgeStep, StepToolSet } from './bridge-steps.ts'
@@ -201,7 +201,7 @@ export function startMcpBridge(opts: {
         }
         const schemas = step ? resolveStepSchemas(step, svc) : (noStep ? [] : svc.schemas(await resolveSessionAgent(req)))
         const allows = toolPolicy()
-        const rawTools = projectBridgeTools(schemas, name => allows(name) && (name !== 'run_code' || !!step))
+        const rawTools = projectBridgeTools(schemas, name => allows(name) && (name !== 'run_code' || !!step), toolNameBudget(mcpServerKey((server.address() as { port?: number } | null)?.port ?? 0)))
           .map(({ name, tool }) => ({
             name,
             dshName: tool.name,
