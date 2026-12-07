@@ -124,7 +124,7 @@ function describePacing(
 		: pacing.status === 'surplus' ? t('quota.paceSurplus', { pct: Math.round(Math.abs(pacing.surplus) * 100) })
 		: pacing.status === 'burning_fast' ? t('quota.paceFast', { pct: Math.round(Math.abs(pacing.surplus) * 100) })
 		: pacing.status === 'on_track' ? t('quota.paceOnTrack')
-		: pacing.status === 'unactivated' ? t('quota.unactivated')
+		: pacing.status === 'unactivated' ? t('quota.unactivatedTitle')
 		: '';
 	const tooltipText = typeof rawFraction === 'number'
 		? `${(rawFraction * 100).toFixed(1)}%${paceLabel ? ` · ${paceLabel}` : ''}${rawReset ? ` · reset: ${rawReset}` : ''}`
@@ -214,7 +214,7 @@ const renderLine = (
 			},
 		},
 			pacing?.status === 'unactivated'
-				? h('span', { title: t('quota.unactivated'), style: { color: 'var(--agy-text-tertiary)', fontSize: '10px', fontWeight: 500, whiteSpace: 'nowrap', maxWidth: '100%', overflow: 'hidden', textOverflow: 'ellipsis' } }, t('quota.unactivated'))
+				? h('span', { title: t('quota.unactivatedTitle'), style: { color: 'var(--agy-text-tertiary)', fontSize: '10px', fontWeight: 500, whiteSpace: 'nowrap', maxWidth: '100%', overflow: 'hidden', textOverflow: 'ellipsis' } }, t('quota.unactivated'))
 				: resetStr
 					? h('span', { title: resetStr, style: { color: 'var(--agy-text-secondary)', fontSize: '10.5px', fontWeight: 500, fontVariantNumeric: 'tabular-nums', whiteSpace: 'nowrap', maxWidth: '100%', overflow: 'hidden', textOverflow: 'ellipsis' } }, `↻ ${resetStr}`)
 					: null,

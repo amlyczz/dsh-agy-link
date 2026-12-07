@@ -124,7 +124,7 @@ export function stickyAccount(
   const accounts = typeof pool.getAccounts === 'function' ? pool.getAccounts() : []
   const policy = deps.getConfig?.().poolSelectionPolicy ?? 'expiry_first'
   const expectedId = accounts.length > 0
-    ? resolveEligibleActiveAccountId(accounts, poolData.activeAccountIds, family, pool, Date.now(), model, undefined, policy)
+    ? resolveEligibleActiveAccountId(accounts, poolData.activeAccountIds, family, pool, Date.now(), model, undefined, policy, poolData.lastActiveAccountId)
     : (resolveFamilyPinnedId(accounts, poolData.activeAccountIds, family) ?? (family === 'google' ? poolData.lastActiveAccountId : undefined))
   if (expectedId !== undefined && mostRecent.id !== expectedId) return undefined
   return mostRecent

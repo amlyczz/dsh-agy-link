@@ -21,6 +21,7 @@ import {
   explainIneligibility,
   findPinnedCandidate,
   isModelQuotaClear,
+  resolveGoogleAnchorAccountId,
   type DedicatedGroupSource,
 } from './selection.ts'
 
@@ -138,10 +139,12 @@ export function resolveUnifiedManualRoute(
   const isKeyOk = (k: StoredGeminiKey): boolean => keyCompatible && !isKeyAvoided(k, skip) && isGeminiKeyEligible(k, now)
 
   const peerFam = input.family === 'argon' ? 'google' : input.family === 'google' ? 'argon' : undefined
+  const unpinnedSecondary = input.family !== 'google' && !input.poolData?.activeAccountIds?.[input.family]
   const oauthPinAt = Math.max(
     input.poolData?.activeAccountIds?.[input.family] ? (input.poolData.manualPinAt ?? 0) : 0,
     input.poolData?.manualPinAtByFamily?.[input.family] ?? 0,
     peerFam ? (input.poolData?.manualPinAtByFamily?.[peerFam] ?? 0) : 0,
+    unpinnedSecondary ? (input.poolData?.manualPinAtByFamily?.google ?? 0) : 0,
   )
   const keyPinAt = input.keyPool?.activeKeyId ? (input.keyPool.manualPinAt ?? 0) : 0
 
@@ -151,7 +154,18 @@ export function resolveUnifiedManualRoute(
       return { kind: 'selected', tier: 'gemini_api_key', key: pinnedKey, fallback: false, bankedResetHints: hints }
     }
   } else if (oauthPinAt > 0 && input.poolData && (!keyCompatible || oauthPinAt > keyPinAt)) {
-    const pinnedAcc = findPinnedCandidate(eligibleOAuths, input.poolData.activeAccountIds, input.family)
+    const anchorId = input.family === 'google'
+      ? undefined
+      : resolveGoogleAnchorAccountId(
+          oauthAccounts,
+          input.poolData.activeAccountIds,
+          input.poolData.lastActiveAccountId,
+          input.poolSource,
+          now,
+          input.authStrikes,
+          input.cfg.poolSelectionPolicy,
+        )
+    const pinnedAcc = findPinnedCandidate(eligibleOAuths, input.poolData.activeAccountIds, input.family, anchorId)
     if (pinnedAcc) {
       return { kind: 'selected', tier: 'pool_free', account: pinnedAcc, fallback: false, bankedResetHints: hints }
     }

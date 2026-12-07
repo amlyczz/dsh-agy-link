@@ -138,6 +138,14 @@ export async function handlePool(deps: CommandDeps, ctx: CommandContext): Promis
     const success = pool.setActiveAccount(resolved.id, family)
     if (!success) return err(`Account ${resolved.id} not found or not eligible for ${FAMILY_LABELS[family] ?? family} (disabled / cooling / auth required)`)
     if (resolved.id === prev) deps.notifyPicker?.()
+    if (!split.family) {
+      const activeIds = pool.getPoolData().activeAccountIds
+      const synced = QUOTA_FAMILIES
+        .filter((fam) => activeIds?.[fam] === resolved.id)
+        .map((fam) => FAMILY_LABELS[fam] ?? fam)
+      const scope = synced.length > 0 ? ` (${synced.join(', ')})` : ''
+      return ok(`Active account set to **${resolved.id}**${scope} — model picker synced.`)
+    }
     return ok(`Active account for **${FAMILY_LABELS[family] ?? family}** set to **${resolved.id}** — model picker synced.`)
   }
 

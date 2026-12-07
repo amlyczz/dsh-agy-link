@@ -16,7 +16,6 @@ import { AccountOverflowMenu } from '../../src/client/sections/AccountOverflowMe
 import { ConversationsStorageRow } from '../../src/client/sections/ConversationsStorageRow.ts'
 import { Modal } from '../../src/client/ui/Modal.ts'
 import { en } from '../../src/client/locales/en.ts'
-import { zh } from '../../src/client/locales/zh.ts'
 import { defaultPoolData, type ManagedAccount } from '../../src/common/pool-types.ts'
 import type { StatusPayload } from '../../src/client/status.ts'
 
@@ -519,15 +518,17 @@ test('modal symmetry, anti-clipping CSS, sticky tab backdrop, and aligned quota 
   assert.match(modalHtml, /class="agy-modal-body"[^>]*padding:0 14px 18px 14px;box-sizing:border-box/)
 })
 
-test('AccountsPanel labels pinned vs predicted collapsed families unambiguously and localizes warmup skip reason', () => {
-  const future = new Date(Date.now() + 3_600_000).toISOString()
+test('AccountsPanel keeps cards decluttered while preserving active borders, cooling hints, and failed warmup errors', () => {
+  const futureMs = Date.now() + 3_600_000
+  const future = new Date(futureMs).toISOString()
   const a1 = sampleAccount({
     id: 'a1', alias: 'Alb',
     quotas: { google: { remainingFraction: 0.9, resetTime: future }, anthropic: { remainingFraction: 0.9, resetTime: future } },
   })
   const a2 = sampleAccount({
     id: 'a2', alias: 'Hand',
-    quotas: { google: { remainingFraction: 0.9, resetTime: future }, anthropic: { remainingFraction: 0.9, resetTime: future } },
+    cooldowns: { anthropic: { cooldownUntil: futureMs, reason: 'rate limit', consecutiveFailures: 1 } },
+    quotas: { google: { remainingFraction: 0.9, resetTime: future }, anthropic: { remainingFraction: 0.1, resetTime: future } },
   })
   const noop = async () => {}
   const handlers = {
@@ -544,9 +545,12 @@ test('AccountsPanel labels pinned vs predicted collapsed families unambiguously 
     ...common,
     pool: { ...defaultPoolData(), accounts: [a1, a2], activeAccountIds: { google: 'a2', anthropic: 'a1' }, manualPinAtByFamily: { google: 100, anthropic: 200 } },
   }))
-  assert.ok(pinnedHtml.includes('Active: Claude'))
-  assert.ok(pinnedHtml.includes('(Claude active)'))
-  assert.ok(pinnedHtml.includes('Active: Gemini'))
+  assert.match(pinnedHtml, /#3b82f6/)
+  assert.equal(pinnedHtml.includes('Active:'), false)
+  assert.equal(pinnedHtml.includes('Next:'), false)
+  assert.equal(pinnedHtml.includes('(Claude active)'), false)
+  assert.equal(pinnedHtml.includes('(Claude next)'), false)
+  assert.ok(pinnedHtml.includes('(Claude cooling down)'))
   assert.equal(pinnedHtml.includes('border-color:'), false)
 
   const predictedHtml = renderToStaticMarkup(createElement(AccountsPanel as never, {
@@ -554,18 +558,15 @@ test('AccountsPanel labels pinned vs predicted collapsed families unambiguously 
     accounts: [a1],
     pool: { ...defaultPoolData(), accounts: [a1], activeAccountIds: {}, resolvedActiveAccountIds: { google: 'a1', anthropic: 'a1' } },
   }))
-  assert.ok(predictedHtml.includes('Next: Gemini / Claude'))
-  assert.ok(predictedHtml.includes('(Claude next)'))
-  assert.match(predictedHtml, /1px dashed rgba\(139,\s*92,\s*246/)
+  assert.equal(predictedHtml.includes('Next:'), false)
+  assert.equal(/1px dashed rgba\(139,\s*92,\s*246/.test(predictedHtml), false)
 
-  const tZh = ((key: string, vars?: Record<string, string | number>) => {
-    const raw = (zh as Record<string, string>)[key] ?? key
-    return vars ? raw.replace(/\{(\w+)\}/g, (_, k) => String(vars[k] ?? '')) : raw
-  }) as never
   const skipState = { accountId: 'a1', alias: 'Alb', probed: 0, succeeded: 0, skipped: 1, failed: 0, lastStatus: 'skipped' as const, skipReason: 'All weekly quota windows in cooldown or not yet due for reset' }
-  const zhSkip = renderToStaticMarkup(createElement('div', null, renderCardWarmupNote(tZh, skipState, true) as any))
-  const enSkip = renderToStaticMarkup(createElement('div', null, renderCardWarmupNote(tEn, skipState, true) as any))
-  assert.ok(zhSkip.includes(zh['warmup.skipNotDue']))
-  assert.ok(enSkip.includes(en['warmup.skipNotDue']))
-  assert.match(zhSkip, /white-space:nowrap/)
+  const okState = { accountId: 'a1', alias: 'Alb', probed: 1, succeeded: 1, skipped: 0, failed: 0, lastStatus: 'ok' as const }
+  const failedState = { accountId: 'a1', alias: 'Alb', probed: 1, succeeded: 0, skipped: 0, failed: 1, lastStatus: 'failed' as const, lastError: 'quota endpoint failed' }
+  assert.equal(renderCardWarmupNote(tEn, skipState), null)
+  assert.equal(renderCardWarmupNote(tEn, okState), null)
+  const failedHtml = renderToStaticMarkup(createElement('div', null, renderCardWarmupNote(tEn, failedState) as any))
+  assert.ok(failedHtml.includes('agy-card-warmup-failed'))
+  assert.ok(failedHtml.includes('quota endpoint failed'))
 })

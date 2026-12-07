@@ -3,6 +3,7 @@
 import {
   argonSharesGoogleGroup,
   modelFamilyOf,
+  sharedArgonPeerFamily,
   type AccountPoolData,
   type BankedQuotaReset,
   type ManagedAccount,
@@ -42,10 +43,59 @@ export function peekActiveAccountIdInData(
       return active.id
     }
   }
-  const next = resolveEligibleActiveAccountId(data.accounts, data.activeAccountIds, family, pool, now, model, authStrikes, policy)
+  const next = resolveEligibleActiveAccountId(data.accounts, data.activeAccountIds, family, pool, now, model, authStrikes, policy, data.lastActiveAccountId)
   if (next) return next
   return data.accounts.find((a) => a.id === data.primaryAccountId && a.enabled)?.id
     ?? data.accounts.find((a) => a.enabled)?.id
+}
+
+/**
+ * Pin the active account in `data`.
+ * When `family === 'google'` (account-level switch), pins every eligible quota
+ * family on `id` simultaneously while skipping cooling/unsupported ones;
+ * explicit non-`google` family pins remain family-scoped (plus shared-group
+ * `google <-> argon` linkage).
+ */
+export function setActiveAccountInData(
+  data: AccountPoolData,
+  pool: DedicatedGroupSource,
+  id: string,
+  family: ModelFamily = 'google',
+  now = Date.now(),
+): boolean {
+  const acc = data.accounts.find((a) => a.id === id)
+  if (!acc || !isAccountEligible(acc, family, now, pool)) return false
+  if (!data.activeAccountIds) data.activeAccountIds = {}
+  if (!data.manualPinAtByFamily) data.manualPinAtByFamily = {}
+  data.activeAccountIds[family] = id
+  data.manualPinAtByFamily[family] = now
+  if (family === 'google') {
+    for (const fam of QUOTA_FAMILIES) {
+      if (fam === 'google') continue
+      if (isAccountEligible(acc, fam, now, pool)) {
+        data.activeAccountIds[fam] = id
+        data.manualPinAtByFamily[fam] = now
+      }
+    }
+    data.lastActiveAccountId = id
+  } else {
+    const peer = sharedArgonPeerFamily(acc, family)
+    const curPeer = peer === 'argon' && data.activeAccountIds.argon
+      ? data.accounts.find((a) => a.id === data.activeAccountIds?.argon)
+      : undefined
+    const syncPeer = peer && !(curPeer && curPeer.quotas?.argon !== undefined && !argonSharesGoogleGroup(curPeer))
+      ? peer
+      : undefined
+    if (syncPeer && isAccountEligible(acc, syncPeer, now, pool)) {
+      data.activeAccountIds[syncPeer] = id
+      data.manualPinAtByFamily[syncPeer] = now
+    }
+    if (syncPeer === 'google' || !data.lastActiveAccountId) {
+      data.lastActiveAccountId = id
+    }
+  }
+  if (acc.useG1Credits !== false) data.activeCreditsAccountId = id
+  return true
 }
 
 /** Clear all active pointers referencing `id` (on delete or disable). */

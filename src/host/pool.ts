@@ -40,6 +40,7 @@ import {
   orderCandidates,
   pickEligibleAccount,
   resolveEligibleActiveAccountId,
+  resolveGoogleAnchorAccountId,
   type AccountIneligibilityReason,
 } from '../domain/accounts/selection.ts'
 import { isAccountCreditsEligible } from '../domain/accounts/waterfall.ts'
@@ -166,7 +167,7 @@ export class AccountPoolManager {
     const policy = this.policyGetter()
     const resolvedActiveAccountIds: Partial<Record<ModelFamily, string>> = {}
     for (const fam of QUOTA_FAMILIES) {
-      const resolved = resolveEligibleActiveAccountId(this.data.accounts, this.data.activeAccountIds, fam, this, now, undefined, this.authStrikes, policy)
+      const resolved = resolveEligibleActiveAccountId(this.data.accounts, this.data.activeAccountIds, fam, this, now, undefined, this.authStrikes, policy, this.data.lastActiveAccountId)
       if (resolved) resolvedActiveAccountIds[fam] = resolved
     }
     return {
@@ -526,6 +527,12 @@ export class AccountPoolManager {
     if (prevId && prevId !== picked.id) this.onAccountSwitch?.(picked.id, family)
   }
 
+  private anchorForFamily(family: ModelFamily, now: number, policy: PoolSelectionPolicy): string | undefined {
+    return family === 'google'
+      ? undefined
+      : resolveGoogleAnchorAccountId(this.data.accounts, this.data.activeAccountIds, this.data.lastActiveAccountId, this, now, this.authStrikes, policy)
+  }
+
   /** Sticky Sequential Drain: keep the active account until it is unusable. */
   selectAccount(family: ModelFamily, model?: string, quotaModel?: string): ManagedAccount | null {
     const now = Date.now()
@@ -535,8 +542,10 @@ export class AccountPoolManager {
         (quotaModel === undefined || quotaModel === '' || isModelQuotaClear(acc, family, quotaModel, now)),
     )
     if (candidates.length === 0) return null
-    const activeId = resolveFamilyPinnedId(this.data.accounts, this.data.activeAccountIds, family)
-    const activeCandidate = findPinnedCandidate(candidates, this.data.activeAccountIds, family)
+    const policy = this.policyGetter()
+    const anchorId = this.anchorForFamily(family, now, policy)
+    const activeId = resolveFamilyPinnedId(this.data.accounts, this.data.activeAccountIds, family) ?? anchorId
+    const activeCandidate = findPinnedCandidate(candidates, this.data.activeAccountIds, family, anchorId)
     if (activeCandidate) {
       if (!this.data.activeAccountIds) this.data.activeAccountIds = {}
       const famChanged = this.data.activeAccountIds[family] !== activeCandidate.id
@@ -549,23 +558,25 @@ export class AccountPoolManager {
       }
       return activeCandidate
     }
-    const nextAccount: ManagedAccount = orderCandidates(this.data.accounts, candidates, family, activeId, now, this.authStrikes, this.policyGetter())[0]!
+    const nextAccount: ManagedAccount = orderCandidates(this.data.accounts, candidates, family, activeId, now, this.authStrikes, policy)[0]!
     this.commitSelectedAccount(nextAccount, family, activeId)
     return nextAccount
   }
 
   /** Pick an eligible account WITHOUT mutating the active pointer (image rotation). */
   findAccount(family: ModelFamily, model?: string, quotaModel?: string, avoid?: readonly string[]): ManagedAccount | null {
-    const activeId = resolveFamilyPinnedId(this.data.accounts, this.data.activeAccountIds, family)
+    const now = Date.now()
+    const policy = this.policyGetter()
+    const activeId = resolveFamilyPinnedId(this.data.accounts, this.data.activeAccountIds, family) ?? this.anchorForFamily(family, now, policy)
     return pickEligibleAccount(this.data.accounts, this, {
       family,
       ...(model === undefined ? {} : { model }),
       ...(quotaModel === undefined ? {} : { quotaModel }),
       ...(avoid === undefined ? {} : { avoid }),
       ...(activeId === undefined ? {} : { activeId }),
-      now: Date.now(),
+      now,
       authStrikes: this.authStrikes,
-      policy: this.policyGetter(),
+      policy,
     })
   }
 

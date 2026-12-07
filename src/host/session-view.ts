@@ -211,7 +211,7 @@ export function resolveSessionView(services: HostServices, sessionId: string): S
       poolData.resolvedActiveAccountIds?.[fam] !== undefined) {
     let predicted: string | undefined
     try {
-      predicted = resolveEligibleActiveAccountId(accounts, poolData.activeAccountIds, fam, pool, now, model, undefined, cfg.poolSelectionPolicy)
+      predicted = resolveEligibleActiveAccountId(accounts, poolData.activeAccountIds, fam, pool, now, model, undefined, cfg.poolSelectionPolicy, poolData.lastActiveAccountId)
     } catch {
       predicted = undefined
     }

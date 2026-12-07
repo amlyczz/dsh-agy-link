@@ -31,7 +31,6 @@ import type { Translator } from '../hooks/useTranslation.ts';
 import { renderFamilyQuotaBar, renderQuotaUnavailableNote } from './QuotaPanel.ts';
 import {
 	renderActionButtons,
-	renderActiveFamilyPill,
 	renderAliasEditor,
 	renderBankedResetsBar,
 	renderCardWarmupNote,
@@ -95,8 +94,7 @@ function resolveCardWarmupState(
 		&& (curIdx < 0 || accIdx > curIdx);
 	const accWarmup = warmupState?.accountStates?.[accId];
 	const unactivated = new Set(accWarmup?.unactivatedWindows ?? []);
-	const inLastRun = Boolean(warmupState?.lastRun?.accounts?.some((a) => a.accountId === accId));
-	return { isWarming, isWarmupQueued, accWarmup, unactivated, inLastRun };
+	return { isWarming, isWarmupQueued, accWarmup, unactivated };
 }
 
 /** One family's quota bar with its active/predicted/pinnable state resolved. */
@@ -156,15 +154,17 @@ function renderOAuthAccountCard(params: {
 	const isAuthRequired = authState !== 'healthy';
 	const isFullyCooling = isAccountFullyCooling(acc, now);
 	const isSyncing = loadingAction === `refresh:${acc.id}` || (loadingAction === 'refresh:all' && acc.enabled) || quotaRefreshing.includes(acc.id);
-	const { isWarming, isWarmupQueued, accWarmup, unactivated, inLastRun } = resolveCardWarmupState(warmupState, loadingAction, acc.id);
+	const { isWarming, isWarmupQueued, accWarmup, unactivated } = resolveCardWarmupState(warmupState, loadingAction, acc.id);
+	const hasClaude = accountHasFamilyAccess(acc, 'anthropic', accountModels?.[acc.id], now);
+	const hasOpenAi = accountHasFamilyAccess(acc, 'openai', accountModels?.[acc.id], now);
+	const hasArgon = accountHasArgon(acc, undefined, accountModels?.[acc.id] !== undefined ? { source: 'discovered', models: accountModels[acc.id] } : undefined);
 	const frameFamilies = QUOTA_FAMILIES.filter((fam) =>
 		(fam !== 'argon' || (!argonSharesGoogleGroup(acc) && acc.quotas.argon !== undefined)) &&
+		(fam !== 'anthropic' || hasClaude) &&
+		(fam !== 'openai' || hasOpenAi) &&
 		acc.enabled && !isAuthRequired && !isFamilyCooling(acc, fam, now) && activeIds[fam] === acc.id,
 	);
-	const pinnedFamilies = !inactiveInStrategy ? frameFamilies.filter((fam) => pinnedIds[fam] === acc.id) : [];
-	const predictedFamilies = !inactiveInStrategy ? frameFamilies.filter((fam) => pinnedIds[fam] !== acc.id) : [];
-	const hasPinnedFamily = pinnedFamilies.length > 0;
-	const hasPredictedFamily = !hasPinnedFamily && predictedFamilies.length > 0;
+	const hasPinnedFamily = !inactiveInStrategy && frameFamilies.some((fam) => pinnedIds[fam] === acc.id);
 	const dotColor = accountDotColor(acc.enabled, authState, isAuthRequired, isFullyCooling);
 	const isEditingProxy = editingProxyId === acc.id;
 	const isEditingAlias = editingAliasId === acc.id;
@@ -178,15 +178,10 @@ function renderOAuthAccountCard(params: {
 		...(hasPinnedFamily ? {
 			border: '1px solid var(--dsw-alias-state-business-primary, #3b82f6)',
 			boxShadow: 'var(--agy-shadow-card-primary)',
-		} : hasPredictedFamily ? {
-			border: '1px dashed rgba(139, 92, 246, 0.55)',
 		} : {}),
 		...((!acc.enabled || inactiveInStrategy) ? { opacity: 0.72 } : {}),
 	};
 	const displayAlias = accountDisplayAlias(acc, accIndex, t);
-	const hasClaude = accountHasFamilyAccess(acc, 'anthropic', accountModels?.[acc.id], now);
-	const hasOpenAi = accountHasFamilyAccess(acc, 'openai', accountModels?.[acc.id], now);
-	const hasArgon = accountHasArgon(acc, undefined, accountModels?.[acc.id] !== undefined ? { source: 'discovered', models: accountModels[acc.id] } : undefined);
 	const childModels = buildAccountModelRows(acc, accountModels?.[acc.id]);
 	const canExpand = hasClaude || hasOpenAi || childModels.length > 0;
 	const renderQuotaBar = (label: string, familyKey: QuotaFamily): unknown =>
@@ -195,12 +190,12 @@ function renderOAuthAccountCard(params: {
 	return h('div', { key: acc.id, className: 'agy-card-hover', style: cardStyle },
 		renderCardHeader(t, acc, {
 			isPrimary, isAuthRequired, authState, dotColor, isEditingProxy, isSyncing, isWarming, isWarmupQueued, isEditingAlias,
-			inactiveInStrategy, pinnedFamilies, predictedFamilies, displayAlias, accountModelIds: accountModels?.[acc.id]?.map((m) => m.id),
+			inactiveInStrategy, displayAlias, accountModelIds: accountModels?.[acc.id]?.map((m) => m.id),
 			accIndex, unifiedIndex, unifiedTotal, accounts, pool, loadingAction, accountActionBusy, handlers, setEditingProxyId, setEditingAliasId,
 		}),
 		h('div', { key: 'agy-body', style: S.quotaBox },
 			renderQuotaUnavailableNote(t, acc),
-			renderCardWarmupNote(t, accWarmup, inLastRun),
+			renderCardWarmupNote(t, accWarmup),
 			renderBankedResetsBar(t, acc, loadingAction, handlers),
 			renderQuotaBar('Gemini', 'google'),
 			(!argonSharesGoogleGroup(acc) && hasArgon) ? renderQuotaBar('Argon', 'argon') : null,
@@ -211,7 +206,7 @@ function renderOAuthAccountCard(params: {
 			},
 				uiIcon(isExpanded ? 'chevronUp' : 'chevronDown', 10),
 				h('span', null, t((hasClaude || hasOpenAi) ? (isExpanded ? 'account.collapseOthers' : 'account.expandOthers') : (isExpanded ? 'account.collapseModels' : 'account.expandModels'))),
-				...renderCollapsedHints({ t, acc, hasClaude, hasOpenAi, isExpanded, isAuthRequired, inactiveInStrategy, pinnedIds, activeIds, now }),
+				...renderCollapsedHints({ t, acc, hasClaude, hasOpenAi, isExpanded, now }),
 			) : null,
 			canExpand && isExpanded ? h('div', { key: 'expanded-details' },
 				hasClaude ? renderQuotaBar('Claude', 'anthropic') : null,
@@ -325,8 +320,6 @@ interface CardHeaderCtx {
 	isWarming: boolean;
 	isWarmupQueued: boolean;
 	inactiveInStrategy: boolean;
-	pinnedFamilies: readonly QuotaFamily[];
-	predictedFamilies: readonly QuotaFamily[];
 	displayAlias: string;
 	accountModelIds?: readonly string[];
 	accIndex: number;
@@ -398,7 +391,6 @@ function renderStatusBadges(t: Translator, acc: ManagedAccount, ctx: CardHeaderC
 		: undefined;
 	return [
 		renderPlanTierBadge(t, planTier),
-		renderActiveFamilyPill(t, ctx.pinnedFamilies, ctx.predictedFamilies),
 		acc.email ? h('span', {
 			className: 'agy-card-email',
 			style: {

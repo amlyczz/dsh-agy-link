@@ -7,6 +7,7 @@
 // side-effect-free and can be unit-tested in isolation. AccountPoolManager
 // keeps thin delegating methods with the original signatures, so callers are
 // unchanged.
+import { accountHasFamilyAccess } from '../../common/account-models.ts'
 import {
   accountHasArgon,
   argonSharesGoogleGroup,
@@ -65,6 +66,13 @@ export function explainIneligibility(
   if (model && pool?.isModelSupported && !pool.isModelSupported(acc, model)) {
     return 'model-unsupported'
   }
+  if ((!model || !pool?.isModelSupported) && (family === 'anthropic' || family === 'openai')) {
+    const cat = pool?.catalogForAccount?.(acc.id)
+    const discovered = cat?.source === 'discovered' && Array.isArray(cat.models) && cat.models.length > 0 ? cat.models : undefined
+    if ((discovered !== undefined || acc.quotas?.google !== undefined) && !accountHasFamilyAccess(acc, family, discovered, now)) {
+      return 'unsupported'
+    }
+  }
   const cd = effectiveFamilyCooldown(acc, family)
   if (cd && cd.cooldownUntil > now) return 'cooldown'
   // A model-scoped cooldown (e.g. the image model's own 429) removes the
@@ -86,6 +94,7 @@ export function findPinnedCandidate(
   candidates: readonly ManagedAccount[],
   activeAccountIds: Partial<Record<ModelFamily, string>> | undefined,
   family: ModelFamily,
+  followAnchorId?: string,
 ): ManagedAccount | undefined {
   const directId = activeAccountIds?.[family]
   if (directId) {
@@ -94,9 +103,15 @@ export function findPinnedCandidate(
   }
   const peerFam = family === 'argon' ? 'google' : family === 'google' ? 'argon' : undefined
   const peerId = peerFam ? activeAccountIds?.[peerFam] : undefined
-  if (!peerId) return undefined
-  const peer = candidates.find((a) => a.id === peerId)
-  return peer && argonSharesGoogleGroup(peer) ? peer : undefined
+  if (peerId) {
+    const peer = candidates.find((a) => a.id === peerId)
+    if (peer && argonSharesGoogleGroup(peer)) return peer
+  }
+  if (followAnchorId && family !== 'google') {
+    const anchor = candidates.find((a) => a.id === followAnchorId)
+    if (anchor) return anchor
+  }
+  return undefined
 }
 
 /**
@@ -291,10 +306,34 @@ export function orderCandidates(
 }
 
 /**
+ * Resolve the pool's current Google anchor account ID so unpinned secondary
+ * families (e.g. Claude / GPT-OSS) stay on the account the user is already
+ * using whenever it is eligible, instead of jumping to another account.
+ */
+export function resolveGoogleAnchorAccountId(
+  accounts: readonly ManagedAccount[],
+  activeAccountIds: Partial<Record<ModelFamily, string>> | undefined,
+  lastActiveAccountId: string | undefined,
+  pool?: DedicatedGroupSource | null,
+  now = Date.now(),
+  authStrikes?: ReadonlyMap<string, number>,
+  policy: PoolSelectionPolicy = 'expiry_first',
+): string | undefined {
+  const googleCandidates = accounts.filter((acc) => isAccountEligible(acc, 'google', now, pool))
+  if (googleCandidates.length > 0) {
+    const pinned = findPinnedCandidate(googleCandidates, activeAccountIds, 'google')
+    if (pinned) return pinned.id
+    const fromId = resolveFamilyPinnedId(accounts, activeAccountIds, 'google')
+    return orderCandidates(accounts, googleCandidates, 'google', fromId, now, authStrikes, policy)[0]?.id
+  }
+  return activeAccountIds?.google ?? lastActiveAccountId
+}
+
+/**
  * Pure, side-effect-free lookup of the active eligible account ID for a given
  * family. Honors a still-eligible family pin (or shared google<->argon peer)
- * first, then falls back to the first eligible candidate in rotation order
- * without mutating pool state.
+ * first, then follows the active Google anchor for unpinned secondary families
+ * before falling back to the first eligible candidate in rotation order.
  */
 export function resolveEligibleActiveAccountId(
   accounts: readonly ManagedAccount[],
@@ -305,11 +344,15 @@ export function resolveEligibleActiveAccountId(
   model?: string,
   authStrikes?: ReadonlyMap<string, number>,
   policy: PoolSelectionPolicy = 'expiry_first',
+  lastActiveAccountId?: string,
 ): string | undefined {
   const candidates = accounts.filter((acc) => isAccountEligible(acc, family, now, pool, model))
   if (candidates.length === 0) return undefined
-  const pinned = findPinnedCandidate(candidates, activeAccountIds, family)
+  const anchorId = family === 'google'
+    ? undefined
+    : resolveGoogleAnchorAccountId(accounts, activeAccountIds, lastActiveAccountId, pool, now, authStrikes, policy)
+  const pinned = findPinnedCandidate(candidates, activeAccountIds, family, anchorId)
   if (pinned) return pinned.id
-  const fromId = resolveFamilyPinnedId(accounts, activeAccountIds, family)
+  const fromId = resolveFamilyPinnedId(accounts, activeAccountIds, family) ?? anchorId
   return orderCandidates(accounts, candidates, family, fromId, now, authStrikes, policy)[0]?.id
 }

@@ -25,81 +25,21 @@ export const FAMILY_DISPLAY_NAME: Record<QuotaFamily, string> = {
 	openai: 'GPT-OSS',
 };
 
-export function renderActiveFamilyPill(
-	t: Translator,
-	pinnedFamilies: readonly QuotaFamily[],
-	predictedFamilies: readonly QuotaFamily[],
-): unknown {
-	if (pinnedFamilies.length > 0) {
-		const families = pinnedFamilies.map((f) => FAMILY_DISPLAY_NAME[f]).join(' / ');
-		return h('span', {
-			title: t('account.activeFamiliesTitle', { families }),
-			style: {
-				...S.badgeTag!,
-				background: 'rgba(37, 99, 235, 0.12)',
-				color: 'var(--dsw-alias-state-business-primary, #2563eb)',
-				border: '1px solid rgba(59, 130, 246, 0.45)',
-				gap: '3px',
-				fontSize: '10px',
-				fontWeight: 700,
-				padding: '1px 6px',
-				whiteSpace: 'nowrap',
-			},
-		}, uiIcon('zap', 10, 'var(--dsw-alias-state-business-primary, #2563eb)'), t('account.activeFamiliesBadge', { families }));
-	}
-	if (predictedFamilies.length > 0) {
-		const families = predictedFamilies.map((f) => FAMILY_DISPLAY_NAME[f]).join(' / ');
-		return h('span', {
-			title: t('account.predictedFamiliesTitle', { families }),
-			style: {
-				...S.badgeTag!,
-				background: 'rgba(139, 92, 246, 0.10)',
-				color: '#8b5cf6',
-				border: '1px dashed rgba(139, 92, 246, 0.45)',
-				fontSize: '10px',
-				fontWeight: 600,
-				padding: '1px 6px',
-				whiteSpace: 'nowrap',
-			},
-		}, t('account.predictedFamiliesBadge', { families }));
-	}
-	return null;
-}
-
 export function renderCollapsedHints(opts: {
 	t: Translator;
 	acc: ManagedAccount;
 	hasClaude: boolean;
 	hasOpenAi: boolean;
 	isExpanded: boolean;
-	isAuthRequired: boolean;
-	inactiveInStrategy: boolean;
-	pinnedIds: Partial<Record<QuotaFamily, string>>;
-	activeIds: Partial<Record<QuotaFamily, string>>;
 	now: number;
 }): unknown[] {
-	const { t, acc, hasClaude, hasOpenAi, isExpanded, isAuthRequired, inactiveInStrategy, pinnedIds, activeIds, now } = opts;
+	const { t, acc, hasClaude, hasOpenAi, isExpanded, now } = opts;
 	if (isExpanded) return [];
 	const collapsed = (['anthropic', 'openai'] as const).filter((f) => (f === 'anthropic' ? hasClaude : hasOpenAi));
 	const cooling = collapsed.filter((f) => isFamilyCooling(acc, f, now)).map((f) => FAMILY_DISPLAY_NAME[f]);
-	const ready = !inactiveInStrategy && acc.enabled && !isAuthRequired
-		? collapsed.filter((f) => !isFamilyCooling(acc, f, now) && activeIds[f] === acc.id)
+	return cooling.length > 0
+		? [h('span', { key: 'c-cool', style: { color: 'var(--agy-status-warn, #f59e0b)', fontWeight: 700 } }, t('account.collapsedCoolingHint', { families: cooling.join(', ') }))]
 		: [];
-	const pinned = ready.filter((f) => pinnedIds[f] === acc.id).map((f) => FAMILY_DISPLAY_NAME[f]);
-	const predicted = ready.filter((f) => pinnedIds[f] !== acc.id).map((f) => FAMILY_DISPLAY_NAME[f]);
-	return [
-		cooling.length > 0 ? h('span', { key: 'c-cool', style: { color: 'var(--agy-status-warn, #f59e0b)', fontWeight: 700 } }, t('account.collapsedCoolingHint', { families: cooling.join(', ') })) : null,
-		pinned.length > 0 ? h('span', { key: 'c-act', style: { color: 'var(--dsw-alias-state-business-primary, #2563eb)', fontWeight: 700 } }, t('account.collapsedActiveHint', { families: pinned.join(', ') }))
-			: predicted.length > 0 ? h('span', { key: 'c-pred', style: { color: '#8b5cf6', fontWeight: 600 } }, t('account.collapsedPredictedHint', { families: predicted.join(', ') })) : null,
-	];
-}
-
-export function localizeWarmupSkipReason(t: Translator, reason: string | undefined): string {
-	const raw = (reason ?? '').trim();
-	if (!raw) return '-';
-	if (/all weekly quota windows in cooldown or not yet due/i.test(raw)) return t('warmup.skipNotDue');
-	if (/already active|no unactivated/i.test(raw)) return t('warmup.skipAlreadyActive');
-	return raw;
 }
 
 export function renderActionButtons(t: Translator, acc: ManagedAccount, ctx: {
@@ -245,43 +185,16 @@ export function renderProxyEditor(
 export function renderCardWarmupNote(
 	t: Translator,
 	state: WarmupAccountState | undefined,
-	inLastRun: boolean,
 ): unknown {
-	if (!state?.lastStatus) return null;
-	if ((state.lastStatus === 'ok' || state.lastStatus === 'skipped') && !inLastRun) return null;
-	const isFailed = state.lastStatus === 'failed';
-	const isOk = state.lastStatus === 'ok';
-	const isSkipped = !isFailed && !isOk;
+	if (state?.lastStatus !== 'failed') return null;
 	const rawErr = state.lastError?.trim() ?? '';
 	const compactErr = rawErr.length > 76 ? `${rawErr.slice(0, 75)}…` : rawErr;
-	const localizedSkip = isSkipped ? localizeWarmupSkipReason(t, state.skipReason) : '';
-	const label = isFailed
-		? (compactErr ? t('warmup.cardFailedWithError', { error: compactErr }) : t('warmup.cardFailed'))
-		: isOk
-			? t('warmup.cardOk')
-			: t('warmup.cardSkipped', { reason: localizedSkip });
-	const rawTitle = isSkipped && state.skipReason && localizedSkip !== state.skipReason.trim()
-		? `${label} (${state.skipReason.trim()})`
-		: (rawErr || label);
-	const toneText = isFailed
-		? 'var(--agy-quota-low-text)'
-		: isOk
-			? 'var(--agy-quota-high-text)'
-			: 'var(--agy-text-secondary)';
-	const toneBg = isFailed
-		? 'var(--agy-quota-low-bg)'
-		: isOk
-			? 'var(--agy-quota-high-bg)'
-			: 'var(--agy-bg-subbox)';
-	const toneBorder = isFailed
-		? 'var(--agy-quota-low-border)'
-		: isOk
-			? 'var(--agy-quota-high-border)'
-			: 'var(--agy-border-box)';
+	const label = compactErr ? t('warmup.cardFailedWithError', { error: compactErr }) : t('warmup.cardFailed');
+	const toneText = 'var(--agy-quota-low-text)';
 	return h('div', {
 		key: 'agy-card-warmup-note',
-		className: `agy-card-warmup-note agy-card-warmup-${state.lastStatus}`,
-		title: rawTitle,
+		className: 'agy-card-warmup-note agy-card-warmup-failed',
+		title: rawErr || label,
 		style: {
 			display: 'flex',
 			alignItems: 'center',
@@ -291,15 +204,15 @@ export function renderCardWarmupNote(
 			padding: '3px 7px',
 			borderRadius: '6px',
 			fontSize: '10.5px',
-			fontWeight: isSkipped ? 500 : 600,
+			fontWeight: 600,
 			color: toneText,
-			background: toneBg,
-			border: `1px solid ${toneBorder}`,
-			...(isSkipped ? {} : { wordBreak: 'break-word' }),
+			background: 'var(--agy-quota-low-bg)',
+			border: '1px solid var(--agy-quota-low-border)',
+			wordBreak: 'break-word',
 		},
 	},
-		uiIcon(isFailed ? 'alert' : isOk ? 'check' : 'flame', 10, toneText),
-		h('span', isSkipped ? { style: { overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap', minWidth: 0 } } : null, label),
+		uiIcon('alert', 10, toneText),
+		h('span', null, label),
 	);
 }
 

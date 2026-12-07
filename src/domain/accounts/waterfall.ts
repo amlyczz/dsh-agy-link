@@ -30,6 +30,7 @@ import {
   findPinnedCandidate,
   isModelQuotaClear,
   orderCandidates,
+  resolveGoogleAnchorAccountId,
   type DedicatedGroupSource,
 } from './selection.ts'
 import {
@@ -106,9 +107,12 @@ export function selectCreditsCandidate(
     const stickyCredits = candidates.find((a) => a.id === data.activeCreditsAccountId)
     if (stickyCredits) return stickyCredits
   }
-  const familyPinned = findPinnedCandidate(candidates, data.activeAccountIds, input.family)
+  const anchorId = input.family === 'google'
+    ? undefined
+    : resolveGoogleAnchorAccountId(data.accounts, data.activeAccountIds, data.lastActiveAccountId, pool, input.now, input.authStrikes, cfg.poolSelectionPolicy)
+  const familyPinned = findPinnedCandidate(candidates, data.activeAccountIds, input.family, anchorId)
   if (familyPinned) return familyPinned
-  const fromId = data.activeCreditsAccountId ?? resolveFamilyPinnedId(data.accounts, data.activeAccountIds, input.family)
+  const fromId = data.activeCreditsAccountId ?? resolveFamilyPinnedId(data.accounts, data.activeAccountIds, input.family) ?? anchorId
   if (cfg.poolSelectionPolicy === 'manual_order') {
     return [...candidates].sort((a, b) => cyclicDistance(data.accounts, fromId, a.id) - cyclicDistance(data.accounts, fromId, b.id))[0] ?? null
   }
@@ -183,9 +187,12 @@ function pickPureL1Candidate(
       (quotaModel === '' || isModelQuotaClear(acc, input.family, quotaModel, input.now)),
   )
   if (candidates.length === 0) return null
-  const pinned = findPinnedCandidate(candidates, data.activeAccountIds, input.family)
+  const anchorId = input.family === 'google'
+    ? undefined
+    : resolveGoogleAnchorAccountId(data.accounts, data.activeAccountIds, data.lastActiveAccountId, pool, input.now, input.authStrikes, policy)
+  const pinned = findPinnedCandidate(candidates, data.activeAccountIds, input.family, anchorId)
   if (pinned) return pinned
-  const fromId = resolveFamilyPinnedId(data.accounts, data.activeAccountIds, input.family)
+  const fromId = resolveFamilyPinnedId(data.accounts, data.activeAccountIds, input.family) ?? anchorId
   return orderCandidates(data.accounts, candidates, input.family, fromId, input.now, input.authStrikes, policy)[0] ?? null
 }
 

@@ -24,7 +24,7 @@ import { resolvePlanTierMutation } from '../../common/plan-tier.ts'
 import { normalizeModelFamily } from '../../common/quota-bench.ts'
 import type { PoolSelectionPolicy } from '../../common/routing-types.ts'
 import { applyModelFailure, clearModelCooldown, cooldownUntilFor, dropLegacyModelScopedFamilyCooldowns } from './model-cooldown.ts'
-import { isAccountEligible, orderCandidates, type DedicatedGroupSource } from './selection.ts'
+import { isAccountEligible, orderCandidates, resolveGoogleAnchorAccountId, type DedicatedGroupSource } from './selection.ts'
 import { AccountAuthFlags } from './auth-state.ts'
 import { materializePrimaryAccount, settleRemovedAccount } from './primary-slot.ts'
 import {
@@ -40,6 +40,7 @@ import {
   setAccountAiCreditsInData,
   setAccountBankedResetsInData,
   setAccountUseG1CreditsInData,
+  setActiveAccountInData,
   setPrimaryAccountInData,
 } from './pool-extra-ops.ts'
 
@@ -313,25 +314,11 @@ export class PoolAdmin {
   }
 
   /**
-   * Manually pin the active slot for one family (console per-family "设为当前").
-   * Family-scoped except when Argon shares the Gemini Models bucket (links `google` <-> `argon`).
+   * Manually pin the active slot (account-level when `family === 'google'`,
+   * family-scoped otherwise except shared-group `google <-> argon`).
    */
   setActiveAccount(id: string, family: ModelFamily = 'google'): boolean {
-    const data = this.deps.getData()
-    const acc = this.account(id)
-    const now = Date.now()
-    if (!acc || !isAccountEligible(acc, family, now, this.deps.pool)) return false
-    if (!data.activeAccountIds) data.activeAccountIds = {}
-    data.activeAccountIds[family] = id
-    if (!data.manualPinAtByFamily) data.manualPinAtByFamily = {}
-    data.manualPinAtByFamily[family] = now
-    const peer = this.canSyncSharedPeer(data, acc, family)
-    if (peer && isAccountEligible(acc, peer, now, this.deps.pool)) {
-      data.activeAccountIds[peer] = id
-      data.manualPinAtByFamily[peer] = now
-    }
-    if (family === 'google' || peer === 'google' || !data.lastActiveAccountId) data.lastActiveAccountId = id
-    if (acc.useG1Credits !== false) data.activeCreditsAccountId = id
+    if (!setActiveAccountInData(this.deps.getData(), this.deps.pool, id, family)) return false
     this.deps.persist()
     return true
   }
@@ -546,7 +533,12 @@ export class PoolAdmin {
     }
     const candidates = data.accounts.filter((a) => a.id !== fromId && isAccountEligible(a, family, now, this.deps.pool, model))
     if (candidates.length === 0) return null
-    const next = orderCandidates(data.accounts, candidates, family, fromId, now, this.deps.authStrikes, policy ?? this.deps.getPolicy?.() ?? 'expiry_first')[0]!
+    const effPolicy = policy ?? this.deps.getPolicy?.() ?? 'expiry_first'
+    const anchorId = family !== 'google'
+      ? resolveGoogleAnchorAccountId(data.accounts, data.activeAccountIds, data.lastActiveAccountId, this.deps.pool, now, this.deps.authStrikes, effPolicy)
+      : undefined
+    const next = (anchorId ? candidates.find((a) => a.id === anchorId) : undefined)
+      ?? orderCandidates(data.accounts, candidates, family, fromId, now, this.deps.authStrikes, effPolicy)[0]!
     if (!data.activeAccountIds) data.activeAccountIds = {}
     data.activeAccountIds[family] = next.id
     const peer = this.canSyncSharedPeer(data, next, family)
