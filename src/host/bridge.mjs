@@ -13,12 +13,15 @@ const TOKEN = process.env.DSH_MCP_TOKEN || ''
 const SESSION = process.env.DSH_MCP_SESSION || ''
 const ROUTE = process.env.DSH_MCP_ROUTE || ''
 const PROTOCOL = '2024-11-05'
+// Leave room for an 8 MiB native image encoded in both the content and
+// the legacy text fallback in the host's /call envelope.
+const MAX_RESPONSE_BYTES = 32 * 1024 * 1024
 const STEP_WAIT_MS = (() => {
   const raw = Number(process.env.DSH_MCP_STEP_WAIT_MS)
   return Number.isFinite(raw) && raw >= 0 ? Math.floor(raw) : 1_500
 })()
 
-function post(path, body) {
+function post(path, body, signal) {
   return new Promise((resolve, reject) => {
     if (URL_BASE === '' || TOKEN === '') {
       reject(new Error('bridge not configured (missing DSH_MCP_URL/DSH_MCP_TOKEN)'))
@@ -39,10 +42,23 @@ function post(path, body) {
         ...(ROUTE === '' ? {} : { 'X-DSH-Route': ROUTE }),
       },
       timeout: 600000,
+      signal,
     });
     req.on('response', (res) => {
       const chunks = []
-      res.on('data', (c) => chunks.push(c))
+      let received = 0
+      res.once('error', reject)
+      res.once('aborted', () => reject(new Error('bridge response aborted')))
+      res.on('data', (chunk) => {
+        received += chunk.length
+        if (received > MAX_RESPONSE_BYTES) {
+          const error = new Error('bridge response exceeds 32 MiB')
+          reject(error)
+          res.destroy()
+          return
+        }
+        chunks.push(chunk)
+      })
       res.on('end', () => {
         const raw = Buffer.concat(chunks).toString('utf8')
         if (raw.trim() === '') {
@@ -99,7 +115,7 @@ async function resolveToolForCall(name) {
     return { hit, reason: res.reason }
   }
   const deadline = Date.now() + STEP_WAIT_MS
-  while (!bridgeStopped) {
+  while (true) {
     const remaining = deadline - Date.now()
     if (remaining <= 0) break
     const waitEpoch = res.epoch !== undefined ? res.epoch : (toolsEpoch >= 0 ? toolsEpoch : 0)
@@ -109,7 +125,6 @@ async function resolveToolForCall(name) {
     } catch {
       break
     }
-    if (bridgeStopped) break
     const nextEpoch = waited.status === 200 && waited.body && typeof waited.body.epoch === 'number'
       ? waited.body.epoch
       : waitEpoch
@@ -134,13 +149,13 @@ function send(msg) {
 // while nothing changes), and only the epoch change is forwarded.
 let toolsEpoch = -1
 let watchingTools = false
-let bridgeStopped = false
+const toolWatch = new AbortController()
 
 async function watchTools() {
-  while (!bridgeStopped) {
+  while (!toolWatch.signal.aborted) {
     try {
-      const res = await post('/tools/wait?epoch=' + toolsEpoch, {})
-      if (bridgeStopped) break
+      const res = await post('/tools/wait?epoch=' + toolsEpoch, {}, toolWatch.signal)
+      if (toolWatch.signal.aborted) break
       if (res.status === 200 && res.body && typeof res.body.epoch === 'number') {
         const next = res.body.epoch
         if (toolsEpoch !== -1 && next !== toolsEpoch) {
@@ -152,7 +167,7 @@ async function watchTools() {
     } catch {
       // Host restarting or shutting down; retry after a bounded pause.
     }
-    if (bridgeStopped) break
+    if (toolWatch.signal.aborted) break
     await new Promise((resolve) => {
       const t = setTimeout(resolve, 2_000)
       t.unref?.()
@@ -225,7 +240,6 @@ rl.on('line', (line) => {
     send({ jsonrpc: '2.0', id: msg.id, error: { code: -32603, message: String(e) } })
   })
 })
-process.stdin.on('end', () => {
-  bridgeStopped = true
-  process.exit(0)
-})
+// Stop the unsolicited catalog watch at EOF. Leave the sockets for admitted
+// requests and pending stdout writes open so Node can exit after draining them.
+rl.on('close', () => toolWatch.abort())
