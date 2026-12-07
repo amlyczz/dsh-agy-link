@@ -26,13 +26,13 @@
 
 ---
 
-Bring **Google Antigravity models into DeepSeek Harness (DSH)** through the official, unmodified `agy` CLI: streaming, thinking, rich native tool cards, Generative UI embeds, 1M physical context metering, in-GUI OAuth login, per-family multi-account pooling with automatic failover, CLI-first multi-bucket quota tracking (5h rolling + 7d weekly + Argon weekly), in-chat and CLI image generation, and multi-account ecosystem sync.
+Bring **Google Antigravity models into DeepSeek Harness (DSH)** through the official, unmodified `agy` CLI: streaming, thinking, rich native tool cards, Generative UI embeds, 1M physical context metering, in-GUI OAuth login, per-family multi-account pooling with automatic failover, CLI-first multi-bucket quota tracking (5h rolling + 7d weekly), in-chat and CLI image generation, and multi-account ecosystem sync.
 
 <p align="center">
   <img src="./assets/console.png" alt="Antigravity 4-tab console — multi-account pool, 3-tier waterfall routing, and multi-bucket quota bars" width="760" />
 </p>
 <p align="center">
-  <img src="./assets/model-picker.png" alt="Antigravity (agy 1.5.20+) model list in the DSH model picker" width="240" />
+  <img src="./assets/model-picker.png" alt="Antigravity (agy 1.5.25) model list in the DSH model picker" width="240" />
   &nbsp;&nbsp;
   <img src="./assets/models-orchestrator.png" alt="Models & Orchestrator Planner/Executor settings tab" width="520" />
 </p>
@@ -58,9 +58,9 @@ Bring **Google Antigravity models into DeepSeek Harness (DSH)** through the offi
 
 | | |
 | --- | --- |
-| 🤖 **Antigravity models, 4-tab console & Orchestrator** | Syncs the `agy 1.5.20+` lineup (`Gemini 4 Neon / Carbon / Hydrogen`, `Orchestrator`, `Claude Opus/Sonnet 5.5`), tick-list allow-list (`selectedModels`), `poolWideCatalog` routing, `--effort` refusal learning, and Planner/Executor overrides across the 4-tab console. |
-| 🔁 **3-tier waterfall & per-family multi-account pool** | Supports `google_pool`, `pool_fallback`, and multi-key `gemini_api_key` modes with `expiry_first` or mixed `manual_order` (`credentialOrder`), AI Credits overage (`useG1Credits` / `/agy credits`), banked quota resets (`/agy reset-card`), `RoutingChangeBus` live wake-up, independent `Gemini`/`Argon`/`Claude`/`GPT-OSS` family pins/cooldowns, isolated HOMEs + proxies, and Windows identity-leased slots. |
-| 📊 **CLI-first quota console & busy deferral** | Prefers `agy -p /usage` (`quotaViaCli: true`) with official summary fallback; tracks 5h rolling, 7d weekly, and Argon weekly buckets, auto-defers background refreshes while turns are active, and drives host-backed `WarmupStatusBar`. |
+| 🤖 **Antigravity models, 4-tab console & Orchestrator** | Syncs the `agy 1.5.25` lineup (`Gemini 4 Neon / Carbon / Hydrogen`, `Orchestrator`, `Claude Opus/Sonnet 5.5`), tick-list allow-list (`selectedModels`), `poolWideCatalog` routing, `--effort` refusal learning, and Planner/Executor overrides across the 4-tab console. |
+| 🔁 **3-tier waterfall & per-family multi-account pool** | Supports `google_pool`, `pool_fallback`, and multi-key `gemini_api_key` modes with `expiry_first` or mixed `manual_order` (`credentialOrder`), AI Credits overage (`useG1Credits` / `/agy credits`), banked quota resets (`/agy reset-card`), `RoutingChangeBus` live wake-up, independent `Gemini`/`Claude` family pins/cooldowns, isolated HOMEs + proxies, and Windows identity-leased slots. |
+| 📊 **CLI-first quota console & busy deferral** | Prefers `agy -p /usage` (`quotaViaCli: true`) with official summary fallback; tracks 5h rolling and 7d weekly buckets, auto-defers background refreshes while turns are active, and drives host-backed `WarmupStatusBar`. |
 | 🛡️ **4 permission modes, sandbox, MCP & ask bridge** | `permissionMode` supports `skip`, `auto`, `accept-edits`, and `plan` (`/aplan` enforces one-shot read-only); defaults to persistent `agy acp` stdio pool (in-turn async hold for background tasks/subagents/swarms with human steer yield, ephemeral `session/close` for aux, pre-stream `cli` fallback); reverse MCP bridge supports `mcpConfigScope: 'acp'`, DSH 0.2.3+ persistent PTC `run_code`, tool-name compression, independent `mcpSchemaDoctor`, and `askQuestionBridge` wiring CLI `ask_question` & MCP `ask_user_question` to DSH's native `userQuestions` UI. |
 | 🃏 **Extended tool cards & Generative UI** | Native Terminal/Diff/Read/Search/MCP cards (with `alwaysLoad` byte cap and `run_code` unwrapping) plus dedicated cards for `swarm`, `run_workflow`, `schedule`, `manage_task`, subagent lifecycle, `image-generator`, and DevTools; results lose agy's status envelope, MCP `CallToolResult` payloads are decoded (inline images included); renders `<agent-embed>` HTML widgets inside strict-CSP sandboxed `<iframe>`s. |
 | 🧭 **Orchestrator page (right sidebar)** | A dedicated “Orchestration” page plus a header entry: seat cards (planner / executor with model, call count, latest context), the planner's plan rendered as Markdown, `update_steps` checklist, subagents and background tasks, a seat-coloured tool flow, and this turn's tokens against the real context window (`showOrchestration` / `nativeSubagents` opt-out toggles). |

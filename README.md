@@ -27,13 +27,13 @@
 
 # 中文
 
-把 **Google Antigravity 模型接入 DeepSeek Harness（DSH）** —— 支持**按模型族独立路由的多账号智能池化**、**CLI 优先官方多 Bucket 配额监控（5 小时滚动 + 7 天周额度 + Argon 独立周池）**、**短进程 `-p` 与持久化 `agy acp` 双传输模式**、**浏览器免粘贴一键登录**、**对话内生图（`agy_image` / `/agy image` / `dsh-agy-image`）**、**多模态附件与 Generative UI 内嵌渲染**，以及**多账号定制生态白名单同步**。由官方未修改的 `agy` CLI 驱动，完整支持流式输出、思考折叠、原生工具卡片与 1M 物理上下文精确计量。
+把 **Google Antigravity 模型接入 DeepSeek Harness（DSH）** —— 支持**按模型族独立路由的多账号智能池化**、**CLI 优先官方多 Bucket 配额监控（5 小时滚动 + 7 天周额度）**、**短进程 `-p` 与持久化 `agy acp` 双传输模式**、**浏览器免粘贴一键登录**、**对话内生图（`agy_image` / `/agy image` / `dsh-agy-image`）**、**多模态附件与 Generative UI 内嵌渲染**，以及**多账号定制生态白名单同步**。由官方未修改的 `agy` CLI 驱动，完整支持流式输出、思考折叠、原生工具卡片与 1M 物理上下文精确计量。
 
 <p align="center">
   <img src="./docs/assets/console.png" alt="Antigravity 4 标签管理控制台 — 多账号池、三级瀑布流路由与多 Bucket 配额监控" width="760" />
 </p>
 <p align="center">
-  <img src="./docs/assets/model-picker.png" alt="DSH 模型选择器中的 Antigravity (agy 1.5.20+) 模型列表" width="240" />
+  <img src="./docs/assets/model-picker.png" alt="DSH 模型选择器中的 Antigravity (agy 1.5.25) 模型列表" width="240" />
   &nbsp;&nbsp;
   <img src="./docs/assets/models-orchestrator.png" alt="模型与编排器（Orchestrator Planner/Executor）配置" width="520" />
 </p>
@@ -74,9 +74,9 @@
 拥有多个 Google Antigravity / Gemini 账号或 API Key？**dsh-agy-link 让多凭证调度自动化、可视化且风控友好**：
 
 - 👥 **多账号池化与独立沙箱**：在 DSH 内添加任意数量的 Google OAuth 账号与 Gemini API Key 凭证卡片，每个备用账号拥有独立 HOME 目录沙箱与 `0600` 原子化凭证（带 `.bak` 自愈备份）。Windows 上以「身份级引用计数租约」接管机器级 `gemini:antigravity` 凭据槽，**同一账号的多会话并行运行**，仅跨账号切换时短暂串行交接。
-- ⚡ **按模型族独立切换与冷却 (`Gemini` / `Argon` / `Claude` / `GPT-OSS`)**：控制台每个模型族独立显示「当前使用 / 预计使用 / 设为当前」并支持独立冷却与清除冷却；某个模型族限流不影响其余模型族正常调度。
+- ⚡ **按模型族独立切换与冷却 (`Gemini` / `Claude`)**：控制台每个模型族独立显示「当前使用 / 预计使用 / 设为当前」并支持独立冷却与清除冷却；某个模型族限流不影响其余模型族正常调度。
 - 🔄 **三级瀑布流与凭证混排调度 (`google_pool` / `pool_fallback` / `gemini_api_key`)**：支持 `expiry_first`（快过期优先）与 `manual_order`（严格按 `credentialOrder` OAuth + API Key 混排顺次切换）策略；L1 免费配额耗尽后可按 `credits_then_key` / `key_then_credits` 顺序平滑瀑布流降级至 L2 **AI Credits**（`useG1Credits` / `/agy credits`）或 L3 **Gemini API Key 备用池**，配合 **配额重置卡**（`/agy reset-card`）与 `RoutingChangeBus` 实时唤醒，对话不中断。
-- 📊 **CLI 优先多 Bucket 配额监控与自动预热**：默认通过官方 `agy -p /usage` 采集配额（`quotaViaCli: true`），同时展示 **5 小时额度**、**周额度**（以及服务端上报时的 **Argon 独立周池**）与消耗节奏指示；支持单账号/一键预热及宿主驱动的持久化预热进度条，可按需开启到达重置窗口自动预热（`autoWarmup`）。
+- 📊 **CLI 优先多 Bucket 配额监控与自动预热**：默认通过官方 `agy -p /usage` 采集配额（`quotaViaCli: true`），同时展示 **5 小时滚动额度** 与 **7 天周额度** 及消耗节奏指示；支持单账号/一键预热及宿主驱动的持久化预热进度条，可按需开启到达重置窗口自动预热（`autoWarmup`）。
 - 🧠 **抖动安全鉴权与风控熔断**：基于 agy 运行日志的 `keyringAuth` 传输证据精准区分代理抖动（自动按 `NETWORK` 重试）与真实登出（粘性 `authRequired` 需二次确认），绝不误伤健康账号；遇 `TOS_VIOLATION` 立即隔离该账号并停止自动故障转移，防止连坐封号。
 - 🔑 **浏览器免粘贴 OAuth、Token 与 API Key 导入**：控制台统一三标签添加弹窗，支持一键唤起系统浏览器 PKCE 回环捕获凭证（含手动回调粘贴兜底）、`refresh_token` / Token JSON 直接导入以及多 Gemini API Key 管理。
 - 🌐 **独立账号代理**：每个 OAuth 账号与 API Key 均可单独配置 HTTP(S) / SOCKS 代理，未配置时回退全局代理或自动探测系统代理。
@@ -88,7 +88,7 @@
 | 能力 | 说明 |
 | --- | --- |
 | 🎨 **官方专属品牌与 4 标签控制台** | `assets/icon.svg` 矢量微标自适应深浅主题；顶部 `AGY · 别名` 徽标弹窗与「设置 → 插件 → Antigravity」共用 **账号与配额 / 模型与编排 / 功能与界面 / 运行与生态** 4 标签控制台，窄屏自动切换全屏抽屉并支持触控重排 |
-| 📋 **按账号真实模型目录与编排器配置** | 同步 `agy 1.5.20+`（含 `Gemini 4 Neon / Carbon / Hydrogen`、`Orchestrator` 与 `Claude Opus/Sonnet 5.5`）模型目录，提供允许清单勾选（`selectedModels`）、`poolWideCatalog` 并集路由、动态思考档自愈，以及 Orchestrator 上级 Planner / 下级 Executor 独立模型配置 |
+| 📋 **按账号真实模型目录与编排器配置** | 同步 `agy 1.5.25`（含 `Gemini 4 Neon / Carbon / Hydrogen`、`Orchestrator` 与 `Claude Opus/Sonnet 5.5`）模型目录，提供允许清单勾选（`selectedModels`）、`poolWideCatalog` 并集路由、动态思考档自愈，以及 Orchestrator 上级 Planner / 下级 Executor 独立模型配置 |
 | 🛡️ **4 档权限、OS 沙箱、反向 MCP 桥与提问直连** | 支持 `skip`、`auto`、`accept-edits`、`plan`（`/aplan` 单次只读守卫）与 `--sandbox`；`mcpBridge` 支持 `global/workspace/both/acp`（ACP 会话级直传）、DSH 0.2.3+ 持久化 PTC `run_code` 桥接、超长工具名自动压缩与独立 `mcpSchemaDoctor`；`askQuestionBridge` 将 CLI `ask_question` 与 MCP `ask_user_question` 直接桥接至 DSH 原生交互提问卡片。详见[桥接配置](docs/CONFIGURATION.md) |
 | ⚡ **默认持久化 `agy acp` / CLI (`-p`) 双传输** | 默认开启持久化 `agy acp` stdio JSON-RPC 会话池（主回合与 `isAux` 辅助请求均复用，支持在途非守护后台任务/子代理/Swarm 自动异步保活并在人工 steer 时立即让行，流前异常无缝回退 `cli`）；后台 `/usage` 配额刷新自动避让活跃对话回合 |
 | 🃏 **全链路工具卡片与 Generative UI** | 镜像 Terminal / Diff / Read / Search / MCP（含 `alwaysLoad` 阈值调控与直调拆解）卡片，并为 `swarm`、`run_workflow`、`schedule`、`manage_task`、子代理与 `image-generator` 提供专属卡片；工具结果会剥离 agy 状态信封、解出 MCP `CallToolResult` 载荷（含内联图片）；支持 `<agent-embed>` 严格 CSP 沙箱微件 |
@@ -247,7 +247,7 @@ Windows 上所有 `agy.exe` 共用同一个凭据管理器条目 `gemini:antigra
 
 1. **ACP (`agy acp`) 与 CLI (`-p`) 双传输**：默认复用持久化 `agy acp` stdio JSON-RPC 会话池（主回合与 `isAux` 辅助请求均可复用，非持久化辅助会话结束后主动 `session/close` 回收），流前异常自动平滑回退 CLI；需要 `--settings` 编排或 `--json-schema` 时自动走 `agy -p`。
 2. **多账号沙箱与凭据租约**：主账号沿用系统 HOME / 钥匙串，备用账号在 `~/.dsh/agy-accounts/<id>` 独立隔离（写 `0600` + `.bak` 自动恢复）。Windows 上通过身份级引用计数租约接管全局 `gemini:antigravity` 凭据槽，实现同账号并发与安全跨号交接。
-3. **CLI 优先多 Bucket 配额汇总**：默认通过 `agy -p /usage`（`quotaViaCli: true`）采集配额，必要时回退官方 `v1internal:retrieveUserQuotaSummary` 消费级端点，精准追踪 5h 滚动额度、7d 周额度与 Argon 独立周池。
+3. **CLI 优先多 Bucket 配额汇总**：默认通过 `agy -p /usage`（`quotaViaCli: true`）采集配额，必要时回退官方 `v1internal:retrieveUserQuotaSummary` 消费级端点，精准追踪 5h 滚动额度与 7d 周额度。
 4. **会话级故障转移与自愈**：429、额度耗尽、地区限制与鉴权异常按模型族独立分类与冷却，并基于运行日志区分网络抖动与真实登出。
 5. **辅助通道隔离**：`/tsl` 翻译、生图、标题生成与目标推导通过专用 `purpose` 走辅助通道，共享号池与故障转移但不污染主会话绑定。
 
