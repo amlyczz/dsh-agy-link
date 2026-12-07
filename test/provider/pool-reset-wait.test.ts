@@ -6,6 +6,8 @@
 // is consumed, and the long waits run on a virtual clock.
 import { test } from 'node:test'
 import assert from 'node:assert/strict'
+import { BlockAssembler, type StreamChunk } from '@deepseek-ai/dsh-llm'
+import { apply as installLlmInvariant } from '@deepseek-ai/dsh-llm/invariant'
 import { selectSessionAccount } from '../../src/provider/account-selection.ts'
 import { resolveConfig } from '../../src/common/config.ts'
 import { defaultConfig, type PluginConfig } from '../../src/common/types.ts'
@@ -248,16 +250,21 @@ test('pool-reset wait: awaitWithNotices streams those notice lines on the reserv
     maxIntervalMs: 40,
     notice: (waitedMs) => describePoolResetWait(state.resetAt - Date.now(), state.capMs, waitedMs),
   })
+  const chunks: Array<{ type: string; index?: number; blockType?: string; text?: string }> = []
   const texts: string[] = []
   for (;;) {
     const step = await gen.next()
     if (step.done === true) break
-    const chunk = step.value as { type: string; index: number; text: string }
-    assert.equal(chunk.type, 'reasoning-delta')
+    const chunk = step.value as { type: string; index?: number; blockType?: string; text?: string }
     assert.equal(chunk.index, STATUS_NOTICE_BLOCK_INDEX)
-    texts.push(chunk.text)
-    if (texts.length >= 2) release('served')
+    chunks.push(chunk)
+    if (chunk.type === 'reasoning-delta' && chunk.text !== undefined) {
+      texts.push(chunk.text)
+      if (texts.length >= 2) release('served')
+    }
   }
+  assert.equal(chunks[0]?.type, 'block-start')
+  assert.equal(chunks[chunks.length - 1]?.type, 'block-end')
   assert.ok(texts.length >= 2, 'expected repeated notices, got ' + texts.length)
   assert.match(texts[0]!, /号池暂时耗尽/)
   assert.match(texts[0]!, /最多等 900s/)
@@ -286,7 +293,7 @@ test('pool-reset wait: a slow selection with nothing to report streams no empty 
       for (;;) {
         const step = await gen.next()
         if (step.done === true) return
-        texts.push((step.value as { text: string }).text)
+        if (step.value.type === 'reasoning-delta') texts.push((step.value as { text: string }).text)
       }
     })()
     // The generator needs a microtask turn between ticks to skip a blank notice
@@ -314,12 +321,14 @@ test('pool-reset wait: a blank tick is skipped without losing the next real noti
       intervalMs: 10,
       notice: () => (++calls === 1 ? '' : 'now waiting'),
     })
+    const chunks: StreamChunk[] = []
     const texts: string[] = []
     const pump = (async () => {
       for (;;) {
         const step = await gen.next()
         if (step.done === true) return
-        texts.push((step.value as { text: string }).text)
+        chunks.push(step.value)
+        if (step.value.type === 'reasoning-delta') texts.push((step.value as { text: string }).text)
       }
     })()
     for (let tick = 0; tick < 3; tick++) {
@@ -328,6 +337,7 @@ test('pool-reset wait: a blank tick is skipped without losing the next real noti
     }
     await pump
     assert.deepEqual(texts, ['now waiting\n'], 'only the blank tick is dropped')
+    assert.deepEqual(chunks.map((c) => c.type), ['block-start', 'reasoning-delta', 'block-end'])
   } finally {
     t.mock.timers.reset()
   }
@@ -346,7 +356,10 @@ test('pool-reset wait: the adapter streams the notice into the transcript while 
   try {
     const first = await gen.next()
     assert.equal(first.done, false, 'a parked turn must not end silently')
-    const chunk = first.value as { type: string; index: number; text: string }
+    assert.deepEqual(first.value, { type: 'block-start', index: STATUS_NOTICE_BLOCK_INDEX, blockType: 'reasoning' })
+    const second = await gen.next()
+    assert.equal(second.done, false)
+    const chunk = second.value as { type: string; index: number; text: string }
     assert.equal(chunk.type, 'reasoning-delta')
     assert.equal(chunk.index, STATUS_NOTICE_BLOCK_INDEX)
     assert.match(chunk.text, /\[agy\] 号池暂时耗尽/)
@@ -361,6 +374,47 @@ test('pool-reset wait: the adapter streams the notice into the transcript while 
 test('pool-reset wait: a healthy selection streams no notice at all', async () => {
   const { adapter } = makeAdapter({ poolResetWaitMs: 900_000 }, { pool: fakePool({ releaseAfterSelects: 0 }).pool })
   const chunks = await collect(adapter.stream(opts([msg('user', 'hi')], { sessionId: 'sess-pool-fast' as never })))
-  const notices = chunks.filter((c) => (c as { type: string }).type === 'reasoning-delta' && (c as { index?: number }).index === STATUS_NOTICE_BLOCK_INDEX)
+  const notices = chunks.filter((c) => c.type === 'reasoning-delta' && /\[agy\]|号池暂时耗尽/.test((c as { text: string }).text))
   assert.deepEqual(notices, [], 'a fast selection must not pollute the transcript')
+  const firstReasoning = chunks.find((c) => c.type === 'reasoning-delta') as { index?: number; text?: string } | undefined
+  assert.equal(firstReasoning?.index, 0, 'without notices, model blocks still start at index 0')
+})
+
+test('issue #301: full adapter turn with parked pool-reset notice + model output passes dsh-llm invariant', async () => {
+  const { pool } = fakePool({ releaseAfterMs: 60 })
+  const { adapter } = makeAdapter({ poolResetWaitMs: 60_000 }, { pool })
+  process.env.FAKE_AGY_MODE = 'ok'
+  const realSetTimeout = globalThis.setTimeout
+  globalThis.setTimeout = ((fn: () => void, ms?: number) => realSetTimeout(fn, Math.min(ms ?? 0, 10))) as typeof setTimeout
+  let wrapper!: (options: unknown, next: () => AsyncIterable<StreamChunk>) => AsyncIterable<StreamChunk>
+  await installLlmInvariant({
+    invariants: {
+      register: (_pkg: string, install: (ctx: unknown, fail: (msg: string) => never) => void) => {
+        install(
+          { on: (ev: string, fn: typeof wrapper) => { if (ev === 'llm/stream') wrapper = fn } },
+          (msg: string) => { throw new Error(msg) },
+        )
+        return () => {}
+      },
+    },
+  } as never)
+  const validated: StreamChunk[] = []
+  try {
+    for await (const ch of wrapper({}, () => adapter.stream(opts([msg('user', '还在吗')], { sessionId: 'sess-pool-301' as never, tools: [] })))) {
+      validated.push(ch)
+    }
+  } finally {
+    globalThis.setTimeout = realSetTimeout
+  }
+  for (const ch of validated) {
+    if ('index' in ch) {
+      assert.ok(Number.isSafeInteger(ch.index) && ch.index >= 0, `invalid index ${String(ch.index)}`)
+    }
+  }
+  const assembler = new BlockAssembler()
+  for (const ch of validated) assembler.push(ch)
+  const blocks = assembler.blocks()
+  assert.ok(blocks.some((b) => b.type === 'reasoning' && b.text.includes('号池暂时耗尽')), 'notice reasoning block preserved')
+  assert.ok(blocks.some((b) => b.type === 'reasoning' && b.text.includes('Thinking... carefully')), 'model reasoning block preserved at index >= 1')
+  assert.ok(blocks.some((b) => b.type === 'text' && b.text.includes('Hello from fake agy')), 'model text block preserved without index collision')
 })

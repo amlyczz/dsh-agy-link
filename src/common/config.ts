@@ -217,6 +217,8 @@ export function resolveConfig(
     mcpConfigScope: asMcpConfigScope(get('mcpConfigScope')) ?? base.mcpConfigScope,
     mcpConfigPath: asString(get('mcpConfigPath')) ?? base.mcpConfigPath,
     mcpToolAllowlist: asString(get('mcpToolAllowlist')) ?? base.mcpToolAllowlist,
+    askQuestionBridge: asBool(get('askQuestionBridge')) ?? base.askQuestionBridge,
+    hooksConfigPath: asString(get('hooksConfigPath')) ?? base.hooksConfigPath,
     mcpUseHostToolPolicy: asBool(get('mcpUseHostToolPolicy')) ?? base.mcpUseHostToolPolicy,
     mcpAlwaysLoadMaxBytes: (() => {
       const v = asNum(get('mcpAlwaysLoadMaxBytes'))
@@ -403,6 +405,11 @@ export function resolveConfig(
     if (sd !== undefined) cfg.mcpSchemaDoctor = sd
   }
   if (env.DSH_AGY_MCP_TOOL_ALLOWLIST) cfg.mcpToolAllowlist = env.DSH_AGY_MCP_TOOL_ALLOWLIST
+  if (env.DSH_AGY_ASK_QUESTION_BRIDGE !== undefined) {
+    const ab = asBool(env.DSH_AGY_ASK_QUESTION_BRIDGE)
+    if (ab !== undefined) cfg.askQuestionBridge = ab
+  }
+  if (env.DSH_AGY_HOOKS_CONFIG_PATH) cfg.hooksConfigPath = env.DSH_AGY_HOOKS_CONFIG_PATH
   if (env.DSH_AGY_MCP_ALWAYS_LOAD_MAX_BYTES !== undefined) {
     const cap = asNum(env.DSH_AGY_MCP_ALWAYS_LOAD_MAX_BYTES)
     if (cap !== undefined && cap >= 0) cfg.mcpAlwaysLoadMaxBytes = Math.floor(cap)

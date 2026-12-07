@@ -1,45 +1,28 @@
-import { isStepDisposed } from './bridge-steps.ts'
-// MCP reverse bridge (v0.3): lets the spawned agy process call DSH-side
-// tools. Design: the plugin runs a loopback-only HTTP endpoint
-// (127.0.0.1, ephemeral port, bearer token) exposing tool schemas and
-// execution; a tiny standalone stdio MCP server (dist/bridge.mjs, plain
-// node, zero deps) is registered in the agy MCP registry and forwards MCP
-// tool calls to that endpoint. Loopback + token keeps the surface private
-// to this machine and this plugin.
-//
-// Two things matter for the bridge to be usable at all (issue #55):
-//  1. `agy` 1.4+ reads MCP servers only from `~/.gemini/config/mcp_config.json`
-//     (or a plugin's own `mcp_config.json`) — a workspace `.mcp.json` is
-//     silently ignored, so that is where the entry has to go.
-//  2. The host grants the step's tools to a session-specific subprocess using
-//     an opaque capability. A process ID or declared session ID is not proof
-//     of ownership of a model step.
-
 import { bridgeAllows, projectBridgeTools, INTERNAL_TOOL_NAMES, toolNameBudget } from '../common/bridge-tools.ts'
 import type { PluginConfig } from '../common/types.ts'
 export { toMcpName } from '../common/bridge-tools.ts'
 import type { BridgeStep, StepToolSet } from './bridge-steps.ts'
-import { bridgeExecutePayload, type BridgeExecutePayload } from './bridge-execute-payload.ts'
+import { type BridgeExecutePayload } from './bridge-execute-payload.ts'
 import { createServer, type IncomingMessage, type Server, type ServerResponse } from 'node:http'
 import { existsSync, mkdirSync, readFileSync } from 'node:fs'
 import { basename, dirname, join } from 'node:path'
 import { randomBytes, randomUUID, timingSafeEqual } from 'node:crypto'
 import { readJsonBody } from './read-json-body.ts'
 import { AGY_MCP_SAFE_TOKEN_BUDGET, prepareMcpTools } from './mcp-schema.ts'
-import { extractBridgeContentBlocks, resolveBridgeCallTarget, resolveStepSchemas } from './mcp-ptc.ts'
+import { resolveStepSchemas } from './mcp-ptc.ts'
+import { executeBridgeToolCall } from './mcp-bridge-dispatch.ts'
 import { agyConfigHome, agyMcpConfigPath, applySchemaDoctor, BRIDGE_SERVER_KEY, invalidateToolStateCaches, makeRegistryRestore, mcpRegistryTargets, mcpServerKey, sanitizeShimPath, syncStandaloneSchemaDoctor, writePrivateMcpFile } from './mcp-registry.ts'
 export { agyConfigHome, agyMcpConfigPath, mcpRegistryTargets, mcpServerKey } from './mcp-registry.ts'
 import { pruneBridgeEntries, pruneDeadBridgeEntries } from './mcp-registry-prune.ts'
 import { createProcessRouteAliases, handleToolChangeRoute, ToolChangeHub, waitForToolChange } from './tool-change-hub.ts'
-/**
- * Every agy MCP registry file this plugin writes to: the global registry (plus
- * each pool account's isolated home, which needs its own copy) and/or the
- * workspace `.mcp.json`, by `mcpConfigScope`. One builder for both the prune and
- * the register path, so the two can never drift apart.
- */
+import {
+  ASK_USER_QUESTION_TOOL_NAME,
+  executeDshAskUserTool,
+  projectMcpAskSchemas,
+  type UserQuestionsServiceLike,
+} from './user-questions-bridge.ts'
 
 export { pruneDeadBridgeEntries } from './mcp-registry-prune.ts'
-import { annotateDeferredRetry, DEFER_EXECUTE_TOOL_NAME, isDeferredToolSignal, resolveDeferActivationArgs } from './mcp-defer.ts'
 import { unwrapForeignServers } from './mcp-sanitize.ts'
 import { homedir } from 'node:os'
 
@@ -105,42 +88,6 @@ function sendJson(res: ServerResponse, status: number, body: unknown): void {
   res.end(text)
 }
 
-/** Best-effort extraction of readable text from an execution result. */
-function resultText(result: unknown): string {
-  if (result === null || result === undefined) return ''
-  const r = result as { content?: unknown; output?: unknown; text?: unknown }
-  if (Array.isArray(r.content)) {
-    const parts: string[] = []
-    for (const b of r.content) {
-      const blk = b as { type?: string; text?: unknown }
-      if (blk && blk.type === 'text' && typeof blk.text === 'string') parts.push(blk.text)
-    }
-    if (parts.length > 0) return parts.join('\n')
-  }
-  if (typeof r.text === 'string') return r.text
-  if (typeof r.output === 'string') return r.output
-  try {
-    return JSON.stringify(result, null, 2)
-  } catch {
-    return String(result)
-  }
-}
-
-/**
- * Project one settled call out of a DSH 0.2.2 `ToolBatchResult`
- * (`{ results: [{ callId, result }] }`). A 0.2.1 single `ToolExecutionResult`
- * (no `results` array) passes through untouched, so the same bridge serves both
- * API shapes.
- */
-function settledToolResult(result: unknown, callId: string): unknown {
-  const results = (result as { results?: unknown } | null | undefined)?.results
-  if (!Array.isArray(results)) return result
-  const settled = results.find((entry) => (entry as { callId?: unknown } | null)?.callId === callId)
-  const inner = (settled as { result?: unknown } | undefined)?.result
-  if (inner == null) throw new Error('No settled result for this tool call')
-  return inner
-}
-
 /**
  * Start the loopback endpoint. Resolves once listening. The tools service
  * may arrive later (optional service): pass a thunk.
@@ -154,6 +101,10 @@ export function startMcpBridge(opts: {
   /** Map the spawning DSH session id to the agent the call runs on behalf of. */
   resolveAgent?: (sessionId: string) => unknown | Promise<unknown>
   resolveStep?: (token: string) => BridgeStep | undefined
+  /** Direct DSH `ctx.userQuestions` service so MCP `ask_user_question` blocks cleanly without 120s timed pending. */
+  userQuestions?: () => UserQuestionsServiceLike | undefined
+  askQuestionBridge?: () => boolean
+  onInteractiveWait?: (sessionId: string, active: boolean) => void
   log?: (msg: string) => void
   /** Max buffered request-body bytes (tests use a small value). */
   maxBodyBytes?: number
@@ -162,8 +113,11 @@ export function startMcpBridge(opts: {
    * lands in DSH 0.2.2's `toolSet.dispose()` window (issue #291).
    */
   callRebindWaitMs?: number
+  /** Bounded backoff delays (ms) when retrying `PTC_RUNTIME_CONFLICT` (issue #303). */
+  ptcConflictRetryDelaysMs?: readonly number[]
 }): Promise<McpBridge> {
   const toolPolicy = () => bridgeAllows(opts.scope?.() ?? 'all', opts.allowlist())
+  const canDirectAsk = () => (opts.askQuestionBridge ? opts.askQuestionBridge() : true) && opts.userQuestions?.() !== undefined
   const resolveSessionAgent = async (req: IncomingMessage): Promise<unknown> => {
     const sessionHeader = String(req.headers['x-dsh-session'] ?? '')
     const resolveSession = async (id: string): Promise<unknown> =>
@@ -199,7 +153,8 @@ export function startMcpBridge(opts: {
           sendJson(res, 503, { error: 'tools service unavailable' })
           return
         }
-        const schemas = step ? resolveStepSchemas(step, svc) : (noStep ? [] : svc.schemas(await resolveSessionAgent(req)))
+        const baseSchemas = step ? resolveStepSchemas(step, svc) : (noStep ? [] : svc.schemas(await resolveSessionAgent(req)))
+        const schemas = projectMcpAskSchemas(baseSchemas, canDirectAsk(), !noStep)
         const allows = toolPolicy()
         const rawTools = projectBridgeTools(schemas, name => allows(name) && (name !== 'run_code' || !!step), toolNameBudget(mcpServerKey((server.address() as { port?: number } | null)?.port ?? 0)))
           .map(({ name, tool }) => ({
@@ -255,8 +210,9 @@ export function startMcpBridge(opts: {
           sendJson(res, 400, { error: 'bad tool name' })
           return;
         }
+        const directAsk = dshName === ASK_USER_QUESTION_TOOL_NAME && canDirectAsk() ? opts.userQuestions?.() : undefined
         const stepSchemas = step ? resolveStepSchemas(step, svc) : []
-        if (noStep || (step && !stepSchemas.some(tool => tool.name === dshName))) {
+        if (noStep || (step && directAsk === undefined && !stepSchemas.some(tool => tool.name === dshName))) {
           sendJson(res, 403, { error: 'tool unavailable for this session step' })
           return
         }
@@ -310,90 +266,38 @@ export function startMcpBridge(opts: {
           // pre-execute hook treats any parent as a PTC dispatch and then looks
           // for a session-log start that a native call does not have).
           const isPtc = !step && svc.schemas(agent).some((tool) => tool.name === 'run_code')
-          const execSignal = step ? AbortSignal.any([controller.signal, step.signal]) : controller.signal
-          const executeOnce = async (
-            targetName: string,
-            targetArgs: unknown,
-            cid: string,
-          ): Promise<{ settled?: unknown; err?: unknown }> => {
+          if (directAsk !== undefined) {
+            const execSignal = step ? AbortSignal.any([controller.signal, step.signal]) : controller.signal
+            const agentSessionId = (step?.agent as { session?: { id?: unknown } } | undefined)?.session?.id
+            const waitSessionId = String(req.headers['x-dsh-session'] ?? '') || (typeof agentSessionId === 'string' ? agentSessionId : '')
+            opts.onInteractiveWait?.(waitSessionId, true)
             try {
-              const call = resolveBridgeCallTarget(step, targetName, targetArgs)
-              const invoke = () => svc.execute(bridgeExecutePayload({
-                callId: cid, name: call.name, args: call.args, signal: execSignal,
-                step, agent, isPtc, allows,
-              }))
-              const result = await (step?.runInInitiator ? step.runInInitiator(invoke) : invoke())
-              if (step && !Array.isArray((result as { results?: unknown } | null)?.results)) {
-                throw new Error('The host returned no tool batch for this step')
-              }
-              return { settled: settledToolResult(result, cid) }
-            } catch (err) {
-              return { err }
+              const askRes = await executeDshAskUserTool(directAsk, agent, parsed.arguments ?? {}, execSignal)
+              audit('ok direct-userQuestions caller=' + (agent === undefined ? 'none' : 'agent'))
+              sendJson(res, 200, { ok: true, text: JSON.stringify(askRes) })
+            } finally {
+              opts.onInteractiveWait?.(waitSessionId, false)
             }
-          }
-
-          let first = await executeOnce(dshName, parsed.arguments ?? {}, callId)
-          // Disposed between validation and dispatch; ToolNotFoundError precedes the body, so one retry is safe.
-          const staleUnknown = first.err !== undefined && opts.resolveStep && isStepDisposed(step) && /unknown tool/i.test(first.err instanceof Error ? first.err.message : String(first.err))
-          if (staleUnknown) {
-            await waitForToolChange(toolChanges, res, opts.callRebindWaitMs ?? 1_500); step = resolveBoundStep(); noStep = !step
-            if (step) first = await executeOnce(dshName, parsed.arguments ?? {}, callId)
-          }
-          const firstFailed = first.err !== undefined || Boolean((first.settled as { isError?: boolean } | null)?.isError)
-          if (firstFailed) {
-            const failSignal = first.settled ?? first.err
-            const failText = first.settled !== undefined
-              ? resultText(first.settled)
-              : (first.err instanceof Error ? first.err.message : String(first.err))
-            const deferArgs = isDeferredToolSignal(failSignal, failText) && !execSignal.aborted
-              ? resolveDeferActivationArgs({
-                  targetToolName: dshName,
-                  admittedSchemas: step ? stepSchemas : svc.schemas(agent),
-                  allows,
-                })
-              : null
-
-            if (deferArgs !== null) {
-              audit('deferred: activating via ' + DEFER_EXECUTE_TOOL_NAME)
-              const activation = await executeOnce(DEFER_EXECUTE_TOOL_NAME, deferArgs, 'agy-mcp-' + randomUUID())
-              const actFailed = activation.err !== undefined || Boolean((activation.settled as { isError?: boolean } | null)?.isError)
-              if (actFailed || execSignal.aborted) {
-                const actErr = activation.settled !== undefined ? resultText(activation.settled) : String(activation.err ?? 'aborted')
-                audit('deferred-activate-failed: ' + actErr.slice(0, 160))
-                sendJson(res, 422, { ok: false, error: `${failText} (${DEFER_EXECUTE_TOOL_NAME}: ${actErr})` })
-                return
-              }
-              const retried = await executeOnce(dshName, parsed.arguments ?? {}, 'agy-mcp-' + randomUUID())
-              const retryFailed = retried.err !== undefined || Boolean((retried.settled as { isError?: boolean } | null)?.isError)
-              if (retryFailed) {
-                const retryErr = retried.settled !== undefined ? resultText(retried.settled) : String(retried.err)
-                audit('deferred-retry-failed: ' + retryErr.slice(0, 200))
-                sendJson(res, 422, { ok: false, error: retryErr })
-                return
-              }
-              audit('deferred-retried caller=' + (agent === undefined ? 'none' : 'agent'))
-              const rawContent = extractBridgeContentBlocks(retried.settled)
-              const annotated = annotateDeferredRetry(resultText(retried.settled), rawContent, dshName)
-              sendJson(res, 200, {
-                ok: true,
-                text: annotated.text,
-                ...(annotated.content ? { content: annotated.content } : {}),
-              })
-              return
-            }
-
-            audit((first.settled !== undefined ? 'tool returned error' : 'failed: ' + failText).slice(0, 200))
-            sendJson(res, 422, { ok: false, error: failText })
             return
           }
-
-          audit('ok caller=' + (agent === undefined ? 'none' : 'agent'))
-          const content = extractBridgeContentBlocks(first.settled)
-          sendJson(res, 200, {
-            ok: true,
-            text: resultText(first.settled),
-            ...(content ? { content } : {}),
+          const out = await executeBridgeToolCall({
+            svc,
+            dshName,
+            args: parsed.arguments ?? {},
+            callId,
+            initialStep: step,
+            agent,
+            isPtc,
+            allows,
+            res,
+            clientSignal: controller.signal,
+            toolChanges,
+            ...(opts.resolveStep ? { resolveBoundStep } : {}),
+            callRebindWaitMs: opts.callRebindWaitMs ?? 1_500,
+            ...(opts.ptcConflictRetryDelaysMs ? { ptcConflictRetryDelaysMs: opts.ptcConflictRetryDelaysMs } : {}),
+            audit,
           })
+          sendJson(res, out.status, out.body)
         } catch (e) {
           audit('failed: ' + String(e).slice(0, 200))
           sendJson(res, 422, { ok: false, error: String(e) })
@@ -526,29 +430,6 @@ export async function teardownBridgeState(state: BridgeRegistryState): Promise<v
     await bridge.close()
   }
 }
-
-/**
- * Drop this plugin's own bridge registrations from `servers` that cannot be
- * alive, keeping `keepKey` (the entry about to be written) and every live
- * concurrent host untouched. Returns how many entries were dropped.
- *
- * Entries written before `DSH_MCP_PID` existed can never be proven alive, so
- * they were never pruned and piled up (8-9 per account seen in the wild). agy
- * waits for EVERY registered server before sending the turn, so dead bridges
- * stall each warmup probe until `--print-timeout` with 0 tokens used, and the
- * quota window is never activated. Treat them as stale.
- */
-
-/**
- * Prune this plugin's dead bridge entries from one agy MCP registry file.
- *
- * Called on every host start **regardless of `mcpBridge`**: when the bridge is
- * off, nothing else writes these files, so a host that was force-killed leaves
- * entries that make every agy spawn dial a dead MCP server (issue #243). A
- * missing, unparsable, or already-clean file is left exactly as it was.
- *
- * @returns how many entries were dropped (0 when nothing changed).
- */
 
 export function writeMcpConfig(file: string, bridge: McpBridge, log?: (message: string) => void, schemaDoctor = true): () => void {
   const key = mcpServerKey(bridge.port)

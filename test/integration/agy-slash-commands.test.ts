@@ -345,3 +345,77 @@ console.log(JSON.stringify({ event: 'complete', stats: { total_tokens: 4 } }));
     rmSync(dir, { recursive: true, force: true, maxRetries: 10, retryDelay: 30 })
   }
 })
+
+test('issue #303: /a* commands honor live model.current() and session.requestHeader() over static options.provider', async () => {
+  const dir = mkdtempSync(join(tmpdir(), 'agy-slash-switch-'))
+  try {
+    const store = new SessionStore(join(dir, 'sessions.json'))
+    const followups: string[] = []
+    const deps: CommandDeps = {
+      cfg: () => ({ ...defaultConfig(), backgroundWakeup: true }),
+      bin: () => 'agy',
+      version: () => '1.5.25',
+      auth: () => null,
+      catalog: () => ({ get: () => ({ source: 'fallback', models: [] }) }) as unknown as ReturnType<CommandDeps['catalog']>,
+      store: () => store,
+      lastRun: () => null,
+      setOverride: () => {},
+      runDoctor: async () => '',
+      goals: () => ({ get: () => undefined }) as never,
+      runOnce: async () => ({ ok: true, text: 'ok', durationMs: 1, conversationId: null }),
+    }
+    const defs = agySlashCommandDefinitions({ deps: () => deps, armForcedPlan: () => {} })
+    const abrowser = defs.find((d) => d.name === 'abrowser')!
+
+    const runWith = (agent: Record<string, unknown>) => abrowser.handler({
+      commandId: 'c-switch' as never,
+      agent: agent as never,
+      rawInput: 'check docs',
+      attachments: [],
+      signal: new AbortController().signal,
+    })
+
+    // 1. Created under deepseek-account, switched to antigravity via model.current() -> allowed
+    const switchedToAgy = await runWith({
+      id: 'sess-sw-1',
+      options: { provider: 'deepseek-account' },
+      model: { current: () => ({ provider: PROVIDER_ID }) },
+      followup: (msg: { content: Array<{ text?: string }> }) => { followups.push(msg.content[0]?.text ?? '') },
+    })
+    assert.equal(switchedToAgy.kind, 'success')
+    assert.deepEqual(followups, ['/browser check docs'])
+
+    // 2. Created under antigravity, switched away via model.current() -> rejected with live provider
+    const switchedAway = await runWith({
+      id: 'sess-sw-2',
+      options: { provider: PROVIDER_ID },
+      model: { current: () => ({ provider: 'deepseek-account' }) },
+      followup: () => { throw new Error('must not dispatch when switched away from antigravity') },
+    })
+    assert.equal(switchedAway.kind, 'error')
+    assert.match(switchedAway.text, /Current session provider: `deepseek-account`/)
+
+    // 3. No model.current(), falls back to session.requestHeader().config.provider -> allowed
+    const fromHeader = await runWith({
+      id: 'sess-sw-3',
+      options: { provider: 'deepseek-account' },
+      session: { requestHeader: () => ({ config: { provider: PROVIDER_ID } }) },
+      followup: (msg: { content: Array<{ text?: string }> }) => { followups.push(msg.content[0]?.text ?? '') },
+    })
+    assert.equal(fromHeader.kind, 'success')
+    assert.equal(followups.length, 2)
+
+    // 4. Throwing model.current() falls back safely to session header / static options
+    const throwingModel = await runWith({
+      id: 'sess-sw-4',
+      options: { provider: 'deepseek-account' },
+      model: { current: () => { throw new Error('disposed') } },
+      session: { requestHeader: () => ({ config: { provider: PROVIDER_ID } }) },
+      followup: (msg: { content: Array<{ text?: string }> }) => { followups.push(msg.content[0]?.text ?? '') },
+    })
+    assert.equal(throwingModel.kind, 'success')
+    assert.equal(followups.length, 3)
+  } finally {
+    rmSync(dir, { recursive: true, force: true })
+  }
+})

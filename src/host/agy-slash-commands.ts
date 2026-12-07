@@ -20,7 +20,26 @@ export interface AgySlashCommandsOpts {
 interface FollowupAgentLike {
   id?: unknown
   options?: { provider?: unknown }
+  model?: { current?: () => { provider?: unknown } | null | undefined }
+  session?: { requestHeader?: () => { config?: { provider?: unknown } } | null | undefined }
   followup?: (msg: ReturnType<typeof createUserMessage>) => void
+}
+
+function resolveAgentProvider(agent: FollowupAgentLike | undefined): string | undefined {
+  try {
+    const current = agent?.model?.current?.()?.provider
+    if (typeof current === 'string' && current !== '') return current
+  } catch {
+    // Fall through to session header / static options when model selector is unavailable.
+  }
+  try {
+    const header = agent?.session?.requestHeader?.()?.config?.provider
+    if (typeof header === 'string' && header !== '') return header
+  } catch {
+    // Fall through to creation-time options when session header is unavailable.
+  }
+  const legacy = agent?.options?.provider
+  return typeof legacy === 'string' && legacy !== '' ? legacy : undefined
 }
 
 const GOAL_CONTROL_ACTIONS = new Set(['status', 'set', 'create', 'edit', 'pause', 'resume', 'complete', 'clear'])
@@ -39,7 +58,7 @@ function toCommandContext(sub: string, rawInput: string, invocation?: CommandInv
 }
 
 function validateAgyProvider(agent: FollowupAgentLike | undefined): string | null {
-  const provider = agent?.options?.provider
+  const provider = resolveAgentProvider(agent)
   if (typeof provider === 'string' && provider !== '' && provider !== PROVIDER_ID) {
     // The DSH command API has no per-session menu filter, so the /a* catalog is
     // always listed. Make the mismatch self-explanatory instead of repeating a

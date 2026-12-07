@@ -32,29 +32,51 @@ export interface DshAskQuestion {
   multi_select?: boolean
 }
 
+function parseMaybeArray(raw: unknown): unknown[] | null {
+  if (Array.isArray(raw)) return raw
+  if (typeof raw === 'string' && raw.trim() !== '') {
+    const parsed = safeJson(raw)
+    if (Array.isArray(parsed)) return parsed
+  }
+  return null
+}
+
 /**
  * Map agy's `ask_question` input onto DSH's question schema, or null when there
  * is nothing usable. Entries without a question are dropped, never sent as
  * blank cards; a question without options is a free-text answer.
  */
 export function mapAgyQuestions(input: unknown): DshAskQuestion[] | null {
-  const raw = input !== null && typeof input === 'object' ? (input as { questions?: unknown }).questions : undefined
-  if (!Array.isArray(raw)) return null
+  const unpacked = typeof input === 'string' ? safeJson(input) : input
+  const obj = unpacked !== null && typeof unpacked === 'object' && !Array.isArray(unpacked)
+    ? (unpacked as Record<string, unknown>)
+    : null
+  const raw = parseMaybeArray(obj?.questions ?? obj?.Questions)
+  if (!raw) return null
   const out: DshAskQuestion[] = []
   raw.forEach((q, i) => {
-    if (q === null || typeof q !== 'object') return
+    if (q === null || typeof q !== 'object' || Array.isArray(q)) return
     const o = q as Record<string, unknown>
-    const question = typeof o.question === 'string' ? o.question.trim() : ''
+    const rawQuestion = typeof o.question === 'string' ? o.question : (typeof o.Question === 'string' ? o.Question : '')
+    const question = rawQuestion.trim()
     if (question === '') return
-    const heading = [o.header, o.title].find((h): h is string => typeof h === 'string' && h.trim() !== '')
+    const heading = [o.header, o.Header, o.title].find((h): h is string => typeof h === 'string' && h.trim() !== '')
     const options: Array<{ label: string; description?: string }> = []
-    if (Array.isArray(o.options)) {
-      for (const x of o.options) {
+    const rawOptions = parseMaybeArray(o.options ?? o.Options)
+    if (rawOptions) {
+      for (const x of rawOptions) {
         if (typeof x === 'string' && x.trim() !== '') {
           options.push({ label: x.trim() })
-        } else if (x !== null && typeof x === 'object') {
-          const rec = x as { label?: unknown; description?: unknown }
-          const label = typeof rec.label === 'string' ? rec.label.trim() : ''
+        } else if (x !== null && typeof x === 'object' && !Array.isArray(x)) {
+          const rec = x as { label?: unknown; text?: unknown; value?: unknown; description?: unknown }
+          const rawLabel = typeof rec.label === 'string'
+            ? rec.label
+            : typeof rec.text === 'string'
+              ? rec.text
+              : typeof rec.value === 'string'
+                ? rec.value
+                : ''
+          const label = rawLabel.trim()
           if (label === '') continue
           const description = typeof rec.description === 'string' && rec.description.trim() !== '' ? rec.description.trim() : undefined
           options.push(description !== undefined ? { label, description } : { label })
@@ -66,7 +88,7 @@ export function mapAgyQuestions(input: unknown): DshAskQuestion[] | null {
       question,
       ...(heading !== undefined ? { header: heading.trim() } : {}),
       ...(options.length > 0 ? { options } : {}),
-      ...(o.is_multi_select === true || o.multi_select === true ? { multi_select: true } : {}),
+      ...(o.is_multi_select === true || o.multi_select === true || o.multiSelect === true ? { multi_select: true } : {}),
     })
   })
   return out.length === 0 ? null : out
@@ -244,8 +266,9 @@ export function askQuestionsOfCall(callId: string, messages: readonly Message[])
 
 function extractQuestionsFromRunCode(code: unknown): unknown {
   if (typeof code !== 'string' || !code.includes('ask_user_question')) return null
-  const idx = code.indexOf('ask_user_question(')
-  if (idx < 0) return null
+  const callMatch = /ask_user_question['"\]]*\s*\(/.exec(code)
+  if (!callMatch) return null
+  const idx = callMatch.index + callMatch[0].length
   const start = code.indexOf('{', idx)
   const end = code.lastIndexOf('}')
   if (start < 0 || end <= start) return null

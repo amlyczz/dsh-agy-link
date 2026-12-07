@@ -17,6 +17,7 @@ import { providerRetryPolicyFor, streamWithEffortRetry, isRevivableFailure, coun
 import { deliverContext } from '../provider/context-delivery.ts'
 export { calcPromptTokens, mergeSentImageIds } from '../provider/finalize.ts'
 import { selectSessionAccountWithWait } from '../provider/session-selection.ts'
+import { StatusNoticeBlock } from '../provider/notices.ts'
 import { plannedWatermarks } from '../provider/system-budget.ts'
 import { buildPromptPlan } from '../provider/prompt.ts'
 import { promptBudgetBytes } from '../provider/prompt-budget.ts'
@@ -25,7 +26,7 @@ import { logOnce } from '../provider/log-once.ts'
 export { hasNewHumanTask } from '../provider/prompt-identity.ts'
 import { buildAgyArgs, resolveAttemptOverrides, waitForRunSettle, type AttemptDeps, type AttemptInput } from '../provider/attempt.ts'
 import { runAgyAttempt } from '../provider/attempt-outcome.ts'
-export { STATUS_NOTICE_BLOCK_INDEX, awaitWithNotices } from '../provider/notices.ts'
+export { STATUS_NOTICE_BLOCK_INDEX, StatusNoticeBlock, awaitWithNotices } from '../provider/notices.ts'
 export { AGY_PROMPT_SAFE_BYTES, AGY_SINGLE_MESSAGE_MAX_BYTES, buildDigest, collectUnsentImageRefs, elideMiddle, isRealUserMessage, isSyntheticHarnessMessage, latestUserMessageAny, latestUserTaskText, utf8Bytes } from '../provider/prompt-text.ts'
 import { Err, routingPoolSharesSingleEgress, PROVIDER_ID, type PluginConfig, type RouteTier } from '../common/types.ts'
 import { isAgyLinkNoticeSource } from '../common/agy-link-source.ts'
@@ -345,6 +346,7 @@ export class AgyAdapter extends LlmAdapter {
 
     // A drained pool can park this selection for up to `poolResetWaitMs`; the
     // provider wrapper keeps that wait from looking like a freeze.
+    const noticeBlock = new StatusNoticeBlock()
     const selection = yield* selectSessionAccountWithWait({
       deps: this.deps,
       cfg,
@@ -364,6 +366,7 @@ export class AgyAdapter extends LlmAdapter {
         this.lastSessionRouteTier.set(key, tier)
         return prev
       },
+      noticeBlock,
     })
     cfg = selection.effectiveCfg ?? cfg
     const account = selection.account
@@ -450,7 +453,8 @@ export class AgyAdapter extends LlmAdapter {
           )
           this.activeSessionPrompts.set(sessionKey, { prompt: identity, startedAt: now, inFlight: true })
           lease?.resume()
-          yield* driveSpanImpl(this.deps, liveRun, rescueFrom, policy.mirrorTools && hasToolSupport, isCodeMode, goalContext, bridgeTools, options.signal, undefined, false, sessionKey)
+          yield* noticeBlock.close()
+          yield* driveSpanImpl(this.deps, liveRun, rescueFrom, policy.mirrorTools && hasToolSupport, isCodeMode, goalContext, bridgeTools, options.signal, undefined, false, sessionKey, noticeBlock.nextBlockIndex)
           if (!liveRun.isSettled && !liveRun.isAbortRequested && !options.signal?.aborted) lease?.hold?.(liveRun.whenSettled())
           return
         }
@@ -533,13 +537,9 @@ export class AgyAdapter extends LlmAdapter {
     }
     const attemptDeps: AttemptDeps = {
       acquire: (signal?: AbortSignal) => this.deps.acquire(signal),
-      pool: this.deps.pool,
+      pool: this.deps.pool, runs: this.deps.runs, store: this.deps.store, log: this.deps.log,
+      onParser: this.deps.onParser, onRun: this.deps.onRun,
       ...(this.deps.geminiKeys === undefined ? {} : { geminiKeys: this.deps.geminiKeys }),
-      runs: this.deps.runs,
-      store: this.deps.store,
-      log: this.deps.log,
-      onParser: this.deps.onParser,
-      onRun: this.deps.onRun,
       ...(this.deps.onAccountUsed === undefined ? {} : { onAccountUsed: this.deps.onAccountUsed }),
       ...(this.deps.ensureFreshToken === undefined ? {} : { ensureFreshToken: this.deps.ensureFreshToken }),
       clearInFlightPrompt: (key: string, p: string) => this.clearInFlightPrompt(key, p),
@@ -549,9 +549,7 @@ export class AgyAdapter extends LlmAdapter {
       dropFailoverBudget: (key: string) => this.failover.dropBudget(key),
       clearRateLimitFailover: (key: string) => this.failover.clearRateLimit(key),
       sharesSingleEgress: () => this.sharesSingleEgress(),
-      lastAccountSpawnTime: this.lastAccountSpawnTime,
-      minSpawnIntervalMs: this.minSpawnIntervalMs,
-      spawnLimiter: this.spawnLimiter,
+      lastAccountSpawnTime: this.lastAccountSpawnTime, minSpawnIntervalMs: this.minSpawnIntervalMs, spawnLimiter: this.spawnLimiter,
       ...(this.deps.runAcp === undefined ? {} : { runAcp: this.deps.runAcp }),
       ...(this.deps.bindBridgeRoute === undefined ? {} : { bindBridgeRoute: this.deps.bindBridgeRoute }),
       ...(this.deps.agyVersion === undefined ? {} : { agyVersion: this.deps.agyVersion }),
@@ -565,6 +563,7 @@ export class AgyAdapter extends LlmAdapter {
     }
     const attemptInput: AttemptInput = {
       bridgeRoute: lease?.bind(JSON.stringify([account?.id, permissionMode, options.agyTransport ?? cfg.transport, options.agySandbox ?? cfg.sandbox, options.agyAgent ?? cfg.agent, cfg.mcpBridgeScope, cfg.mcpToolAllowlist])),
+      askBridge: !isAux && cfg.askQuestionBridge ? (this.deps.getAskBridge?.() ?? null) : null,
       cfg, bin, permissionMode: agyPermissionMode, sessionKey, workspaceRoot, isAux,
       isBackgroundAux: isCompaction || isTitle || isReview || isCustomAux,
       account, prompt, model, activeModel, effort,
@@ -583,11 +582,12 @@ export class AgyAdapter extends LlmAdapter {
       ? this.activeRuns.setPending(sessionKey, account.id, family, selection.routeTier)
       : undefined
     try {
-      const rec = yield* runAgyAttempt(attemptDeps, attemptInput)
+      const rec = yield* runAgyAttempt(attemptDeps, attemptInput, noticeBlock)
+      yield* noticeBlock.close()
 
       // First span of the run: stream recorded events until the first
       // completed tool step cuts it (or the result finishes it).
-      yield* driveSpanImpl(this.deps, rec, 0, policy.mirrorTools && hasToolSupport, isCodeMode, goalContext, bridgeTools, options.signal, compactionNotice, false, sessionKey)
+      yield* driveSpanImpl(this.deps, rec, 0, policy.mirrorTools && hasToolSupport, isCodeMode, goalContext, bridgeTools, options.signal, compactionNotice, false, sessionKey, noticeBlock.nextBlockIndex)
       if (!rec.isSettled && !rec.isAbortRequested && !options.signal?.aborted) lease?.hold?.(rec.whenSettled())
     } finally {
       if (pendingToken !== undefined) this.activeRuns.clearPending(sessionKey, pendingToken)

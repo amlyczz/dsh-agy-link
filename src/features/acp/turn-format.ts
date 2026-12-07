@@ -20,6 +20,20 @@ export function firstLine(text: string): string {
   return (line ?? text).trim().slice(0, 240)
 }
 
+/** Pulse ACP turn idle timers while a bridged `ask_user_question` waits on human input. */
+export function bindInteractiveKeepalive(rec: RunRecording, pulse: () => void): () => void {
+  let timer: ReturnType<typeof setInterval> | null = null
+  const clear = (): void => { if (timer !== null) { clearInterval(timer); timer = null } }
+  rec.setInteractiveWait = (active) => {
+    clear()
+    if (!active) return
+    pulse()
+    timer = setInterval(pulse, 30_000)
+    timer.unref?.()
+  }
+  return clear
+}
+
 /** Merge trimmed, non-empty `--add-dir` / ACP `additionalDirectories` lists without duplicates. */
 export function mergeAddDirs(...lists: ReadonlyArray<readonly string[] | undefined>): string[] {
   const out: string[] = []

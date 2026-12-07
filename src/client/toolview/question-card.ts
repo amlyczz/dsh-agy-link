@@ -6,10 +6,46 @@ import { hx, react } from './runtime.ts';
 import type { MirrorCardModel } from './types.ts';
 import { translateOr } from '../i18n-bridge.ts';
 
+function initialSelectionsFromOutput(
+	questions: ReadonlyArray<{ options?: string[] } | undefined>,
+	output: string | undefined,
+): Record<number, Set<string>> {
+	const raw = (output ?? '').trim();
+	if (raw === '') return {};
+	const seeded: Record<number, Set<string>> = {};
+	try {
+		const parsed = JSON.parse(raw) as { answers?: Array<{ selected?: unknown }> };
+		if (Array.isArray(parsed?.answers)) {
+			parsed.answers.forEach((ans, idx) => {
+				if (!Array.isArray(ans?.selected)) return;
+				const opts = questions[idx]?.options ?? [];
+				const matches = ans.selected.filter((v): v is string => typeof v === 'string' && opts.includes(v));
+				if (matches.length > 0) seeded[idx] = new Set(matches);
+			});
+			return seeded;
+		}
+	} catch {
+		/* not JSON — fall through to `A1: ...` parser */
+	}
+	for (const line of raw.split(/\r?\n/)) {
+		const m = /^A(\d+):\s*(.+)$/.exec(line.trim());
+		if (!m || !m[1] || !m[2]) continue;
+		const qIdx = Number(m[1]) - 1;
+		const ansText = m[2].trim();
+		if (!Number.isInteger(qIdx) || qIdx < 0 || ansText === '' || ansText === '(skipped by user)') continue;
+		const opts = questions[qIdx]?.options ?? [];
+		const matched = opts.filter((opt) => ansText === opt || ansText.split(/\s*[;,]\s*/).includes(opt));
+		if (matched.length > 0) seeded[qIdx] = new Set(matched);
+	}
+	return seeded;
+}
+
 export function QuestionCardBody({ model }: { model: MirrorCardModel }): unknown {
 	const h = hx;
 	const questions = model.questions ?? [];
-	const [selectedMap, setSelectedMap] = react().useState<Record<number, Set<string>>>({});
+	const [selectedMap, setSelectedMap] = react().useState<Record<number, Set<string>>>(
+		initialSelectionsFromOutput(questions, model.output),
+	);
 	const [inserted, setInserted] = react().useState(false);
 
 	const toggleOption = (qIdx: number, opt: string, isMulti?: boolean) => {

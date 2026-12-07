@@ -190,3 +190,203 @@ test('issue #297: an UNKNOWN_TOOL thrown by dispatch is retried once after a reb
     await bridge.close()
   }
 })
+
+function ptcStep(owner: { session: { id: string } }, names: string[], signal: AbortSignal): FakeStep {
+  const entries = names.map((n) => [n, schema(n)] as const)
+  return {
+    agent: owner,
+    signal,
+    schemas: [schema('run_code')],
+    toolSet: { view: () => new Map(entries) },
+    admittedNames: [...names].sort(),
+  }
+}
+
+test('issue #303: parallel PTC calls serialize per agent, isolate cross-agent runs, and survive aborted waiters', async () => {
+  const agentA = { session: { id: 'sess-ptc-a' } }
+  const agentB = { session: { id: 'sess-ptc-b' } }
+  const cA = new AbortController()
+  const cB = new AbortController()
+  const stepA = ptcStep(agentA, ['read', 'grep'], cA.signal)
+  const stepB = ptcStep(agentB, ['read'], cB.signal)
+  let inFlightA = 0
+  let maxA = 0
+  let activeTotal = 0
+  let maxTotal = 0
+  const releaseGate: Array<() => void> = []
+
+  const bridge = await startMcpBridge({
+    bridgeScript: '/nonexistent/bridge.mjs',
+    allowlist: () => '',
+    resolveStep: (tok) => (tok === 'r-a' ? (stepA as never) : tok === 'r-b' ? (stepB as never) : undefined),
+    tools: () => ({
+      schemas: () => [schema('read'), schema('grep')],
+      execute: async (payload: unknown) => {
+        const p = payload as { calls: Array<{ id: string }>; agent?: unknown; arguments?: { code?: string } }
+        const isA = p.agent === agentA
+        if (isA) {
+          inFlightA++
+          maxA = Math.max(maxA, inFlightA)
+        }
+        activeTotal++
+        maxTotal = Math.max(maxTotal, activeTotal)
+        try {
+          if (isA && releaseGate.length === 0) {
+            await new Promise<void>((resolve) => { releaseGate.push(resolve) })
+          } else {
+            await new Promise<void>((resolve) => setTimeout(resolve, 25))
+          }
+          return { results: [{ callId: p.calls[0]!.id, result: { content: [{ type: 'text', text: isA ? 'ok-a' : 'ok-b' }] } }] }
+        } finally {
+          activeTotal--
+          if (isA) inFlightA--
+        }
+      },
+    }),
+  })
+
+  try {
+    const call1 = fetch(bridge.url + '/call', {
+      method: 'POST',
+      headers: { authorization: 'Bearer ' + bridge.token, 'x-dsh-route': 'r-a' },
+      body: JSON.stringify({ dshName: 'read', arguments: {} }),
+    })
+    while (releaseGate.length === 0) await new Promise((r) => setTimeout(r, 5))
+
+    // Start call2 (will abort while queued behind call1), call3 (same agentA), and callB (agentB) concurrently.
+    const abort2 = new AbortController()
+    const call2 = fetch(bridge.url + '/call', {
+      method: 'POST',
+      signal: abort2.signal,
+      headers: { authorization: 'Bearer ' + bridge.token, 'x-dsh-route': 'r-a' },
+      body: JSON.stringify({ dshName: 'grep', arguments: {} }),
+    }).catch(() => 'aborted-2')
+    const call3 = fetch(bridge.url + '/call', {
+      method: 'POST',
+      headers: { authorization: 'Bearer ' + bridge.token, 'x-dsh-route': 'r-a' },
+      body: JSON.stringify({ dshName: 'read', arguments: {} }),
+    })
+    const callB = fetch(bridge.url + '/call', {
+      method: 'POST',
+      headers: { authorization: 'Bearer ' + bridge.token, 'x-dsh-route': 'r-b' },
+      body: JSON.stringify({ dshName: 'read', arguments: {} }),
+    })
+
+    // Agent B completes while Agent A's call1 is still parked!
+    const resB = await callB
+    assert.equal(resB.status, 200)
+    assert.equal(maxTotal, 2, 'different agents must execute PTC calls concurrently')
+
+    // Abort call2 before call1 finishes: call3 MUST still wait until call1 finishes (maxA === 1).
+    abort2.abort()
+    assert.equal(await call2, 'aborted-2')
+    await new Promise((r) => setTimeout(r, 30))
+    assert.equal(maxA, 1, 'aborted waiter must not let call3 overlap call1')
+
+    releaseGate[0]!()
+    const [res1, res3] = await Promise.all([call1, call3])
+    assert.equal(res1.status, 200)
+    assert.equal(res3.status, 200)
+    assert.equal(maxA, 1, 'same-agent PTC calls must serialize cleanly')
+  } finally {
+    await bridge.close()
+  }
+})
+
+test('issue #303: PTC retries transient PTC_RUNTIME_CONFLICT (thrown and settled) and refreshes stale queued step', async () => {
+  const owner = { session: { id: 'sess-ptc-retry' } }
+  let ac1 = new AbortController()
+  let step1 = ptcStep(owner, ['read'], ac1.signal)
+  let ac2 = new AbortController()
+  let step2: FakeStep | undefined
+  let currentMode: 'step1' | 'disposed' | 'step2' = 'step1'
+  let execCount = 0
+  let step2ObservedSignalOk = false
+  let firstStarted!: () => void
+  const firstEntered = new Promise<void>((r) => { firstStarted = r })
+  let finishFirst!: () => void
+  const firstCanFinish = new Promise<void>((r) => { finishFirst = r })
+
+  const bridge = await startMcpBridge({
+    bridgeScript: '/nonexistent/bridge.mjs',
+    allowlist: () => '',
+    callRebindWaitMs: 600,
+    ptcConflictRetryDelaysMs: [10, 10, 10],
+    resolveStep: () => (currentMode === 'step1' ? (step1 as never) : currentMode === 'step2' ? (step2 as never) : undefined),
+    tools: () => ({
+      schemas: () => [schema('read')],
+      execute: async (payload: unknown) => {
+        const p = payload as { calls: Array<{ id: string }>; signal: AbortSignal }
+        execCount++
+        if (execCount === 1) {
+          // 1st attempt: external PTC_RUNTIME_CONFLICT thrown (e.g. outer agy_tool overlap)
+          throw new Error('persistent PTC does not accept concurrent runs for one state owner')
+        }
+        if (execCount === 2) {
+          // 2nd attempt: settled conflict error -> retries cleanly
+          return {
+            results: [{
+              callId: p.calls[0]!.id,
+              result: { isError: true, content: [{ type: 'text', text: 'Error: PTC_RUNTIME_CONFLICT' }] },
+            }],
+          }
+        }
+        if (execCount === 3) {
+          firstStarted()
+          await firstCanFinish
+          // Dispose step1 right as call1 completes; call2 must refresh to step2 instead of using aborted step1.signal
+          step1.toolSet = { view: () => new Map() }
+          ac1.abort()
+          currentMode = 'disposed'
+          setTimeout(() => {
+            step2 = ptcStep(owner, ['read'], ac2.signal)
+            currentMode = 'step2'
+          }, 30)
+          return { results: [{ callId: p.calls[0]!.id, result: { content: [{ type: 'text', text: 'first-done' }] } }] }
+        }
+        if (execCount === 4) {
+          // Simulate dispatch hitting disposed step -> TypeError: tools.read is not a function
+          step2!.toolSet = { view: () => new Map() }
+          currentMode = 'disposed'
+          setTimeout(() => {
+            ac2 = new AbortController()
+            step2 = ptcStep(owner, ['read'], ac2.signal)
+            currentMode = 'step2'
+          }, 30)
+          return {
+            results: [{
+              callId: p.calls[0]!.id,
+              result: { isError: true, content: [{ type: 'text', text: 'Error: code run failed (exception): TypeError: tools.read is not a function' }] },
+            }],
+          }
+        }
+        step2ObservedSignalOk = !p.signal.aborted
+        return { results: [{ callId: p.calls[0]!.id, result: { content: [{ type: 'text', text: 'second-done' }] } }] }
+      },
+    }),
+  })
+
+  try {
+    const call1 = fetch(bridge.url + '/call', {
+      method: 'POST',
+      headers: { authorization: 'Bearer ' + bridge.token, 'x-dsh-route': 'rt-ptc' },
+      body: JSON.stringify({ dshName: 'read', arguments: {} }),
+    })
+    await firstEntered
+    const call2 = fetch(bridge.url + '/call', {
+      method: 'POST',
+      headers: { authorization: 'Bearer ' + bridge.token, 'x-dsh-route': 'rt-ptc' },
+      body: JSON.stringify({ dshName: 'read', arguments: {} }),
+    })
+    finishFirst()
+    const [r1, r2] = await Promise.all([call1, call2])
+    assert.equal(r1.status, 200)
+    assert.equal(r2.status, 200)
+    assert.equal(((await r1.json()) as { text: string }).text, 'first-done')
+    assert.equal(((await r2.json()) as { text: string }).text, 'second-done')
+    assert.equal(step2ObservedSignalOk, true, 'queued PTC call must rebuild execSignal from live rebound step')
+    assert.equal(execCount, 5)
+  } finally {
+    await bridge.close()
+  }
+})

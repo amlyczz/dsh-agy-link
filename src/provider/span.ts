@@ -216,6 +216,7 @@ export async function* driveSpan(
   compactionNotice?: CompactionNotice,
   skipDbEnrichment = false,
   sessionId?: string,
+  initialBlockIdx = 0,
 ): AsyncIterable<StreamChunk> {
   if (signal?.aborted) {
     rec.markAbortRequested()
@@ -234,7 +235,7 @@ export async function* driveSpan(
   deps.runs.remember(rec)
   deps.runs.pin(rec.runId)
   try {
-    yield* driveSpanBody(deps, rec, from, cutOnTool, useCodeWrapper, goalContext, tools, signal, compactionNotice, skipDbEnrichment, sessionId)
+    yield* driveSpanBody(deps, rec, from, cutOnTool, useCodeWrapper, goalContext, tools, signal, compactionNotice, skipDbEnrichment, sessionId, initialBlockIdx)
   } finally {
     deps.runs.unpin(rec.runId)
     deps.runs.remember(rec)
@@ -254,6 +255,7 @@ export async function* driveSpanBody(
   compactionNotice?: CompactionNotice,
   skipDbEnrichment = false,
   sessionId?: string,
+  initialBlockIdx = 0,
 ): AsyncIterable<StreamChunk> {
   const queue = new ChunkQueue()
   // Resolve FULL tool args and thoughts from the agy conversation DB.
@@ -285,6 +287,7 @@ export async function* driveSpanBody(
     supportsPlanExit: tools.planExit,
     supportsAskUser: tools.askUser,
     compactionNotice: from === 0 ? compactionNotice : undefined,
+    initialBlockIdx,
   })
   let abortedLocally = false
   const onAbort = () => {

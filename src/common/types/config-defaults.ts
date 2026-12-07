@@ -69,6 +69,8 @@ export function defaultConfig(): PluginConfig {
     mcpConfigScope: 'global',
     mcpConfigPath: '',
     mcpToolAllowlist: '',
+    askQuestionBridge: true,
+    hooksConfigPath: '',
     mcpUseHostToolPolicy: false,
     mcpAlwaysLoadMaxBytes: 0,
     rateLimitPerMinute: 0,

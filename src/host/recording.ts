@@ -89,6 +89,11 @@ export class RunRecording {
   private fullArgs: Map<number, Record<string, unknown>> | null = null
   /** DB-resolved thoughts keyed by event index (set during span driving). */
   private thoughts: Map<number, string> | null = null
+  /** Answered CLI `ask_question` hook payloads keyed by stepKey (or fallback queue). */
+  private answeredQuestions: Map<string, { questions: unknown; output: string }> | null = null
+  private pendingAnsweredQuestions: Array<{ questions: unknown; output: string }> = []
+  /** Toggle long-wait watchdog / keepalive exemption while awaiting DSH user question input. */
+  setInteractiveWait: ((active: boolean) => void) | null = null
   /** Isolated pool-account HOME used for this run's agy conversation DB. */
   accountHome: string | undefined = undefined
   /** Pool account id serving this run (authoritative for live session-view). */
@@ -124,9 +129,44 @@ export class RunRecording {
     this.runId = runId
   }
 
+  /** Stash a settled CLI `ask_question` hook result so the incoming agy step event renders it. */
+  recordAnsweredQuestion(stepIdx: number | undefined, questions: unknown, output: string): void {
+    if (stepIdx !== undefined && Number.isFinite(stepIdx)) {
+      this.answeredQuestions ??= new Map()
+      this.answeredQuestions.set(String(stepIdx), { questions, output })
+      return
+    }
+    this.pendingAnsweredQuestions.push({ questions, output })
+  }
+
+  private enrichAnsweredQuestionEvent(ev: AgyEvent): AgyEvent {
+    if (ev.kind !== 'step') return ev
+    let hit = this.answeredQuestions?.get(ev.stepKey)
+    if (hit !== undefined) {
+      this.answeredQuestions?.delete(ev.stepKey)
+    } else if (
+      this.pendingAnsweredQuestions.length > 0
+      && (ev.stepKind === 'unknown' || (ev.stepKind === 'tool' && ev.tool?.name === 'ask_question'))
+    ) {
+      hit = this.pendingAnsweredQuestions.shift()
+    }
+    if (hit === undefined) return ev
+    return {
+      ...ev,
+      stepKind: 'tool',
+      state: ev.state ?? 'DONE',
+      tool: {
+        name: 'ask_question',
+        args: { questions: hit.questions },
+        output: hit.output,
+      },
+    }
+  }
+
   /** Append one pump event and wake every span consumer. */
-  append(ev: AgyEvent): void {
+  append(rawEv: AgyEvent): void {
     if (this.settled) return
+    const ev = this.enrichAnsweredQuestionEvent(rawEv)
     this.events.push(ev)
     const now = this.now()
     this.eventTimes.push(now)

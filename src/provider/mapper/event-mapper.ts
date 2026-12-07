@@ -18,7 +18,7 @@ import type { LlmFailure, StreamChunk } from '@deepseek-ai/dsh-llm'
 import { isAgyFailureBanner, isAgyQuotaBannerLine, isNonConsumableResultError, type AgyEvent, type RawUsage } from '../../common/types.ts'
 import { type CompactionNotice, renderCompactionMarker } from '../../common/compaction.ts'
 import { buildGoalCompleteToolCallBlock, buildPlanExitToolCallBlock, type GoalContext, type HostToolSupport } from '../../host/dsh-goal.ts'
-import { askSynthesisChunks, isAcpAskStep, type AskStepLike } from '../../host/dsh-ask.ts'
+import { askSynthesisChunks, trailingAskQuestions, type AskStepLike } from '../../host/dsh-ask.ts'
 import { composeThinkingText } from './thoughts.ts'
 import { splitPendingEmbedFragment, splitPendingMarkdownLink, splitPendingWarn, stripQuotaBannerLines, suffixDelta } from './text.ts'
 import { formatAssistantText } from './text-format.ts'
@@ -93,6 +93,8 @@ export interface EventMapperOptions {
   supportsAskUser?: HostToolSupport
   /** Compaction notice to emit at the beginning of the turn if history was compacted. */
   compactionNotice?: CompactionNotice
+  /** Starting block index (offset past any pre-spawn status notice block). */
+  initialBlockIdx?: number
 }
 
 export class EventMapper {
@@ -129,6 +131,9 @@ export class EventMapper {
 
   constructor(private readonly opts: EventMapperOptions) {
     this.sawTextStep = opts.initialSawText === true
+    if (opts.initialBlockIdx !== undefined && Number.isSafeInteger(opts.initialBlockIdx) && opts.initialBlockIdx >= 0) {
+      this.blockIdx = opts.initialBlockIdx
+    }
   }
 
   /** Whether a terminal finish chunk has been emitted. */
@@ -236,12 +241,6 @@ export class EventMapper {
     const d = this.appendDelta(composeThinkingText(thoughtTokens, text, bannerAlreadyShown))
     if (d) yield d
   }
-
-  /**
-   * Map one event. `absIndex` is the event's position in the run recording;
-   * it mints the mirror callId and is what continuation detection parses
-   * back out of the DSH message list.
-   */
 
   /**
    * Flush any thinking prose that resolved in the DB after its banner-only
@@ -437,7 +436,7 @@ export class EventMapper {
         this.announcedTools.add(ev.stepKey)
         // agy's question becomes the host's own card at the result: let the span run on
         // instead of cutting a mirror card that would ask the same thing twice.
-        if (this.opts.supportsAskUser && isAcpAskStep(ev)) return
+        if (this.opts.supportsAskUser && trailingAskQuestions(ev) !== null) return
         if (!this.canCutOnTool()) return // auxiliary calls or unavailable agy_tool mirror: do not emit doomed tool-call
         yield* this.flushBannerOnlyThoughts()
         yield* this.flushPendingEmbed()

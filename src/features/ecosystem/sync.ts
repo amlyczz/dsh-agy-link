@@ -7,11 +7,11 @@ import { dirname, join, resolve, sep } from 'node:path'
 import { writeFileAtomic, writeFileAtomicSync } from '../../common/atomic-write.ts'
 import type { EcosystemSyncReport } from '../../common/ecosystem-types.ts'
 import type { ManagedAccount } from '../../common/pool-types.ts'
-import { isInternalBridgeKey, stripBom } from './inventory.ts'
+import { isInternalBridgeKey, isInternalHookKey, stripBom } from './inventory.ts'
 
 const SENSITIVE_NAME_RE = /^(?:\.env(?:\.|$)|antigravity-oauth-token(?:\.bak)?$|\.primary-credential\.json$|id_rsa$|id_ed25519$)|(?:\.pem|\.key)$/i
 const SYNC_SUBDIRS = ['plugins', 'skills', 'rules', 'agents'] as const
-const CONFIG_ALLOWLIST_FILES = ['plugins.json', 'skills.json', 'hooks.json', 'GEMINI.md', 'AGENTS.md'] as const
+const CONFIG_ALLOWLIST_FILES = ['plugins.json', 'skills.json', 'GEMINI.md', 'AGENTS.md'] as const
 const GEMINI_ROOT_ALLOWLIST_FILES = ['GEMINI.md', 'AGENTS.md'] as const
 const SKIP_DIR_NAMES = new Set(['node_modules', '.git', '.venv', 'venv', '__pycache__', '.pytest_cache', '.mypy_cache'])
 const SKIP_FILE_NAMES = new Set(['.DS_Store', 'Thumbs.db'])
@@ -79,6 +79,21 @@ function buildMergedPluginsJson(primaryObj: Record<string, unknown> | null, targ
     return null
   }
   return JSON.stringify({ ...(targetObj ?? {}), plugins: primaryObj.plugins }, null, 2)
+}
+
+function buildMergedHooksJson(primaryObj: Record<string, unknown> | null, targetObj: Record<string, unknown> | null): string | null {
+  if (!primaryObj) return null
+  const nextHooks: Record<string, unknown> = {}
+  for (const [k, v] of Object.entries(primaryObj)) {
+    if (!isInternalHookKey(k)) nextHooks[k] = v
+  }
+  if (targetObj) {
+    for (const [k, v] of Object.entries(targetObj)) {
+      if (isInternalHookKey(k)) nextHooks[k] = v
+    }
+  }
+  if (Object.keys(nextHooks).length === 0 && targetObj === null) return null
+  return JSON.stringify(nextHooks, null, 2) + '\n'
 }
 
 function writeIfChanged(dstFile: string, content: Buffer | string, srcStat?: StatLike, mode = 0o644): boolean {
@@ -296,6 +311,8 @@ function syncOneAccount(primaryHome: string, primaryRealRoot: string, acc: Manag
 
   const mcpOut = buildMergedMcpJson(readJsonObjSafe(join(primaryConfigDir, 'mcp_config.json')), readJsonObjSafe(join(targetConfigDir, 'mcp_config.json')))
   if (mcpOut !== null && writeIfChanged(join(targetConfigDir, 'mcp_config.json'), mcpOut)) counters.copied++
+  const hooksOut = buildMergedHooksJson(readJsonObjSafe(join(primaryConfigDir, 'hooks.json')), readJsonObjSafe(join(targetConfigDir, 'hooks.json')))
+  if (hooksOut !== null && writeIfChanged(join(targetConfigDir, 'hooks.json'), hooksOut)) counters.copied++
   const cfgOut = buildMergedPluginsJson(readJsonObjSafe(join(primaryConfigDir, 'config.json')), readJsonObjSafe(join(targetConfigDir, 'config.json')))
   if (cfgOut !== null && writeIfChanged(join(targetConfigDir, 'config.json'), cfgOut)) counters.copied++
   const globalAgentsSkills = join(primaryHome, '.agents', 'skills')
@@ -352,6 +369,11 @@ async function syncOneAccountAsync(primaryHome: string, primaryRealRoot: string,
     await readJsonObjSafeAsync(join(targetConfigDir, 'mcp_config.json')),
   )
   if (mcpOut !== null && await writeIfChangedAsync(join(targetConfigDir, 'mcp_config.json'), async () => mcpOut)) counters.copied++
+  const hooksOut = buildMergedHooksJson(
+    await readJsonObjSafeAsync(join(primaryConfigDir, 'hooks.json')),
+    await readJsonObjSafeAsync(join(targetConfigDir, 'hooks.json')),
+  )
+  if (hooksOut !== null && await writeIfChangedAsync(join(targetConfigDir, 'hooks.json'), async () => hooksOut)) counters.copied++
   const cfgOut = buildMergedPluginsJson(
     await readJsonObjSafeAsync(join(primaryConfigDir, 'config.json')),
     await readJsonObjSafeAsync(join(targetConfigDir, 'config.json')),

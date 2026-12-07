@@ -8,15 +8,58 @@
 import type { StreamChunk } from '@deepseek-ai/dsh-llm'
 
 /**
- * Reserved block index for pre-spawn status notices.
+ * Initial block index for pre-spawn status notices (`block-start` /
+ * `reasoning-delta` / `block-end`).
  *
- * Negative on purpose: the mapper's own blocks count up from 0, so a negative
- * index can never be closed by a mapper `block-end` later in the run (the
- * assembler ignores deltas for a closed index). Deltas alone are enough — the
- * assembler explicitly tolerates delta-only protocols — so the notices land as
- * one growing reasoning block at the top of the turn.
+ * Non-negative on purpose: `@deepseek-ai/dsh-llm`'s stream invariant validator
+ * requires every chunk index to be a non-negative safe integer inside an open
+ * block of matching type (issue #301). When pre-spawn notices open block 0,
+ * `EventMapper` receives `nextBlockIndex` (1) so model blocks never collide.
  */
-export const STATUS_NOTICE_BLOCK_INDEX = -1
+export const STATUS_NOTICE_BLOCK_INDEX = 0
+
+/**
+ * Stateful reasoning-block emitter for pre-spawn status notices (pool wait,
+ * slot wait, failover, dispatch retry, tier transition). Opens lazily on the
+ * first non-blank notice and closes cleanly once before the first model span.
+ */
+export class StatusNoticeBlock {
+  readonly index: number
+  private open = false
+  private closed = false
+  private text = ''
+
+  constructor(index: number = STATUS_NOTICE_BLOCK_INDEX) {
+    this.index = index
+  }
+
+  /** True once at least one notice chunk has opened this block. */
+  get used(): boolean {
+    return this.open || this.closed
+  }
+
+  /** First block index guaranteed not to collide with this notice block. */
+  get nextBlockIndex(): number {
+    return this.used ? this.index + 1 : this.index
+  }
+
+  *emit(text: string): Generator<StreamChunk> {
+    if (text.trim() === '' || this.closed) return
+    if (!this.open) {
+      this.open = true
+      yield { type: 'block-start', index: this.index, blockType: 'reasoning' }
+    }
+    this.text += text
+    yield { type: 'reasoning-delta', index: this.index, text }
+  }
+
+  *close(): Generator<StreamChunk> {
+    if (!this.open || this.closed) return
+    this.open = false
+    this.closed = true
+    yield { type: 'block-end', index: this.index, block: { type: 'reasoning', text: this.text } }
+  }
+}
 
 /**
  * Session-visible line for a pool-reset wait: the turn is parked until the next
@@ -58,8 +101,12 @@ export async function* awaitWithNotices<T>(
     maxIntervalMs?: number
     /** Text for the current wait duration in milliseconds. */
     notice: (elapsedMs: number) => string
+    /** Shared notice block across sequential wait phases; closed by the owner if omitted. */
+    noticeBlock?: StatusNoticeBlock
   },
 ): AsyncGenerator<StreamChunk, T, void> {
+  const block = opts.noticeBlock ?? new StatusNoticeBlock()
+  const ownBlock = opts.noticeBlock === undefined
   const baseInterval = opts.intervalMs > 0 ? opts.intervalMs : 30_000
   const escalate = opts.escalate !== undefined && opts.escalate > 1 ? opts.escalate : 1
   const maxInterval = opts.maxIntervalMs !== undefined && opts.maxIntervalMs > baseInterval ? opts.maxIntervalMs : baseInterval * 100
@@ -111,7 +158,7 @@ export async function* awaitWithNotices<T>(
         // report, and a `'\n'`-only reasoning delta is a visible empty chunk.
         // Keep the cadence, skip the chunk.
         if (text.trim() !== '') {
-          yield { type: 'reasoning-delta', index: STATUS_NOTICE_BLOCK_INDEX, text: text + '\n' }
+          yield* block.emit(text + '\n')
         }
         // Re-arm AFTER resuming: a generator suspended at the yield must not
         // swallow the next tick (that bug produced exactly one notice and then
@@ -131,6 +178,9 @@ export async function* awaitWithNotices<T>(
   }
   const done = settled as Settled | null
   if (done === null) throw new Error('awaitWithNotices lost its completion signal')
-  if (done.ok) return done.value
+  if (done.ok) {
+    if (ownBlock) yield* block.close()
+    return done.value
+  }
   throw done.error
 }

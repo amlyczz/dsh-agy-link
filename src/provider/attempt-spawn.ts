@@ -49,6 +49,21 @@ function prepareIsolatedAccountHome(account: AttemptInput['account'], log?: (msg
   if (!account.systemHome && !isGeminiKeyAccountId(account.id)) readAccountCredential(accountTokenFilePath(account, account.dir), log)
 }
 
+function stampAttemptBridgeEnv(env: NodeJS.ProcessEnv, input: AttemptInput): void {
+  if (input.bridgeRoute && input.cfg.mcpConfigScope !== 'acp') env.DSH_MCP_ROUTE = input.bridgeRoute
+  else delete env.DSH_MCP_ROUTE
+  if (!input.isAux && input.askBridge) {
+    env.DSH_AGY_ASK_URL = input.askBridge.url
+    env.DSH_AGY_ASK_TOKEN = input.askBridge.token
+    if (input.sessionKey !== '') env.DSH_AGY_ASK_SESSION = input.sessionKey
+    else delete env.DSH_AGY_ASK_SESSION
+  } else {
+    delete env.DSH_AGY_ASK_URL
+    delete env.DSH_AGY_ASK_TOKEN
+    delete env.DSH_AGY_ASK_SESSION
+  }
+}
+
 export interface SpawnedAttempt {
   proc: RunningProcess
   runLogHome: string
@@ -96,8 +111,7 @@ export async function startAttemptProcess(
     ...(sessionKey === '' ? {} : { sessionId: sessionKey }),
     telemetryFlags: cfg.disableTelemetry,
   })
-  if (input.bridgeRoute && cfg.mcpConfigScope !== 'acp') env.DSH_MCP_ROUTE = input.bridgeRoute
-  else delete env.DSH_MCP_ROUTE
+  stampAttemptBridgeEnv(env, input)
 
   let proc: RunningProcess
   let spawned = false

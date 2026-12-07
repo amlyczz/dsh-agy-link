@@ -6,7 +6,7 @@ import type { PluginConfig } from '../common/types.ts'
 import type { AgyGenerateOptions } from '../common/protocol.ts'
 import type { AgyAdapterDeps } from './adapter-contract.ts'
 import { selectSessionAccount, type AccountSelectionResult } from './account-selection.ts'
-import { awaitWithNotices, describePoolResetWait, STATUS_NOTICE_BLOCK_INDEX } from './notices.ts'
+import { awaitWithNotices, describePoolResetWait, StatusNoticeBlock } from './notices.ts'
 
 export interface SessionSelectionInput {
   deps: AgyAdapterDeps
@@ -19,6 +19,7 @@ export interface SessionSelectionInput {
   sessionKey: string
   warnOnce: (key: string, message: string) => void
   noteSessionRouteTier?: (sessionKey: string, tier: RouteTier) => RouteTier | undefined
+  noticeBlock?: StatusNoticeBlock
 }
 
 function describeTierTransitionNotice(
@@ -54,6 +55,8 @@ export async function* selectSessionAccountWithWait(
   input: SessionSelectionInput,
 ): AsyncGenerator<StreamChunk, AccountSelectionResult, void> {
   const { deps, cfg, options, model, isAux, isCompaction, isTitle, sessionKey, warnOnce, noteSessionRouteTier } = input
+  const block = input.noticeBlock ?? new StatusNoticeBlock()
+  const ownBlock = input.noticeBlock === undefined
   const poolWait = { resetAt: 0, capMs: 0 }
   const work = selectSessionAccount({
     deps: {
@@ -90,13 +93,15 @@ export async function* selectSessionAccountWithWait(
     maxIntervalMs: 120_000,
     notice: (waitedMs) =>
       poolWait.resetAt === 0 ? '' : describePoolResetWait(poolWait.resetAt - Date.now(), poolWait.capMs, waitedMs),
+    noticeBlock: block,
   })
   if (!isAux && sessionKey !== '' && result.routeTier) {
     const prevTier = noteSessionRouteTier?.(sessionKey, result.routeTier)
     const notice = describeTierTransitionNotice(result, (result.effectiveCfg ?? cfg).authMode, prevTier)
     if (notice !== null) {
-      yield { type: 'reasoning-delta', index: STATUS_NOTICE_BLOCK_INDEX, text: notice }
+      yield* block.emit(notice)
     }
   }
+  if (ownBlock) yield* block.close()
   return result
 }

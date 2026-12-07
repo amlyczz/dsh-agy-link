@@ -9,6 +9,7 @@ import { QUOTA_REFRESH_DEDUP_MS } from '../../../common/timeouts.ts'
 import { detectSystemProxy } from '../../../host/wincred.ts'
 import { isolatedHomeEnv, openAccountTerminal } from '../../../host/runner.ts'
 import { agyMcpConfigPath, registerBridgeMcpConfig } from '../../../host/mcp-bridge.ts'
+import { agyHooksConfigPath, registerAskHooksConfig } from '../../../host/user-questions-bridge.ts'
 
 function safePoolSnapshot(pool: HostServices['pool'], fallbackProxy?: string) {
   return maskPoolProxyCredentials(fallbackProxy === undefined ? pool.getPoolData() : pool.getPoolData(fallbackProxy))
@@ -112,6 +113,9 @@ function handlePoolAdd(services: HostServices, req: unknown, res: unknown): void
             const accTarget = agyMcpConfigPath('', isolatedHomeEnv(acc.dir))
             registerBridgeMcpConfig(bridgeState, accTarget, cfg.mcpSchemaDoctor)
           }
+        }
+        if (services.askBridgeState?.server != null && acc.dir && getConfig().hooksConfigPath === '') {
+          registerAskHooksConfig(services.askBridgeState, agyHooksConfigPath('', '', isolatedHomeEnv(acc.dir)))
         }
         // Quarantine until the terminal login completes (same contract as
         // /agy add-account): the scheduler must not route real runs to a

@@ -219,6 +219,10 @@ export interface PluginConfig {
   mcpConfigPath: string
   /** Comma-separated tool-name allowlist for the MCP bridge (empty = all non-internal). */
   mcpToolAllowlist: string
+  /** Bridge CLI `ask_question` (`PostToolUse` hook) and MCP `ask_user_question` directly to DSH `ctx.userQuestions` (default: true). */
+  askQuestionBridge: boolean
+  /** Absolute override for the agy hooks registry file. Empty = <agy home>/.gemini/config/hooks.json */
+  hooksConfigPath: string
   /** Let the DSH executor authorize its own session-scoped subagent tools. */
   mcpUseHostToolPolicy: boolean
   /**

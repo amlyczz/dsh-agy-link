@@ -54,6 +54,96 @@ export function resolveStepSchemas(
   return step.schemas
 }
 
+export const DEFAULT_PTC_CONFLICT_RETRY_DELAYS_MS: readonly number[] = [40, 80, 160, 320, 500]
+
+const PTC_CONFLICT_RE = /PTC_RUNTIME_CONFLICT|persistent PTC does not accept concurrent runs/i
+const STALE_PTC_TOOL_RE = /\btools(?:\.[A-Za-z0-9_$]+|\[['"][^'"]+['"]\])\s+is not a function|unknown tool|Cannot read properties of undefined\s*\(reading\s+['"]?(?:tools|call)/i
+
+const ptcQueues = new WeakMap<object, Promise<void>>()
+
+function waitGateOrAbort(prev: Promise<void>, signal: AbortSignal): Promise<void> {
+  if (signal.aborted) return Promise.reject(signal.reason ?? new Error('aborted'))
+  return new Promise<void>((resolve, reject) => {
+    let settled = false
+    const onAbort = (): void => {
+      if (settled) return
+      settled = true
+      reject(signal.reason ?? new Error('aborted'))
+    }
+    signal.addEventListener('abort', onAbort, { once: true })
+    const done = (): void => {
+      if (settled) return
+      settled = true
+      signal.removeEventListener('abort', onAbort)
+      resolve()
+    }
+    void prev.then(done, done)
+  })
+}
+
+/**
+ * Serialize `run_code` dispatches per DSH `agent` (`stateOwner`) so parallel
+ * bridged MCP calls never collide on `ProgramWorker.assertIdle()`.
+ */
+export async function runSerializedPtc<T>(
+  owner: unknown,
+  signal: AbortSignal,
+  fn: () => Promise<T>,
+): Promise<T> {
+  if (!owner || (typeof owner !== 'object' && typeof owner !== 'function')) {
+    return fn()
+  }
+  const key = owner as object
+  const prev = ptcQueues.get(key) ?? Promise.resolve()
+  let release!: () => void
+  const gate = new Promise<void>((resolve) => { release = resolve })
+  const nextTail = prev.then(() => gate, () => gate)
+  ptcQueues.set(key, nextTail)
+  try {
+    await waitGateOrAbort(prev, signal)
+    if (signal.aborted) throw signal.reason ?? new Error('aborted')
+    return await fn()
+  } finally {
+    release()
+    if (ptcQueues.get(key) === nextTail) ptcQueues.delete(key)
+  }
+}
+
+export function isPtcConflictError(err: unknown, settled: unknown, text: string): boolean {
+  if (err !== undefined && PTC_CONFLICT_RE.test(err instanceof Error ? err.message : String(err))) return true
+  if (PTC_CONFLICT_RE.test(text)) return true
+  if (settled && typeof settled === 'object' && (settled as { isError?: boolean }).isError === true) {
+    try {
+      return PTC_CONFLICT_RE.test(JSON.stringify(settled))
+    } catch {
+      return false
+    }
+  }
+  return false
+}
+
+export function isStalePtcToolError(settled: unknown, text: string): boolean {
+  if (!settled || typeof settled !== 'object' || (settled as { isError?: boolean }).isError !== true) return false
+  return STALE_PTC_TOOL_RE.test(text)
+}
+
+export function abortableSleep(ms: number, signal: AbortSignal): Promise<void> {
+  if (signal.aborted) return Promise.reject(signal.reason ?? new Error('aborted'))
+  if (ms <= 0) return Promise.resolve()
+  return new Promise<void>((resolve, reject) => {
+    const timer = setTimeout(() => {
+      signal.removeEventListener('abort', onAbort)
+      resolve()
+    }, ms)
+    timer.unref?.()
+    const onAbort = (): void => {
+      clearTimeout(timer)
+      reject(signal.reason ?? new Error('aborted'))
+    }
+    signal.addEventListener('abort', onAbort, { once: true })
+  })
+}
+
 export function buildPtcCallProgram(
   targetName: string,
   targetArgs: unknown,
@@ -61,9 +151,13 @@ export function buildPtcCallProgram(
 ): { code: string; description: string } {
   const argsJson = JSON.stringify(targetArgs ?? {})
   const isPython = /\bpython\b/i.test(runCodeDescription)
+  // DSH's default persistent PTC runtime uses `scoped-repl` (`stripTypeScriptTypes`
+  // with no wrapping function body) and passes `discardCompletion: true`:
+  // top-level `return` fails syntax checks and completion values are dropped,
+  // so evaluate inside an async IIFE and publish results via `inspect(...)`.
   const code = isPython
-    ? `import json\nreturn await getattr(tools, ${JSON.stringify(targetName)})(json.loads(${JSON.stringify(argsJson)}))`
-    : `return await tools[${JSON.stringify(targetName)}](${argsJson});`
+    ? `import json\n__r = await getattr(tools, ${JSON.stringify(targetName)})(json.loads(${JSON.stringify(argsJson)}))\nif __r is not None:\n    (inspect if 'inspect' in globals() else print)(__r)`
+    : `await (async () => { const __r = await tools[${JSON.stringify(targetName)}](${argsJson}); if (typeof inspect === "function") { if (__r !== undefined) inspect(__r); } else if (__r !== undefined) { console.log(typeof __r === "string" ? __r : JSON.stringify(__r)); } })();`
   return { code, description: 'mcp-bridge: ' + targetName }
 }
 
