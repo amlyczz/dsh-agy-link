@@ -111,15 +111,17 @@ export async function runSerializedPtc<T>(
 
 export function isPtcConflictError(err: unknown, settled: unknown, text: string): boolean {
   if (err !== undefined && PTC_CONFLICT_RE.test(err instanceof Error ? err.message : String(err))) return true
+  // A SUCCESSFUL result may quote the marker (reading this repo's changelog or
+  // the issue that introduced it). Only an error result can be a real conflict,
+  // otherwise the bridge retried good calls and wrote duplicate subCallIds
+  // (issue #304).
+  if (!settled || typeof settled !== 'object' || (settled as { isError?: boolean }).isError !== true) return false
   if (PTC_CONFLICT_RE.test(text)) return true
-  if (settled && typeof settled === 'object' && (settled as { isError?: boolean }).isError === true) {
-    try {
-      return PTC_CONFLICT_RE.test(JSON.stringify(settled))
-    } catch {
-      return false
-    }
+  try {
+    return PTC_CONFLICT_RE.test(JSON.stringify(settled))
+  } catch {
+    return false
   }
-  return false
 }
 
 export function isStalePtcToolError(settled: unknown, text: string): boolean {

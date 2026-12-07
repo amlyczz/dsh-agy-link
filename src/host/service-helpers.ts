@@ -2,6 +2,7 @@
 // cross-session Semaphore, DSH session/goal/model-selection bridges, attachment
 // fallback reader, and the translation stream driver.
 import type { Context } from '@deepseek-ai/cordis'
+import { optionalService } from './optional-service.ts'
 import { existsSync, readFileSync, readdirSync } from 'node:fs'
 import { join } from 'node:path'
 import { createUserMessage, type GenerateOptions, type StreamChunk } from '@deepseek-ai/dsh-llm'
@@ -107,8 +108,7 @@ export function resolveSessionGoal(
     ownEvents?(): readonly { type: string; data?: unknown }[]
     events?: readonly { type: string; data?: unknown }[]
   }
-  const sessions = (ctx.get('sessions') as { get(id: unknown): SessionWithEvents | undefined } | undefined)
-    ?? (ctx as unknown as { sessions?: { get(id: unknown): SessionWithEvents | undefined } }).sessions
+  const sessions = optionalService<{ get(id: unknown): SessionWithEvents | undefined }>(ctx, 'sessions')
   const session = sessions?.get(sessionId)
   if (!session) return undefined
   const evs = session.snapshotEvents?.() ?? session.ownEvents?.() ?? session.log ?? session.events
@@ -259,8 +259,7 @@ export async function readSessionImage(ctx: Context, dshHomeDir: string, ref: Me
     readAttachment?: (r: MediaRefLike) => Promise<{ data?: Uint8Array } | Uint8Array | null>
     read?: (idOrRef: unknown) => Promise<{ data?: Uint8Array } | Uint8Array | null>
   }
-  const svc = (ctx.get('attachments') as AttachmentsSvc | undefined)
-    ?? (ctx as unknown as { attachments?: AttachmentsSvc }).attachments
+  const svc = optionalService<AttachmentsSvc>(ctx, 'attachments')
   if (svc) {
     for (const fn of [svc.readImage, svc.readAttachment, svc.read]) {
       if (typeof fn !== 'function') continue
