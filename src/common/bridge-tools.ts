@@ -26,12 +26,49 @@ export function toMcpName(name: string): string {
   return name.replace(/[^a-zA-Z0-9_-]/g, '_')
 }
 
-export function projectBridgeTools<T extends Tool>(schemas: readonly T[], allows: (name: string) => boolean) {
+/** `agy` rejects (and silently drops) MCP tool names outside `^[a-zA-Z0-9_-]{1,64}$`. */
+export const MCP_TOOL_NAME_MAX = 64
+
+/** Budget for the tool label `agy` builds as `mcp_<serverKey>_<label>`. */
+export function toolNameBudget(serverKey: string): number {
+  return MCP_TOOL_NAME_MAX - ('mcp_' + serverKey + '_').length
+}
+
+/** Deterministic FNV-1a hex, so a compressed label is identical on every `/tools` call. */
+function shortHash(value: string): string {
+  let hash = 0x811c9dc5
+  for (let i = 0; i < value.length; i++) {
+    hash ^= value.charCodeAt(i)
+    hash = Math.imul(hash, 0x01000193) >>> 0
+  }
+  return hash.toString(16).padStart(8, '0')
+}
+
+/**
+ * Fit a projected tool name into `maxLength`. Drops the redundant inner `mcp__`
+ * wrapper first (the host tool is already namespaced by its own server), then
+ * truncates and appends a stable hash so a long tool keeps one identity instead
+ * of being dropped by `agy` (issue #299).
+ */
+export function compressMcpName(name: string, maxLength: number = Number.POSITIVE_INFINITY): string {
+  if (name.length <= maxLength) return name
+  const stripped = name.startsWith('mcp__') ? name.slice(5) : name
+  if (stripped.length <= maxLength) return stripped
+  const budget = Math.max(8, maxLength)
+  const head = stripped.slice(0, budget - 7).replace(/[_-]+$/, '')
+  return head + '_' + shortHash(stripped).slice(0, 6)
+}
+
+export function projectBridgeTools<T extends Tool>(
+  schemas: readonly T[],
+  allows: (name: string) => boolean,
+  maxNameLength?: number,
+) {
   const used = new Set<string>()
   return schemas.filter(tool => allows(tool.name)).map(tool => {
-    const base = toMcpName(tool.name)
-    let name = base
-    for (let i = 2; used.has(name); i++) name = base + '__' + i
+    const canonical = toMcpName(tool.name)
+    let name = compressMcpName(canonical, maxNameLength)
+    for (let i = 2; used.has(name); i++) name = compressMcpName(canonical + '__' + i, maxNameLength)
     used.add(name)
     return { tool, name }
   })
