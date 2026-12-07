@@ -34,6 +34,7 @@ import { scheduleBootMaintenance } from './host/boot-maintenance.ts'
 import { closeProxyAgents } from './host/net.ts'
 import { setRuntimeAgyVersion } from './host/oauth.ts'
 import { createHostServices } from './host/services.ts'
+import { optionalService } from './host/optional-service.ts'
 import { createQuotaPoller } from './host/quota-poller.ts'
 import { registerRoutes, type WebServerLike } from './transport/http/router.ts'
 import { stopAgyReaper } from './runtime/agy/reaper.ts'
@@ -205,8 +206,8 @@ export function apply(ctx: Context, entryConfig: Record<string, unknown> = {}): 
   // ---- /agy, /tsl, /atw, and full a-prefix slash bridge commands ----
   const agyDeps = buildAgyCommandDeps({
     services,
-    goals: () => (ctx.get('goals') as GoalServiceLike | undefined) ?? ((ctx as unknown as { goals?: GoalServiceLike }).goals),
-    agents: () => (ctx.get('agents') as { get(id: unknown): unknown } | undefined) ?? ((ctx as unknown as { agents?: { get(id: unknown): unknown } }).agents),
+    goals: () => optionalService<GoalServiceLike>(ctx, 'goals'),
+    agents: () => optionalService<{ get(id: unknown): unknown }>(ctx, 'agents'),
   })
   ctx.commands.register(agyCommandDefinition(agyDeps))
   // Opt-out: the top-level `/a*` shortcuts (`/aplan`, `/agoal`, `/acmd`, …) fill DSH's

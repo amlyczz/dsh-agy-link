@@ -1,5 +1,17 @@
 # Changelog
 
+## 0.6.145 (2026-12-08)
+
+### English
+
+- **Fix(host): an optional Cordis service that is not ready no longer crashes `apply(ctx)` (issue #304).** `resolveUserQuestionsService()` read `ctx.userQuestions` directly as a fallback, outside the `try/catch` that guarded `ctx.get()`. Under Cordis's ReflectService proxy that read **throws** (`cannot get property "userQuestions" without inject`) for any service not listed in `inject`, and because `@deepseek-ai/dsh-user-questions` initializes asynchronously the plugin died on startup for DSH 0.2.3-alpha.2 users. A shared `optionalService()` now performs both lookups defensively, and the same guard replaces the identical unguarded fallbacks for `goals`, `agents`, `sessions` (two sites) and `attachments`, which could crash `apply` the same way on a composition that omits them.
+- **Fix(mcp-bridge): a successful PTC result that merely mentions `PTC_RUNTIME_CONFLICT` is no longer retried, and retries use a fresh `callId` (issue #304).** `isPtcConflictError()` matched the marker in the result *text* without requiring an error, so reading this repo's CHANGELOG or the issue that introduced the marker turned a successful `run_code` into a retry loop. It now inspects text/settled only when the result is an actual error (`err` present or `settled.isError === true`). Separately, every retry reused the caller's `callId`; DSH v4 records one `subCallId` per dispatch, so the repeats corrupted `session.v4.jsonl.zstd` with `SessionFormatError: PTC dispatch repeats subCallId` and locked the session. Each attempt after the first now allocates `agy-mcp-<uuid>`.
+
+### 中文
+
+- **修复(host)：未就绪的可选 Cordis 服务不再让 `apply(ctx)` 崩溃（issue #304）。** `resolveUserQuestionsService()` 在 `try/catch` 之外直接读取 `ctx.userQuestions` 作为兜底。在 Cordis 的 ReflectService 代理下，读取任何未在 `inject` 中声明的服务都会**抛异常**（`cannot get property "userQuestions" without inject`）；而 `@deepseek-ai/dsh-user-questions` 是异步初始化的，于是 DSH 0.2.3-alpha.2 用户一启动就加载失败。现在统一的 `optionalService()` 对两次查找都做了防护，并用同样的方式替换了 `goals`、`agents`、`sessions`（两处）与 `attachments` 的同形态未防护兜底——这些在缺少对应服务的组合下同样会让 `apply` 崩溃。
+- **修复(mcp-bridge)：成功结果里只是「提到」`PTC_RUNTIME_CONFLICT` 不再触发重试，且重试使用新的 `callId`（issue #304）。** `isPtcConflictError()` 在结果**文本**里匹配到标记就返回真，不要求它是错误；于是读本仓库 CHANGELOG 或读引入该标记的 issue 都会把一次成功的 `run_code` 变成重试循环。现在只有在结果确实是错误（有 `err`，或 `settled.isError === true`）时才检查文本与 settled。另外，此前每次重试都复用调用方的 `callId`，而 DSH v4 每次派发记录一个 `subCallId`，重复写入会让 `session.v4.jsonl.zstd` 损坏（`SessionFormatError: PTC dispatch repeats subCallId`）并导致会话无法打开。现在首次之后的每次尝试都分配 `agy-mcp-<uuid>`。
+
 ## 0.6.144 (2026-12-08)
 
 ### English

@@ -113,7 +113,14 @@ export async function executeBridgeToolCall(
   ): Promise<{ settled?: unknown; err?: unknown; stepUnavailable?: boolean }> => {
     let retriedStale = false
     let conflictIdx = 0
+    let attemptIdx = 0
     for (;;) {
+      // DSH v4 records one `subCallId` per dispatched call; reusing the id
+      // across retries corrupts the session log ("PTC dispatch repeats
+      // subCallId"), so every attempt after the first gets a fresh one
+      // (issue #304).
+      const attemptCallId = attemptIdx === 0 ? cid : 'agy-mcp-' + randomUUID()
+      attemptIdx += 1
       if (!(await refreshStepForCall())) {
         return { err: new Error('tool unavailable for this session step'), stepUnavailable: true }
       }
@@ -122,7 +129,7 @@ export async function executeBridgeToolCall(
       let attempt: { settled?: unknown; err?: unknown }
       try {
         const invoke = () => svc.execute(bridgeExecutePayload({
-          callId: cid,
+          callId: attemptCallId,
           name: call.name,
           args: call.args,
           signal: execSignal,
@@ -135,7 +142,7 @@ export async function executeBridgeToolCall(
         if (step && !Array.isArray((result as { results?: unknown } | null)?.results)) {
           throw new Error('The host returned no tool batch for this step')
         }
-        attempt = { settled: settledToolResult(result, cid) }
+        attempt = { settled: settledToolResult(result, attemptCallId) }
       } catch (err) {
         attempt = { err }
       }

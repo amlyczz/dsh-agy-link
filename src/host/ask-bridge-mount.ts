@@ -1,3 +1,4 @@
+import { optionalService } from './optional-service.ts'
 // Reactive Cordis lifecycle wiring for the CLI `-p` `PostToolUse` `ask_question`
 // bridge (`ctx.inject(['userQuestions'])`). Kept out of `src/index.ts` so the
 // composition root stays well inside its 600-line module budget.
@@ -36,14 +37,8 @@ function resolveSessionRun(
 }
 
 export function resolveUserQuestionsService(ctx: Context): UserQuestionsServiceLike | undefined {
-  try {
-    const svc = ctx.get('userQuestions' as never) as UserQuestionsServiceLike | undefined
-    if (svc && typeof svc.ask === 'function') return svc
-  } catch {
-    // Service not mounted in this composition
-  }
-  const direct = (ctx as unknown as { userQuestions?: UserQuestionsServiceLike }).userQuestions
-  return direct && typeof direct.ask === 'function' ? direct : undefined
+  const svc = optionalService<UserQuestionsServiceLike>(ctx, 'userQuestions')
+  return svc && typeof svc.ask === 'function' ? svc : undefined
 }
 
 export function mcpBridgeUserQuestionsOpts(

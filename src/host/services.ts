@@ -59,6 +59,7 @@ import {
   subscribeHumanNextStep,
   syncSessionModelSelection,
 } from './service-helpers.ts'
+import { optionalService } from './optional-service.ts'
 
 function safeCtxGet<T>(ctx: Context, name: string): T | undefined {
   try {
@@ -223,8 +224,7 @@ export function createHostServices(ctx: Context, entryConfig: Record<string, unk
     header?: { cwd?: string }
   }
   type SessionsServiceLike = { get(id: unknown): SessionLike | undefined }
-  const sessionsSvc = (): SessionsServiceLike | undefined =>
-    (ctx.get('sessions') as SessionsServiceLike | undefined) ?? ((ctx as unknown as { sessions?: SessionsServiceLike }).sessions)
+  const sessionsSvc = (): SessionsServiceLike | undefined => optionalService<SessionsServiceLike>(ctx, 'sessions')
   const sessionAuto = new Map<string, boolean>()
 
   const { appendRecordTo, appendPluginRecordTo, appendAcpNotice } = createSessionRecords({
