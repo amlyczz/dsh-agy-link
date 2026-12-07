@@ -1,6 +1,6 @@
 # Changelog
 
-## 0.6.142 (2026-12-07)
+## 0.6.143 (2026-12-07)
 
 ### English
 
@@ -13,7 +13,7 @@
   - Routes MCP `ask_user_question` directly to `ctx.userQuestions.ask(...)` (stripping DSH 0.2.2+ timed-mode `timeout` parameter via `sanitizeAskUserSchema` while enforcing `noStep -> 403` and `mcpToolAllowlist`, and keeping `acp`-scoped interactive keepalive pulses via `step.agent.session.id` fallback + `bindInteractiveKeepalive`), while preserving issue #295's `lastToolsKey` suppression in `src/host/bridge.mjs`.
   - Excludes internal `dsh-agy-ask-*` entries from ecosystem pool sync (`src/features/ecosystem/sync.ts`), adds `askQuestionBridge` (default `true`) and `hooksConfigPath` config options, and hardens parsing of JSON-stringified `questions`/`options` and PTC `extractQuestionsFromRunCode()` wrappers (`src/host/dsh-ask.ts`, `src/provider/mirror/present.ts`, `src/client/toolview/card-model.ts`, `src/client/toolview/question-card.ts`).
 - **Fix(stream, notices): emit valid `block-start`/`reasoning-delta`/`block-end` blocks on non-negative indices for pre-stream status notices (issue #301, thanks @Kyan52098).**
-  - Replaces `index: -1` unstarted `reasoning-delta` notices in `src/provider/notices.ts`, `src/provider/session-selection.ts`, and `src/provider/attempt-outcome.ts` with `StatusNoticeBlock` on index `0` and seeds `EventMapper` (`initialBlockIdx` via `driveSpan`/`driveSpanBody` in `src/provider/span.ts` and `src/host/adapter.ts`), passing `@deepseek-ai/dsh-llm/invariant`.
+  - Replaces `index: -1` unstarted `reasoning-delta` notices in `src/provider/notices.ts`, `src/provider/session-selection.ts`, and `src/provider/attempt-outcome.ts` with `StatusNoticeBlock` on index `0` and seeds `EventMapper` (`initialBlockIdx` via `driveSpan`/`driveSpanBody` in `src/provider/span.ts` and `src/host/adapter.ts`), passing `@deepseek-ai/dsh-llm/invariant`. Also isolates the `#301` full-adapter regression test in `test/provider/pool-reset-wait.test.ts` via `RoutingChangeBus` so child process timers are never clamped under CI load.
 - **Fix(mcp-bridge): compress projected tool names that exceed `agy`'s 64-character ceiling (issue #299).** `agy` enforces `^[a-zA-Z0-9_-]{1,64}$` on MCP tool names and silently drops anything longer — with the `mcp_dsh-tools-<port>_` prefix eating 20+ characters, longer nested MCP tool names vanished from the list. `projectBridgeTools()` now accepts the real label budget (`toolNameBudget(mcpServerKey(port))`), strips the redundant inner `mcp__` wrapper first, and truncates with a deterministic FNV-1a hash when needed while preserving `dshName` for `/call` and ACP approval matching.
 
 ### 中文
@@ -26,7 +26,7 @@
   - 新增 `PostToolUse` Hook 本地回环桥（`src/host/user-questions-bridge.ts`、`src/host/hooks-registry.ts`、`src/host/ask-bridge-mount.ts` 及 `src/host/bridge.mjs` 的 `--hook-ask-question` 模式），通过常量时间 256-bit Bearer 鉴权拦截根会话 `ask_question`、排除 agy 子代理、暂停空闲看门狗计时并回填 `RunRecording` 步骤卡片。
   - 将 MCP `ask_user_question` 直接转发至 `ctx.userQuestions.ask(...)`（剔除 DSH 0.2.2+ 定时模式的 `timeout` 参数，继续强制校验步骤绑定与 `mcpToolAllowlist`，并为 `acp` 模式兜底读取 `step.agent.session.id` 维持 `bindInteractiveKeepalive` 心跳），同时保留 #295 在 `src/host/bridge.mjs` 中的 `lastToolsKey` 防重复通知优化。
   - 多账号生态同步排除内部 `dsh-agy-ask-*` 条目（`src/features/ecosystem/sync.ts`），新增 `askQuestionBridge`（默认 `true`）与 `hooksConfigPath` 配置项，并加固字符串化 JSON 提问载荷与 PTC `extractQuestionsFromRunCode()` 的解析。
-- **修复(流协议 / 状态提示)：前置状态提示改用非负合法块索引及完整块生命周期（issue #301，感谢 @Kyan52098）。** 在 `src/provider/notices.ts`、`session-selection.ts`、`attempt-outcome.ts`、`span.ts`、`event-mapper.ts` 与 `adapter.ts` 中引入 `StatusNoticeBlock`（块索引 `0`，完整发出 `block-start`/`reasoning-delta`/`block-end`），并将 `EventMapper` 初始块序号顺延至 `nextBlockIndex`，彻底通过 `@deepseek-ai/dsh-llm/invariant` 校验。
+- **修复(流协议 / 状态提示)：前置状态提示改用非负合法块索引及完整块生命周期（issue #301，感谢 @Kyan52098）。** 在 `src/provider/notices.ts`、`session-selection.ts`、`attempt-outcome.ts`、`span.ts`、`event-mapper.ts` 与 `adapter.ts` 中引入 `StatusNoticeBlock`（块索引 `0`，完整发出 `block-start`/`reasoning-delta`/`block-end`），并将 `EventMapper` 初始块序号顺延至 `nextBlockIndex`，彻底通过 `@deepseek-ai/dsh-llm/invariant` 校验；同时在 `test/provider/pool-reset-wait.test.ts` 中改用 `RoutingChangeBus` 精准隔离定时器以修复 Linux CI 并发测试稳定性。
 - **修复(MCP 桥接)：压缩超过 `agy` 64 字符上限的桥接工具名（issue #299）。** `projectBridgeTools()` 现接收真实名称预算 `toolNameBudget(mcpServerKey(port))`，优先剥离冗余 `mcp__` 前缀并在超长时附加确定性 FNV-1a 短哈希，同时保留原始 `dshName` 与 ACP 审批匹配。
 
 ## 0.6.141 (2026-12-07)

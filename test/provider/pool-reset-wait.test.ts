@@ -8,6 +8,7 @@ import { test } from 'node:test'
 import assert from 'node:assert/strict'
 import { BlockAssembler, type StreamChunk } from '@deepseek-ai/dsh-llm'
 import { apply as installLlmInvariant } from '@deepseek-ai/dsh-llm/invariant'
+import { RoutingChangeBus } from '../../src/common/routing-bus.ts'
 import { selectSessionAccount } from '../../src/provider/account-selection.ts'
 import { resolveConfig } from '../../src/common/config.ts'
 import { defaultConfig, type PluginConfig } from '../../src/common/types.ts'
@@ -31,6 +32,8 @@ type PoolOpts = {
   releaseAfterMs?: number
   /** Release the account once the (possibly virtual) clock passes this instant. */
   releaseAtClock?: number
+  /** Release the account once this predicate returns true. */
+  releaseWhen?: () => boolean
   /** Static countdown clock used by the live-snapshot replay. */
   countdownFrom?: () => number
 }
@@ -45,6 +48,7 @@ function fakePool(o: PoolOpts = {}) {
     if (!released && Date.now() >= releaseAt) released = true
     if (!released && o.releaseAtClock !== undefined && Date.now() >= o.releaseAtClock) released = true
     if (!released && o.releaseAfterSelects !== undefined && selects >= o.releaseAfterSelects) released = true
+    if (!released && o.releaseWhen?.() === true) released = true
     return released
   }
   const countdown = (): number | null => {
@@ -381,11 +385,16 @@ test('pool-reset wait: a healthy selection streams no notice at all', async () =
 })
 
 test('issue #301: full adapter turn with parked pool-reset notice + model output passes dsh-llm invariant', async () => {
-  const { pool } = fakePool({ releaseAfterMs: 60 })
-  const { adapter } = makeAdapter({ poolResetWaitMs: 60_000 }, { pool })
+  let allowRelease = false
+  const routingBus = new RoutingChangeBus()
+  const { pool } = fakePool({ countdownMs: 30_000, releaseWhen: () => allowRelease })
+  const { adapter } = makeAdapter({ poolResetWaitMs: 60_000 }, { pool, routingBus })
+  const prevMode = process.env.FAKE_AGY_MODE
   process.env.FAKE_AGY_MODE = 'ok'
   const realSetTimeout = globalThis.setTimeout
-  globalThis.setTimeout = ((fn: () => void, ms?: number) => realSetTimeout(fn, Math.min(ms ?? 0, 10))) as typeof setTimeout
+  // Compress only the 20s notice cadence while parked so child watchdog/turnCap timers are untouched.
+  globalThis.setTimeout = ((fn: () => void, ms?: number) =>
+    realSetTimeout(fn, !allowRelease && ms === 20_000 ? 10 : ms)) as typeof setTimeout
   let wrapper!: (options: unknown, next: () => AsyncIterable<StreamChunk>) => AsyncIterable<StreamChunk>
   await installLlmInvariant({
     invariants: {
@@ -402,9 +411,16 @@ test('issue #301: full adapter turn with parked pool-reset notice + model output
   try {
     for await (const ch of wrapper({}, () => adapter.stream(opts([msg('user', '还在吗')], { sessionId: 'sess-pool-301' as never, tools: [] })))) {
       validated.push(ch)
+      if (!allowRelease && ch.type === 'reasoning-delta' && ch.text.includes('号池暂时耗尽')) {
+        allowRelease = true
+        globalThis.setTimeout = realSetTimeout
+        routingBus.notify()
+      }
     }
   } finally {
     globalThis.setTimeout = realSetTimeout
+    if (prevMode === undefined) delete process.env.FAKE_AGY_MODE
+    else process.env.FAKE_AGY_MODE = prevMode
   }
   for (const ch of validated) {
     if ('index' in ch) {
