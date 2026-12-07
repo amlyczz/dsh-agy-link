@@ -92,3 +92,24 @@ export async function handleToolChangeRoute(
   }
   return false
 }
+
+/**
+ * Park a request until the tool set changes, aborting if the client goes away.
+ * Used by `/call` when a parallel sibling lands in DSH 0.2.2's dispose window
+ * (issue #291).
+ */
+export async function waitForToolChange(
+  hub: ToolChangeHub,
+  res: ServerResponse,
+  timeoutMs: number,
+): Promise<void> {
+  const epoch = hub.current()
+  const abort = new AbortController()
+  const abortOnClose = (): void => abort.abort()
+  res.once('close', abortOnClose)
+  try {
+    await hub.waitForChange(epoch, timeoutMs, abort.signal)
+  } finally {
+    res.off('close', abortOnClose)
+  }
+}
