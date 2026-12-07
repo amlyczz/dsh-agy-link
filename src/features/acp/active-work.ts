@@ -189,7 +189,7 @@ export class ActiveWorkGuard {
     resolvedInTurn?: ResolvedBackgroundWork,
   ): void {
     if (this.disposed || acpSessionId === '') return
-    const signals = extractAttemptBackgroundSignals(recording, now, resolvedInTurn)
+    const signals = extractAttemptBackgroundSignals(recording, now, resolvedInTurn, acpSessionId)
     this.recordSignals({
       acpSessionId,
       sessionKey,

@@ -1,0 +1,630 @@
+import assert from 'node:assert/strict'
+import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs'
+import { tmpdir } from 'node:os'
+import { join } from 'node:path'
+import { describe, test } from 'node:test'
+import type { AcpAsyncHoldTiming } from '../../../src/common/background-types.ts'
+import type { ManagedAccount } from '../../../src/common/pool-types.ts'
+import { defaultConfig, type AgyEvent } from '../../../src/common/types.ts'
+import type { AcpProcess } from '../../../src/features/acp/client.ts'
+import { AcpSessionPool } from '../../../src/features/acp/pool.ts'
+import { runAcpAttempt } from '../../../src/features/acp/run-attempt.ts'
+import type { AcpPromptOptions } from '../../../src/features/acp/turn.ts'
+import {
+  extractTaskDescription,
+  matchesDaemonCommand,
+  parseBackgroundHandoff,
+  unwrapTranscriptArgString,
+} from '../../../src/features/background/handoff-parse.ts'
+import { extractAttemptBackgroundSignals } from '../../../src/features/background/schedule-parse.ts'
+import type { RunRecording } from '../../../src/host/recording.ts'
+import { RunRegistry } from '../../../src/host/run-registry.ts'
+import { SessionStore } from '../../../src/host/sessions.ts'
+import type { AttemptDeps, AttemptInput, AttemptSlot } from '../../../src/provider/attempt.ts'
+
+const FAST_TIMING: AcpAsyncHoldTiming = {
+  pollMs: 12,
+  nativeWakeGraceMs: 80,
+  autonomousDrainMs: 25,
+  autonomousTextQuietMs: 65,
+  maxContinuations: 4,
+}
+
+const delay = (ms: number) => new Promise<void>((r) => setTimeout(r, ms))
+
+function setupEnv(prefix: string) {
+  const root = mkdtempSync(join(tmpdir(), prefix))
+  const isoDir = join(root, 'iso')
+  const store = new SessionStore(join(root, 'sessions.json'))
+  const account: ManagedAccount = {
+    id: 'acc_fp',
+    alias: 'fp-test',
+    email: 'fp@example.com',
+    dir: isoDir,
+    enabled: true,
+    createdAt: 1,
+    cooldowns: {},
+    quotas: {},
+  }
+  const makeBrainDir = (sid: string): string => {
+    const brainDir = join(isoDir, '.gemini', 'antigravity-cli', 'brain', sid)
+    mkdirSync(join(brainDir, '.system_generated', 'tasks'), { recursive: true })
+    mkdirSync(join(brainDir, '.system_generated', 'messages', 'undelivered'), { recursive: true })
+    mkdirSync(join(brainDir, '.system_generated', 'subagents'), { recursive: true })
+    mkdirSync(join(brainDir, '.system_generated', 'logs'), { recursive: true })
+    return brainDir
+  }
+  return { root, isoDir, store, account, makeBrainDir }
+}
+
+function makeMockController(
+  sid: string,
+  onPrompt: (opts: AcpPromptOptions, index: number) => Promise<Record<string, unknown>>,
+) {
+  let alive = true
+  let promptIdx = 0
+  const promptTexts: string[] = []
+  const subscribers = new Map<string, Set<(u: Record<string, unknown>) => void>>()
+  return {
+    promptTexts,
+    pushAutonomous: (update: Record<string, unknown>) => {
+      const set = subscribers.get(sid)
+      if (!set) return
+      for (const fn of [...set]) fn(update)
+    },
+    createProcess: () => ({
+      pid: 9200,
+      logFilePath: null,
+      isAlive: () => alive,
+      isBusy: false,
+      hasActivePrompt: () => false,
+      hasOpenSession: () => true,
+      sessionCount: 1,
+      lastUsedAt: Date.now(),
+      advertisedCommands: [],
+      once: () => {},
+      off: () => {},
+      removeListener: () => {},
+      close: () => { alive = false },
+      stderrOffset: () => 0,
+      readStderrSince: () => '',
+      supportsImageBlocks: false,
+      openSession: async () => ({ sessionId: sid, status: 'created' as const, resumeFailed: false }),
+      prompt: async (opts: AcpPromptOptions) => {
+        promptTexts.push(opts.text)
+        return await onPrompt(opts, promptIdx++)
+      },
+      subscribeSession: (subSid: string, fn: (u: Record<string, unknown>) => void) => {
+        let set = subscribers.get(subSid)
+        if (!set) {
+          set = new Set()
+          subscribers.set(subSid, set)
+        }
+        set.add(fn)
+        return () => { subscribers.get(subSid)?.delete(fn) }
+      },
+      cancelSession: () => {},
+      closeSession: async () => {},
+    }) as unknown as AcpProcess,
+  }
+}
+
+function makeAttemptDeps(store: SessionStore, runs: RunRegistry): AttemptDeps {
+  return {
+    acquire: async () => () => {},
+    runs,
+    store,
+    clearInFlightPrompt: () => {},
+    registerActiveRun: () => {},
+    unregisterActiveRun: () => {},
+    isSuperseded: () => false,
+    noteNetworkFailure: () => 0,
+    clearNetworkStreak: () => {},
+    dropFailoverBudget: () => {},
+    clearRateLimitFailover: () => {},
+    sharesSingleEgress: () => false,
+    lastAccountSpawnTime: new Map(),
+    minSpawnIntervalMs: 0,
+    acpHoldTiming: FAST_TIMING,
+  }
+}
+
+function makeAttemptInput(workspaceRoot: string, account: ManagedAccount, sessionKey: string): AttemptInput {
+  return {
+    cfg: { ...defaultConfig(), transport: 'acp', permissionMode: 'skip', backgroundWakeup: true, nativeSubagents: true },
+    bin: 'agy',
+    permissionMode: 'skip',
+    sessionKey,
+    sessionAccountKey: `${sessionKey}:${account.id}`,
+    isAux: false,
+    account,
+    prompt: 'check state',
+    model: 'gemini-4-neon',
+    activeModel: 'gemini-4-neon',
+    effort: '',
+    addDirs: [],
+    persistBinding: false,
+    binding: undefined,
+    messages: [],
+    newlySentImageIds: [],
+    family: 'google',
+    sandbox: false,
+    agent: '',
+    workspaceRoot,
+    signal: undefined,
+    agyOnEvent: undefined,
+  }
+}
+
+const dummySlot: AttemptSlot = {
+  armHandoff: () => ({ onFirstEvent: () => {}, dispose: () => {}, released: () => false, timedOut: () => false }),
+  releaseOnce: () => {},
+}
+
+async function waitSettled(rec: RunRecording): Promise<AgyEvent[]> {
+  const deadline = Date.now() + 5_000
+  while (!rec.isSettled && Date.now() < deadline) await delay(10)
+  assert.equal(rec.isSettled, true, 'recording should settle before deadline')
+  const events: AgyEvent[] = []
+  for (let i = 0; i < rec.length; i++) {
+    const ev = rec.eventAt(i)
+    if (ev) events.push(ev)
+  }
+  return events
+}
+
+describe('handoff-parse unit checks', () => {
+  test('accepts real agy handoff envelopes and rejects completed, truncated, or cross-session outputs', () => {
+    assert.deepEqual(
+      parseBackgroundHandoff(
+        'Created At: 2026-12-07T15:28:30+08:00\nTool is running as a background task with task id: sid-1/task-913\nTask Description: mongod',
+        'sid-1',
+      ),
+      { taskToken: 'task-913', conversationId: 'sid-1' },
+    )
+    assert.deepEqual(
+      parseBackgroundHandoff('Command running as a background task with task id: sid-1/task-647', 'sid-1'),
+      { taskToken: 'task-647', conversationId: 'sid-1' },
+    )
+    assert.deepEqual(
+      parseBackgroundHandoff('Tool is running as a background task (task-42): npm run build'),
+      { taskToken: 'task-42' },
+    )
+    assert.deepEqual(
+      parseBackgroundHandoff('Tool is running as a background task with task id: task-12'),
+      { taskToken: 'task-12' },
+    )
+    assert.deepEqual(
+      parseBackgroundHandoff('background task with task id: sid-1/task-5', 'sid-1'),
+      { taskToken: 'task-5', conversationId: 'sid-1' },
+    )
+
+    // Completed / truncated / file-reading outputs mentioning the phrase must be rejected.
+    assert.equal(
+      parseBackgroundHandoff(
+        'Command exited with code 0.\n\nCommand output:\nTool is running as a background task with task id: sid-1/task-913',
+        'sid-1',
+      ),
+      null,
+    )
+    assert.equal(
+      parseBackgroundHandoff(
+        'Duration: 8s\nCommand exited with code 0.\n\nCommand output:\nTool is running as a background task with task id: sid-1/task-913',
+        'sid-1',
+      ),
+      null,
+    )
+    assert.equal(
+      parseBackgroundHandoff(
+        "The tool's output was truncated due to being too long.\nTool is running as a background task with task id: sid-1/task-913",
+        'sid-1',
+      ),
+      null,
+    )
+    assert.equal(
+      parseBackgroundHandoff(
+        'Showing lines 1-195 of 195\n9: export const BACKGROUND_HANDOFF_RE = /running as a background task/i\nTool is running as a background task with task id: sid-1/task-913',
+        'sid-1',
+      ),
+      null,
+    )
+    assert.equal(
+      parseBackgroundHandoff(
+        'Created At: 2026-12-07T15:28:30+08:00\nCompleted At: 2026-12-07T15:28:31+08:00\nTool is running as a background task with task id: sid-1/task-913',
+        'sid-1',
+      ),
+      null,
+    )
+
+    // Cross-conversation handoff rejected when expectedSid mismatches.
+    assert.equal(
+      parseBackgroundHandoff(
+        'Created At: 2026-12-07T15:28:30+08:00\nTool is running as a background task with task id: other-sid/task-913',
+        'my-sid',
+      ),
+      null,
+    )
+  })
+
+  test('unwraps transcript JSON-quoted args, extracts Task Description, and matches truncated daemon commands', () => {
+    assert.equal(unwrapTranscriptArgString('"true"'), 'true')
+    assert.equal(
+      unwrapTranscriptArgString('"mkdir -p /tmp/n2s-local-mongo && /opt/homebrew/bin/mongod --port 27019"'),
+      'mkdir -p /tmp/n2s-local-mongo && /opt/homebrew/bin/mongod --port 27019',
+    )
+    assert.equal(unwrapTranscriptArgString('plain'), 'plain')
+    assert.equal(unwrapTranscriptArgString(undefined), '')
+
+    const desc = extractTaskDescription(
+      'Created At: 2026-12-07T15:28:30+08:00\n' +
+        'Tool is running as a background task with task id: conv/task-913\n' +
+        'Task Description: mkdir -p /tmp/n2s-local-mongo &&   /opt/homebrew/bin/mongod --port 27019\n' +
+        'Task logs are available at: file:///tmp/task-913.log\n',
+    )
+    assert.equal(desc, 'mkdir -p /tmp/n2s-local-mongo && /opt/homebrew/bin/mongod --port 27019')
+    const daemons = new Set(['mkdir -p /tmp/n2s-local-mongo && /opt/homebrew/bin/mongod --port 27019 --bind_ip 127.0.0.1'])
+    assert.equal(matchesDaemonCommand(desc, daemons), true)
+    assert.equal(matchesDaemonCommand('pytest tests/unit', daemons), false)
+  })
+})
+
+describe('ACP async-hold regression suite', () => {
+  test('Bug #1a: IsDaemon tasks staying in_progress on ACP with RUNNING entries in transcript.jsonl settle immediately', async () => {
+    const env = setupEnv('agy-fp-1a-')
+    const sid = 'conv-daemon-only'
+    const brainDir = env.makeBrainDir(sid)
+    const transcriptPath = join(brainDir, '.system_generated', 'logs', 'transcript.jsonl')
+    let pool: AcpSessionPool | null = null
+    try {
+      const ctrl = makeMockController(sid, async (opts) => {
+        // Real agy behavior: IsDaemon: true stays in_progress with no output on ACP stream.
+        opts.onUpdate({
+          sessionUpdate: 'tool_call',
+          toolCallId: 'tc-mongo',
+          title: 'run_command',
+          rawInput: { CommandLine: 'mkdir -p /tmp/n2s-local-mongo && /opt/homebrew/bin/mongod --port 27019', IsDaemon: true },
+          status: 'in_progress',
+        })
+        opts.onUpdate({
+          sessionUpdate: 'tool_call',
+          toolCallId: 'tc-vite',
+          title: 'run_command',
+          rawInput: { CommandLine: 'npm --prefix /tmp/n2s/frontend run dev -- --port 53100', IsDaemon: true },
+          status: 'in_progress',
+        })
+        writeFileSync(
+          transcriptPath,
+          [
+            JSON.stringify({
+              type: 'PLANNER_RESPONSE',
+              status: 'DONE',
+              tool_calls: [
+                {
+                  name: 'run_command',
+                  args: {
+                    CommandLine: '"mkdir -p /tmp/n2s-local-mongo && /opt/homebrew/bin/mongod --port 27019"',
+                    IsDaemon: 'true',
+                  },
+                },
+                {
+                  name: 'run_command',
+                  args: {
+                    CommandLine: '"npm --prefix /tmp/n2s/frontend run dev -- --port 53100"',
+                    IsDaemon: 'true',
+                  },
+                },
+              ],
+            }),
+            JSON.stringify({
+              type: 'GENERIC',
+              status: 'RUNNING',
+              content:
+                `Created At: 2026-12-07T15:28:30+08:00\nTool is running as a background task with task id: ${sid}/task-913\n` +
+                'Task Description: mkdir -p /tmp/n2s-local-mongo && /opt/homebrew/bin/mongod --port 27019\nTask logs are available at: file:///tmp/task-913.log',
+            }),
+            JSON.stringify({
+              type: 'GENERIC',
+              status: 'RUNNING',
+              content:
+                `Created At: 2026-12-07T15:28:30+08:00\nTool is running as a background task with task id: ${sid}/task-914\n` +
+                'Task Description: npm --prefix /tmp/n2s/frontend run dev -- --port 53100\nTask logs are available at: file:///tmp/task-914.log',
+            }),
+          ].join('\n') + '\n',
+        )
+        opts.onUpdate({ sessionUpdate: 'agent_message_chunk', content: { type: 'text', text: 'Local services are up.' } })
+        return { stopReason: 'end_turn' }
+      })
+      pool = new AcpSessionPool({ bin: () => 'agy', cfg: () => defaultConfig(), createProcess: ctrl.createProcess })
+      const rec = await runAcpAttempt(
+        pool,
+        makeAttemptDeps(env.store, new RunRegistry()),
+        makeAttemptInput(env.root, env.account, 'sess-1a'),
+        dummySlot,
+      )
+      assert.ok(rec)
+      const events = await waitSettled(rec)
+      assert.equal(ctrl.promptTexts.length, 1, 'no continuation fallback prompt for daemons')
+      assert.equal(events.some((e) => e.kind === 'step' && e.stepKey === 'acp-async-hold-1'), false, 'must NOT hold for IsDaemon services')
+      const res = events.findLast((e): e is Extract<AgyEvent, { kind: 'result' }> => e.kind === 'result')
+      assert.ok(res && res.ok)
+      assert.match(res.response, /Local services are up/)
+
+      // Active-work daemon protection signal still sees the live IsDaemon commands.
+      const signals = extractAttemptBackgroundSignals(rec, Date.now(), undefined, sid)
+      assert.equal(signals.backgroundTools.length, 2, 'active-work daemon protection remains intact')
+    } finally {
+      pool?.dispose()
+      rmSync(env.root, { recursive: true, force: true })
+    }
+  })
+
+  test('Bug #1b: mixed turn holds ONLY for non-daemon task-974 while ignoring running daemon task-913 & task-914', async () => {
+    const env = setupEnv('agy-fp-1b-')
+    const sid = 'conv-mixed-daemon-and-task'
+    const brainDir = env.makeBrainDir(sid)
+    const transcriptPath = join(brainDir, '.system_generated', 'logs', 'transcript.jsonl')
+    let pool: AcpSessionPool | null = null
+    try {
+      const ctrl = makeMockController(sid, async (opts) => {
+        opts.onUpdate({
+          sessionUpdate: 'tool_call',
+          toolCallId: 'tc-mongo',
+          title: 'run_command',
+          rawInput: { CommandLine: 'mongod --port 27019', IsDaemon: true },
+          status: 'in_progress',
+        })
+        opts.onUpdate({
+          sessionUpdate: 'tool_call',
+          toolCallId: 'tc-vite',
+          title: 'run_command',
+          rawInput: { CommandLine: 'vite --port 53100', IsDaemon: true },
+          status: 'in_progress',
+        })
+        opts.onUpdate({
+          sessionUpdate: 'tool_call',
+          toolCallId: 'tc-pytest',
+          title: 'run_command',
+          rawInput: { CommandLine: './dev.sh run pytest -q' },
+          status: 'in_progress',
+        })
+        writeFileSync(
+          transcriptPath,
+          [
+            JSON.stringify({
+              type: 'PLANNER_RESPONSE',
+              status: 'DONE',
+              tool_calls: [
+                { name: 'run_command', args: { CommandLine: '"mongod --port 27019"', IsDaemon: 'true' } },
+                { name: 'run_command', args: { CommandLine: '"vite --port 53100"', IsDaemon: 'true' } },
+              ],
+            }),
+            JSON.stringify({
+              type: 'GENERIC',
+              status: 'RUNNING',
+              content: `Created At: 2026-12-07T15:28:30+08:00\nTool is running as a background task with task id: ${sid}/task-913\nTask Description: mongod --port 27019\nTask logs are available at: file:///tmp/task-913.log`,
+            }),
+            JSON.stringify({
+              type: 'GENERIC',
+              status: 'RUNNING',
+              content: `Created At: 2026-12-07T15:28:30+08:00\nTool is running as a background task with task id: ${sid}/task-914\nTask Description: vite --port 53100\nTask logs are available at: file:///tmp/task-914.log`,
+            }),
+            JSON.stringify({
+              type: 'PLANNER_RESPONSE',
+              status: 'DONE',
+              tool_calls: [{ name: 'run_command', args: { CommandLine: '"./dev.sh run pytest -q"' } }],
+            }),
+            JSON.stringify({
+              type: 'GENERIC',
+              status: 'RUNNING',
+              content: `Created At: 2026-12-07T15:32:16+08:00\nTool is running as a background task with task id: ${sid}/task-974\nTask Description: ./dev.sh run pytest -q\nTask logs are available at: file:///tmp/task-974.log`,
+            }),
+          ].join('\n') + '\n',
+        )
+        opts.onUpdate({ sessionUpdate: 'agent_message_chunk', content: { type: 'text', text: 'Started final pytest.' } })
+
+        setTimeout(() => {
+          writeFileSync(join(brainDir, '.system_generated', 'tasks', 'task-974.log'), '37 passed\nCommand exited with code 0\n')
+          ctrl.pushAutonomous({ sessionUpdate: 'agent_message_chunk', content: { type: 'text', text: 'Pytest passed (37/37).' } })
+          ctrl.pushAutonomous({ sessionUpdate: 'usage_update', contextUsed: 1400 })
+        }, 30)
+        return { stopReason: 'end_turn' }
+      })
+      pool = new AcpSessionPool({ bin: () => 'agy', cfg: () => defaultConfig(), createProcess: ctrl.createProcess })
+      const rec = await runAcpAttempt(
+        pool,
+        makeAttemptDeps(env.store, new RunRegistry()),
+        makeAttemptInput(env.root, env.account, 'sess-1b'),
+        dummySlot,
+      )
+      assert.ok(rec)
+      const events = await waitSettled(rec)
+      assert.equal(ctrl.promptTexts.length, 1)
+      const holdEv = events.find((e): e is Extract<AgyEvent, { kind: 'step' }> => e.kind === 'step' && e.stepKey === 'acp-async-hold-1')
+      assert.ok(holdEv, 'holds for non-daemon task-974')
+      assert.match(holdEv.text, /task-974/)
+      assert.doesNotMatch(holdEv.text, /task-913|task-914/, 'daemon tasks must NOT appear in hold pending notice')
+      const res = events.findLast((e): e is Extract<AgyEvent, { kind: 'result' }> => e.kind === 'result')
+      assert.ok(res && res.ok)
+      assert.match(res.response, /Pytest passed/)
+    } finally {
+      pool?.dispose()
+      rmSync(env.root, { recursive: true, force: true })
+    }
+  })
+
+  test('Bug #1c: recurring CronExpression schedule emitting GENERIC RUNNING in transcript.jsonl does not hold', async () => {
+    const env = setupEnv('agy-fp-1c-')
+    const sid = 'conv-cron-transcript'
+    const brainDir = env.makeBrainDir(sid)
+    const transcriptPath = join(brainDir, '.system_generated', 'logs', 'transcript.jsonl')
+    let pool: AcpSessionPool | null = null
+    try {
+      const ctrl = makeMockController(sid, async (opts) => {
+        opts.onUpdate({
+          sessionUpdate: 'tool_call',
+          toolCallId: 'tc-cron',
+          title: 'schedule',
+          rawInput: { CronExpression: '*/5 * * * *', Prompt: 'poll queue status' },
+          status: 'in_progress',
+        })
+        opts.onUpdate({
+          sessionUpdate: 'tool_call_update',
+          toolCallId: 'tc-cron',
+          title: 'schedule',
+          status: 'completed',
+          content: [{ type: 'content', content: { type: 'text', text: 'Scheduled recurring cron' } }],
+        })
+        writeFileSync(
+          transcriptPath,
+          [
+            JSON.stringify({
+              type: 'PLANNER_RESPONSE',
+              status: 'DONE',
+              tool_calls: [
+                { name: 'schedule', args: { CronExpression: '"*/5 * * * *"', Prompt: '"poll queue status"' } },
+              ],
+            }),
+            JSON.stringify({
+              type: 'GENERIC',
+              status: 'RUNNING',
+              content: `Created At: 2026-12-07T15:30:00+08:00\nTool is running as a background task with task id: ${sid}/task-555\nTask Description: poll queue status`,
+            }),
+          ].join('\n') + '\n',
+        )
+        opts.onUpdate({ sessionUpdate: 'agent_message_chunk', content: { type: 'text', text: 'Cron armed.' } })
+        return { stopReason: 'end_turn' }
+      })
+      pool = new AcpSessionPool({ bin: () => 'agy', cfg: () => defaultConfig(), createProcess: ctrl.createProcess })
+      const rec = await runAcpAttempt(
+        pool,
+        makeAttemptDeps(env.store, new RunRegistry()),
+        makeAttemptInput(env.root, env.account, 'sess-1c'),
+        dummySlot,
+      )
+      assert.ok(rec)
+      const events = await waitSettled(rec)
+      assert.equal(events.some((e) => e.kind === 'step' && e.stepKey === 'acp-async-hold-1'), false)
+    } finally {
+      pool?.dispose()
+      rmSync(env.root, { recursive: true, force: true })
+    }
+  })
+
+  test('Bug #2: completed run_command logs, truncated output, read_file source, and foreign sid handoffs never hold or schedule wakeups', async () => {
+    const env = setupEnv('agy-fp-2-')
+    const sid = 'conv-my-session'
+    const foreignSid = 'conv-other-session'
+    env.makeBrainDir(sid)
+    let pool: AcpSessionPool | null = null
+    try {
+      const ctrl = makeMockController(sid, async (opts) => {
+        // 1. Completed run_command printing another session's handoff log text.
+        opts.onUpdate({
+          sessionUpdate: 'tool_call',
+          toolCallId: 'tc-log',
+          title: 'run_command',
+          rawInput: { CommandLine: 'python3 inspect_logs.py' },
+          status: 'in_progress',
+        })
+        opts.onUpdate({
+          sessionUpdate: 'tool_call_update',
+          toolCallId: 'tc-log',
+          title: 'run_command',
+          status: 'completed',
+          content: [{
+            type: 'content',
+            content: {
+              type: 'text',
+              text: `Command exited with code 0.\n\nCommand output:\nTool is running as a background task with task id: ${foreignSid}/task-913`,
+            },
+          }],
+        })
+        // 2. Truncated completed run_command output containing the phrase + task-913.
+        opts.onUpdate({
+          sessionUpdate: 'tool_call',
+          toolCallId: 'tc-trunc',
+          title: 'run_command',
+          rawInput: { CommandLine: 'python3 dump.py' },
+          status: 'in_progress',
+        })
+        opts.onUpdate({
+          sessionUpdate: 'tool_call_update',
+          toolCallId: 'tc-trunc',
+          title: 'run_command',
+          status: 'completed',
+          content: [{
+            type: 'content',
+            content: {
+              type: 'text',
+              text: `The tool's output was truncated due to being too long.\nTool is running as a background task with task id: ${sid}/task-913`,
+            },
+          }],
+        })
+        // 3. read_file whose output literally starts with same-sid handoff string.
+        opts.onUpdate({
+          sessionUpdate: 'tool_call',
+          toolCallId: 'tc-read',
+          title: 'read_file',
+          rawInput: { Path: '/tmp/fake.txt' },
+          status: 'in_progress',
+        })
+        opts.onUpdate({
+          sessionUpdate: 'tool_call_update',
+          toolCallId: 'tc-read',
+          title: 'read_file',
+          status: 'completed',
+          content: [{
+            type: 'content',
+            content: {
+              type: 'text',
+              text: `Tool is running as a background task with task id: ${sid}/task-913`,
+            },
+          }],
+        })
+        // 4. run_command whose line 1 literally starts with foreign-sid handoff.
+        opts.onUpdate({
+          sessionUpdate: 'tool_call',
+          toolCallId: 'tc-foreign',
+          title: 'run_command',
+          rawInput: { CommandLine: 'cat foreign.txt' },
+          status: 'in_progress',
+        })
+        opts.onUpdate({
+          sessionUpdate: 'tool_call_update',
+          toolCallId: 'tc-foreign',
+          title: 'run_command',
+          status: 'completed',
+          content: [{
+            type: 'content',
+            content: {
+              type: 'text',
+              text: `Tool is running as a background task with task id: ${foreignSid}/task-913`,
+            },
+          }],
+        })
+        opts.onUpdate({ sessionUpdate: 'agent_message_chunk', content: { type: 'text', text: 'Diagnosis complete.' } })
+        return { stopReason: 'end_turn' }
+      })
+      pool = new AcpSessionPool({ bin: () => 'agy', cfg: () => defaultConfig(), createProcess: ctrl.createProcess })
+      const rec = await runAcpAttempt(
+        pool,
+        makeAttemptDeps(env.store, new RunRegistry()),
+        makeAttemptInput(env.root, env.account, 'sess-2'),
+        dummySlot,
+      )
+      assert.ok(rec)
+      const events = await waitSettled(rec)
+      assert.equal(ctrl.promptTexts.length, 1)
+      assert.equal(events.some((e) => e.kind === 'step' && e.stepKey === 'acp-async-hold-1'), false, 'false positives must not trigger hold')
+      const res = events.findLast((e): e is Extract<AgyEvent, { kind: 'result' }> => e.kind === 'result')
+      assert.ok(res && res.ok)
+      assert.match(res.response, /Diagnosis complete/)
+
+      const signals = extractAttemptBackgroundSignals(rec, Date.now(), undefined, sid)
+      assert.deepEqual(signals.backgroundTools, [], 'false positives must produce 0 backgroundTools')
+    } finally {
+      pool?.dispose()
+      rmSync(env.root, { recursive: true, force: true })
+    }
+  })
+})

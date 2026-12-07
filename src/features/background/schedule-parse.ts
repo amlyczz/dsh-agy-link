@@ -4,6 +4,7 @@ import type { ReadableRecordingLike, ResolvedBackgroundWork } from '../../common
 import type { AgyEvent } from '../../common/types.ts'
 import { isAgyLinkNoticeSource } from '../../common/agy-link-source.ts'
 import { pick, unwrapMcpTool } from '../../provider/mirror/args.ts'
+import { parseBackgroundHandoff } from './handoff-parse.ts'
 
 const BACKGROUND_TOOL_NAMES = new Set([
   'run_command',
@@ -119,7 +120,6 @@ function isFailedState(state: string | undefined, rawStatus: string | undefined)
   )
 }
 
-const BACKGROUND_HANDOFF_RE = /running as a background task|background task with task id:/i
 const TASK_FINISHED_RE = /(?:finished with (?:result|status)|exited with code \d+|\[exit code \d+\])/i
 
 function normalizeTaskToken(raw: string): string {
@@ -127,8 +127,13 @@ function normalizeTaskToken(raw: string): string {
   return m?.[1]?.toLowerCase() ?? raw.trim().toLowerCase()
 }
 
-function isDetachedBackgroundCall(name: string, input: Record<string, unknown>, output: string): boolean {
-  if (BACKGROUND_HANDOFF_RE.test(output)) return true
+function isDetachedBackgroundCall(
+  name: string,
+  input: Record<string, unknown>,
+  output: string,
+  conversationId?: string,
+): boolean {
+  if (BACKGROUND_TOOL_NAMES.has(name) && parseBackgroundHandoff(output, conversationId) !== null) return true
   if (name === 'swarm_wait') return true
   if (name === 'swarm' && (pick(input, 'action', 'Action') ?? '').toLowerCase() === 'add') return true
   if (BACKGROUND_TOOL_NAMES.has(name) && boolArg(input, 'IsDaemon', 'is_daemon', 'run_in_background', 'background')) {
@@ -138,11 +143,18 @@ function isDetachedBackgroundCall(name: string, input: Record<string, unknown>, 
 }
 
 /** Cheap pre-filter: could this call plausibly start a background job? */
-function hasBackgroundTaskHint(input: Record<string, unknown>, ev: Extract<AgyEvent, { kind: 'step' }>): boolean {
+function hasBackgroundTaskHint(
+  input: Record<string, unknown>,
+  ev: Extract<AgyEvent, { kind: 'step' }>,
+  conversationId?: string,
+): boolean {
   if (typeof input.bgTaskId === 'string') return true
   if (boolArg(input, 'IsDaemon', 'is_daemon', 'run_in_background', 'background')) return true
   const text = typeof ev.tool?.output === 'string' ? ev.tool.output : ev.text
-  if (BACKGROUND_HANDOFF_RE.test(text) || /\b(task-\d+)\b/i.test(text)) return true
+  if (!isStillLive(ev.state, ev.rawStatus)) {
+    return parseBackgroundHandoff(text, conversationId) !== null
+  }
+  if (parseBackgroundHandoff(text, conversationId) !== null || /\b(task-\d+)\b/i.test(text)) return true
   try {
     return /\b(task-\d+)\b/i.test(JSON.stringify(input))
   } catch {
@@ -160,6 +172,7 @@ export function extractAttemptBackgroundSignals(
   rec: ReadableRecordingLike,
   now = Date.now(),
   resolved?: ResolvedBackgroundWork,
+  conversationId?: string,
 ): ExtractedBackgroundSignals {
   const schedules: PendingScheduleSignal[] = []
   const backgroundTools: PendingBackgroundToolSignal[] = []
@@ -268,7 +281,7 @@ export function extractAttemptBackgroundSignals(
 
     // Remember the LAST event of every tool call: its final state decides
     // whether the call was a background job still running when the turn ended.
-    if (BACKGROUND_TOOL_NAMES.has(name) || hasBackgroundTaskHint(input, ev)) {
+    if (BACKGROUND_TOOL_NAMES.has(name) || hasBackgroundTaskHint(input, ev, conversationId)) {
       const prev = toolCalls.get(ev.stepKey)
       toolCalls.set(ev.stepKey, { index: prev?.index ?? i, toolName: unwrapped.tool, name, input, event: ev })
     }
@@ -297,15 +310,20 @@ export function extractAttemptBackgroundSignals(
     if (isFailedState(call.event.state, call.event.rawStatus)) continue
     const output = typeof call.event.tool?.output === 'string' ? call.event.tool.output : call.event.text
     const stillLive = isStillLive(call.event.state, call.event.rawStatus)
-    const detached = !stillLive && isDetachedBackgroundCall(call.name, call.input, output)
+    const detached = !stillLive && isDetachedBackgroundCall(call.name, call.input, output, conversationId)
     if (!stillLive && !detached) continue
-    const taskMatch = /\b(task-\d+)\b/i.exec(output) ?? /\b(task-\d+)\b/i.exec(JSON.stringify(call.input))
+    const handoff = parseBackgroundHandoff(output, conversationId)
+    const fallbackTaskMatch =
+      stillLive || boolArg(call.input, 'IsDaemon', 'is_daemon', 'run_in_background', 'background')
+        ? (/\b(task-\d+)\b/i.exec(output) ?? /\b(task-\d+)\b/i.exec(JSON.stringify(call.input)))
+        : undefined
     const swarmWorker =
       call.name === 'swarm' && (pick(call.input, 'action', 'Action') ?? '').toLowerCase() === 'add'
         ? pick(call.input, 'name', 'Name')
         : undefined
     const taskId =
-      taskMatch?.[1] ??
+      handoff?.taskToken ??
+      fallbackTaskMatch?.[1] ??
       (typeof call.input.bgTaskId === 'string'
         ? call.input.bgTaskId
         : swarmWorker ? `swarm:${swarmWorker.trim().toLowerCase()}` : undefined)

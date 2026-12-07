@@ -10,13 +10,16 @@ import { matchesTimerCondition } from '../background/schedule-parse.ts'
 import { createTranscriptCursor, fileSizeOrZero, type TranscriptCursor } from '../subagent/transcript-cursor.ts'
 import { isScheduleToolName, scheduleDurationSeconds } from './turn.ts'
 import {
-  BACKGROUND_HANDOFF_RE,
   baselineDiskMessages,
+  classifyTranscriptRunningTask,
   extractSubagentIdFromText,
   extractTaskToken,
   hasCronInput,
   isDaemonInput,
   isFailedToolEvent,
+  matchesPreHoldResponse,
+  normalizeCommandText,
+  parseBackgroundHandoff,
   readSubagentDescriptorStates,
   readTaskTail,
   readTranscriptEntries,
@@ -25,14 +28,10 @@ import {
   stringListArg,
   swarmSpawnedNames,
   TERMINAL_TASK_LOG_RE,
+  updateDaemonCommandsFromPlanner,
 } from './bg-hold-fs.ts'
 
 const CMD_OR_WORKFLOW_TOOLS = new Set(['run_command', 'bash', 'execute_command', 'ops_bash', 'sh', 'shell', 'run_workflow'])
-const ASYNC_TOOL_NAMES = new Set([...CMD_OR_WORKFLOW_TOOLS, 'invoke_subagent', 'swarm', 'swarm_wait'])
-
-function normalizeHoldText(text: string): string {
-  return text.replace(/\s+/g, ' ').trim()
-}
 
 export interface AcpAsyncHoldTrackerOptions {
   sid: string
@@ -57,6 +56,9 @@ export class AcpAsyncHoldTracker {
   private readonly baselineSubagents = new Set<string>()
 
   private readonly daemonTasks = new Set<string>()
+  private readonly daemonStepKeys = new Set<string>()
+  private readonly daemonCommands = new Set<string>()
+  private lastPlannerAllBgNonHold = false
   private readonly killedTasks = new Set<string>()
   private readonly completedTasks = new Set<string>()
   private readonly pendingTasks = new Set<string>()
@@ -71,7 +73,7 @@ export class AcpAsyncHoldTracker {
   private completedSwarmWait = false
   private swarmWaitCalledInWave = false
 
-  private readonly openAsyncTools = new Set<string>()
+  private readonly openAsyncTools = new Map<string, string>()
   private readonly pendingSchedules = new Map<string, { stepKey: string; taskToken?: string; deadlineMs: number; condition: string }>()
   private readonly resolvedSchedules = new Set<string>()
 
@@ -189,7 +191,7 @@ export class AcpAsyncHoldTracker {
 
     if (name === 'swarm_wait') {
       if (failed) { this.openAsyncTools.delete(ev.stepKey); return }
-      if (active) { this.openAsyncTools.add(ev.stepKey); return }
+      if (active) { this.openAsyncTools.set(ev.stepKey, ''); return }
       this.openAsyncTools.delete(ev.stepKey)
       this.pendingSwarmWait = true
       this.completedSwarmWait = false
@@ -199,7 +201,7 @@ export class AcpAsyncHoldTracker {
 
     if (name === 'invoke_subagent') {
       if (failed) { this.openAsyncTools.delete(ev.stepKey); return }
-      if (active) { this.openAsyncTools.add(ev.stepKey); return }
+      if (active) { this.openAsyncTools.set(ev.stepKey, ''); return }
       this.openAsyncTools.delete(ev.stepKey)
       this.sawSubagentSpawnInTurn = true
       const subId = extractSubagentIdFromText(output)
@@ -226,37 +228,53 @@ export class AcpAsyncHoldTracker {
         }
         return
       }
-      if (!active && !this.scheduleReleaseArmed && !isDaemonInput(input) && !hasCronInput(input)) {
-        const duration = scheduleDurationSeconds(input)
-        if (duration > 0) {
-          const cond = pick(input, 'TimerCondition', 'timer_condition') ?? 'never'
-          const schedToken = extractTaskToken(output)
-          const key = schedToken ?? ev.stepKey
-          this.resolvedSchedules.delete(ev.stepKey)
-          this.pendingSchedules.set(key, {
-            stepKey: ev.stepKey,
-            ...(schedToken ? { taskToken: schedToken } : {}),
-            deadlineMs: this.now() + duration * 1000,
-            condition: cond,
-          })
+      if (!active) {
+        if (!this.scheduleReleaseArmed && !isDaemonInput(input) && !hasCronInput(input)) {
+          const duration = scheduleDurationSeconds(input)
+          if (duration > 0) {
+            const cond = pick(input, 'TimerCondition', 'timer_condition') ?? 'never'
+            const schedToken = parseBackgroundHandoff(output, this.sid)?.taskToken ?? extractTaskToken(output)
+            const key = schedToken ?? ev.stepKey
+            this.resolvedSchedules.delete(ev.stepKey)
+            this.pendingSchedules.set(key, {
+              stepKey: ev.stepKey,
+              ...(schedToken ? { taskToken: schedToken } : {}),
+              deadlineMs: this.now() + duration * 1000,
+              condition: cond,
+            })
+          }
+        } else {
+          for (const v of [pick(input, 'Prompt', 'prompt'), pick(input, 'CronExpression', 'cron_expression')]) {
+            const norm = normalizeCommandText(v ?? '')
+            if (norm !== '') this.daemonCommands.add(norm)
+          }
+          this.markDaemonTask(parseBackgroundHandoff(output, this.sid)?.taskToken ?? extractTaskToken(output))
         }
       }
       return
     }
 
-    const daemon = isDaemonInput(input)
-    const handoff = BACKGROUND_HANDOFF_RE.test(output)
-    const taskToken = extractTaskToken(output) ?? (typeof input.bgTaskId === 'string' ? extractTaskToken(input.bgTaskId) : undefined)
+    const daemon = isDaemonInput(input) || this.daemonStepKeys.has(ev.stepKey)
+    const cmd = normalizeCommandText(pick(input, 'CommandLine', 'command_line', 'command', 'cmd') ?? '')
+    const handoff = parseBackgroundHandoff(output, this.sid)
+    const bgArgToken = typeof input.bgTaskId === 'string' ? extractTaskToken(input.bgTaskId) : undefined
     if (daemon) {
-      if (taskToken) this.daemonTasks.add(taskToken)
+      this.daemonStepKeys.add(ev.stepKey)
+      if (cmd !== '') this.daemonCommands.add(cmd)
+      this.markDaemonTask(handoff?.taskToken ?? bgArgToken ?? extractTaskToken(output))
       this.openAsyncTools.delete(ev.stepKey)
       return
     }
     if (failed) { this.openAsyncTools.delete(ev.stepKey); return }
-    if (!CMD_OR_WORKFLOW_TOOLS.has(name) && !ASYNC_TOOL_NAMES.has(name) && !handoff && taskToken === undefined) return
-    if (active) { this.openAsyncTools.add(ev.stepKey); return }
+    if (!CMD_OR_WORKFLOW_TOOLS.has(name) && bgArgToken === undefined) return
+    if (active) {
+      if (cmd !== '') this.daemonCommands.delete(cmd)
+      this.openAsyncTools.set(ev.stepKey, cmd)
+      return
+    }
     this.openAsyncTools.delete(ev.stepKey)
-    if ((handoff || ev.state === 'RUNNING') && taskToken && !this.killedTasks.has(taskToken) && !this.completedTasks.has(taskToken)) {
+    const taskToken = handoff?.taskToken ?? (ev.state === 'RUNNING' ? bgArgToken : undefined)
+    if (taskToken && !this.daemonTasks.has(taskToken) && !this.killedTasks.has(taskToken) && !this.completedTasks.has(taskToken)) {
       this.pendingTasks.add(taskToken)
     }
   }
@@ -268,6 +286,12 @@ export class AcpAsyncHoldTracker {
         this.resolvedSchedules.add(s.stepKey)
       }
     }
+  }
+
+  private markDaemonTask(token: string | undefined): void {
+    if (!token) return
+    this.daemonTasks.add(token)
+    this.pendingTasks.delete(token)
   }
 
   private markTaskCompleted(taskToken: string, senderOrLabel?: string): boolean {
@@ -385,7 +409,7 @@ export class AcpAsyncHoldTracker {
   /** Record pre-hold assistant text so a lagged initial PLANNER_RESPONSE cannot masquerade as an autonomous reply. */
   markHoldEntered(preHoldText: string): void {
     this.holdEntered = true
-    this.preHoldTextNorm = normalizeHoldText(preHoldText)
+    this.preHoldTextNorm = normalizeCommandText(preHoldText)
   }
 
   /** Poll subagents/*.json, messages/, tasks/*.log, and transcript.jsonl for progress. */
@@ -442,12 +466,14 @@ export class AcpAsyncHoldTracker {
     if (entries.length > 0) {
       changed = true
       for (const entry of entries) {
-        if (entry.type === 'GENERIC') {
-          if (entry.status === 'RUNNING' && BACKGROUND_HANDOFF_RE.test(entry.content)) {
-            const t = extractTaskToken(entry.content)
-            if (t && !this.daemonTasks.has(t) && !this.killedTasks.has(t) && !this.completedTasks.has(t)) {
-              this.pendingTasks.add(t)
-            }
+        if (entry.type === 'PLANNER_RESPONSE') {
+          const allNonHold = updateDaemonCommandsFromPlanner(entry.toolCalls, this.daemonCommands, this.scheduleReleaseArmed, CMD_OR_WORKFLOW_TOOLS)
+          if (allNonHold !== null) this.lastPlannerAllBgNonHold = allNonHold
+        } else if (entry.type === 'GENERIC') {
+          if (entry.status === 'RUNNING') {
+            const classified = classifyTranscriptRunningTask(entry.content, this.sid, this.daemonTasks, this.daemonCommands, this.lastPlannerAllBgNonHold, this.openAsyncTools)
+            if (classified?.isDaemon) this.markDaemonTask(classified.token)
+            else if (classified && !this.killedTasks.has(classified.token) && !this.completedTasks.has(classified.token)) this.pendingTasks.add(classified.token)
           } else if (entry.content.includes('Created the following subagent')) {
             const subId = extractSubagentIdFromText(entry.content)
             if (subId && !this.baselineSubagents.has(subId) && !this.killedSubagents.has(subId) && !this.completedSubagents.has(subId)) {
@@ -465,11 +491,7 @@ export class AcpAsyncHoldTracker {
       for (const entry of entries) {
         if (entry.type === 'PLANNER_RESPONSE' && (entry.status === '' || entry.status === 'DONE' || entry.status === 'COMPLETED')) {
           if (entry.toolCallsCount === 0 && this.holdEntered && !this.preHoldMatchConsumed && this.lastCompletionSeq === 0) {
-            const norm = normalizeHoldText(entry.content)
-            const matchesPreHold = norm === ''
-              ? this.preHoldTextNorm === ''
-              : (this.preHoldTextNorm === norm || this.preHoldTextNorm.endsWith(norm) || this.preHoldTextNorm.includes(norm))
-            if (matchesPreHold) {
+            if (matchesPreHoldResponse(entry.content, this.preHoldTextNorm)) {
               this.preHoldMatchConsumed = true
               continue
             }

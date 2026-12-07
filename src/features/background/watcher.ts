@@ -227,7 +227,7 @@ export class BackgroundWakeWatcher implements BackgroundTurnObserver, AcpWatchHo
     }
     if (info.superseded || info.failure !== null) return
 
-    const signals = extractAttemptBackgroundSignals(info.recording, undefined, info.resolvedInTurn)
+    const signals = extractAttemptBackgroundSignals(info.recording, undefined, info.resolvedInTurn, info.conversationId ?? undefined)
     if (signals.ignoredRecurringCron && info.transport === 'cli') {
       this.opts.log?.(`[background-wakeup] session=${info.sessionKey}: recurring cron schedule does not persist across CLI -p exit; use one-shot DurationSeconds or ACP transport`)
     }
@@ -300,7 +300,7 @@ export class BackgroundWakeWatcher implements BackgroundTurnObserver, AcpWatchHo
 
     // Something really is still running: the background wake path owns that
     // turn, and a second continuation here would double-drive the same work.
-    const signals = extractAttemptBackgroundSignals(info.recording, undefined, info.resolvedInTurn)
+    const signals = extractAttemptBackgroundSignals(info.recording, undefined, info.resolvedInTurn, info.conversationId ?? undefined)
     if (signals.backgroundTools.length > 0 || signals.schedules.length > 0 || (info.transport === 'acp' && signals.recurringCrons.length > 0)) return
     if (st.acpOutstanding.size > 0 || hasStandingBackgroundWork(st)) return
 

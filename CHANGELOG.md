@@ -1,5 +1,19 @@
 # Changelog
 
+## 0.6.140 (2026-12-07)
+
+### English
+
+- **Fix(acp, background): stop `IsDaemon` / cron tasks and log/file handoff mentions from hanging ACP turns forever.** Fixes two ACP async-hold and background-wakeup false positives:
+  - `readTranscriptEntries()` in `bg-hold-fs.ts` now preserves `PLANNER_RESPONSE.tool_calls` metadata (unwrapping `transcript.jsonl`'s JSON-quoted `"CommandLine"` / `"IsDaemon"` / `"CronExpression"` / `"Prompt"` strings via `src/features/background/handoff-parse.ts`) and correlates `GENERIC / RUNNING` `Task Description:` entries against recorded daemon/cron/schedule-release commands so permanent daemons (`IsDaemon: true`) and recurring crons are marked in `daemonTasks` instead of trapping `AcpAsyncHoldTracker` in an infinite hold loop (while keeping `extractAttemptBackgroundSignals` detached daemon protection in `active-work.ts` intact).
+  - Replaces the unanchored `BACKGROUND_HANDOFF_RE` check across `bg-hold-tracker.ts` and `schedule-parse.ts` with `parseBackgroundHandoff(output, conversationId)`, which only matches leading handoff envelopes (rejecting completed `Command exited with code ...`, `Duration:`, `Showing lines ...`, truncated outputs, and `Completed At:` summaries), restricts background-task tracking to command/workflow tools (`read_file` etc. can no longer register tasks), and verifies that `<convId>/task-N` belongs to the active conversation.
+
+### 中文
+
+- **修复(ACP / 后台任务)：阻止 `IsDaemon` / 定时任务及日志/文件内容中的伪后台字样导致 ACP 回合永久卡在「回复中 / 深度求索中」。** 根治两类 `ACP async hold` 与后台唤醒误触发：
+  - `bg-hold-fs.ts` 的 `readTranscriptEntries()` 现会解析 `PLANNER_RESPONSE.tool_calls` 元数据（通过 `src/features/background/handoff-parse.ts` 解包 `transcript.jsonl` 中双引号转义的 `"CommandLine"` / `"IsDaemon"` / `"CronExpression"` / `"Prompt"`），并与 `GENERIC / RUNNING` 条目里的 `Task Description:` 关联匹配，将 `IsDaemon: true` 常驻守护进程与周期 Cron / 已释放定时任务准确归入 `daemonTasks` 而不按住回合（同时保持 `active-work.ts` 对常驻后台进程的空闲防驱逐保护）。
+  - 在 `bg-hold-tracker.ts` 与 `schedule-parse.ts` 中用 `parseBackgroundHandoff(output, conversationId)` 替换未锚定的 `BACKGROUND_HANDOFF_RE` 正则，仅匹配输出头部真实交接信封（直接排除已结束的 `Command exited with code ...`、`Duration:`、`Showing lines ...`、截断摘要与 `Completed At:`），限定仅命令/工作流类工具可登记后台任务（`read_file` 等不再误触发），并校验 `<convId>/task-N` 归属于当前会话。
+
 ## 0.6.139 (2026-12-07)
 
 ### English

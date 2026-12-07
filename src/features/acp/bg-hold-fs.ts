@@ -4,24 +4,40 @@ import { join } from 'node:path'
 import type { AgyEvent } from '../../common/types.ts'
 import { pick } from '../../provider/mirror/args.ts'
 import { taskIdFromMessage } from '../background/brain-poll.ts'
+import {
+  commandsMatch,
+  extractTaskDescription,
+  matchesDaemonCommand,
+  normalizeCommandText,
+  parseBackgroundHandoff,
+  unwrapTranscriptArgString,
+} from '../background/handoff-parse.ts'
 import { readTranscriptDelta, type TranscriptCursor } from '../subagent/transcript-cursor.ts'
+import { isScheduleToolName } from './turn.ts'
 
-export const BACKGROUND_HANDOFF_RE = /running as a background task|background task with task id:/i
+export {
+  commandsMatch,
+  extractTaskDescription,
+  matchesDaemonCommand,
+  normalizeCommandText,
+  parseBackgroundHandoff,
+  unwrapTranscriptArgString,
+}
+
 export const TERMINAL_TASK_LOG_RE = /(?:The command exited with code \d+|Command exited with code \d+|\[exit code \d+\]|\[command timed out)/i
 export const SERVER_RESTART_RE = /stopped due to server restart/i
 
 export function isDaemonInput(input: Record<string, unknown>): boolean {
   for (const k of ['IsDaemon', 'is_daemon']) {
     const v = input[k]
-    if (v === true || (typeof v === 'string' && v.trim().toLowerCase() === 'true')) return true
+    if (v === true || unwrapTranscriptArgString(v).toLowerCase() === 'true') return true
   }
   return false
 }
 
 export function hasCronInput(input: Record<string, unknown>): boolean {
   for (const k of ['CronExpression', 'cron_expression']) {
-    const v = input[k]
-    if (typeof v === 'string' && v.trim() !== '') return true
+    if (unwrapTranscriptArgString(input[k]) !== '') return true
   }
   return false
 }
@@ -168,11 +184,20 @@ export function readUnseenBrainMessages(brainDir: string, seen: Set<string>): Un
   return out
 }
 
+export interface TranscriptToolCallMeta {
+  readonly name: string
+  readonly isDaemon: boolean
+  readonly isCron: boolean
+  readonly isSchedule: boolean
+  readonly command: string
+}
+
 export interface TranscriptStepEntry {
   type: string
   status: string
   content: string
   toolCallsCount: number
+  toolCalls: TranscriptToolCallMeta[]
 }
 
 export function readTranscriptEntries(brainDir: string, cursor: TranscriptCursor): TranscriptStepEntry[] {
@@ -188,8 +213,77 @@ export function readTranscriptEntries(brainDir: string, cursor: TranscriptCursor
     const type = typeof o.type === 'string' ? o.type.toUpperCase() : ''
     const status = typeof o.status === 'string' ? o.status.toUpperCase() : ''
     const content = typeof o.content === 'string' ? o.content : ''
-    const toolCallsCount = Array.isArray(o.tool_calls) ? o.tool_calls.length : 0
-    out.push({ type, status, content, toolCallsCount })
+    const rawToolCalls = Array.isArray(o.tool_calls) ? o.tool_calls : []
+    const toolCallsCount = rawToolCalls.length
+    const toolCalls: TranscriptToolCallMeta[] = []
+    for (const rawTc of rawToolCalls) {
+      if (!rawTc || typeof rawTc !== 'object') continue
+      const tc = rawTc as { name?: unknown; args?: unknown }
+      const name = typeof tc.name === 'string' ? tc.name.trim().toLowerCase() : ''
+      const args = tc.args && typeof tc.args === 'object' ? (tc.args as Record<string, unknown>) : {}
+      toolCalls.push({
+        name,
+        isDaemon: isDaemonInput(args),
+        isCron: hasCronInput(args),
+        isSchedule: isScheduleToolName(name),
+        command: normalizeCommandText(
+          unwrapTranscriptArgString(
+            args.CommandLine ?? args.command_line ?? args.command ?? args.cmd ?? args.Prompt ?? args.prompt ?? '',
+          ),
+        ),
+      })
+    }
+    out.push({ type, status, content, toolCallsCount, toolCalls })
   }
   return out
+}
+
+/** Update recorded daemon commands from a transcript PLANNER_RESPONSE and report whether all bg calls are non-hold. */
+export function updateDaemonCommandsFromPlanner(
+  toolCalls: readonly TranscriptToolCallMeta[],
+  daemonCommands: Set<string>,
+  scheduleReleaseArmed: boolean,
+  cmdTools: ReadonlySet<string>,
+): boolean | null {
+  const bgCalls = toolCalls.filter((tc) => cmdTools.has(tc.name) || tc.isSchedule)
+  if (bgCalls.length === 0) return null
+  let allNonHold = true
+  for (const tc of bgCalls) {
+    const nonHold = tc.isDaemon || (tc.isSchedule && (tc.isCron || scheduleReleaseArmed))
+    if (nonHold) {
+      if (tc.command !== '') daemonCommands.add(tc.command)
+    } else {
+      allNonHold = false
+      if (tc.command !== '') daemonCommands.delete(tc.command)
+    }
+  }
+  return allNonHold
+}
+
+/** Classify a `GENERIC / RUNNING` transcript row as daemon vs pending background task. */
+export function classifyTranscriptRunningTask(
+  content: string,
+  sid: string,
+  daemonTasks: ReadonlySet<string>,
+  daemonCommands: ReadonlySet<string>,
+  lastPlannerAllBgNonHold: boolean,
+  openAsyncTools: Map<string, string>,
+): { token: string; isDaemon: boolean } | null {
+  const handoff = parseBackgroundHandoff(content, sid)
+  if (handoff === null) return null
+  const taskDesc = extractTaskDescription(content)
+  if (taskDesc !== '') {
+    for (const [stepKey, openCmd] of [...openAsyncTools.entries()]) {
+      if (commandsMatch(taskDesc, openCmd)) openAsyncTools.delete(stepKey)
+    }
+  }
+  const isDaemon = daemonTasks.has(handoff.taskToken) || matchesDaemonCommand(taskDesc, daemonCommands) || lastPlannerAllBgNonHold
+  return { token: handoff.taskToken, isDaemon }
+}
+
+/** True when a lagged pre-hold PLANNER_RESPONSE text matches what already streamed before hold entered. */
+export function matchesPreHoldResponse(content: string, preHoldTextNorm: string): boolean {
+  const norm = normalizeCommandText(content)
+  if (norm === '') return preHoldTextNorm === ''
+  return preHoldTextNorm === norm || preHoldTextNorm.endsWith(norm) || preHoldTextNorm.includes(norm)
 }
