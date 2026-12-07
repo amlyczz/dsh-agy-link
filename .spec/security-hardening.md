@@ -15,6 +15,9 @@ Each invariant below is enforced in code AND covered by a regression test.
   `dshName`. (test: `test/integration/v02.test.ts`)
 - The bearer token is compared in constant time; request bodies are capped at
   **8 MiB** (`413`). (tests: `test/integration/v02.test.ts`)
+- The stdio bridge bounds loopback HTTP response bodies to **32 MiB**, including
+  chunked responses. On stdin EOF it cancels the catalog watcher and drains
+  previously accepted requests and stdout writes. (test: `test/host/mcp-stdio-lifecycle.test.ts`)
 - `writeMcpConfig()` writes `mcp_config.json` (which embeds `DSH_MCP_TOKEN`) atomically
   with `0600` owner-only permissions and prunes stale `dsh-tools-<deadPort>` entries left
   behind by crashed processes; `syncMcpBridge()` serializes concurrent starts;
