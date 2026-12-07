@@ -351,3 +351,29 @@ test('issue #282: a bridged call started during the held window survives the con
     await bridge.close()
   }
 })
+
+test('issue #297: a step carrying both toolStep and a disposed toolSet resolves as unbound', () => {
+  const steps = new BridgeSteps()
+  const agent = { session: { id: 'sess-297-both' } }
+  const turnAbort = new AbortController()
+  const set = liveToolSet(['mcp__github__list_commits'])
+  steps.capture({
+    agent,
+    signal: turnAbort.signal,
+    toolSet: set,
+    toolStep: toolStepOf(['mcp__github__list_commits']),
+  } as never)
+  const lease = steps.enter(agent, {
+    sessionId: agent.session.id,
+    signal: turnAbort.signal,
+    tools: [schema('mcp__github__list_commits')],
+  })!
+  const token = lease.bind('acc-1')
+  assert.ok(steps.resolve(token))
+  set.dispose()
+  assert.equal(
+    steps.resolve(token),
+    undefined,
+    'the disposable set wins for dispatch even when toolStep is present',
+  )
+})

@@ -118,6 +118,16 @@ interface LeaseEntry {
   readonly release: (opts?: { keepStepAlive?: boolean }) => void
 }
 
+/** True when the step's tool set has already been disposed by the host. */
+export function isStepDisposed(step: { toolSet: StepToolSet; agent: unknown } | undefined): boolean {
+  if (step === undefined) return false
+  try {
+    return step.toolSet.view(step.agent).size === 0
+  } catch {
+    return true
+  }
+}
+
 // The host owns the admitted set. Only an active generation may borrow it.
 export class BridgeSteps {
   private readonly assemblies = new WeakMap<object, AssemblyStep>()
@@ -255,7 +265,9 @@ export class BridgeSteps {
     // before the next `preStep` captures a fresh one. Reporting the disposed
     // step would serve a `run_code`-only toolbox WITHOUT `no-step-binding`, so
     // `bridge.mjs` would skip `/tools/wait` and reject the call (issue #282).
-    if (step.toolStep === undefined && (step.admittedNames?.length ?? 0) > 0) {
+    // Check the live view regardless of 0.2.3's `toolStep`: some hosts carry
+    // both, and the disposable one wins for dispatch (issue #297).
+    if ((step.admittedNames?.length ?? 0) > 0) {
       try {
         if (step.toolSet.view(step.agent).size === 0) return undefined
       } catch {

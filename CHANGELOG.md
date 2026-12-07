@@ -14,6 +14,8 @@
 - **Fix(macos, keychain): prevent isolated macOS keychains from hanging on GUI `SecurityAgent` prompts (issue #292, thanks @shy113).** Runs non-interactive `security unlock-keychain -p ''` before `set-keychain-settings` in `purgeStaleIsolatedKeychain()` (`src/runtime/agy/keychain.ts`) and before `find-generic-password` in `restoreTokenFromMacKeychain()` (`src/host/boot-hygiene.ts`) and `getStoredToken()` (`src/features/quota/token.ts`) so locked or corrupt isolated keychains fail fast and self-heal.
 - **Fix(mcp): drain in-flight stdio requests on EOF and enforce a 32 MiB HTTP response ceiling (PR #294, thanks @CaFeZn).** `src/host/bridge.mjs` stops only the parked `/tools/wait` watch when stdin closes and rejects HTTP responses exceeding `MAX_RESPONSE_BYTES` (`32 MiB`) cleanly.
 
+- **Fix(mcp-bridge): `/call` survives a step disposed during body read or dispatch (issue #297).** PR #293 only waited when the route was already unbound at request start; a large `write` payload could give a sibling call time to dispose the `toolSet` while `readJsonBody` was still running, and a step could also die between validation and `svc.execute()`, surfacing as `422 Error: unknown tool "write"`. `/call` now re-resolves the step after the body and, when DSH raises `ToolNotFoundError` against a disposed set, waits once for a rebind and retries (that error precedes the tool body, so there is no duplicate side effect). `BridgeSteps.resolve()` also checks a disposed `toolSet` even when the host supplies a `toolStep`. Regression tests cover the slow-body window, the dispatch retry, and the dual-field disposal.
+
 ### 中文
 
 - **修复(ACP / MCP 桥接 / 提示词)：优化 `mcpBridge` 模式下的多轮 ACP Prompt Cache 命中率（issue #295，感谢 @Kanade-Tachibana2525）。**

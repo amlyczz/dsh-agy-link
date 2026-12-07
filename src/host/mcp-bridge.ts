@@ -1,3 +1,4 @@
+import { isStepDisposed } from './bridge-steps.ts'
 // MCP reverse bridge (v0.3): lets the spawned agy process call DSH-side
 // tools. Design: the plugin runs a loopback-only HTTP endpoint
 // (127.0.0.1, ephemeral port, bearer token) exposing tool schemas and
@@ -240,9 +241,9 @@ export function startMcpBridge(opts: {
         // the next bind instead of failing a call the client already holds a
         // route for (issue #291). Bounded, and skipped when the bridge has no
         // step resolver at all.
-        if (noStep && opts.resolveStep) {
-          await waitForToolChange(toolChanges, res, opts.callRebindWaitMs ?? 1_500)
-          step = resolveBoundStep(); noStep = !step
+        if (opts.resolveStep) {
+          // Re-resolve AFTER the body: a large payload lets a sibling cut the span (issue #297).
+          step = resolveBoundStep(); noStep = !step; if (noStep) { await waitForToolChange(toolChanges, res, opts.callRebindWaitMs ?? 1_500); step = resolveBoundStep(); noStep = !step }
         }
         const svc = opts.tools()
         if (!svc) {
@@ -331,7 +332,13 @@ export function startMcpBridge(opts: {
             }
           }
 
-          const first = await executeOnce(dshName, parsed.arguments ?? {}, callId)
+          let first = await executeOnce(dshName, parsed.arguments ?? {}, callId)
+          // Disposed between validation and dispatch; ToolNotFoundError precedes the body, so one retry is safe.
+          const staleUnknown = first.err !== undefined && opts.resolveStep && isStepDisposed(step) && /unknown tool/i.test(first.err instanceof Error ? first.err.message : String(first.err))
+          if (staleUnknown) {
+            await waitForToolChange(toolChanges, res, opts.callRebindWaitMs ?? 1_500); step = resolveBoundStep(); noStep = !step
+            if (step) first = await executeOnce(dshName, parsed.arguments ?? {}, callId)
+          }
           const firstFailed = first.err !== undefined || Boolean((first.settled as { isError?: boolean } | null)?.isError)
           if (firstFailed) {
             const failSignal = first.settled ?? first.err
