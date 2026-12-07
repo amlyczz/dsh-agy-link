@@ -6,6 +6,9 @@
 
 <p align="center">
   <a href="https://www.npmjs.com/package/dsh-agy-link"><img src="https://img.shields.io/npm/v/dsh-agy-link?color=cb3837&label=npm&logo=npm" alt="npm"/></a>
+  <a href="https://www.npmjs.com/package/dsh-agy-link"><img src="https://img.shields.io/npm/dm/dsh-agy-link?color=2563eb&label=downloads" alt="npm downloads"/></a>
+  <a href="https://github.com/amlyczz/dsh-agy-link/stargazers"><img src="https://img.shields.io/github/stars/amlyczz/dsh-agy-link?style=flat&logo=github&color=f59e0b" alt="GitHub stars"/></a>
+  <a href="https://github.com/amlyczz/dsh-agy-link/network/members"><img src="https://img.shields.io/github/forks/amlyczz/dsh-agy-link?style=flat&logo=github" alt="GitHub forks"/></a>
   <a href="https://github.com/amlyczz/dsh-agy-link/actions/workflows/ci.yml"><img src="https://github.com/amlyczz/dsh-agy-link/actions/workflows/ci.yml/badge.svg" alt="CI"/></a>
   <img src="https://img.shields.io/badge/license-MIT-lightgrey" alt="MIT"/>
   <img src="https://img.shields.io/badge/node-%3E%3D24-green" alt="node"/>
@@ -26,20 +29,22 @@
 Bring **Google Antigravity models into DeepSeek Harness (DSH)** through the official, unmodified `agy` CLI: streaming, thinking, rich native tool cards, Generative UI embeds, 1M physical context metering, in-GUI OAuth login, per-family multi-account pooling with automatic failover, CLI-first multi-bucket quota tracking (5h rolling + 7d weekly + Argon weekly), in-chat and CLI image generation, and multi-account ecosystem sync.
 
 <p align="center">
-  <img src="./assets/console.png" alt="Antigravity 4-tab console — multi-account pool and multi-bucket quota bars" width="760" />
+  <img src="./assets/console.png" alt="Antigravity 4-tab console — multi-account pool, 3-tier waterfall routing, and multi-bucket quota bars" width="760" />
 </p>
 <p align="center">
-  <img src="./assets/model-picker.png" alt="Antigravity (agy 1.5.16) model list in the DSH model picker" width="240" />
+  <img src="./assets/model-picker.png" alt="Antigravity (agy 1.5.20+) model list in the DSH model picker" width="240" />
   &nbsp;&nbsp;
   <img src="./assets/models-orchestrator.png" alt="Models & Orchestrator Planner/Executor settings tab" width="520" />
 </p>
 <p align="center">
-  <img src="./assets/settings.png" alt="Features & UI tab: /tsl, image generation, /atw side questions, and /a* quick commands" width="380" />
+  <img src="./assets/settings.png" alt="Features & UI tab: /tsl, image generation, /atw side questions, /a* quick commands, and UI toggles" width="380" />
   &nbsp;&nbsp;
-  <img src="./assets/runtime-ecosystem.png" alt="Runtime & Ecosystem tab: ACP process stats, reverse MCP bridge, and ecosystem sync" width="380" />
+  <img src="./assets/runtime-ecosystem.png" alt="Runtime & Ecosystem tab: ACP stats, reverse MCP bridge, ecosystem sync, and conversation storage" width="380" />
 </p>
 <p align="center">
-  <img src="./assets/btw-dock.png" alt="/atw streaming read-only side-question dock card above the composer" width="540" />
+  <img src="./assets/btw-dock.png" alt="/atw streaming read-only side-question dock card above the composer" width="440" />
+  &nbsp;&nbsp;
+  <img src="./assets/orchestration.png" alt="Orchestrator right-sidebar view: seats, plan, checklist, subagents, and 1M context metering" width="310" />
 </p>
 <p align="center">
   <img src="./assets/token-usage.png" alt="Native context cache and token usage breakdown" width="330" />
@@ -53,18 +58,18 @@ Bring **Google Antigravity models into DeepSeek Harness (DSH)** through the offi
 
 | | |
 | --- | --- |
-| 🤖 **Antigravity models, 4-tab console & Orchestrator** | Syncs the `agy 1.5.16` lineup (including `Gemini 4 Carbon` and `Orchestrator` roles), tick-list allow-list (`selectedModels`), `poolWideCatalog` routing, `--effort` refusal learning, and Planner/Executor overrides across the 4-tab console. |
-| 🔁 **Per-family multi-account pool** | Independent active pins and cooldowns across `Gemini`, `Argon`, `Claude`, and `GPT-OSS`; sequential drain or round-robin with quota-expiry-first rotation, per-account isolated HOME + proxy, and Windows identity-leased slots (#199 freshness guard). |
+| 🤖 **Antigravity models, 4-tab console & Orchestrator** | Syncs the `agy 1.5.20+` lineup (`Gemini 4 Neon / Carbon / Hydrogen`, `Orchestrator`, `Claude Opus/Sonnet 5.5`), tick-list allow-list (`selectedModels`), `poolWideCatalog` routing, `--effort` refusal learning, and Planner/Executor overrides across the 4-tab console. |
+| 🔁 **3-tier waterfall & per-family multi-account pool** | Supports `google_pool`, `pool_fallback`, and multi-key `gemini_api_key` modes with `expiry_first` or mixed `manual_order` (`credentialOrder`), AI Credits overage (`useG1Credits` / `/agy credits`), banked quota resets (`/agy reset-card`), `RoutingChangeBus` live wake-up, independent `Gemini`/`Argon`/`Claude`/`GPT-OSS` family pins/cooldowns, isolated HOMEs + proxies, and Windows identity-leased slots. |
 | 📊 **CLI-first quota console & busy deferral** | Prefers `agy -p /usage` (`quotaViaCli: true`) with official summary fallback; tracks 5h rolling, 7d weekly, and Argon weekly buckets, auto-defers background refreshes while turns are active, and drives host-backed `WarmupStatusBar`. |
-| 🛡️ **4 permission modes, sandbox & ACP default** | `permissionMode` supports `skip`, `auto`, `accept-edits`, and `plan` (`/aplan` enforces one-shot read-only); defaults to persistent `agy acp` stdio pool (reused for `isAux` calls with ephemeral `session/close` and pre-stream `cli` fallback) and a session-owned route for MCP-enabled turns. |
-| 🃏 **Extended tool cards & Generative UI** | Native Terminal/Diff/Read/Search/MCP cards (unwrapping `alwaysLoad` bridge names) plus dedicated cards for `swarm`, `run_workflow`, `schedule`, `manage_task`, subagent lifecycle, `image-generator`, and DevTools; results lose agy's status envelope, MCP `CallToolResult` payloads are decoded (inline images included); renders `<agent-embed>` HTML widgets inside strict-CSP sandboxed `<iframe>`s. |
-| 🧭 **Orchestrator page (right sidebar)** | A dedicated “Orchestration” page plus a header entry: seat cards (planner / executor with model, call count, latest context), the planner's plan rendered as Markdown, `update_steps` checklist, subagents and background tasks, a seat-coloured tool flow, and this turn's tokens against the real context window. Every tool card carries its seat badge, so one turn no longer looks like a single model working. |
-| 🎬 **Multimodal inputs & inline playback** | Stages images plus PDF, audio, and video attachments (up to `mediaMaxFileBytes` 20 MiB default via `--add-dir`), with fullscreen image lightbox (with Copy Image), video preview, inline `<audio>` player, Mermaid diagrams, decision chips, and compaction cards. |
-| 🔐 **In-GUI OAuth & token import** | Zero-paste browser PKCE OAuth (`127.0.0.1:51121`) with manual code/URL fallback plus direct `refresh_token`/JSON import; jitter-safe `NETWORK` vs `AUTH` classification and `TOS_VIOLATION` circuit breaker. |
-| 🗣 **`/tsl` translation & `/atw` side questions** | `/tsl` renders native DSH Gemini translation cards under replies; `/atw` (formerly `/agy-btw`, #197) streams read-only side questions, tool calls, and follow-up threads in a dismissible composer dock card without altering main history. |
+| 🛡️ **4 permission modes, sandbox, MCP & ask bridge** | `permissionMode` supports `skip`, `auto`, `accept-edits`, and `plan` (`/aplan` enforces one-shot read-only); defaults to persistent `agy acp` stdio pool (in-turn async hold for background tasks/subagents/swarms with human steer yield, ephemeral `session/close` for aux, pre-stream `cli` fallback); reverse MCP bridge supports `mcpConfigScope: 'acp'`, DSH 0.2.3+ persistent PTC `run_code`, tool-name compression, independent `mcpSchemaDoctor`, and `askQuestionBridge` wiring CLI `ask_question` & MCP `ask_user_question` to DSH's native `userQuestions` UI. |
+| 🃏 **Extended tool cards & Generative UI** | Native Terminal/Diff/Read/Search/MCP cards (with `alwaysLoad` byte cap and `run_code` unwrapping) plus dedicated cards for `swarm`, `run_workflow`, `schedule`, `manage_task`, subagent lifecycle, `image-generator`, and DevTools; results lose agy's status envelope, MCP `CallToolResult` payloads are decoded (inline images included); renders `<agent-embed>` HTML widgets inside strict-CSP sandboxed `<iframe>`s. |
+| 🧭 **Orchestrator page (right sidebar)** | A dedicated “Orchestration” page plus a header entry: seat cards (planner / executor with model, call count, latest context), the planner's plan rendered as Markdown, `update_steps` checklist, subagents and background tasks, a seat-coloured tool flow, and this turn's tokens against the real context window (`showOrchestration` / `nativeSubagents` opt-out toggles). |
+| 🎬 **Multimodal inputs & remote-safe preview** | Stages images plus PDF, audio, and video attachments (up to `mediaMaxFileBytes` 20 MiB default via `--add-dir` / `addDirs`), with fullscreen image lightbox (with Copy Image), video preview, inline `<audio>` player, Mermaid diagrams, decision chips, compaction cards, and `builtInMediaPreviewOnly` (auto-enforced on remote browsers). |
+| 🔐 **In-GUI OAuth, token & Gemini Key import** | Unified 3-tab add credential modal: zero-paste browser PKCE OAuth (`127.0.0.1:51121`) with manual code/URL fallback, direct `refresh_token`/JSON import, and multi-key Gemini API Key pool; jitter-safe `NETWORK` vs `AUTH` classification and `TOS_VIOLATION` circuit breaker. |
+| 🗣 **`/tsl` translation & `/atw` side questions** | `/tsl` (`tslEnabled`) renders native DSH Gemini translation cards under replies; `/atw` (`btwEnabled`, formerly `/agy-btw`, #197) streams multi-thread read-only side questions, tool calls, and follow-up threads in a dismissible composer dock card without altering main history. |
 | 🎨 **Image generation (`agy_image` / CLI)** | Exposed via the `agy_image` DSH tool (`imageTool: true`), `/agy image` (`/agy img`) slash command, `image-generator` preview cards, and headless `dsh-agy-image` CLI — all sharing `ImageService` and account failover. |
-| ⚡ **Full `/a*` slash command suite & ecosystem sync** | Direct conversation commands (`/aplan`, `/agoal`, `/agrill`, `/aboost`, `/aswarm`, `/ateamwork`, `/aschedule`, `/abrowser`, `/acmd` with ACP `available_commands_update` inspection & index-0 slash preservation) plus meta actions (`/acompact`, `/afork`, `/alearn`) and credential-free ecosystem sync. |
-| 🌐 **4-locale UI & visibility toggles** | Full `en`, `zh`, `es`, and `pt-BR` localization, responsive `< 680px` mobile drawer, and opt-out `showHeaderBadge` / `showTranslateAction` controls. |
+| ⚡ **Full `/a*` shortcuts, ecosystem & storage** | Direct conversation commands (`/aplan`, `/agoal`, `/agrill`, `/aboost`, `/aswarm`, `/ateamwork`, `/aschedule`, `/abrowser`, `/acmd` with ACP `available_commands_update` inspection & index-0 slash preservation, gated by `slashCommandsEnabled`) plus meta actions (`/acompact`, `/afork`, `/alearn`), credential-free ecosystem sync, and `/agy conversations` storage inspection/cleanup/compaction. |
+| 🌐 **4-locale UI & visibility toggles** | Full `en`, `zh`, `es`, and `pt-BR` localization, responsive `< 680px` mobile drawer, and opt-out `showHeaderBadge`, `showTranslateAction`, `showOrchestration`, and `nativeSubagents` controls. |
 
 ## 📋 Requirements
 
@@ -138,8 +143,9 @@ dsh-agy-image -p "change the background to night" -i ./day.png -n night_scene --
 
 - **Multi-account customization sync**: Settings → Antigravity shows a collapsible **Ecosystem** summary (`plugins`, `mcp`, `agents`, `skills`, `rules`), lets you toggle plugins or select a default `--agent`, and mirrors an explicit allowlist into isolated pool accounts (`syncAccountCustomizations: true`) while excluding `.env`, OAuth tokens, private keys, logs, and keychains.
 - **Slash & runtime commands**:
-  - Execution & transport: `/agy mode <skip|auto|plan|accept-edits>`, `/agy sandbox [on|off]`, `/agy transport [cli|acp|status]`, `/agy agent [name|off]`, `/agy settings [show|<json-or-path>|clear]`, `/agy effort <low|medium|high|xhigh|max|default>`
-  - Ecosystem: `/agy plugins [list|enable <id>|disable <id>]`, `/agy mcp`, `/agy skills`, `/agy agents [list|use <name>|off]`, `/agy sync-ecosystem`
+  - Pool, routing & credentials: `/agy status`, `/agy pool`, `/agy use <id> [family]`, `/agy credits`, `/agy reset-card`, `/agy auth-mode`, `/agy pool-policy`, `/agy fallback-order`, `/agy gemini-key`, `/agy refresh-quota`, `/agy clear-cooldown`, `/agy models`
+  - Execution & transport: `/agy mode <skip|auto|plan|accept-edits>`, `/agy sandbox [on|off]`, `/agy transport [cli|acp|status]`, `/agy agent [name|off]`, `/agy settings [show|<json-or-path>|clear]`, `/agy effort <low|medium|high|xhigh|max|default>`, `/agy add-dir`
+  - Ecosystem & storage: `/agy plugins [list|enable <id>|disable <id>]`, `/agy mcp`, `/agy skills`, `/agy agents [list|use <name>|off]`, `/agy sync-ecosystem`, `/agy conversations [list|clean|compact]`
   - Session & workflow bridges: `/agy goal [status|set|edit|pause|resume|complete|clear]`, `/agy session [info|clear]`, `/agy btw <question>`, `/agy fork [list|restore <id>|<prompt>]`, `/agy grill [topic]` (`/agy grill-me`), `/agy learn [--apply] [focus]`, `/agy compact [focus]`, `/agy doctor`
   - Top-level `a`-prefix commands (direct conversation turns, `images: true`, no confirmation modal): `/aplan [task]` (one-shot read-only `--mode plan`), `/agoal <objective|status|...>`, `/agrill [topic]`, `/aboost [task]`, `/aswarm <task>`, `/ateamwork <task>`, `/aschedule <task>`, `/abrowser <task>`, `/acmd </cmd|list>`
   - Side-channel & meta commands: `/atw <question>` (streaming read-only dock), `/tsl`, `/acompact [focus]`, `/afork [...]`, `/alearn [--apply] [focus]`
@@ -198,6 +204,31 @@ Common entry points: `/plugin`, the Antigravity settings panel, `DSH_AGY_*` envi
 - [CONFIGURATION.md](./CONFIGURATION.md) — Complete configuration keys, environment variables, defaults, and headless permissions
 - [ARCHITECTURE.md](./ARCHITECTURE.md) — Layering, provider pipeline, HTTP routes, and contribution guardrails
 - [SECURITY-NOTES.md](./SECURITY-NOTES.md) — Authentication & credential isolation, threat model, route confinement, and MCP bridge guardrails
+
+## 🙏 References & Acknowledgments
+
+- [CLIProxyAPI](https://github.com/router-for-me/CLIProxyAPI) — Public Antigravity OAuth client & loopback callback paradigm
+- [opencode-antigravity-auth](https://github.com/NoeFabris/opencode-antigravity-auth) — Multi-account Antigravity practices for opencode
+- [OmniRoute](https://github.com/diegosouzapw/OmniRoute) — Antigravity endpoint dispatch & quota semantics
+- [pi-mono](https://github.com/badlogic/pi-mono) — Antigravity rotation and bridge design reference
+
+## 📈 Star History
+
+<a href="https://www.star-history.com/#amlyczz/dsh-agy-link&Date">
+  <picture>
+    <source media="(prefers-color-scheme: dark)" srcset="https://api.star-history.com/svg?repos=amlyczz/dsh-agy-link&type=Date&theme=dark" />
+    <source media="(prefers-color-scheme: light)" srcset="https://api.star-history.com/svg?repos=amlyczz/dsh-agy-link&type=Date" />
+    <img alt="Star History Chart" src="https://api.star-history.com/svg?repos=amlyczz/dsh-agy-link&type=Date" />
+  </picture>
+</a>
+
+## 🤝 Contributors
+
+Thank you to everyone who has submitted PRs, reported issues, verified fixes, or improved documentation! Please review [ARCHITECTURE.md](./ARCHITECTURE.md) before contributing.
+
+<a href="https://github.com/amlyczz/dsh-agy-link/graphs/contributors">
+  <img src="https://contrib.rocks/image?repo=amlyczz/dsh-agy-link" alt="Contributors" />
+</a>
 
 ## ⚠️ Disclaimer
 

@@ -22,6 +22,8 @@ Resolution order (highest first): `DSH_AGY_*` environment variable → runtime o
 | `macFileAuthOnly` | `DSH_AGY_MAC_FILE_AUTH_ONLY` | `false` | macOS opt-in: use file-based isolated pool credentials only and skip all `security` Keychain calls so SecurityAgent never prompts for the login keychain password; disables system-HOME primary account login/activation. Turning it off again does not re-enable accounts it disabled; re-enable them by hand |
 | `respectExternalSignIn` | `DSH_AGY_RESPECT_EXTERNAL_SIGN_IN` | `true` | Preserve unrecognised external consumer standalone `agy` / Desktop sign-ins in Windows Credential Manager and the WSL disk token instead of re-asserting the saved primary over them. **Since v0.6.124 this is on by default**; set it to `false` to restore the earlier behaviour, where the saved primary was re-asserted over such a sign-in. Non-consumer / GCP Pay-as-you-go credentials and idle/drain slot recovery are always protected, whatever this is set to. |
 | `workspaceRoot` | `DSH_AGY_WORKSPACE_ROOT` | `''` (session cwd) | Workspace root passed to agy |
+| `addDirs` | `DSH_AGY_ADD_DIRS` | `[]` | Extra directories always granted to `agy` (`--add-dir` / ACP `additionalDirectories`) |
+| `slashCommandsEnabled` | `DSH_AGY_SLASH_COMMANDS_ENABLED` | `true` | Register the top-level `/a*` shortcut command suite (`/aplan`, `/agoal`, `/acmd`, …; `/agy` always stays; restart required) |
 
 ## Models and effort
 
@@ -32,7 +34,7 @@ Resolution order (highest first): `DSH_AGY_*` environment variable → runtime o
 | `poolWideCatalog` | `DSH_AGY_POOL_WIDE_CATALOG` | `false` | Show the union of models supported by **all** enabled accounts in the picker instead of only the active account's models; `selectAccount(family, model)` then routes automatically to an account that can serve the chosen model (issue #107) |
 | `hiddenModels` | `DSH_AGY_HIDDEN_MODELS` | `[]` | Slugs hidden from the model picker (comma separated). Applied **after** `selectedModels`, so it always wins |
 | `selectedModels` | `DSH_AGY_SELECTED_MODELS` | `[]` | Allow-list: only these slugs appear in the model picker (comma separated). Empty means "no restriction" — every model shows. Written by the tick-list in the settings page; a deselected model still resolves for sessions already using it (issue #131) |
-| `fallbackModels` | `—` | agy 1.5.18 lineup: Gemini 4 Carbon, Gemini 4 Neon, Gemini 4 Hydrogen, Gemini 4 Argon, Gemini 3.8 Flash, Gemini 3.7 Flash, Gemini 3.6 Flash, Gemini 3.1 Pro, Claude Opus 5.5, Claude Sonnet 5.5, Orchestrator | Catalog shown before `agy models` succeeds (signed out or offline); mirrors `agy models` exactly, no retired entries. Not pruned to what Antigravity retired on 2026-11-30: one machine's catalog cannot tell a Pro-tier lineup from every plan's |
+| `fallbackModels` | `—` | agy 1.5.20 lineup: Gemini 4 Neon, Gemini 4 Carbon, Gemini 4 Hydrogen, Orchestrator (Neon/Carbon/Argon), Claude Opus 5.5, Claude Sonnet 5.5 | Catalog shown before `agy models` succeeds (signed out or offline); mirrors `agy models` exactly, no retired entries |
 | `autoFallbackModel` | `DSH_AGY_AUTO_FALLBACK_MODEL` | `false` | Retry on a fallback model when the selected one cannot run |
 | `modelsCacheTtlMs` | `—` | `300000` | Model catalog cache lifetime |
 
@@ -81,6 +83,7 @@ Resolution order (highest first): `DSH_AGY_*` environment variable → runtime o
 | `mediaMaxBytes` | `—` | `10485760` | Per-image size cap |
 | `mediaMaxFileBytes` | `DSH_AGY_MEDIA_MAX_FILE_BYTES` | `20971520` | Per-file byte cap for non-image multimodal attachments (PDF, audio, video; 20 MiB) |
 | `mediaMaxImages` | `—` | `8` | Images per turn |
+| `builtInMediaPreviewOnly` | `DSH_AGY_BUILTIN_MEDIA_ONLY` | `false` | Always preview local media inside DSH (right sidebar / lightbox) and hide host OS "Open"/"Reveal" actions even on desktop/localhost; remote browsers enforce this automatically |
 
 ## MCP and tools
 
@@ -88,6 +91,7 @@ Resolution order (highest first): `DSH_AGY_*` environment variable → runtime o
 | --- | --- | --- | --- |
 | `askTool` | `—` | `false` | Expose the `agy_ask` delegation tool |
 | `mcpBridge` | `DSH_AGY_MCP_BRIDGE` | `false` | Expose the current DSH model step’s tools to agy. Requires a host that supplies the 0.2.2 step tool set. Without a bound step the bridge advertises no tools. |
+| `mcpSchemaDoctor` | `DSH_AGY_MCP_SCHEMA_DOCTOR` | `true` | Auto-wrap third-party `stdio` MCP servers in `agy`'s registry to repair array declarations missing `items` (independent of `mcpBridge`) |
 | `mcpBridgeScope` | `DSH_AGY_MCP_BRIDGE_SCOPE` | `all` | `all` exposes the admitted tools. `host-only` omits basic file and terminal tools such as `read`, `edit` and `bash`. Both respect `mcpToolAllowlist` and keep the host-projected PTC executor `run_code` if allowed. Set the scope in Settings → Runtime controls or the plugin config. |
 | `mcpConfigScope` | `DSH_AGY_MCP_CONFIG_SCOPE` | `global` | `global` / `workspace` / `both` / `acp`. In `acp` mode, pass the bridge directly to each ACP session and leave on-disk MCP registries untouched. CLI fallback does not expose this bridge. |
 | `mcpConfigPath` | `DSH_AGY_MCP_CONFIG_PATH` | `''` | Explicit agy MCP config path |
@@ -155,6 +159,7 @@ In non-interactive `plan` or `accept-edits` mode, directory or file reads outsid
 | `translateSkipSameModel` | `—` | `true` | Skip translation when the reply already came from the translate model |
 | `translateBindConversation` | `—` | `true` | One agy conversation per DSH session, persona sent once |
 | `translateMinIntervalMs` | `—` | `3000` | Minimum spacing between automatic translations |
+| `tslEnabled` | `DSH_AGY_TSL_ENABLED` | `true` | Register the `/tsl` slash command (automatic and per-reply button translation still work when `false`; restart required) |
 
 `translateModel` and `translateEffort` are also editable in **DSH Settings → Antigravity**, on the auto-translate row (two dropdowns next to the on/off control). Leaving them on their default option hands the choice back to the fallback chain above.
 
@@ -190,6 +195,7 @@ normal turn uses. `--json` returns the validated artifact (`path`, `mime`,
 
 | Key | Environment | Default | Description |
 | --- | --- | --- | --- |
+| `btwEnabled` | `DSH_AGY_BTW_ENABLED` | `true` | Register the `/atw` (and legacy `/agy-btw`) side-question command (restart required) |
 | `btwModel` | `DSH_AGY_BTW_MODEL` | (empty) | Antigravity model for `/atw` read-only side questions; empty → `defaultModel` → Gemini 4 Hydrogen → Gemini Flash |
 | `btwEffort` | `DSH_AGY_BTW_EFFORT` | `medium` | Reasoning effort for `/atw` (`medium` balanced, `low` faster, `high` deeper) |
 
@@ -212,8 +218,21 @@ Both are editable in **Settings → Antigravity** (in the `/atw Side Questions` 
 | --- | --- | --- | --- |
 | `showHeaderBadge` | `DSH_AGY_SHOW_HEADER_BADGE` | `true` | Show the AGY status badge in the conversation header toolbar; `false` hides it (the console dialog stays reachable from Settings). On viewports ≤ 680 px the badge label is hidden automatically, leaving the status dot |
 | `showTranslateAction` | `DSH_AGY_SHOW_TRANSLATE_ACTION` | `true` | Show the per-reply "translate to plain language" button; `false` hides only that button, not the translation cards or `/tsl` |
+| `showOrchestration` | `DSH_AGY_SHOW_ORCHESTRATION` | `true` | Show the Orchestration header entry, right-sidebar panel, orchestrator model settings, and `gemini-pro-orchestrator*` picker entries (#258) |
+| `nativeSubagents` | `DSH_AGY_NATIVE_SUBAGENTS` | `true` | Allow AGY native subagent tools (`invoke_subagent`, `define_subagent`, `manage_subagents`, `browser_subagent`) and header activity pill (#258) |
 
 Both are opt-out (only an explicit `false` hides anything), settable from **Settings → Antigravity**, and take effect on the next 3 s status poll without a reload. See `.spec/ui-visibility.md`.
+
+## Routing, AI Credits and Gemini API Keys
+
+| Key | Environment | Default | Description |
+| --- | --- | --- | --- |
+| `useG1Credits` | `DSH_AGY_USE_G1_CREDITS` | `false` | Allow falling back to Antigravity AI Credits when quota buckets are depleted |
+| `authMode` | `DSH_AGY_AUTH_MODE` | `google_pool` | Primary authentication mode: Google Account Pool (`google_pool`), Pool + AI Credits / Gemini Key Waterfall (`pool_fallback`), or isolated Gemini API Key Pool (`gemini_api_key`) |
+| `poolFallbackOrder` | `DSH_AGY_POOL_FALLBACK_ORDER` | `credits_then_key` | Fallback tier order inside `pool_fallback` mode: AI Credits first (`credits_then_key`) or Gemini API Key first (`key_then_credits`) |
+| `poolSelectionPolicy` | `DSH_AGY_POOL_SELECTION_POLICY` | `expiry_first` | Pool candidate ordering strategy: nearest reset expiry first (`expiry_first`) or explicit list priority order (`manual_order`) |
+| `credentialOrder` | `DSH_AGY_CREDENTIAL_ORDER` | `[]` | Unified mixed priority order across OAuth accounts (`accId`) and Gemini API Keys (`gemini_key:<id>`) |
+| `geminiBaseUrl` | `DSH_AGY_GEMINI_BASE_URL` | `''` | Default `GOOGLE_GEMINI_BASE_URL` endpoint override for Gemini API Key runs when a key entry does not define its own |
 
 ## Diagnostics
 
@@ -222,9 +241,3 @@ Both are opt-out (only an explicit `false` hides anything), settable from **Sett
 | `logRetentionDays` | `DSH_AGY_LOG_RETENTION_DAYS` | `7` | Host log retention |
 | `disableTelemetry` | `DSH_AGY_DISABLE_TELEMETRY` | `true` | Disable outbound telemetry |
 | `autoCompactOverride` | `DSH_AGY_AUTO_COMPACT_OVERRIDE` | `''` | Override agy auto-compact threshold (`AGY_CLI_AUTO_COMPACT_OVERRIDE`, e.g. `'80%'`, `'800K'`, `'700000'`; empty = default) |
-| `useG1Credits` | `DSH_AGY_USE_G1_CREDITS` | `false` | Allow falling back to Antigravity AI Credits when quota buckets are depleted |
-| `authMode` | `DSH_AGY_AUTH_MODE` | `google_pool` | Primary authentication mode: Google Account Pool (`google_pool`), Pool + AI Credits / Gemini Key Waterfall (`pool_fallback`), or isolated Gemini API Key Pool (`gemini_api_key`) |
-| `poolFallbackOrder` | `DSH_AGY_POOL_FALLBACK_ORDER` | `credits_then_key` | Fallback tier order inside `pool_fallback` mode: AI Credits first (`credits_then_key`) or Gemini API Key first (`key_then_credits`) |
-| `poolSelectionPolicy` | `DSH_AGY_POOL_SELECTION_POLICY` | `expiry_first` | Pool candidate ordering strategy: nearest reset expiry first (`expiry_first`) or explicit list priority order (`manual_order`) |
-| `credentialOrder` | `DSH_AGY_CREDENTIAL_ORDER` | `[]` | Unified mixed priority order across OAuth accounts (`accId`) and Gemini API Keys (`gemini_key:<id>`) |
-| `geminiBaseUrl` | `DSH_AGY_GEMINI_BASE_URL` | `''` | Default `GOOGLE_GEMINI_BASE_URL` endpoint override for Gemini API Key runs when a key entry does not define its own |

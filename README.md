@@ -6,6 +6,9 @@
 
 <p align="center">
   <a href="https://www.npmjs.com/package/dsh-agy-link"><img src="https://img.shields.io/npm/v/dsh-agy-link?color=cb3837&label=npm&logo=npm" alt="npm"/></a>
+  <a href="https://www.npmjs.com/package/dsh-agy-link"><img src="https://img.shields.io/npm/dm/dsh-agy-link?color=2563eb&label=downloads" alt="npm downloads"/></a>
+  <a href="https://github.com/amlyczz/dsh-agy-link/stargazers"><img src="https://img.shields.io/github/stars/amlyczz/dsh-agy-link?style=flat&logo=github&color=f59e0b" alt="GitHub stars"/></a>
+  <a href="https://github.com/amlyczz/dsh-agy-link/network/members"><img src="https://img.shields.io/github/forks/amlyczz/dsh-agy-link?style=flat&logo=github" alt="GitHub forks"/></a>
   <a href="https://github.com/amlyczz/dsh-agy-link/actions/workflows/ci.yml"><img src="https://github.com/amlyczz/dsh-agy-link/actions/workflows/ci.yml/badge.svg" alt="CI"/></a>
   <img src="https://img.shields.io/badge/license-MIT-lightgrey" alt="MIT"/>
   <img src="https://img.shields.io/badge/node-%3E%3D24-green" alt="node"/>
@@ -27,20 +30,22 @@
 把 **Google Antigravity 模型接入 DeepSeek Harness（DSH）** —— 支持**按模型族独立路由的多账号智能池化**、**CLI 优先官方多 Bucket 配额监控（5 小时滚动 + 7 天周额度 + Argon 独立周池）**、**短进程 `-p` 与持久化 `agy acp` 双传输模式**、**浏览器免粘贴一键登录**、**对话内生图（`agy_image` / `/agy image` / `dsh-agy-image`）**、**多模态附件与 Generative UI 内嵌渲染**，以及**多账号定制生态白名单同步**。由官方未修改的 `agy` CLI 驱动，完整支持流式输出、思考折叠、原生工具卡片与 1M 物理上下文精确计量。
 
 <p align="center">
-  <img src="./docs/assets/console.png" alt="Antigravity 4 标签管理控制台 - 账号池与多 Bucket 配额监控" width="760" />
+  <img src="./docs/assets/console.png" alt="Antigravity 4 标签管理控制台 — 多账号池、三级瀑布流路由与多 Bucket 配额监控" width="760" />
 </p>
 <p align="center">
-  <img src="./docs/assets/model-picker.png" alt="DSH 模型选择器中的 Antigravity (agy 1.5.16) 模型列表" width="240" />
+  <img src="./docs/assets/model-picker.png" alt="DSH 模型选择器中的 Antigravity (agy 1.5.20+) 模型列表" width="240" />
   &nbsp;&nbsp;
   <img src="./docs/assets/models-orchestrator.png" alt="模型与编排器（Orchestrator Planner/Executor）配置" width="520" />
 </p>
 <p align="center">
-  <img src="./docs/assets/settings.png" alt="功能与界面标签页：/tsl、生图、/atw 旁路提问与 /a* 快捷命令" width="380" />
+  <img src="./docs/assets/settings.png" alt="功能与界面标签页：/tsl、生图、/atw 旁路提问、/a* 快捷命令与 UI 开关" width="380" />
   &nbsp;&nbsp;
-  <img src="./docs/assets/runtime-ecosystem.png" alt="运行与生态标签页：ACP 状态、反向 MCP 桥与定制生态同步" width="380" />
+  <img src="./docs/assets/runtime-ecosystem.png" alt="运行与生态标签页：ACP 状态、反向 MCP 桥、定制生态同步与对话存储管理" width="380" />
 </p>
 <p align="center">
-  <img src="./docs/assets/btw-dock.png" alt="/atw 输入框上方流式只读旁路问答卡片" width="540" />
+  <img src="./docs/assets/btw-dock.png" alt="/atw 输入框上方流式只读旁路问答卡片" width="440" />
+  &nbsp;&nbsp;
+  <img src="./docs/assets/orchestration.png" alt="Orchestrator 右栏编排视图：双席位、计划、待办、子代理与 1M 用量" width="310" />
 </p>
 <p align="center">
   <img src="./docs/assets/token-usage.png" alt="原生上下文缓存与 Token 用量统计" width="330" />
@@ -64,17 +69,17 @@
 
 ---
 
-## 🌟 核心能力：多账号池化与风控防封
+## 🌟 核心能力：多账号池化、三级瀑布流与风控防封
 
-拥有多个 Google Antigravity / Gemini 账号？**dsh-agy-link 让多账号管理自动化、可视化且风控友好**：
+拥有多个 Google Antigravity / Gemini 账号或 API Key？**dsh-agy-link 让多凭证调度自动化、可视化且风控友好**：
 
-- 👥 **多账号池化与独立沙箱**：在 DSH 内添加任意数量的 Google 账号，每个备用账号拥有独立 HOME 目录沙箱与 `0600` 原子化凭证（带 `.bak` 自愈备份）。Windows 上以「身份级引用计数租约」接管机器级 `gemini:antigravity` 凭据槽，**同一账号的多会话并行运行**，仅跨账号切换时短暂串行交接。
-- ⚡ **按模型族独立切换与冷却 (`Gemini` / `Argon` / `Claude` / `GPT-OSS`)**：控制台每个模型族独立显示「设为当前 / 当前使用」并支持独立冷却与清除冷却；某个模型族限流不影响其余模型族正常调度。
-- 🔄 **顺序耗尽 & 到期优先轮换**：支持 `sequential`（顺次耗尽）与 `round-robin`（轮询均衡）调度；触发 429 或额度耗尽时自动平滑接力至重置窗口最早到期的可用账号，对话不中断。
+- 👥 **多账号池化与独立沙箱**：在 DSH 内添加任意数量的 Google OAuth 账号与 Gemini API Key 凭证卡片，每个备用账号拥有独立 HOME 目录沙箱与 `0600` 原子化凭证（带 `.bak` 自愈备份）。Windows 上以「身份级引用计数租约」接管机器级 `gemini:antigravity` 凭据槽，**同一账号的多会话并行运行**，仅跨账号切换时短暂串行交接。
+- ⚡ **按模型族独立切换与冷却 (`Gemini` / `Argon` / `Claude` / `GPT-OSS`)**：控制台每个模型族独立显示「当前使用 / 预计使用 / 设为当前」并支持独立冷却与清除冷却；某个模型族限流不影响其余模型族正常调度。
+- 🔄 **三级瀑布流与凭证混排调度 (`google_pool` / `pool_fallback` / `gemini_api_key`)**：支持 `expiry_first`（快过期优先）与 `manual_order`（严格按 `credentialOrder` OAuth + API Key 混排顺次切换）策略；L1 免费配额耗尽后可按 `credits_then_key` / `key_then_credits` 顺序平滑瀑布流降级至 L2 **AI Credits**（`useG1Credits` / `/agy credits`）或 L3 **Gemini API Key 备用池**，配合 **配额重置卡**（`/agy reset-card`）与 `RoutingChangeBus` 实时唤醒，对话不中断。
 - 📊 **CLI 优先多 Bucket 配额监控与自动预热**：默认通过官方 `agy -p /usage` 采集配额（`quotaViaCli: true`），同时展示 **5 小时额度**、**周额度**（以及服务端上报时的 **Argon 独立周池**）与消耗节奏指示；支持单账号/一键预热及宿主驱动的持久化预热进度条，可按需开启到达重置窗口自动预热（`autoWarmup`）。
 - 🧠 **抖动安全鉴权与风控熔断**：基于 agy 运行日志的 `keyringAuth` 传输证据精准区分代理抖动（自动按 `NETWORK` 重试）与真实登出（粘性 `authRequired` 需二次确认），绝不误伤健康账号；遇 `TOS_VIOLATION` 立即隔离该账号并停止自动故障转移，防止连坐封号。
-- 🔑 **浏览器免粘贴 OAuth 与 Token 导入**：支持一键唤起系统浏览器回环自动捕获凭证（含手动回调粘贴兜底）及 `refresh_token` / Token JSON 直接导入。
-- 🌐 **独立账号代理**：每个账号可单独配置 HTTP(S) / SOCKS 代理，未配置时回退全局代理或自动探测系统代理。
+- 🔑 **浏览器免粘贴 OAuth、Token 与 API Key 导入**：控制台统一三标签添加弹窗，支持一键唤起系统浏览器 PKCE 回环捕获凭证（含手动回调粘贴兜底）、`refresh_token` / Token JSON 直接导入以及多 Gemini API Key 管理。
+- 🌐 **独立账号代理**：每个 OAuth 账号与 API Key 均可单独配置 HTTP(S) / SOCKS 代理，未配置时回退全局代理或自动探测系统代理。
 
 ---
 
@@ -83,18 +88,18 @@
 | 能力 | 说明 |
 | --- | --- |
 | 🎨 **官方专属品牌与 4 标签控制台** | `assets/icon.svg` 矢量微标自适应深浅主题；顶部 `AGY · 别名` 徽标弹窗与「设置 → 插件 → Antigravity」共用 **账号与配额 / 模型与编排 / 功能与界面 / 运行与生态** 4 标签控制台，窄屏自动切换全屏抽屉并支持触控重排 |
-| 📋 **按账号真实模型目录与编排器配置** | 同步 `agy 1.5.16`（含 `Gemini 4 Carbon` 与 `Orchestrator`）模型目录，提供允许清单勾选（`selectedModels`）、`poolWideCatalog` 并集路由、动态思考档自愈，以及 Orchestrator 上级 Planner / 下级 Executor 独立模型配置 |
-| 🛡️ **4 档权限模式、OS 沙箱与反向 MCP 桥** | 支持 `skip`、`auto`、`accept-edits`、`plan`（`/aplan` 单次只读守卫）与 `--sandbox`；`mcpBridge` 支持按当前会话与模型步骤调用 DSH 已开放的工具。详见[桥接配置](docs/CONFIGURATION.md) |
-| ⚡ **默认持久化 `agy acp` / CLI (`-p`) 双传输** | 默认开启持久化 `agy acp` stdio JSON-RPC 会话池（主回合与 `isAux` 辅助请求均复用，临时辅助会话自动 `session/close`，流前异常无缝回退 `cli`）；后台 `/usage` 配额刷新自动避让活跃对话回合 |
-| 🃏 **全链路工具卡片与 Generative UI** | 镜像 Terminal / Diff / Read / Search / MCP（含 `alwaysLoad` 直调拆解）卡片，并为 `swarm`、`run_workflow`、`schedule`、`manage_task`、子代理与 `image-generator` 提供专属卡片；工具结果会剥离 agy 状态信封、解出 MCP `CallToolResult` 载荷（含内联图片）；支持 `<agent-embed>` 严格 CSP 沙箱微件 |
-| 🧭 **Orchestrator 编排页（右栏）** | 新增「编排」页与头部入口：两个席位卡（planner / executor 及其模型、调用次数、最近上下文）、planner 的计划（Markdown 渲染）、`update_steps` 待办、子代理与后台任务、按席位着色的工具步骤流，以及本轮 token 与真实上下文窗口；每张工具卡同时显示席位徽章，便于分辨同一轮里哪个模型在动手 |
-| 🎬 **多模态附件与内联播放** | 通过 `--add-dir` 安全暂存 **图片、PDF、音频、视频** 附件（非图单文件默认上限 `mediaMaxFileBytes` 20 MiB）；聊天内支持图片全屏灯箱、视频预览、**内联 `<audio>` 播放器**、Mermaid 图表、交互决策芯片与上下文压缩卡 |
+| 📋 **按账号真实模型目录与编排器配置** | 同步 `agy 1.5.20+`（含 `Gemini 4 Neon / Carbon / Hydrogen`、`Orchestrator` 与 `Claude Opus/Sonnet 5.5`）模型目录，提供允许清单勾选（`selectedModels`）、`poolWideCatalog` 并集路由、动态思考档自愈，以及 Orchestrator 上级 Planner / 下级 Executor 独立模型配置 |
+| 🛡️ **4 档权限、OS 沙箱、反向 MCP 桥与提问直连** | 支持 `skip`、`auto`、`accept-edits`、`plan`（`/aplan` 单次只读守卫）与 `--sandbox`；`mcpBridge` 支持 `global/workspace/both/acp`（ACP 会话级直传）、DSH 0.2.3+ 持久化 PTC `run_code` 桥接、超长工具名自动压缩与独立 `mcpSchemaDoctor`；`askQuestionBridge` 将 CLI `ask_question` 与 MCP `ask_user_question` 直接桥接至 DSH 原生交互提问卡片。详见[桥接配置](docs/CONFIGURATION.md) |
+| ⚡ **默认持久化 `agy acp` / CLI (`-p`) 双传输** | 默认开启持久化 `agy acp` stdio JSON-RPC 会话池（主回合与 `isAux` 辅助请求均复用，支持在途非守护后台任务/子代理/Swarm 自动异步保活并在人工 steer 时立即让行，流前异常无缝回退 `cli`）；后台 `/usage` 配额刷新自动避让活跃对话回合 |
+| 🃏 **全链路工具卡片与 Generative UI** | 镜像 Terminal / Diff / Read / Search / MCP（含 `alwaysLoad` 阈值调控与直调拆解）卡片，并为 `swarm`、`run_workflow`、`schedule`、`manage_task`、子代理与 `image-generator` 提供专属卡片；工具结果会剥离 agy 状态信封、解出 MCP `CallToolResult` 载荷（含内联图片）；支持 `<agent-embed>` 严格 CSP 沙箱微件 |
+| 🧭 **Orchestrator 编排页（右栏）** | 新增「编排」页与头部入口：两个席位卡（planner / executor 及其模型、调用次数、最近上下文）、planner 的计划（Markdown 渲染）、`update_steps` 待办、子代理与后台任务、按席位着色的工具步骤流，以及本轮 token 与真实上下文窗口；支持 `showOrchestration` / `nativeSubagents` 一键显隐与禁用 |
+| 🎬 **多模态附件、内联播放与远程内置预览** | 通过 `--add-dir` / `addDirs` 安全暂存 **图片、PDF、音频、视频** 附件（非图单文件默认上限 `mediaMaxFileBytes` 20 MiB）；聊天内支持图片全屏灯箱、视频预览、**内联 `<audio>` 播放器**、Mermaid 图表、交互决策芯片与上下文压缩卡；支持 `builtInMediaPreviewOnly` 仅内置预览（远程浏览器自动强制启用） |
 | 📊 **原生上下文缓存与 1M 计量** | 无损映射 `cache_read_tokens`、思考 token 与 1M 物理上下文负载计量；超长上下文自动采用 8:2 掐头去尾并按阈值切为临时 `.md` 分页读取 |
 | 🎨 **对话内生图与命令行生图** | 注册 `agy_image` DSH 工具（`imageTool: true`）、`/agy image` 命令、`image-generator` 卡片与 `dsh-agy-image` CLI；默认 `gemini-4-hydrogen`（下架的 `gemini-3.8-flash` 只在更旧的 agy 目录里才会被选到），均衡 `medium` 思考档 |
-| 🗣 **`/tsl` 大白话翻译 & `/atw` 旁路提问** | `/tsl` 每会话 1:1 绑定持久化译文卡片（支持替换原文）；`/atw` 在输入框上方悬浮流式只读问答卡片（SSE 推送 + 只读工具步骤 + 追问线程，不打断主回合、不污染会话历史） |
-| 🧩 **多账号定制生态清点与同步** | 查看/开关主账号 `plugins`，清点 `mcp` / `skills` / `rules` / `agents`，并按白名单镜像同步至隔离账号池（严格排除凭据、私钥与钥匙串） |
-| ⚡ **全量 `/a*` 快捷斜杠命令族** | 一级命令 `/aplan`、`/agoal`、`/agrill`、`/aboost`、`/aswarm`、`/ateamwork`、`/aschedule`、`/abrowser`、`/acmd`（支持 ACP `available_commands_update` 清单查验与首行索引 0 保序直发主会话），元操作 `/acompact`、`/afork`、`/alearn`、`/atw` |
-| 🌐 **四语国际化与 UI 开关** | 原生接入 `zh` / `en` / `es` / `pt-BR` 四语言字典；提供 `showHeaderBadge` 与 `showTranslateAction` opt-out 可见性开关 |
+| 🗣 **`/tsl` 大白话翻译 & `/atw` 旁路提问** | `/tsl`（`tslEnabled` 可开关）每会话 1:1 绑定持久化译文卡片（支持替换原文）；`/atw`（`btwEnabled` 可开关）在输入框上方悬浮流式只读问答卡片（SSE 推送 + 多线程切换 + 只读工具步骤，不打断主回合、不污染会话历史） |
+| 🧩 **定制生态同步与对话存储清理** | 查看/开关主账号 `plugins`，清点 `mcp` / `skills` / `rules` / `agents`，并按白名单镜像同步至隔离账号池（严格排除凭据、私钥与钥匙串）；支持 `/agy conversations` 与控制台内检查、清理与压缩本地对话占用 |
+| ⚡ **全量 `/a*` 快捷斜杠命令族** | 一级命令 `/aplan`、`/agoal`、`/agrill`、`/aboost`、`/aswarm`、`/ateamwork`、`/aschedule`、`/abrowser`、`/acmd`（支持 ACP `available_commands_update` 清单查验与首行索引 0 保序直发主会话），元操作 `/acompact`、`/afork`、`/alearn`、`/atw`（均可通过 `slashCommandsEnabled` 开关） |
+| 🌐 **四语国际化与 UI 开关** | 原生接入 `zh` / `en` / `es` / `pt-BR` 四语言字典；提供 `showHeaderBadge`、`showTranslateAction`、`showOrchestration` 与 `nativeSubagents` opt-out 开关 |
 
 ---
 
@@ -198,10 +203,10 @@ dsh plugin --profile web add dsh-agy-link
 ### 常用 `/agy` 斜杠命令
 | 分组 | 命令 |
 | --- | --- |
-| **状态与号池** | `/agy status` · `/agy pool` · `/agy add-account [alias]` · `/agy use <id> [family]` · `/agy enable-account` / `disable-account` / `remove-account` · `/agy refresh-quota` · `/agy clear-cooldown` · `/agy models` |
+| **状态、号池与路由** | `/agy status` · `/agy pool` · `/agy add-account [alias]` · `/agy use <id> [family]` · `/agy enable-account` / `disable-account` / `remove-account` · `/agy refresh-quota` · `/agy clear-cooldown` · `/agy credits` · `/agy reset-card` · `/agy auth-mode` · `/agy pool-policy` · `/agy fallback-order` · `/agy gemini-key` · `/agy models` |
 | **认证登录** | `/agy auth [id\|alias\|email]` · `/agy auth-status` · `/agy auth-code <code>` · `/agy import <refresh_token_or_json> [alias]` |
-| **运行与安全** | `/agy mode <skip\|auto\|plan\|accept-edits>` · `/agy sandbox [on\|off]` · `/agy transport [cli\|acp\|status]` · `/agy agent [name\|off]` · `/agy settings [show\|<json_or_path>\|clear]` · `/agy effort <low\|medium\|high\|xhigh\|max\|default>` · `/agy workspace [path]` |
-| **生态与目标** | `/agy plugins [list\|enable <id>\|disable <id>]` · `/agy mcp` · `/agy skills` · `/agy agents [list\|use <name>\|off]` · `/agy sync-ecosystem` · `/agy goal [status\|set\|edit\|pause\|resume\|complete\|clear]` · `/agy session [info\|clear]` |
+| **运行与安全** | `/agy mode <skip\|auto\|plan\|accept-edits>` · `/agy sandbox [on\|off]` · `/agy transport [cli\|acp\|status]` · `/agy agent [name\|off]` · `/agy settings [show\|<json_or_path>\|clear]` · `/agy effort <low\|medium\|high\|xhigh\|max\|default>` · `/agy workspace [path]` · `/agy add-dir` |
+| **生态、存储与目标** | `/agy plugins [list\|enable <id>\|disable <id>]` · `/agy mcp` · `/agy skills` · `/agy agents [list\|use <name>\|off]` · `/agy sync-ecosystem` · `/agy conversations [list\|clean\|compact]` · `/agy goal [status\|set\|edit\|pause\|resume\|complete\|clear]` · `/agy session [info\|clear]` |
 | **工作流桥接** | `/agy btw <问题>`（只读旁路提问）· `/agy fork [list\|restore <id>\|<提示>]`（分支快照与回溯）· `/agy grill [主题]` / `/agy grill-me`（结构化需求对齐追问）· `/agy learn [--apply] [焦点]`（沉淀 Skill/Rule 到 `.agents/`）· `/agy compact [焦点]`（压缩摘要并重置绑定）· `/agy doctor` |
 | **顶级 `/a*` 快捷命令（直入会话）** | `/aplan [任务]`（单轮只读）· `/agoal <目标\|status\|...>`（立项并开跑）· `/agrill [主题]` · `/aboost [任务]` · `/aswarm <任务>` · `/ateamwork <任务>` · `/aschedule <指令>` · `/abrowser <任务>` · `/acmd </命令\|list>`。**仅 Antigravity 会话可用**；其他 provider 的会话会返回「需先切换到 Antigravity」的说明卡（`/agy ...` 命令不受限制） |
 | **顶级 `/a*` 快捷命令（旁路/元操作）** | `/atw <问题>`（只读旁路问答卡片）· `/tsl`（大白话翻译）· `/acompact [焦点]` · `/afork [...]` · `/alearn [--apply] [焦点]` |
@@ -293,6 +298,28 @@ DSH 切换模型前会先用当前会话原本的模型执行上下文压缩；�
 - [opencode-antigravity-auth](https://github.com/NoeFabris/opencode-antigravity-auth) — opencode 平台的多账号实践
 - [OmniRoute](https://github.com/diegosouzapw/OmniRoute) — Antigravity 端点分发与配额语义
 - [pi-mono](https://github.com/badlogic/pi-mono) — Antigravity 轮换与桥接设计参考
+
+---
+
+## 📈 Star 趋势
+
+<a href="https://www.star-history.com/#amlyczz/dsh-agy-link&Date">
+  <picture>
+    <source media="(prefers-color-scheme: dark)" srcset="https://api.star-history.com/svg?repos=amlyczz/dsh-agy-link&type=Date&theme=dark" />
+    <source media="(prefers-color-scheme: light)" srcset="https://api.star-history.com/svg?repos=amlyczz/dsh-agy-link&type=Date" />
+    <img alt="Star History Chart" src="https://api.star-history.com/svg?repos=amlyczz/dsh-agy-link&type=Date" />
+  </picture>
+</a>
+
+---
+
+## 🤝 贡献者
+
+感谢每一位提交 PR、反馈问题、测试验证或协助完善文档的社区贡献者！欢迎在参与贡献前先阅读 [架构与开发门禁](./docs/ARCHITECTURE.md)。
+
+<a href="https://github.com/amlyczz/dsh-agy-link/graphs/contributors">
+  <img src="https://contrib.rocks/image?repo=amlyczz/dsh-agy-link" alt="Contributors" />
+</a>
 
 ---
 
