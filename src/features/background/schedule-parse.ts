@@ -387,8 +387,14 @@ export function matchesTimerCondition(condition: string, sender: string | undefi
   if (cond.toLowerCase() === 'any') return true
   if (!sender) return false
   const normSender = sender.trim().toLowerCase()
+  if (normSender === '') return false
   const normCond = cond.toLowerCase()
-  return normSender === normCond || normSender.endsWith('/' + normCond) || normSender.includes(normCond)
+  return (
+    normSender === normCond ||
+    normSender.endsWith('/' + normCond) ||
+    normCond.endsWith('/' + normSender) ||
+    normSender.includes(normCond)
+  )
 }
 
 export function buildWakeupMessageText(items: readonly WakeNoticeItem[]): { summary: string; text: string } {

@@ -6,12 +6,13 @@ import type { AgyEvent } from '../../common/types.ts'
 import type { ResolvedBackgroundWork } from '../../common/background-types.ts'
 import { findBrainDir } from '../../runtime/agy/db/paths.ts'
 import { pick, unwrapMcpTool } from '../../provider/mirror/args.ts'
-import { matchesTimerCondition } from '../background/schedule-parse.ts'
 import { createTranscriptCursor, fileSizeOrZero, type TranscriptCursor } from '../subagent/transcript-cursor.ts'
 import { isScheduleToolName, scheduleDurationSeconds } from './turn.ts'
 import {
   baselineDiskMessages,
+  cancelMatchingSchedules as cancelPendingScheduleEntries,
   classifyTranscriptRunningTask,
+  expirePendingSchedules,
   extractSubagentIdFromText,
   extractTaskToken,
   hasCronInput,
@@ -24,11 +25,15 @@ import {
   readTaskTail,
   readTranscriptEntries,
   readUnseenBrainMessages,
+  reconcileTranscriptSchedule,
+  resolveScheduleByToken,
   SERVER_RESTART_RE,
   stringListArg,
   swarmSpawnedNames,
   TERMINAL_TASK_LOG_RE,
   updateDaemonCommandsFromPlanner,
+  type PendingScheduleEntry,
+  type TranscriptScheduleMeta,
 } from './bg-hold-fs.ts'
 
 const CMD_OR_WORKFLOW_TOOLS = new Set(['run_command', 'bash', 'execute_command', 'ops_bash', 'sh', 'shell', 'run_workflow'])
@@ -74,8 +79,10 @@ export class AcpAsyncHoldTracker {
   private swarmWaitCalledInWave = false
 
   private readonly openAsyncTools = new Map<string, string>()
-  private readonly pendingSchedules = new Map<string, { stepKey: string; taskToken?: string; deadlineMs: number; condition: string }>()
+  private readonly pendingSchedules = new Map<string, PendingScheduleEntry>()
   private readonly resolvedSchedules = new Set<string>()
+  private readonly resolvedScheduleTokens = new Set<string>()
+  private readonly transcriptSchedules: TranscriptScheduleMeta[] = []
 
   private sawSubagentSpawnInTurn = false
   private serverRestarted = false
@@ -137,12 +144,7 @@ export class AcpAsyncHoldTracker {
       if (action === 'kill' && !failed && taskToken) {
         this.killedTasks.add(taskToken)
         this.pendingTasks.delete(taskToken)
-        for (const [k, s] of [...this.pendingSchedules.entries()]) {
-          if (k === taskToken || s.taskToken === taskToken) {
-            this.pendingSchedules.delete(k)
-            this.resolvedSchedules.add(s.stepKey)
-          }
-        }
+        resolveScheduleByToken(this.pendingSchedules, this.resolvedSchedules, this.resolvedScheduleTokens, taskToken)
       }
       return
     }
@@ -233,12 +235,14 @@ export class AcpAsyncHoldTracker {
           const duration = scheduleDurationSeconds(input)
           if (duration > 0) {
             const cond = pick(input, 'TimerCondition', 'timer_condition') ?? 'never'
+            const prompt = normalizeCommandText(pick(input, 'Prompt', 'prompt') ?? '')
             const schedToken = parseBackgroundHandoff(output, this.sid)?.taskToken ?? extractTaskToken(output)
             const key = schedToken ?? ev.stepKey
             this.resolvedSchedules.delete(ev.stepKey)
             this.pendingSchedules.set(key, {
               stepKey: ev.stepKey,
               ...(schedToken ? { taskToken: schedToken } : {}),
+              ...(prompt !== '' ? { prompt } : {}),
               deadlineMs: this.now() + duration * 1000,
               condition: cond,
             })
@@ -279,36 +283,40 @@ export class AcpAsyncHoldTracker {
     }
   }
 
-  private cancelMatchingSchedules(senderOrId: string | undefined): void {
-    for (const [k, s] of [...this.pendingSchedules.entries()]) {
-      if (matchesTimerCondition(s.condition, senderOrId)) {
-        this.pendingSchedules.delete(k)
-        this.resolvedSchedules.add(s.stepKey)
-      }
-    }
+  private cancelMatchingSchedules(senderOrId: string | undefined, eventTimeMs?: number): number {
+    return cancelPendingScheduleEntries(
+      this.pendingSchedules,
+      this.resolvedSchedules,
+      this.resolvedScheduleTokens,
+      this.pendingTasks,
+      senderOrId,
+      eventTimeMs,
+    )
   }
 
   private markDaemonTask(token: string | undefined): void {
     if (!token) return
     this.daemonTasks.add(token)
     this.pendingTasks.delete(token)
+    resolveScheduleByToken(this.pendingSchedules, this.resolvedSchedules, this.resolvedScheduleTokens, token)
   }
 
-  private markTaskCompleted(taskToken: string, senderOrLabel?: string): boolean {
+  private markTaskCompleted(taskToken: string, senderOrLabel?: string, eventTimeMs?: number): boolean {
     if (this.daemonTasks.has(taskToken) || this.killedTasks.has(taskToken)) return false
-    const wasPending = this.pendingTasks.delete(taskToken)
+    const wasPendingTask = this.pendingTasks.delete(taskToken)
+    const wasPendingSchedule = resolveScheduleByToken(this.pendingSchedules, this.resolvedSchedules, this.resolvedScheduleTokens, taskToken)
     const alreadyDone = this.completedTasks.has(taskToken)
     this.completedTasks.add(taskToken)
-    this.cancelMatchingSchedules(senderOrLabel ?? taskToken)
-    if (wasPending && !alreadyDone) {
+    const cancelled = this.cancelMatchingSchedules(senderOrLabel ?? taskToken, eventTimeMs)
+    if ((!alreadyDone && (wasPendingTask || wasPendingSchedule)) || cancelled > 0) {
       this.lastCompletionSeq = ++this.seq
-      this.completedLabels.push(taskToken)
+      this.completedLabels.push(!alreadyDone && (wasPendingTask || wasPendingSchedule) ? taskToken : 'schedule')
       return true
     }
     return false
   }
 
-  private resolveCompletionSignal(sender: string | undefined, content: string): boolean {
+  private resolveCompletionSignal(sender: string | undefined, content: string, eventTimeMs?: number): boolean {
     if (SERVER_RESTART_RE.test(content)) {
       this.serverRestarted = true
       this.pendingTasks.clear()
@@ -325,7 +333,7 @@ export class AcpAsyncHoldTracker {
       /Task id\s+"[^"]*?(task-\d+)"\s+finished/i.exec(content)?.[1]?.toLowerCase() ??
       /\b(task-\d+)\b[^\n]{0,80}\b(?:finished|exited|completed|timed out)/i.exec(content)?.[1]?.toLowerCase()
     const taskToken = taskFromSender ?? taskFromContent
-    if (taskToken) return this.markTaskCompleted(taskToken, sender ?? taskToken)
+    if (taskToken) return this.markTaskCompleted(taskToken, sender ?? taskToken, eventTimeMs)
 
     let changed = false
     const senderLeaf = sender ? (sender.includes('/') ? sender.slice(sender.lastIndexOf('/') + 1) : sender).trim() : ''
@@ -346,7 +354,7 @@ export class AcpAsyncHoldTracker {
           this.completedSubagents.add(subId)
           this.lastCompletionSeq = ++this.seq
           this.completedLabels.push(`subagent ${subId}`)
-          this.cancelMatchingSchedules(sender ?? subId)
+          this.cancelMatchingSchedules(sender ?? subId, eventTimeMs)
           changed = true
         }
       }
@@ -375,21 +383,15 @@ export class AcpAsyncHoldTracker {
       if (matchedWorker || hadWait) {
         this.lastCompletionSeq = ++this.seq
         this.completedLabels.push(senderLeaf || 'swarm')
-        this.cancelMatchingSchedules(sender)
+        this.cancelMatchingSchedules(sender, eventTimeMs)
         changed = true
       }
     }
 
-    if (sender) {
-      for (const [k, s] of [...this.pendingSchedules.entries()]) {
-        if (matchesTimerCondition(s.condition, sender)) {
-          this.pendingSchedules.delete(k)
-          this.resolvedSchedules.add(s.stepKey)
-          this.lastCompletionSeq = ++this.seq
-          this.completedLabels.push('schedule')
-          changed = true
-        }
-      }
+    if (sender && this.cancelMatchingSchedules(sender, eventTimeMs) > 0) {
+      this.lastCompletionSeq = ++this.seq
+      this.completedLabels.push('schedule')
+      changed = true
     }
     return changed
   }
@@ -422,6 +424,39 @@ export class AcpAsyncHoldTracker {
     if (!this.baselined) this.baseline(false)
 
     let changed = false
+    const nowMs = this.now()
+    const entries = readTranscriptEntries(this.brainDir, this.transcriptCursor)
+    if (entries.length > 0) {
+      changed = true
+      for (const entry of entries) {
+        if (entry.type === 'PLANNER_RESPONSE') {
+          const allNonHold = updateDaemonCommandsFromPlanner(entry.toolCalls, this.daemonCommands, this.scheduleReleaseArmed, CMD_OR_WORKFLOW_TOOLS, this.transcriptSchedules, entry.createdAtMs)
+          if (allNonHold !== null) this.lastPlannerAllBgNonHold = allNonHold
+        } else if (entry.type === 'GENERIC') {
+          if (entry.status === 'RUNNING') {
+            const classified = classifyTranscriptRunningTask(entry.content, this.sid, this.daemonTasks, this.daemonCommands, this.lastPlannerAllBgNonHold, this.openAsyncTools, this.transcriptSchedules, this.scheduleReleaseArmed, entry.createdAtMs)
+            if (classified?.kind === 'daemon') this.markDaemonTask(classified.token)
+            else if (classified?.kind === 'schedule') {
+              reconcileTranscriptSchedule(classified, {
+                pendingSchedules: this.pendingSchedules, resolvedSchedules: this.resolvedSchedules, resolvedScheduleTokens: this.resolvedScheduleTokens,
+                daemonTasks: this.daemonTasks, killedTasks: this.killedTasks, completedTasks: this.completedTasks, nowMs,
+              })
+            } else if (classified?.kind === 'task' && !this.killedTasks.has(classified.token) && !this.completedTasks.has(classified.token) && !this.resolvedScheduleTokens.has(classified.token)) {
+              this.pendingTasks.add(classified.token)
+            }
+          } else if (entry.content.includes('Created the following subagent')) {
+            const subId = extractSubagentIdFromText(entry.content)
+            if (subId && !this.baselineSubagents.has(subId) && !this.killedSubagents.has(subId) && !this.completedSubagents.has(subId)) {
+              this.sawSubagentSpawnInTurn = true
+              this.pendingSubagents.add(subId)
+            }
+          }
+        } else if (entry.type === 'SYSTEM_MESSAGE') {
+          const sender = /sender=([^\s\n>]+)/i.exec(entry.content)?.[1]?.trim()
+          this.resolveCompletionSignal(sender, entry.content, entry.createdAtMs)
+        }
+      }
+    }
 
     for (const [subId, state] of readSubagentDescriptorStates(this.brainDir)) {
       if (this.killedSubagents.has(subId)) continue
@@ -442,52 +477,22 @@ export class AcpAsyncHoldTracker {
     }
 
     for (const msg of readUnseenBrainMessages(this.brainDir, this.seenMessageKeys)) {
-      if (this.resolveCompletionSignal(msg.sender, msg.content)) {
-        changed = true
-      } else if (msg.taskFromMsg && this.markTaskCompleted(msg.taskFromMsg, msg.sender ?? msg.taskFromMsg)) {
-        changed = true
-      }
+      if (this.resolveCompletionSignal(msg.sender, msg.content)) changed = true
+      else if (msg.taskFromMsg && this.markTaskCompleted(msg.taskFromMsg, msg.sender ?? msg.taskFromMsg)) changed = true
     }
 
     if (this.pollPendingTaskLogs()) changed = true
 
-    const nowMs = this.now()
-    for (const [k, s] of [...this.pendingSchedules.entries()]) {
-      if (nowMs >= s.deadlineMs) {
-        this.pendingSchedules.delete(k)
-        this.resolvedSchedules.add(s.stepKey)
+    if (expirePendingSchedules(this.pendingSchedules, this.resolvedSchedules, this.resolvedScheduleTokens, this.now()) > 0) {
+      changed = true
+      if (this.holdEntered) {
         this.lastCompletionSeq = ++this.seq
         this.completedLabels.push('schedule')
-        changed = true
       }
     }
 
-    const entries = readTranscriptEntries(this.brainDir, this.transcriptCursor)
     if (entries.length > 0) {
-      changed = true
-      for (const entry of entries) {
-        if (entry.type === 'PLANNER_RESPONSE') {
-          const allNonHold = updateDaemonCommandsFromPlanner(entry.toolCalls, this.daemonCommands, this.scheduleReleaseArmed, CMD_OR_WORKFLOW_TOOLS)
-          if (allNonHold !== null) this.lastPlannerAllBgNonHold = allNonHold
-        } else if (entry.type === 'GENERIC') {
-          if (entry.status === 'RUNNING') {
-            const classified = classifyTranscriptRunningTask(entry.content, this.sid, this.daemonTasks, this.daemonCommands, this.lastPlannerAllBgNonHold, this.openAsyncTools)
-            if (classified?.isDaemon) this.markDaemonTask(classified.token)
-            else if (classified && !this.killedTasks.has(classified.token) && !this.completedTasks.has(classified.token)) this.pendingTasks.add(classified.token)
-          } else if (entry.content.includes('Created the following subagent')) {
-            const subId = extractSubagentIdFromText(entry.content)
-            if (subId && !this.baselineSubagents.has(subId) && !this.killedSubagents.has(subId) && !this.completedSubagents.has(subId)) {
-              this.sawSubagentSpawnInTurn = true
-              this.pendingSubagents.add(subId)
-            }
-          }
-        } else if (entry.type === 'SYSTEM_MESSAGE') {
-          const sender = /sender=([^\s\n>]+)/i.exec(entry.content)?.[1]?.trim()
-          this.resolveCompletionSignal(sender, entry.content)
-        }
-      }
       // Re-check newly spawned tasks before reading PLANNER_RESPONSE so seq preserves causal order.
-      if (this.pollPendingTaskLogs()) changed = true
       for (const entry of entries) {
         if (entry.type === 'PLANNER_RESPONSE' && (entry.status === '' || entry.status === 'DONE' || entry.status === 'COMPLETED')) {
           if (entry.toolCallsCount === 0 && this.holdEntered && !this.preHoldMatchConsumed && this.lastCompletionSeq === 0) {

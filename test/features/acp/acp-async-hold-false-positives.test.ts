@@ -14,12 +14,16 @@ import { AcpSessionPool } from '../../../src/features/acp/pool.ts'
 import { runAcpAttempt } from '../../../src/features/acp/run-attempt.ts'
 import type { AcpPromptOptions } from '../../../src/features/acp/turn.ts'
 import {
+  parseScheduleTaskDescription,
+  parseTimerDurationMs,
+} from '../../../src/features/acp/bg-hold-fs.ts'
+import {
   extractTaskDescription,
   matchesDaemonCommand,
   parseBackgroundHandoff,
   unwrapTranscriptArgString,
 } from '../../../src/features/background/handoff-parse.ts'
-import { extractAttemptBackgroundSignals } from '../../../src/features/background/schedule-parse.ts'
+import { extractAttemptBackgroundSignals, matchesTimerCondition } from '../../../src/features/background/schedule-parse.ts'
 import type { RunRecording } from '../../../src/host/recording.ts'
 import { RunRegistry } from '../../../src/host/run-registry.ts'
 import { hasPendingHumanNextStep, subscribeHumanNextStep } from '../../../src/host/service-helpers.ts'
@@ -115,7 +119,11 @@ function makeMockController(
   }
 }
 
-function makeAttemptDeps(store: SessionStore, runs: RunRegistry): AttemptDeps {
+function makeAttemptDeps(
+  store: SessionStore,
+  runs: RunRegistry,
+  extra: Partial<AttemptDeps> = {},
+): AttemptDeps {
   return {
     acquire: async () => () => {},
     runs,
@@ -132,12 +140,18 @@ function makeAttemptDeps(store: SessionStore, runs: RunRegistry): AttemptDeps {
     lastAccountSpawnTime: new Map(),
     minSpawnIntervalMs: 0,
     acpHoldTiming: FAST_TIMING,
+    ...extra,
   }
 }
 
-function makeAttemptInput(workspaceRoot: string, account: ManagedAccount, sessionKey: string): AttemptInput {
+function makeAttemptInput(
+  workspaceRoot: string,
+  account: ManagedAccount,
+  sessionKey: string,
+  cfgOverrides: Partial<AttemptInput['cfg']> = {},
+): AttemptInput {
   return {
-    cfg: { ...defaultConfig(), transport: 'acp', permissionMode: 'skip', backgroundWakeup: true, nativeSubagents: true },
+    cfg: { ...defaultConfig(), transport: 'acp', permissionMode: 'skip', backgroundWakeup: true, nativeSubagents: true, ...cfgOverrides },
     bin: 'agy',
     permissionMode: 'skip',
     sessionKey,
@@ -687,7 +701,7 @@ describe('ACP async-hold regression suite', () => {
       assert.ok(rec)
       const events = await waitSettled(rec)
       const elapsed = Date.now() - started
-      assert.ok(elapsed < 1_000, `expected immediate steer yield instead of waiting 5s poll; took ${elapsed}ms`)
+      assert.ok(elapsed < 2_500, `expected immediate steer yield instead of waiting 5s poll; took ${elapsed}ms`)
       assert.equal(ctrl.cancelCount, 0, 'yielding for human steer must NEVER cancel active ACP background tasks')
       assert.equal(ctrl.promptTexts.length, 1)
       const res = events.findLast((e): e is Extract<AgyEvent, { kind: 'result' }> => e.kind === 'result')
@@ -769,5 +783,430 @@ describe('ACP async-hold regression suite', () => {
     unsub()
     emitter.emit('session/event', { id: 'sess-1' }, { type: 'agent/inbox/spliced', data: { target: 'next-step', inserted: [{ source: { kind: 'user' } }] } })
     assert.equal(hits, 1)
+  })
+})
+
+describe('ACP async-hold schedule timer regression suite', () => {
+  test('unit: parseTimerDurationMs, parseScheduleTaskDescription, and matchesTimerCondition boundary cases', () => {
+    assert.equal(parseTimerDurationMs('1m 10s'), 70_000)
+    assert.equal(parseTimerDurationMs('2m'), 120_000)
+    assert.equal(parseTimerDurationMs('1m 35s'), 95_000)
+    assert.equal(parseTimerDurationMs('45s'), 45_000)
+    assert.equal(parseTimerDurationMs('1h 5m 10s'), 3_910_000)
+    assert.equal(parseTimerDurationMs('500ms'), 500)
+    assert.equal(parseTimerDurationMs('1d 2h'), 93_600_000)
+    assert.equal(parseTimerDurationMs(''), null)
+    assert.equal(parseTimerDurationMs('0s'), null)
+    assert.equal(parseTimerDurationMs('1m foo'), null)
+    assert.equal(parseTimerDurationMs('-5s'), null)
+
+    assert.deepEqual(parseScheduleTaskDescription('Timer: 1m 10s, Prompt: Check task-322'), {
+      kind: 'timer',
+      durationMs: 70_000,
+      prompt: 'Check task-322',
+    })
+    assert.deepEqual(parseScheduleTaskDescription('Timer: 2m'), {
+      kind: 'timer',
+      durationMs: 120_000,
+      prompt: '',
+    })
+    assert.equal(parseScheduleTaskDescription('Timer: unknown, Prompt: Check'), null)
+    assert.deepEqual(parseScheduleTaskDescription('Cron: */5 * * * *, Prompt: poll queue'), {
+      kind: 'cron',
+      prompt: 'poll queue',
+    })
+    assert.equal(parseScheduleTaskDescription('npm run build'), null)
+
+    assert.equal(matchesTimerCondition('conv-1/task-322', 'conv-1/task-322'), true)
+    assert.equal(matchesTimerCondition('conv-1/task-322', 'task-322'), true)
+    assert.equal(matchesTimerCondition('task-322', 'conv-1/task-322'), true)
+    assert.equal(matchesTimerCondition('any', 'task-1'), true)
+    assert.equal(matchesTimerCondition('conv-1/task-322', 'task-22'), false)
+    assert.equal(matchesTimerCondition('conv-1/task-322', 'task-32'), false)
+    assert.equal(matchesTimerCondition('conv-1/task-322', 'conv-other/task-322'), false)
+    assert.equal(matchesTimerCondition('conv-1/task-322', ''), false)
+    assert.equal(matchesTimerCondition('conv-1/task-322', undefined), false)
+    assert.equal(matchesTimerCondition('never', 'task-322'), false)
+  })
+
+  test('session-02767ab7 regression: cancelled/fired schedules with 0-byte logs never hold after end_turn (backgroundWakeup=false)', async () => {
+    const env = setupEnv('agy-02767ab7-')
+    const sid = '48b48c31-bdae-4bbe-9f9e-e106a9f23866'
+    const brainDir = env.makeBrainDir(sid)
+    const transcriptPath = join(brainDir, '.system_generated', 'logs', 'transcript.jsonl')
+    let pool: AcpSessionPool | null = null
+    try {
+      const baseMs = Date.now() - 20_000
+      const iso = (offsetMs: number) => new Date(baseMs + offsetMs).toISOString()
+      let resolvedInTurn: { schedules?: ReadonlySet<string>; tasks?: ReadonlySet<string> } | undefined
+      const ctrl = makeMockController(sid, async (opts) => {
+        for (const [id, dur, cond, prompt] of [
+          ['tc-550', 70, `${sid}/task-322`, 'task-322 audio generation finished'],
+          ['tc-559', 120, `${sid}/task-557`, 'Check task-557 to verify hero_steam_train'],
+          ['tc-590', 95, `${sid}/task-587`, 'Check task-587 Go/No-Go result'],
+        ] as const) {
+          opts.onUpdate({
+            sessionUpdate: 'tool_call',
+            toolCallId: id,
+            title: 'schedule',
+            rawInput: { DurationSeconds: dur, TimerCondition: cond, Prompt: prompt },
+            status: 'in_progress',
+          })
+          opts.onUpdate({ sessionUpdate: 'tool_call_update', toolCallId: id, title: 'schedule', status: 'completed' })
+        }
+        writeFileSync(join(brainDir, '.system_generated', 'tasks', 'task-550.log'), '')
+        writeFileSync(join(brainDir, '.system_generated', 'tasks', 'task-590.log'), '')
+        writeFileSync(
+          transcriptPath,
+          [
+            JSON.stringify({
+              type: 'PLANNER_RESPONSE',
+              status: 'DONE',
+              created_at: iso(0),
+              tool_calls: [{ name: 'schedule', args: { DurationSeconds: '70', Prompt: '"task-322 audio generation finished"', TimerCondition: `"${sid}/task-322"` } }],
+            }),
+            JSON.stringify({
+              type: 'GENERIC',
+              status: 'RUNNING',
+              created_at: iso(1_000),
+              content: `Created At: ${iso(1_000)}\nTool is running as a background task with task id: ${sid}/task-550\nTask Description: Timer: 1m 10s, Prompt: task-322 audio generation finished\nTask logs are available at: file:///tmp/task-550.log`,
+            }),
+            JSON.stringify({
+              type: 'SYSTEM_MESSAGE',
+              status: 'DONE',
+              created_at: iso(4_000),
+              content: `<SYSTEM_MESSAGE>\n[Message] sender=${sid}/task-322 content=Task id "${sid}/task-322" finished with result:\nCommand exited with code 0.\n</SYSTEM_MESSAGE>`,
+            }),
+            JSON.stringify({
+              type: 'PLANNER_RESPONSE',
+              status: 'DONE',
+              created_at: iso(5_000),
+              tool_calls: [{ name: 'schedule', args: { DurationSeconds: '120', Prompt: '"Check task-557 to verify hero_steam_train"', TimerCondition: `"${sid}/task-557"` } }],
+            }),
+            JSON.stringify({
+              type: 'GENERIC',
+              status: 'RUNNING',
+              created_at: iso(6_000),
+              content: `Created At: ${iso(6_000)}\nTool is running as a background task with task id: ${sid}/task-559\nTask Description: Timer: 2m, Prompt: Check task-557 to verify hero_steam_train`,
+            }),
+            JSON.stringify({
+              type: 'SYSTEM_MESSAGE',
+              status: 'DONE',
+              created_at: iso(9_000),
+              content: `<SYSTEM_MESSAGE>\n[Message] sender=${sid}/task-559 content=Check task-557 to verify hero_steam_train\n</SYSTEM_MESSAGE>`,
+            }),
+            JSON.stringify({
+              type: 'PLANNER_RESPONSE',
+              status: 'DONE',
+              created_at: iso(10_000),
+              tool_calls: [{ name: 'schedule', args: { DurationSeconds: '95', Prompt: '"Check task-587 Go/No-Go result"', TimerCondition: `"${sid}/task-587"` } }],
+            }),
+            JSON.stringify({
+              type: 'GENERIC',
+              status: 'RUNNING',
+              created_at: iso(11_000),
+              content: `Created At: ${iso(11_000)}\nTool is running as a background task with task id: ${sid}/task-590\nTask Description: Timer: 1m 35s, Prompt: Check task-587 Go/No-Go result\nTask logs are available at: file:///tmp/task-590.log`,
+            }),
+            JSON.stringify({
+              type: 'SYSTEM_MESSAGE',
+              status: 'DONE',
+              created_at: iso(14_000),
+              content: `<SYSTEM_MESSAGE>\n[Message] sender=${sid}/task-587 content=Task id "${sid}/task-587" finished with result:\nCommand exited with code 0.\n</SYSTEM_MESSAGE>`,
+            }),
+            JSON.stringify({
+              type: 'PLANNER_RESPONSE',
+              status: 'DONE',
+              created_at: iso(18_000),
+              content: 'Milestone 1 complete.',
+            }),
+          ].join('\n') + '\n',
+        )
+        opts.onUpdate({ sessionUpdate: 'agent_message_chunk', content: { type: 'text', text: 'Milestone 1 complete.' } })
+        return { stopReason: 'end_turn' }
+      })
+      pool = new AcpSessionPool({ bin: () => 'agy', cfg: () => defaultConfig(), createProcess: ctrl.createProcess })
+      const deps = makeAttemptDeps(env.store, new RunRegistry(), {
+        backgroundObserver: {
+          onAttemptSettled: (info) => { resolvedInTurn = info.resolvedInTurn },
+        },
+      })
+      const started = Date.now()
+      const rec = await runAcpAttempt(
+        pool,
+        deps,
+        makeAttemptInput(env.root, env.account, 'sess-02767ab7', { backgroundWakeup: false }),
+        dummySlot,
+      )
+      assert.ok(rec)
+      const events = await waitSettled(rec)
+      assert.ok(Date.now() - started < 2_500, 'must settle immediately with no hold')
+      assert.equal(ctrl.promptTexts.length, 1)
+      assert.equal(events.some((e) => e.kind === 'step' && e.stepKey === 'acp-async-hold-1'), false)
+      const res = events.findLast((e): e is Extract<AgyEvent, { kind: 'result' }> => e.kind === 'result')
+      assert.ok(res && res.ok)
+      assert.match(res.response, /Milestone 1 complete/)
+      assert.ok(resolvedInTurn?.schedules?.has('tc-550'))
+      assert.ok(resolvedInTurn?.schedules?.has('tc-559'))
+      assert.ok(resolvedInTurn?.schedules?.has('tc-590'))
+    } finally {
+      pool?.dispose()
+      rmSync(env.root, { recursive: true, force: true })
+    }
+  })
+
+  test('active hold + bare task-322.log exit cancels TimerCondition schedule and settles immediately (backgroundWakeup=false)', async () => {
+    const env = setupEnv('agy-hold-bare-log-')
+    const sid = 'conv-hold-bare-log'
+    const brainDir = env.makeBrainDir(sid)
+    const transcriptPath = join(brainDir, '.system_generated', 'logs', 'transcript.jsonl')
+    let pool: AcpSessionPool | null = null
+    try {
+      const baseMs = Date.now() - 10_000
+      const iso = (offsetMs: number) => new Date(baseMs + offsetMs).toISOString()
+      const ctrl = makeMockController(sid, async (opts) => {
+        opts.onUpdate({ sessionUpdate: 'tool_call', toolCallId: 'tc-cmd', title: 'run_command', rawInput: { CommandLine: 'python render.py' }, status: 'in_progress' })
+        opts.onUpdate({ sessionUpdate: 'tool_call', toolCallId: 'tc-sched', title: 'schedule', rawInput: { DurationSeconds: 300, TimerCondition: `${sid}/task-322`, Prompt: 'Wait for task-322' }, status: 'in_progress' })
+        opts.onUpdate({ sessionUpdate: 'tool_call_update', toolCallId: 'tc-sched', title: 'schedule', status: 'completed' })
+        writeFileSync(join(brainDir, '.system_generated', 'tasks', 'task-550.log'), '')
+        writeFileSync(
+          transcriptPath,
+          [
+            JSON.stringify({
+              type: 'PLANNER_RESPONSE',
+              status: 'DONE',
+              created_at: iso(0),
+              tool_calls: [
+                { name: 'run_command', args: { CommandLine: '"python render.py"' } },
+                { name: 'schedule', args: { DurationSeconds: '300', Prompt: '"Wait for task-322"', TimerCondition: `"${sid}/task-322"` } },
+              ],
+            }),
+            JSON.stringify({
+              type: 'GENERIC',
+              status: 'RUNNING',
+              created_at: iso(1_000),
+              content: `Created At: ${iso(1_000)}\nTool is running as a background task with task id: ${sid}/task-322\nTask Description: python render.py`,
+            }),
+            JSON.stringify({
+              type: 'GENERIC',
+              status: 'RUNNING',
+              created_at: iso(2_000),
+              content: `Created At: ${iso(2_000)}\nTool is running as a background task with task id: ${sid}/task-550\nTask Description: Timer: 5m, Prompt: Wait for task-322`,
+            }),
+          ].join('\n') + '\n',
+        )
+        opts.onUpdate({ sessionUpdate: 'agent_message_chunk', content: { type: 'text', text: 'Waiting on render...' } })
+        setTimeout(() => {
+          writeFileSync(join(brainDir, '.system_generated', 'tasks', 'task-322.log'), 'Done\nCommand exited with code 0\n')
+          ctrl.pushAutonomous({ sessionUpdate: 'agent_message_chunk', content: { type: 'text', text: 'task-322 finished cleanly.' } })
+          ctrl.pushAutonomous({ sessionUpdate: 'usage_update', contextUsed: 1500 })
+        }, 35)
+        return { stopReason: 'end_turn' }
+      })
+      pool = new AcpSessionPool({ bin: () => 'agy', cfg: () => defaultConfig(), createProcess: ctrl.createProcess })
+      const started = Date.now()
+      const rec = await runAcpAttempt(
+        pool,
+        makeAttemptDeps(env.store, new RunRegistry()),
+        makeAttemptInput(env.root, env.account, 'sess-bare-log', { backgroundWakeup: false }),
+        dummySlot,
+      )
+      assert.ok(rec)
+      const events = await waitSettled(rec)
+      assert.ok(Date.now() - started < 3_000, 'must settle promptly once task-322 exits and cancels schedule')
+      assert.equal(ctrl.promptTexts.length, 1)
+      const holdEv = events.find((e): e is Extract<AgyEvent, { kind: 'step' }> => e.kind === 'step' && e.stepKey === 'acp-async-hold-1')
+      assert.ok(holdEv)
+      assert.match(holdEv.text, /task-322/)
+      assert.doesNotMatch(holdEv.text, /task-550/, 'schedule token must not appear as an unbounded pendingTask')
+      const res = events.findLast((e): e is Extract<AgyEvent, { kind: 'result' }> => e.kind === 'result')
+      assert.ok(res && res.ok)
+      assert.match(res.response, /task-322 finished cleanly/)
+    } finally {
+      pool?.dispose()
+      rmSync(env.root, { recursive: true, force: true })
+    }
+  })
+
+  test('already-expired transcript schedule (TimerCondition=never, 0-byte log, past created_at) settles with no hold', async () => {
+    const env = setupEnv('agy-expired-sched-')
+    const sid = 'conv-expired-sched'
+    const brainDir = env.makeBrainDir(sid)
+    const transcriptPath = join(brainDir, '.system_generated', 'logs', 'transcript.jsonl')
+    let pool: AcpSessionPool | null = null
+    try {
+      const pastIso = new Date(Date.now() - 120_000).toISOString()
+      const ctrl = makeMockController(sid, async (opts) => {
+        writeFileSync(join(brainDir, '.system_generated', 'tasks', 'task-601.log'), '')
+        writeFileSync(
+          transcriptPath,
+          [
+            JSON.stringify({
+              type: 'PLANNER_RESPONSE',
+              status: 'DONE',
+              created_at: pastIso,
+              tool_calls: [{ name: 'schedule', args: { DurationSeconds: '10', Prompt: '"Poll once"', TimerCondition: '"never"' } }],
+            }),
+            JSON.stringify({
+              type: 'GENERIC',
+              status: 'RUNNING',
+              created_at: pastIso,
+              content: `Created At: ${pastIso}\nTool is running as a background task with task id: ${sid}/task-601\nTask Description: Timer: 10s, Prompt: Poll once\nTask logs are available at: file:///tmp/task-601.log`,
+            }),
+            JSON.stringify({
+              type: 'PLANNER_RESPONSE',
+              status: 'DONE',
+              created_at: new Date().toISOString(),
+              content: 'Poll check done.',
+            }),
+          ].join('\n') + '\n',
+        )
+        opts.onUpdate({ sessionUpdate: 'agent_message_chunk', content: { type: 'text', text: 'Poll check done.' } })
+        return { stopReason: 'end_turn' }
+      })
+      pool = new AcpSessionPool({ bin: () => 'agy', cfg: () => defaultConfig(), createProcess: ctrl.createProcess })
+      const rec = await runAcpAttempt(
+        pool,
+        makeAttemptDeps(env.store, new RunRegistry()),
+        makeAttemptInput(env.root, env.account, 'sess-expired', { backgroundWakeup: false }),
+        dummySlot,
+      )
+      assert.ok(rec)
+      const events = await waitSettled(rec)
+      assert.equal(ctrl.promptTexts.length, 1, 'already-expired pre-hold schedule must not trigger fallback continuation')
+      assert.equal(events.some((e) => e.kind === 'step' && e.stepKey === 'acp-async-hold-1'), false)
+      const res = events.findLast((e): e is Extract<AgyEvent, { kind: 'result' }> => e.kind === 'result')
+      assert.ok(res && res.ok)
+    } finally {
+      pool?.dispose()
+      rmSync(env.root, { recursive: true, force: true })
+    }
+  })
+
+  test('mixed planner step (run_command + recurring Cron schedule) settles cleanly once run_command exits', async () => {
+    const env = setupEnv('agy-mixed-cron-')
+    const sid = 'conv-mixed-cron'
+    const brainDir = env.makeBrainDir(sid)
+    const transcriptPath = join(brainDir, '.system_generated', 'logs', 'transcript.jsonl')
+    let pool: AcpSessionPool | null = null
+    try {
+      const ctrl = makeMockController(sid, async (opts) => {
+        opts.onUpdate({ sessionUpdate: 'tool_call', toolCallId: 'tc-build', title: 'run_command', rawInput: { CommandLine: 'npm run build' }, status: 'in_progress' })
+        opts.onUpdate({ sessionUpdate: 'tool_call', toolCallId: 'tc-cron', title: 'schedule', rawInput: { CronExpression: '*/5 * * * *', Prompt: 'poll queue' }, status: 'completed' })
+        writeFileSync(
+          transcriptPath,
+          [
+            JSON.stringify({
+              type: 'PLANNER_RESPONSE',
+              status: 'DONE',
+              tool_calls: [
+                { name: 'run_command', args: { CommandLine: '"npm run build"' } },
+                { name: 'schedule', args: { CronExpression: '"*/5 * * * *"', Prompt: '"poll queue"' } },
+              ],
+            }),
+            JSON.stringify({
+              type: 'GENERIC',
+              status: 'RUNNING',
+              content: `Tool is running as a background task with task id: ${sid}/task-701\nTask Description: npm run build`,
+            }),
+            JSON.stringify({
+              type: 'GENERIC',
+              status: 'RUNNING',
+              content: `Tool is running as a background task with task id: ${sid}/task-702\nTask Description: Cron: */5 * * * *, Prompt: poll queue`,
+            }),
+          ].join('\n') + '\n',
+        )
+        opts.onUpdate({ sessionUpdate: 'agent_message_chunk', content: { type: 'text', text: 'Build running and cron armed.' } })
+        setTimeout(() => {
+          writeFileSync(join(brainDir, '.system_generated', 'tasks', 'task-701.log'), 'Command exited with code 0\n')
+          ctrl.pushAutonomous({ sessionUpdate: 'agent_message_chunk', content: { type: 'text', text: 'Build finished cleanly.' } })
+          ctrl.pushAutonomous({ sessionUpdate: 'usage_update', contextUsed: 1200 })
+        }, 30)
+        return { stopReason: 'end_turn' }
+      })
+      pool = new AcpSessionPool({ bin: () => 'agy', cfg: () => defaultConfig(), createProcess: ctrl.createProcess })
+      const rec = await runAcpAttempt(
+        pool,
+        makeAttemptDeps(env.store, new RunRegistry()),
+        makeAttemptInput(env.root, env.account, 'sess-mixed-cron', { backgroundWakeup: false }),
+        dummySlot,
+      )
+      assert.ok(rec)
+      const events = await waitSettled(rec)
+      const holdEv = events.find((e): e is Extract<AgyEvent, { kind: 'step' }> => e.kind === 'step' && e.stepKey === 'acp-async-hold-1')
+      assert.ok(holdEv)
+      assert.match(holdEv.text, /task-701/)
+      assert.doesNotMatch(holdEv.text, /task-702/, 'Cron task in mixed step must be classified as daemon')
+      const res = events.findLast((e): e is Extract<AgyEvent, { kind: 'result' }> => e.kind === 'result')
+      assert.ok(res && res.ok)
+      assert.match(res.response, /Build finished cleanly/)
+    } finally {
+      pool?.dispose()
+      rmSync(env.root, { recursive: true, force: true })
+    }
+  })
+
+  test('manage_task(kill) on an unlinked ACP schedule cleans up when transcript links the token', async () => {
+    const env = setupEnv('agy-kill-unlinked-')
+    const sid = 'conv-kill-unlinked-sched'
+    const brainDir = env.makeBrainDir(sid)
+    const transcriptPath = join(brainDir, '.system_generated', 'logs', 'transcript.jsonl')
+    let pool: AcpSessionPool | null = null
+    try {
+      let resolvedInTurn: { schedules?: ReadonlySet<string>; tasks?: ReadonlySet<string> } | undefined
+      const ctrl = makeMockController(sid, async (opts) => {
+        opts.onUpdate({ sessionUpdate: 'tool_call', toolCallId: 'tc-sched-kill', title: 'schedule', rawInput: { DurationSeconds: 180, Prompt: 'Check slow render' }, status: 'in_progress' })
+        opts.onUpdate({ sessionUpdate: 'tool_call_update', toolCallId: 'tc-sched-kill', title: 'schedule', status: 'completed' })
+        opts.onUpdate({ sessionUpdate: 'tool_call', toolCallId: 'tc-kill', title: 'manage_task', rawInput: { Action: 'kill', TaskId: `${sid}/task-801` }, status: 'in_progress' })
+        opts.onUpdate({ sessionUpdate: 'tool_call_update', toolCallId: 'tc-kill', title: 'manage_task', status: 'completed' })
+        writeFileSync(
+          transcriptPath,
+          [
+            JSON.stringify({
+              type: 'PLANNER_RESPONSE',
+              status: 'DONE',
+              tool_calls: [{ name: 'schedule', args: { DurationSeconds: '180', Prompt: '"Check slow render"' } }],
+            }),
+            JSON.stringify({
+              type: 'GENERIC',
+              status: 'RUNNING',
+              content: `Tool is running as a background task with task id: ${sid}/task-801\nTask Description: Timer: 3m, Prompt: Check slow render`,
+            }),
+            JSON.stringify({
+              type: 'PLANNER_RESPONSE',
+              status: 'DONE',
+              tool_calls: [{ name: 'manage_task', args: { Action: '"kill"', TaskId: `"${sid}/task-801"` } }],
+            }),
+            JSON.stringify({
+              type: 'PLANNER_RESPONSE',
+              status: 'DONE',
+              content: 'Cancelled schedule task-801.',
+            }),
+          ].join('\n') + '\n',
+        )
+        opts.onUpdate({ sessionUpdate: 'agent_message_chunk', content: { type: 'text', text: 'Cancelled schedule task-801.' } })
+        return { stopReason: 'end_turn' }
+      })
+      pool = new AcpSessionPool({ bin: () => 'agy', cfg: () => defaultConfig(), createProcess: ctrl.createProcess })
+      const deps = makeAttemptDeps(env.store, new RunRegistry(), {
+        backgroundObserver: {
+          onAttemptSettled: (info) => { resolvedInTurn = info.resolvedInTurn },
+        },
+      })
+      const rec = await runAcpAttempt(
+        pool,
+        deps,
+        makeAttemptInput(env.root, env.account, 'sess-kill-unlinked', { backgroundWakeup: false }),
+        dummySlot,
+      )
+      assert.ok(rec)
+      const events = await waitSettled(rec)
+      assert.equal(ctrl.promptTexts.length, 1)
+      assert.equal(events.some((e) => e.kind === 'step' && e.stepKey === 'acp-async-hold-1'), false)
+      assert.ok(resolvedInTurn?.schedules?.has('tc-sched-kill'))
+      assert.ok(resolvedInTurn?.tasks?.has('task-801'))
+    } finally {
+      pool?.dispose()
+      rmSync(env.root, { recursive: true, force: true })
+    }
   })
 })

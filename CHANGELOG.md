@@ -1,5 +1,27 @@
 # Changelog
 
+## 0.6.144 (2026-12-08)
+
+### English
+
+- **Fix(acp, background): stop cancelled or expired `schedule` timers from hanging ACP turns in async hold.** Resolves a 4-hour false hold when a one-shot `schedule` timer was silently cancelled by `TimerCondition` (leaving a 0-byte `tasks/task-*.log`) or already fired/expired before `end_turn` under `backgroundWakeup: false`:
+  - `classifyTranscriptRunningTask()` in `src/features/acp/bg-hold-fs.ts` now parses `Timer: ...` and `Cron: ...` `Task Description:` entries (`parseTimerDurationMs`, `parseScheduleTaskDescription`) and correlates them with `PLANNER_RESPONSE.tool_calls` schedule metadata (`DurationSeconds`, `TimerCondition`, `Prompt`), returning a 3-way `daemon | schedule | task` classification so `Cron:` entries in mixed steps always resolve as `daemon` and one-shot `schedule` entries never enter the unbounded `pendingTasks` set.
+  - `reconcileTranscriptSchedule()`, `resolveScheduleByToken()`, `cancelMatchingSchedules()`, and `expirePendingSchedules()` link transcript-discovered `task-NNN` tokens onto live ACP `pendingSchedules` entries, enforce same-clock out-of-order protection, track `resolvedScheduleTokens` across `manage_task(kill)` and timer completion/cancellation, and prevent schedules that expired prior to `holdEntered` from bumping `lastCompletionSeq`.
+  - `matchesTimerCondition()` in `src/features/background/schedule-parse.ts` now also matches `<sid>/task-N` conditions against bare `task-N` senders emitted by `tasks/*.log` polling and `brain-poll.ts`, while `refreshFromDisk()` processes transcript Pass 1 before disk message/task-log/expiration checks and runs Pass 2 `PLANNER_RESPONSE` causal sequencing last.
+- **Docs(readme, showcase, specs): refresh bilingual READMEs, live privacy-masked UI screenshots, and reference docs.**
+  - Added Star History chart, contributors wall, npm downloads badge, and `v0.6.143` / `agy 1.5.25` feature coverage across `README.md` and `docs/README.en.md`.
+  - Refreshed privacy-masked UI screenshots from live pool/runtime state (removing the retired standalone Argon quota bucket) and synchronized `docs/CONFIGURATION.md`, `docs/ARCHITECTURE.md`, and `docs/SECURITY-NOTES.md`.
+
+### 中文
+
+- **修复(ACP / 后台任务)：阻止已被取消或已到期的 `schedule` 定时器将 ACP 回合永久卡在「回复中」。** 根治默认 `backgroundWakeup: false` 下一次性 `schedule` 定时器被 `TimerCondition` 静默取消（`.log` 永久为 0 字节）或回合结束前已到期时触发 4 小时误保持的问题：
+  - `src/features/acp/bg-hold-fs.ts` 的 `classifyTranscriptRunningTask()` 现会解析 `Timer: ...` / `Cron: ...` 任务描述（`parseTimerDurationMs`、`parseScheduleTaskDescription`）并与 `PLANNER_RESPONSE.tool_calls` 调度元数据（`DurationSeconds`、`TimerCondition`、`Prompt`）关联，按 `daemon | schedule | task` 三态分类：混合步骤中的 `Cron:` 直接归入 `daemon`，一次性 `schedule` 绝不写入无截止时间的 `pendingTasks`。
+  - 新增 `reconcileTranscriptSchedule()`、`resolveScheduleByToken()`、`cancelMatchingSchedules()` 与 `expirePendingSchedules()`，将 transcript 中出现的 `task-NNN` 精确回填到流式 `pendingSchedules` 槽位、保障同源时间戳防乱序、联动 `manage_task(kill)` 核销未绑定 token，并确保进入 `holdEntered` 前已过期的定时器不再递增 `lastCompletionSeq` 触发误保持或空续跑。
+  - `src/features/background/schedule-parse.ts` 的 `matchesTimerCondition()` 现支持 `<sid>/task-N` 条件匹配 `tasks/*.log` 退出与 `brain-poll.ts` 传入的裸 `task-N` 发送者；`refreshFromDisk()` 重排为「transcript 第一趟 → 子代理/消息/任务日志/过期结算 → transcript 第二趟 `PLANNER_RESPONSE` 因果定序」。
+- **文档(README / 截图 / 规格)：更新中英文 README、真实状态隐私打码 UI 截图与配置/架构/安全文档。**
+  - 为 `README.md` 与 `docs/README.en.md` 补充 Star 趋势图、贡献者头像墙、npm 下载量徽章及 `v0.6.143` / `agy 1.5.25` 特性说明。
+  - 基于真实运行态重新生成并打码 UI 截图（移除已退役的独立 Argon 配额条），并同步 `docs/CONFIGURATION.md`、`docs/ARCHITECTURE.md` 与 `docs/SECURITY-NOTES.md`。
+
 ## 0.6.143 (2026-12-07)
 
 ### English
