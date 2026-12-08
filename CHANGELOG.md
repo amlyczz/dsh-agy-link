@@ -1,5 +1,15 @@
 # Changelog
 
+## 0.6.146 (2026-12-08)
+
+### English
+
+- **Fix(host): an aborted turn no longer closes before its in-flight PTC dispatch emits its session event (issue #304, follow-up).** Stopping a turn while a bridged `run_code` was in flight made `withBridgeStep()` release the lease and return immediately, so DSH wrote `assistant/message`, `step/end` and `turn/end` while the aborting dispatch finished milliseconds later and appended `tool/ptc-dispatch` **after** the turn closed. Reopening that session then failed with `SessionFormatError: tool/ptc-dispatch is outside an open turn`, which also breaks DSH's built-in CoT translation for every later thinking block. `close()` now reports whether it released synchronously, and a released lease drains its serialized PTC queue (bounded, 3 s) before the span returns. A clean continuation handoff is exempt: it marks the superseded lease `handedOff` so the next step is never blocked behind the previous dispatch.
+
+### 中文
+
+- **修复(host)：中止的回合不再在在途 PTC 派发写出会话事件之前关闭（issue #304 追加）。** 在桥接 `run_code` 在途时按停止，`withBridgeStep()` 会立刻释放租约并返回，于是 DSH 先写 `assistant/message`、`step/end`、`turn/end`，几毫秒后中止中的派发才补写 `tool/ptc-dispatch`——落在回合关闭**之后**。该会话再次打开就会失败（`SessionFormatError: tool/ptc-dispatch is outside an open turn`），并连带让 DSH 内置的 CoT 翻译对之后每个思考块都失效。现在 `close()` 会报告是否同步释放，已释放的租约在 span 返回前排空该 agent 的串行 PTC 队列（有界，3 秒）。干净的续接接管不受影响：被接管的租约标记为 `handedOff`，下一步不会被上一步的派发阻塞。
+
 ## 0.6.145 (2026-12-08)
 
 ### English

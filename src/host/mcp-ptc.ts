@@ -109,6 +109,34 @@ export async function runSerializedPtc<T>(
   }
 }
 
+/**
+ * Wait (bounded) for the serialized PTC chain of `owner` to settle.
+ *
+ * A user abort can leave a `run_code` dispatch that emits its
+ * `tool/ptc-dispatch` event *after* the host already wrote `turn/end`, which
+ * makes DSH v4 refuse the session (`tool/ptc-dispatch is outside an open
+ * turn`, issue #304). Draining before `generate()` returns keeps the event
+ * inside the turn.
+ */
+export async function drainPtcQueue(owner: unknown, timeoutMs = 3_000): Promise<void> {
+  if (!owner || (typeof owner !== 'object' && typeof owner !== 'function')) return
+  const key = owner as object
+  const deadline = Date.now() + Math.max(0, timeoutMs)
+  for (;;) {
+    const tail = ptcQueues.get(key)
+    if (tail === undefined) return
+    const remaining = deadline - Date.now()
+    if (remaining <= 0) return
+    let timer: NodeJS.Timeout | undefined
+    await Promise.race([
+      tail.catch(() => undefined),
+      new Promise<void>((resolve) => { timer = setTimeout(resolve, remaining); timer.unref?.() }),
+    ])
+    if (timer !== undefined) clearTimeout(timer)
+    if (ptcQueues.get(key) === tail) return
+  }
+}
+
 export function isPtcConflictError(err: unknown, settled: unknown, text: string): boolean {
   if (err !== undefined && PTC_CONFLICT_RE.test(err instanceof Error ? err.message : String(err))) return true
   // A SUCCESSFUL result may quote the marker (reading this repo's changelog or
