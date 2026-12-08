@@ -6,7 +6,7 @@ export { GEMINI_KEY_ACCOUNT_ID, GEMINI_KEY_ACCOUNT_PREFIX, extractGeminiKeyId, g
 export type ModelFamily = 'google' | 'argon' | 'anthropic' | 'openai' | 'unknown'
 
 /** Subscription plan tier inferred from quota/model evidence or ACP metadata. */
-export type AccountPlanTier = 'ultra' | 'pro' | 'free' | 'enterprise' | 'unknown'
+export type AccountPlanTier = 'ultra' | 'pro' | 'pro-trial' | 'plus' | 'free' | 'enterprise' | 'unknown'
 
 /** Provenance of `ManagedAccount.planTier`. Only `'acp'` proves Ultra without a user pin. */
 export type AccountPlanTierSource = 'inferred' | 'acp'
@@ -225,7 +225,7 @@ export interface ManagedAccount {
    * cleared, because its argon cooldowns come from real 429s.
    */
   dedicatedGroups?: ModelFamily[]
-  /** Subscription tier (`ultra` | `pro` | `free` | `enterprise`), inferred or read from `agy acp`. */
+  /** Subscription tier (`ultra` | `pro` | `pro-trial` | `plus` | `free` | `enterprise`), inferred or read from `agy acp`. */
   planTier?: AccountPlanTier
   /** How `planTier` was obtained (`'acp'` survives conservative quota refreshes). */
   planTierSource?: AccountPlanTierSource

@@ -91,9 +91,17 @@ test('/agy plan pins and clears a tier, and rejects nonsense', async () => {
   assert.match(pinned.text ?? '', /pinned to \*\*ultra\*\*/)
   assert.deepEqual(pool.pins, ['ultra'])
 
+  const pinnedPlus = await handlePool(deps, ctx('plan', ['dao', 'plus']))
+  assert.equal(pinnedPlus.kind, 'success')
+  assert.match(pinnedPlus.text ?? '', /pinned to \*\*plus\*\*/)
+
+  const pinnedTrial = await handlePool(deps, ctx('plan', ['dao', 'trial']))
+  assert.equal(pinnedTrial.kind, 'success')
+  assert.match(pinnedTrial.text ?? '', /pinned to \*\*pro-trial\*\*/)
+
   const cleared = await handlePool(deps, ctx('plan', ['dao', 'auto']))
   assert.equal(cleared.kind, 'success')
-  assert.deepEqual(pool.pins, ['ultra', undefined])
+  assert.deepEqual(pool.pins, ['ultra', 'plus', 'pro-trial', undefined])
 
   const bad = await handlePool(deps, ctx('plan', ['dao', 'platinum']))
   assert.equal(bad.kind, 'error')

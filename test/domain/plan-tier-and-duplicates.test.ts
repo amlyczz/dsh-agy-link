@@ -182,7 +182,11 @@ test('parseAcpPlanTier classifies _meta.antigravity.tier payloads and ignores up
     'pro',
   )
   assert.equal(parseAcpPlanTier({ meta: { antigravity: { tier: { id: 'g1-ultra-lite-tier' } } } }), 'ultra')
-  assert.equal(parseAcpPlanTier({ id: 'g1-plus-tier' }), 'pro')
+  assert.equal(parseAcpPlanTier({ id: 'g1-plus-tier' }), 'plus')
+  assert.equal(parseAcpPlanTier({ id: 'g1-plus-tier', name: 'Antigravity Starter Quota' }), 'plus')
+  assert.equal(parseAcpPlanTier({ id: 'g1-pro-tier', name: 'Google AI Pro · Trial' }), 'pro-trial')
+  assert.equal(parseAcpPlanTier({ id: 'g1-pro-trial-tier' }), 'pro-trial')
+  assert.equal(parseAcpPlanTier({ id: 'free-tier', name: 'Antigravity Starter Quota' }), 'free')
   assert.equal(parseAcpPlanTier({ id: 'free-tier' }), 'free')
   assert.equal(parseAcpPlanTier({ id: 'legacy-tier', name: 'Legacy' }), 'free')
   assert.equal(parseAcpPlanTier({ id: 'gcp-enterprise-tier' }), 'enterprise')
@@ -400,4 +404,64 @@ test('updatedAt-anchored placeholder check stays stable across wall-clock drift 
     resolvePlanTierMutation({ planTier: 'pro' }, 'free', 'inferred', { allowDowngrade: true }),
     { changed: true, planTier: 'free', planTierSource: undefined },
   )
+})
+
+test('weekly-only google quota ignores stale sibling anthropic 5h row and protects plus/pro-trial mutations', () => {
+  const downgradedQuotas = {
+    google: {
+      weeklyFraction: 0.99,
+      weeklyResetTime: '2026-12-12T23:34:58Z',
+      description: 'Models within this group: Gemini 4 Hydrogen',
+      updatedAt: 2_000_000,
+    },
+    anthropic: {
+      remainingFraction: 1,
+      weeklyFraction: 0,
+      weeklyResetTime: '2026-12-01T18:41:42Z',
+      description: 'Models within this group: Claude Sonnet 4.6, Claude Opus 4.6, GPT-OSS 120B',
+      updatedAt: 1_000_000,
+    },
+  } as never
+  assert.equal(collectPlanTierEvidence({ quotas: downgradedQuotas }).has5h, false)
+  assert.equal(inferAccountPlanTier({ quotas: downgradedQuotas }), 'free')
+  assert.equal(resolveAccountPlanTier(acc({ quotas: downgradedQuotas, planTier: 'free' })), 'free')
+  assert.equal(resolveAccountPlanTier(acc({ quotas: downgradedQuotas, planTier: 'plus', planTierSource: 'acp' })), 'plus')
+
+  // Plus shares weekly-only /usage with Free: inferred 'free' must not demote ACP 'plus' unless no_summary_access.
+  assert.deepEqual(
+    resolvePlanTierMutation({ planTier: 'plus', planTierSource: 'acp' }, 'free', 'inferred', { allowDowngrade: true }),
+    { changed: false, planTier: 'plus', planTierSource: 'acp' },
+  )
+  assert.deepEqual(
+    resolvePlanTierMutation(
+      { planTier: 'plus', planTierSource: 'acp', quotaUnavailable: { reason: 'no_summary_access', since: 1, retryAfter: 2 } },
+      'free',
+      'inferred',
+    ),
+    { changed: true, planTier: 'free', planTierSource: undefined },
+  )
+  assert.deepEqual(
+    resolvePlanTierMutation({ planTier: 'plus', planTierSource: 'acp' }, 'pro', 'inferred'),
+    { changed: true, planTier: 'pro', planTierSource: undefined },
+  )
+  assert.deepEqual(
+    resolvePlanTierMutation({ planTier: 'plus', planTierSource: 'acp' }, 'free', 'acp'),
+    { changed: true, planTier: 'free', planTierSource: 'acp' },
+  )
+
+  // ACP 'pro-trial' resists conservative inferred 'pro', but allows ACP updates and explicit downgrades.
+  assert.deepEqual(
+    resolvePlanTierMutation({ planTier: 'pro-trial', planTierSource: 'acp' }, 'pro', 'inferred'),
+    { changed: false, planTier: 'pro-trial', planTierSource: 'acp' },
+  )
+  assert.deepEqual(
+    resolvePlanTierMutation({ planTier: 'pro-trial', planTierSource: 'acp' }, 'pro', 'acp'),
+    { changed: true, planTier: 'pro', planTierSource: 'acp' },
+  )
+  assert.equal(
+    isStalePlanTier('pro-trial', collectPlanTierEvidence({ quotas: weeklyOnly }), { reason: 'no_summary_access', since: 1, retryAfter: 2 }, 'acp'),
+    true,
+  )
+  assert.equal(isStalePlanTier('plus', collectPlanTierEvidence({ quotas: flashPaid }), undefined, 'acp'), true)
+  assert.equal(isStalePlanTier('plus', collectPlanTierEvidence({ quotas: weeklyOnly }), undefined, 'acp'), false)
 })

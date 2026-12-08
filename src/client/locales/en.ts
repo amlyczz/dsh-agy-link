@@ -91,7 +91,7 @@ export const en: AgyDictionary = {
   'account.collapsedCoolingHint': ' ({families} cooling down)',
   'account.poolHeading': 'Account Pool ({count})',
   'account.removed': 'Account removed: {alias}',
-  'plan.ultra': 'Ultra', 'plan.pro': 'Pro', 'plan.free': 'Free', 'plan.enterprise': 'Enterprise',
+  'plan.ultra': 'Ultra', 'plan.pro': 'Pro', 'plan.pro-trial': 'Pro Trial', 'plan.plus': 'Plus', 'plan.free': 'Free', 'plan.enterprise': 'Enterprise',
   'quota.modelPaused': 'Model paused', 'quota.fiveHour': '5-hour quota', 'quota.weekly': 'Weekly quota', 'quota.refreshed': 'Quota refreshed', 'quota.refreshStarted': 'Syncing quota — figures update shortly', 'quota.windowReset': 'Reset · available', 'quota.windowResetStale': 'window already reset · data from {time}',
   'quota.unactivated': 'Unactivated',
   'quota.unactivatedTitle': 'Unactivated · warmup to start',

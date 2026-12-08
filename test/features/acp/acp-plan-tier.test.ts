@@ -495,3 +495,116 @@ test('idle paid Pro and Ultra accounts (100% 5h resetting in 5h) never flap to F
     cleanupTempDir(dir)
   }
 })
+
+test('downgraded Pro clears stale anthropic row, resolves Free/Plus/Pro Trial via ACP, and skips repeat background probes', async () => {
+  const dir = mkdtempSync(join(tmpdir(), 'agy-downgrade-starter-tier-'))
+  try {
+    const pool = new AccountPoolManager(dir)
+    const freeAcc = pool.createAccountSlot('free-slot')
+    const plusAcc = pool.createAccountSlot('plus-slot')
+    const trialAcc = pool.createAccountSlot('trial-slot')
+
+    const staleAnthropic = {
+      remainingFraction: 1,
+      weeklyFraction: 0,
+      weeklyResetTime: '2026-12-01T18:41:42Z',
+      description: 'Models within this group: Claude Sonnet 4.6, Claude Opus 4.6',
+      updatedAt: Date.now() - 5 * 86_400_000,
+    }
+    pool.updateAccountQuotas(freeAcc.id, { google: { weeklyFraction: 0.99 }, anthropic: staleAnthropic }, 'free@example.com')
+    pool.setAccountPlanTier(freeAcc.id, 'pro', 'inferred')
+    pool.updateAccountQuotas(plusAcc.id, { google: { weeklyFraction: 0.99 }, anthropic: staleAnthropic }, 'plus@example.com')
+    pool.setAccountPlanTier(plusAcc.id, 'pro', 'inferred')
+    pool.updateAccountQuotas(trialAcc.id, { google: { weeklyFraction: 0.99 }, anthropic: staleAnthropic }, 'trial@example.com')
+    pool.setAccountPlanTier(trialAcc.id, 'pro', 'inferred')
+
+    const makeWeeklyDeps = (
+      accDir: string,
+      email: string,
+      acpAnswer: () => Promise<'free' | 'plus' | 'pro-trial' | null>,
+      with5h = false,
+    ): QuotaRefreshDeps => {
+      const now = Date.now()
+      const reset5h = new Date(now + 4.99 * 3_600_000).toISOString()
+      const resetWeekly = new Date(now + 6 * 86_400_000).toISOString()
+      return {
+        pool,
+        shouldUseCli: () => true,
+        readCliUsageFamilies: async () => ({
+          google: {
+            ...(with5h ? { remainingFraction: 1, resetTime: reset5h } : {}),
+            weeklyFraction: 0.99,
+            weeklyResetTime: resetWeekly,
+            description: 'Models within this group: Gemini 4 Hydrogen',
+            updatedAt: now,
+          },
+        }),
+        lastCliUsageGroups: () => [
+          {
+            name: 'Gemini Models',
+            description: 'Models within this group: Gemini 4 Hydrogen',
+            buckets: [
+              ...(with5h ? [{ id: 'gemini-5h', window: '5h', remainingFraction: 1, resetTime: reset5h }] : []),
+              { id: 'gemini-weekly', window: 'weekly', remainingFraction: 0.99, resetTime: resetWeekly },
+            ],
+          },
+        ],
+        readCliPlanTier: acpAnswer,
+        planTierReverifyDue: () => false,
+        getValidAccessToken: async () => null,
+        proxyFor: () => undefined,
+        fetchUserInfo: async () => null,
+        fetchQuotaSummary: async () => null,
+        fetchAvailableModels: async () => null,
+        fetchUserQuota: async () => null,
+        getTokenFilePath: () => join(accDir, '.gemini', 'antigravity-cli', 'antigravity-oauth-token'),
+        detectEmailFromLogs: () => email,
+        readPrimaryCredential: () => null,
+        writePrimaryCredential: () => true,
+        credentialFingerprint: () => null,
+      }
+    }
+
+    // 1. Even if ACP probe returns null, downgraded Pro -> Free sticks and stale anthropic is cleared.
+    await refreshAccountQuotaPipeline(makeWeeklyDeps(freeAcc.dir, 'free@example.com', async () => null), pool.getAccount(freeAcc.id)!, false)
+    assert.equal(pool.getAccount(freeAcc.id)?.quotas.anthropic, undefined)
+    assert.equal(pool.getAccount(freeAcc.id)?.planTier, 'free')
+
+    // 2. When ACP confirms 'free', it locks as ACP-verified and stops re-probing while fresh.
+    pool.getAccount(freeAcc.id)!.quotas.google!.updatedAt = Date.now() - 60_000
+    let freeProbes = 0
+    await refreshAccountQuotaPipeline(makeWeeklyDeps(freeAcc.dir, 'free@example.com', async () => { freeProbes += 1; return 'free' }), pool.getAccount(freeAcc.id)!, false)
+    assert.equal(freeProbes, 1)
+    assert.equal(pool.getAccount(freeAcc.id)?.planTier, 'free')
+    assert.equal(pool.getAccount(freeAcc.id)?.planTierSource, 'acp')
+    pool.getAccount(freeAcc.id)!.quotas.google!.updatedAt = Date.now() - 60_000
+    await refreshAccountQuotaPipeline(makeWeeklyDeps(freeAcc.dir, 'free@example.com', async () => { freeProbes += 1; return 'free' }), pool.getAccount(freeAcc.id)!, false)
+    assert.equal(freeProbes, 1, 'ACP-verified free skips repeat background probes while fresh')
+
+    // 3. Plus account with weekly-only /usage resolves to 'plus' via ACP and stays 'plus' without repeat probes.
+    let plusProbes = 0
+    await refreshAccountQuotaPipeline(makeWeeklyDeps(plusAcc.dir, 'plus@example.com', async () => { plusProbes += 1; return 'plus' }), pool.getAccount(plusAcc.id)!, false)
+    assert.equal(plusProbes, 1)
+    assert.equal(pool.getAccount(plusAcc.id)?.quotas.anthropic, undefined)
+    assert.equal(pool.getAccount(plusAcc.id)?.planTier, 'plus')
+    assert.equal(pool.getAccount(plusAcc.id)?.planTierSource, 'acp')
+    pool.getAccount(plusAcc.id)!.quotas.google!.updatedAt = Date.now() - 60_000
+    await refreshAccountQuotaPipeline(makeWeeklyDeps(plusAcc.dir, 'plus@example.com', async () => { plusProbes += 1; return 'plus' }), pool.getAccount(plusAcc.id)!, false)
+    assert.equal(plusProbes, 1, 'ACP-verified plus skips repeat background probes while fresh')
+    assert.equal(pool.getAccount(plusAcc.id)?.planTier, 'plus')
+
+    // 4. Pro Trial account resolves to 'pro-trial' via ACP and stays 'pro-trial' across later polls.
+    let trialProbes = 0
+    await refreshAccountQuotaPipeline(makeWeeklyDeps(trialAcc.dir, 'trial@example.com', async () => { trialProbes += 1; return 'pro-trial' }, true), pool.getAccount(trialAcc.id)!, false)
+    assert.equal(trialProbes, 1)
+    assert.equal(pool.getAccount(trialAcc.id)?.quotas.anthropic, undefined)
+    assert.equal(pool.getAccount(trialAcc.id)?.planTier, 'pro-trial')
+    assert.equal(pool.getAccount(trialAcc.id)?.planTierSource, 'acp')
+    pool.getAccount(trialAcc.id)!.quotas.google!.updatedAt = Date.now() - 60_000
+    await refreshAccountQuotaPipeline(makeWeeklyDeps(trialAcc.dir, 'trial@example.com', async () => { trialProbes += 1; return 'pro-trial' }, true), pool.getAccount(trialAcc.id)!, false)
+    assert.equal(trialProbes, 1)
+    assert.equal(pool.getAccount(trialAcc.id)?.planTier, 'pro-trial')
+  } finally {
+    cleanupTempDir(dir)
+  }
+})

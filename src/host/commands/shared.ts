@@ -139,7 +139,7 @@ export const HELP = [
   '- `/agy refresh-quota` — query Google backend for fresh quota %',
   '- `/agy clear-cooldown [id|alias] [family]` — reset cooldown timers (and any active low-quota bench)',
   '- `/agy remove-account <id|alias>` — delete an account slot',
-  '- `/agy plan <id|alias> <pro|ultra|free|enterprise|auto>` — pin the plan badge (quota data cannot tell Pro from Ultra)',
+  '- `/agy plan <id|alias> <pro|pro-trial|plus|ultra|free|enterprise|auto>` — pin the plan badge (quota data cannot tell Pro from Ultra)',
   '- `/agy credits [id|alias] [on|off|default|balance]` — toggle AI Credits overage or query credit balance',
   '- `/agy reset-card [id|alias] [claim <resetId>]` — inspect or redeem banked quota reset cards',
   '- `/agy auth [id|alias|email]` — login to the primary or reauthenticate an existing account',

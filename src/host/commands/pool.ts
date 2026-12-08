@@ -246,7 +246,7 @@ export async function handlePool(deps: CommandDeps, ctx: CommandContext): Promis
     const pool = deps.pool?.()
     if (!pool) return err('Account pool not available')
     const tail = parts.slice(1)
-    if (tail.length < 2) return err('usage: /agy plan <id|alias> <pro|ultra|free|enterprise|auto>')
+    if (tail.length < 2) return err('usage: /agy plan <id|alias> <pro|pro-trial|plus|ultra|free|enterprise|auto>')
     const selector = tail.slice(0, -1).join(' ').trim()
     const token = (tail.at(-1) ?? '').toLowerCase()
     const resolved = resolveAccountId(pool, selector)
@@ -255,10 +255,11 @@ export async function handlePool(deps: CommandDeps, ctx: CommandContext): Promis
       pool.setPlanTierOverride(resolved.id, undefined)
       return ok(`Plan badge for **${resolved.id}** follows the inferred tier again (pin cleared).`)
     }
-    const tiers: readonly AccountPlanTier[] = ['pro', 'ultra', 'free', 'enterprise']
-    const tier = tiers.find((t) => t === token)
+    const tiers: readonly AccountPlanTier[] = ['pro', 'pro-trial', 'plus', 'ultra', 'free', 'enterprise']
+    const normalizedToken = token === 'trial' || token === 'pro_trial' ? 'pro-trial' : token
+    const tier = tiers.find((t) => t === normalizedToken)
     if (tier === undefined) {
-      return err(`Unknown plan "${token}". Expected: pro, ultra, free, enterprise, auto.`)
+      return err(`Unknown plan "${token}". Expected: pro, pro-trial, plus, ultra, free, enterprise, auto.`)
     }
     if (!pool.setPlanTierOverride(resolved.id, tier)) return err(`Account ${selector} not found`)
     deps.notifyPicker?.()

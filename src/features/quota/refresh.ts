@@ -240,6 +240,9 @@ export async function refreshAccountQuotaPipeline(
         }
         deps.pool.forgetDedicatedGroup(account.id, 'argon')
       }
+      if (!cliFamilies.anthropic && account.quotas?.anthropic !== undefined) {
+        deps.pool.clearQuotaFamily(account.id, 'anthropic')
+      }
       if (!cliFamilies.openai && account.quotas?.openai !== undefined) {
         deps.pool.clearQuotaFamily(account.id, 'openai')
       }
@@ -255,19 +258,17 @@ export async function refreshAccountQuotaPipeline(
         groups: cliGroups,
         quotas: cliFamilies,
       })
-      const isKnownFree =
-        account.planTier === 'free' && cliTier !== 'pro' && cliTier !== 'enterprise' && cliTier !== 'ultra'
-      const tierUpgradedFromFree = account.planTier === 'free' && (cliTier === 'pro' || cliTier === 'enterprise')
+      const starterLike = account.planTier === 'free' || account.planTier === 'plus'
+      const tierUpgradedFromStarter = starterLike && (cliTier === 'pro' || cliTier === 'enterprise')
+      const tierDowngradedFromPaid = !starterLike && account.planTier !== undefined && cliTier === 'free'
       const shouldProbeAcpTier =
         deps.readCliPlanTier !== undefined
         && account.planTierOverride === undefined
-        && (force || !isKnownFree)
         && (force
-          || tierUpgradedFromFree
-          || (account.planTierSource !== 'acp' && cliTier === 'pro')
-          || (account.planTierSource === 'acp'
-            && (deps.planTierReverifyDue?.(account) === true
-              || (cliTier === 'free' && account.planTier !== 'free'))))
+          || tierUpgradedFromStarter
+          || tierDowngradedFromPaid
+          || (account.planTierSource !== 'acp' && cliTier !== undefined)
+          || (account.planTierSource === 'acp' && deps.planTierReverifyDue?.(account) === true))
       const acpTier = shouldProbeAcpTier
         ? await deps.readCliPlanTier!(account).catch(() => null)
         : null
@@ -442,6 +443,9 @@ export async function refreshAccountQuotaPipeline(
         deps.pool.clearCooldown(account.id, 'argon')
       }
       deps.pool.forgetDedicatedGroup(account.id, 'argon')
+    }
+    if (familyQuotas.anthropic === undefined && account.quotas?.anthropic !== undefined) {
+      deps.pool.clearQuotaFamily(account.id, 'anthropic')
     }
     if (familyQuotas.openai === undefined && account.quotas?.openai !== undefined) {
       deps.pool.clearQuotaFamily(account.id, 'openai')
