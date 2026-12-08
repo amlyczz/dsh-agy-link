@@ -245,6 +245,15 @@ export function extractQuotaErrorModel(text?: string): string | undefined {
 }
 
 /**
+ * True when Antigravity explicitly states that the third-party model pool
+ * (Claude / OpenAI) hit its quota and suggests switching to Gemini models.
+ * Such errors omit a `"model"` field and must never cool down `google` / `argon`.
+ */
+export function isThirdPartyQuotaError(text?: string): boolean {
+  return Boolean(text && /\bthird[- ]party\s+quota\b|switch to gemini models/i.test(text))
+}
+
+/**
  * Standalone `⚠ ...` error banner that `agy` itself injects into assistant
  * text and closes normally (`end_turn` / `status: DONE`) when an internal LLM
  * call hits hard quota or AI-credits exhaustion. Requiring the `⚠` prefix on
