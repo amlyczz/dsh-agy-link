@@ -3,10 +3,11 @@
 // PTC_RUNTIME_CONFLICT must not trigger retries that reuse the callId.
 import assert from 'node:assert/strict'
 import { test } from 'node:test'
-import { isPtcConflictError } from '../../src/host/mcp-ptc.ts'
+import { drainPtcQueue, isPtcConflictError, runSerializedPtc } from '../../src/host/mcp-ptc.ts'
 import { executeBridgeToolCall } from '../../src/host/mcp-bridge-dispatch.ts'
 import { resolveUserQuestionsService } from '../../src/host/ask-bridge-mount.ts'
 import { ToolChangeHub } from '../../src/host/tool-change-hub.ts'
+import { withBridgeStep } from '../../src/host/bridge-steps.ts'
 
 const CONFLICT_TEXT = 'PTC_RUNTIME_CONFLICT: persistent PTC does not accept concurrent runs'
 
@@ -86,4 +87,57 @@ test('issue #304: each conflict retry uses a fresh callId so session logs stay v
   assert.equal(ids.length, 3)
   assert.equal(new Set(ids).size, 3, 'retries must not repeat a callId: ' + ids.join(','))
   assert.equal(ids[0], 'agy-mcp-fixed', 'the first attempt keeps the caller id')
+})
+
+// ---- Follow-up from #304: an aborted turn must not close before an in-flight
+// PTC dispatch emits `tool/ptc-dispatch` (SessionFormatError: outside open turn).
+
+test('issue #304: drainPtcQueue waits for a running serialized dispatch', async () => {
+  const owner = {}
+  let finished = false
+  const running = runSerializedPtc(owner, new AbortController().signal, async () => {
+    await new Promise((r) => setTimeout(r, 60))
+    finished = true
+  })
+  await drainPtcQueue(owner, 1_000)
+  assert.equal(finished, true, 'the drain must not return while the dispatch is running')
+  await running
+})
+
+test('issue #304: drainPtcQueue returns immediately when nothing is queued', async () => {
+  const started = Date.now()
+  await drainPtcQueue({}, 1_000)
+  assert.ok(Date.now() - started < 50)
+})
+
+test('issue #304: a released lease drains its PTC queue before the span returns', async () => {
+  const calls: string[] = []
+  const lease = {
+    serverName: 'dsh-tools-1',
+    bind: () => 'token',
+    resume: () => undefined,
+    close: () => { calls.push('close'); return true },
+    drain: async () => { await new Promise((r) => setTimeout(r, 10)); calls.push('drain') },
+  }
+  await (async () => {
+    for await (const _ of withBridgeStep(lease as never, async function* () { throw new Error('aborted') })) {
+      // unreachable
+    }
+  })().catch(() => undefined)
+  assert.deepEqual(calls, ['close', 'drain'], 'drain must run after a synchronous release')
+})
+
+test('issue #304: a clean continuation handoff does not drain the new step', async () => {
+  const calls: string[] = []
+  const lease = {
+    serverName: 'dsh-tools-1',
+    bind: () => 'token',
+    resume: () => undefined,
+    close: () => { calls.push('close'); return false },
+    drain: async () => { calls.push('drain') },
+  }
+  for await (const _ of withBridgeStep(lease as never, async function* () { yield 1 })) {
+    // consume
+  }
+  assert.deepEqual(calls, ['close'], 'a handed-off lease must not block on the next step')
 })

@@ -377,3 +377,19 @@ test('issue #297: a step carrying both toolStep and a disposed toolSet resolves 
     'the disposable set wins for dispatch even when toolStep is present',
   )
 })
+
+test('issue #304: a handed-off lease closes without asking for a PTC drain', () => {
+  const steps = new BridgeSteps()
+  const agent = { session: { id: 'sess-304-handoff' } }
+  const turnAbort = new AbortController()
+  const schemas = [schema('mcp__github__list_commits')]
+  steps.capture({ agent, signal: turnAbort.signal, toolStep: toolStepOf(['mcp__github__list_commits']) } as never)
+  const rec = new RunRecording('run-304-handoff')
+  const lease1 = steps.enter(agent, { sessionId: agent.session.id, signal: turnAbort.signal, tools: schemas })!
+  lease1.bind('acc-1')
+  lease1.hold(rec.whenSettled())
+  assert.equal(lease1.close(), false, 'a held lease defers instead of releasing')
+  const lease2 = steps.enter(agent, { sessionId: agent.session.id, signal: turnAbort.signal, tools: schemas })!
+  assert.equal(lease1.close(), false, 'the handed-off lease must not request a drain')
+  lease2.close()
+})

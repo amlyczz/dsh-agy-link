@@ -41,7 +41,13 @@ export interface BridgeLease {
    * or the next step takes over.
    */
   hold?(until: Promise<void>): void
-  close(): void
+  /** Release the route. Returns true when it released synchronously. */
+  close(): boolean
+  /**
+   * Wait (bounded) for an in-flight PTC dispatch owned by this step to finish
+   * emitting its session events before the host closes the turn (issue #304).
+   */
+  drain?(): Promise<void>
 }
 
 export type AgyGenerateOptions = Omit<GenerateOptions, 'purpose'> & {

@@ -2,7 +2,7 @@ import type { BridgeLease } from '../common/protocol.ts'
 import { randomBytes } from 'node:crypto'
 import type { Context } from '@deepseek-ai/cordis'
 import type { GenerateOptions } from '@deepseek-ai/dsh-llm'
-import { isPtcCollapsedSchemas, resolveStepSchemas, type PtcToolsServiceView } from './mcp-ptc.ts'
+import { drainPtcQueue, isPtcCollapsedSchemas, resolveStepSchemas, type PtcToolsServiceView } from './mcp-ptc.ts'
 
 export type StepSchemas = NonNullable<GenerateOptions['tools']>
 export interface StepToolSet {
@@ -114,6 +114,8 @@ interface LeaseEntry {
   readonly stop: AbortController
   readonly signal: AbortSignal
   held: boolean
+  /** A later step took this lease over; it must not drain or abort the queue. */
+  handedOff?: boolean
   /** `keepStepAlive` leaves the superseded step's execution signal intact. */
   readonly release: (opts?: { keepStepAlive?: boolean }) => void
 }
@@ -170,6 +172,7 @@ export class BridgeSteps {
     if (prevLease) {
       if (prevLease.held && !prevLease.stop.signal.aborted && prevLease.signal === assembly.signal) {
         handoff = prevLease
+        prevLease.handedOff = true
       } else {
         prevLease.release()
       }
@@ -215,17 +218,19 @@ export class BridgeSteps {
       heldUntil = until
       entry.held = true
     }
-    const close = () => {
-      if (released) return
+    const close = (): boolean => {
+      if (released) return true
+      if (entry.handedOff === true) return false
       if (heldUntil === undefined || assembly.signal.aborted || this.leases.get(agent) !== entry) {
         release()
-        return
+        return true
       }
       const pending = heldUntil
       heldUntil = undefined
       void pending.finally(() => {
         release()
       })
+      return false
     }
     const bind = (key: string) => {
       step.signal.throwIfAborted()
@@ -252,7 +257,7 @@ export class BridgeSteps {
       onChange?.()
       return token
     }
-    return { bind, hold, close, resume: () => {
+    return { bind, hold, close, drain: () => drainPtcQueue(agent, 3_000), resume: () => {
       const owner = this.owners.get(agent)
       if (owner) bind(owner.key)
     } }
@@ -370,6 +375,9 @@ export async function* withBridgeStep<T>(lease: BridgeLease | undefined, run: (l
   try {
     yield* run(lease)
   } finally {
-    lease?.close()
+    // A released lease may still own an aborting PTC dispatch; let it emit its
+    // session events before `generate()` returns and the host closes the turn
+    // (issue #304). A clean continuation handoff keeps running instead.
+    if (lease?.close() === true) await lease?.drain?.()
   }
 }
