@@ -1,5 +1,15 @@
 # Changelog
 
+## 0.6.151 (2026-12-09)
+
+### English
+
+- **Fix(acp): enforce pool-local single-owner session resume and fail closed on unresolved handoff (PR #316, thanks @Ronnoc).** Two live `agy acp` processes could previously resume the same `conversationId` concurrently after a pool-key change or while an older process was still draining, corrupting the shared SQLite/proto trajectory (`expected tool step at index ..., got ...`). A per-session claim now serializes release → `openSession({ resumeId })` inside one pool, and same-process opens are serialized too. Cross-process handoff cancels and confirm-closes the prior holder; if close cannot be confirmed, an isolated peer is forcibly terminated and awaited until real OS exit, while a multi-session or non-exiting peer fails the turn with `Err.BUSY` instead of falling back to CLI. Late permission requests and pre-close approvals resolving after close begins now return `cancelled`, and failed-close sessions are quarantined against silent cached reopen. Startup turns also wait briefly for the MCP bridge readiness gate so they do not begin in an unscoped shared process. The guarantee is explicitly pool-local; independent DSH instances/external agy processes are not covered.
+
+### 中文
+
+- **修复(acp)：在 pool 内强制单 owner 会话恢复，交接无法确认时 fail-closed（PR #316，感谢 @Ronnoc）。** 此前 pool key 变化或旧进程仍在 draining 时，两个 `agy acp` 进程可能同时恢复同一个 `conversationId`，破坏共享 SQLite/proto trajectory（`expected tool step at index ..., got ...`）。现在每个 session 的 claim 在 pool 内串行化 release → `openSession({ resumeId })`，同进程 open 也串行化。跨进程交接会取消并确认关闭旧 holder；无法确认关闭时，单会话 peer 会被强制终止并等待真实 OS 退出，多会话或不退出 peer 则让回合以 `Err.BUSY` 失败，绝不回退 CLI。关闭期间新到达的权限请求，以及关闭前已发出、关闭后才完成的审批，都返回 `cancelled`；close 失败的会话会被隔离，禁止静默 cached reopen。启动回合还会短暂等待 MCP bridge readiness gate，避免先进入未绑定的共享进程。该保证明确限于单个 pool；不覆盖独立 DSH 实例或外部 agy 进程。
+
 ## 0.6.150 (2026-12-09)
 
 ### English
