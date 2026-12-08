@@ -210,17 +210,11 @@ rl.on('line', (line) => {
       // Hold prompt until cancelled
       return
     }
-    write({ jsonrpc: '2.0', id, result: { stopReason: 'end_turn' } })
-    return
-  }
-  if (method === 'session/cancel') {
-    const pid = activePrompts.get(params.sessionId)
-    if (pid !== undefined) {
-      activePrompts.delete(params.sessionId)
-      // Emit a late permission request right during cancel before prompt finishes
+    if (mode === 'pre-close-deferred-perm') {
+      // Emit a permission request BEFORE close starts; prompt settles once permission is answered.
       write({
         jsonrpc: '2.0',
-        id: 'perm-late-1',
+        id: 'perm-pre-1',
         method: 'session/request_permission',
         params: {
           sessionId: params.sessionId,
@@ -231,10 +225,52 @@ rl.on('line', (line) => {
           ],
         },
       })
+      return
+    }
+    write({ jsonrpc: '2.0', id, result: { stopReason: 'end_turn' } })
+    return
+  }
+  if (method === 'session/cancel') {
+    const pid = activePrompts.get(params.sessionId)
+    if (pid !== undefined) {
+      activePrompts.delete(params.sessionId)
+      if (mode === 'active-prompt-late-perm') {
+        // Emit a late permission request right during cancel before prompt finishes
+        write({
+          jsonrpc: '2.0',
+          id: 'perm-late-1',
+          method: 'session/request_permission',
+          params: {
+            sessionId: params.sessionId,
+            toolCall: { title: 'run_command' },
+            options: [
+              { optionId: 'allow-once', kind: 'allow_once', name: 'Allow' },
+              { optionId: 'reject-once', kind: 'reject_once', name: 'Reject' },
+            ],
+          },
+        })
+      }
       setTimeout(() => {
         write({ jsonrpc: '2.0', id: pid, result: { stopReason: 'cancelled' } })
       }, 30)
     }
+    return
+  }
+  if (method === 'test/emit_perm') {
+    write({
+      jsonrpc: '2.0',
+      id: 'perm-post-' + permissionOutcomes.length,
+      method: 'session/request_permission',
+      params: {
+        sessionId: params.sessionId,
+        toolCall: { title: 'run_command' },
+        options: [
+          { optionId: 'allow-once', kind: 'allow_once', name: 'Allow' },
+          { optionId: 'reject-once', kind: 'reject_once', name: 'Reject' },
+        ],
+      },
+    })
+    write({ jsonrpc: '2.0', id, result: { ok: true } })
     return
   }
   if (method === 'session/close') {
@@ -533,7 +569,7 @@ test('real AcpProcess: closing active prompt fails closed on late permission req
       }
     }
 
-    // 2. Unresolved session/close RPC error keeps hasOpenSession(sid) true and returns false.
+    // 2. Unresolved session/close RPC error keeps hasOpenSession(sid) true, quarantines cached open, and stays fail-closed.
     {
       const proc = new AcpProcess({
         bin: launcher,
@@ -549,13 +585,98 @@ test('real AcpProcess: closing active prompt fails closed on late permission req
         const confirmed = await proc.closeSessionConfirmed('conv-err', 1_000)
         assert.equal(confirmed, false, 'RPC error on session/close must NOT be treated as confirmed')
         assert.equal(proc.hasOpenSession('conv-err'), true, 'unresolved close must retain open session marker')
+        await assert.rejects(
+          proc.openSession({ cwd: dir, resumeId: 'conv-err', mode: 'auto' }),
+          AcpSessionHandoffError,
+          'follow-up cached open after failed close must be rejected instead of clearing tombstone',
+        )
+        await proc.request('test/emit_perm', { sessionId: 'conv-err' })
+        await new Promise((r) => setTimeout(r, 30))
+        const stats = await proc.request('test/stats', {})
+        const outcomes = stats.permissionOutcomes as Array<{ outcome?: string }>
+        assert.equal(outcomes.length, 1)
+        assert.equal(outcomes[0]?.outcome, 'cancelled', 'tombstone must remain fail-closed after rejected cached reopen')
       } finally {
         proc.close()
         await exited
       }
     }
 
-    // 3. Same-process concurrent openSession({ resumeId }) serializes into a single session/resume RPC.
+    // 3. Real session/close timeout (`close-hang`) returns false, keeps open marker, and quarantines cached open;
+    //    forced termination via releaseOtherSessionHolders awaits real OS exit before returning.
+    {
+      const proc = new AcpProcess({
+        bin: launcher,
+        cwd: dir,
+        permissionMode: 'auto',
+        preemptAutoUpdate: false,
+        logFile: join(dir, 'acp-close-hang.log'),
+        env: { ...process.env, MOCK_HANDOFF_MODE: 'close-hang' },
+      })
+      try {
+        await proc.openSession({ cwd: dir, resumeId: 'conv-hang', mode: 'auto' })
+        const confirmed = await proc.closeSessionConfirmed('conv-hang', 80)
+        assert.equal(confirmed, false, 'hanging session/close must time out as unresolved')
+        assert.equal(proc.hasOpenSession('conv-hang'), true)
+        assert.equal(proc.hasExited(), false)
+        await assert.rejects(
+          proc.openSession({ cwd: dir, resumeId: 'conv-hang', mode: 'auto' }),
+          AcpSessionHandoffError,
+        )
+        // Now release via forceTerminate and confirm real exit is observed before handoff completes.
+        const released = await releaseOtherSessionHolders([proc], 'conv-hang', {
+          closeTimeoutMs: 60,
+          exitTimeoutMs: 4_000,
+          forceTerminate: (p) => p.close(),
+        })
+        assert.equal(released, 1)
+        assert.equal(proc.hasExited(), true, 'handoff must not resolve until real OS exit fires')
+      } finally {
+        if (!proc.hasExited()) {
+          proc.close()
+          await proc.waitForExit(2_000)
+        }
+      }
+    }
+
+    // 4. Pre-close deferred permission handler resolving allow AFTER close starts must still fail closed.
+    {
+      const proc = new AcpProcess({
+        bin: launcher,
+        cwd: dir,
+        permissionMode: 'auto',
+        preemptAutoUpdate: false,
+        logFile: join(dir, 'acp-deferred-perm.log'),
+        env: { ...process.env, MOCK_HANDOFF_MODE: 'pre-close-deferred-perm' },
+      })
+      const exited = once(proc, 'exit')
+      try {
+        await proc.openSession({ cwd: dir, resumeId: 'conv-def', mode: 'auto' })
+        let resolveApproval!: (outcome: { outcome: 'selected'; optionId: string }) => void
+        let approvalEntered!: () => void
+        const enteredP = new Promise<void>((r) => { approvalEntered = r })
+        proc.setPermissionHandler('conv-def', () => {
+          approvalEntered()
+          return new Promise((resolve) => { resolveApproval = resolve })
+        })
+        const promptP = proc.prompt({ sessionId: 'conv-def', text: 'trigger approval', timeoutMs: 5_000, onUpdate: () => undefined })
+        await enteredP
+        // Start closing while DSH approval is still pending; approval then resolves allow AFTER close begins.
+        const closeP = proc.closeSessionConfirmed('conv-def', 2_000)
+        resolveApproval({ outcome: 'selected', optionId: 'allow-once' })
+        assert.equal(await closeP, true)
+        await promptP
+        const stats = await proc.request('test/stats', {})
+        const outcomes = stats.permissionOutcomes as Array<{ outcome?: string; optionId?: string }>
+        assert.equal(outcomes.length, 1, 'must send exactly one permission response')
+        assert.equal(outcomes[0]?.outcome, 'cancelled', 'pre-close deferred approval must never resolve allow once closing starts')
+      } finally {
+        proc.close()
+        await exited
+      }
+    }
+
+    // 5. Same-process concurrent openSession({ resumeId }) serializes into a single session/resume RPC.
     {
       const proc = new AcpProcess({
         bin: launcher,
@@ -583,6 +704,65 @@ test('real AcpProcess: closing active prompt fails closed on late permission req
   } finally {
     rmSync(dir, { recursive: true, force: true })
   }
+})
+
+test('releaseOtherSessionHolders awaits real exit when alive=false before OS exit and fails if exit times out', async () => {
+  // Simulates SIGTERM-ignoring child: close() flips isAlive() to false immediately while OS exit lags.
+  const order: string[] = []
+  let alive = true
+  let exited = false
+  const ee = new EventEmitter()
+  const slowExitPeer = Object.assign(ee, {
+    pid: 777,
+    sessionCount: 1,
+    isAlive: () => alive,
+    hasExited: () => exited,
+    hasOpenSession: (sid: string) => sid === 'conv-sigterm',
+    cancelSession: () => { order.push('cancel') },
+    closeSessionConfirmed: async () => false,
+    waitForExit: (ms = 5_000) => new Promise<boolean>((resolve) => {
+      if (exited) { resolve(true); return }
+      const timer = setTimeout(() => resolve(exited), ms)
+      ee.once('exit', () => { clearTimeout(timer); resolve(true) })
+    }),
+  })
+  const released = await releaseOtherSessionHolders([slowExitPeer], 'conv-sigterm', {
+    closeTimeoutMs: 30,
+    exitTimeoutMs: 500,
+    forceTerminate: () => {
+      alive = false // mimics AcpProcess.close() flipping alive before killTree finishes
+      order.push('force-kill-sent')
+      setTimeout(() => {
+        exited = true
+        order.push('os-exited')
+        ee.emit('exit', 0, 'SIGKILL')
+      }, 60)
+    },
+  })
+  order.push('handoff-complete')
+  assert.equal(released, 1)
+  assert.deepEqual(order, ['cancel', 'force-kill-sent', 'os-exited', 'handoff-complete'])
+
+  // If the SIGTERM-ignoring peer still has not exited before exitTimeoutMs, handoff MUST fail closed.
+  let hungAlive = true
+  const neverExits = {
+    pid: 778,
+    sessionCount: 1,
+    isAlive: () => hungAlive,
+    hasExited: () => false,
+    hasOpenSession: (sid: string) => sid === 'conv-never-exits',
+    cancelSession: () => undefined,
+    closeSessionConfirmed: async () => false,
+    waitForExit: async (ms = 50) => { await new Promise((r) => setTimeout(r, ms)); return false },
+  }
+  await assert.rejects(
+    releaseOtherSessionHolders([neverExits], 'conv-never-exits', {
+      closeTimeoutMs: 20,
+      exitTimeoutMs: 40,
+      forceTerminate: () => { hungAlive = false },
+    }),
+    AcpSessionHandoffError,
+  )
 })
 
 test('releaseOtherSessionHolders throws AcpSessionHandoffError when unresolved without forceTerminate', async () => {

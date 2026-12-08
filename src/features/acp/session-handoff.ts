@@ -1,13 +1,83 @@
-// Atomic per-session ownership claim and confirmed cross-process handoff.
+// Pool-local atomic per-session ownership claim and confirmed cross-process handoff.
 //
-// `agy` stores each conversation in a shared SQLite/proto trajectory without
-// cross-process locking. Two concurrent `session/resume` calls (across two
-// processes, or racing inside one process) corrupt step indices and crash the
-// executor. This module serializes ownership claims per `sessionId` and refuses
-// to hand off when a previous holder cannot be confirmed closed or terminated.
-
+// Invariant & scope: `SessionClaimLock` and `releaseOtherSessionHolders` enforce
+// non-overlapping release -> openSession({ resumeId }) ownership within a single
+// `AcpSessionPool` (one DSH host process). They prevent two `agy acp` processes
+// managed by the same pool from concurrently resuming and writing to the same
+// trajectory, and serialize same-process `openSession({ resumeId })` calls.
+// They do NOT coordinate across independent DSH instances or external `agy`
+// processes; a later turn in this pool on a different key may still claim the
+// session by cancelling and confirm-closing the prior holder first.
 import type { EventEmitter } from 'node:events'
 import { AcpRpcError } from './session-ops.ts'
+
+export class AcpSessionHandoffError extends Error {
+  constructor(message: string) {
+    super(message)
+    this.name = 'AcpSessionHandoffError'
+  }
+}
+
+export const DEFAULT_HANDOFF_CLOSE_MS = 3_000
+/** Exceeds killTree's 3 s POSIX SIGTERM -> SIGKILL escalation window. */
+export const DEFAULT_HANDOFF_EXIT_MS = 5_000
+/** Cap confirmed-closed tombstones per long-lived process (unresolved closes are never evicted). */
+export const MAX_CLOSING_TOMBSTONES = 256
+
+/**
+ * Tracks per-session closing tombstones and in-flight approval callbacks so
+ * closing/closed sessions fail closed immediately — both for new requests and
+ * for pre-close approvals that resolve asynchronously after closing begins.
+ */
+export class ClosingSessionGuard {
+  private readonly tombstones = new Set<string>()
+  private readonly pendingApprovals = new Map<string, Set<() => void>>()
+
+  isClosing(sessionId: string): boolean { return sessionId !== '' && this.tombstones.has(sessionId) }
+  clearTombstone(sessionId: string): void { this.tombstones.delete(sessionId) }
+  clearAll(): void { this.tombstones.clear(); this.pendingApprovals.clear() }
+
+  markClosing(sessionId: string, isStillOpen: (sid: string) => boolean): void {
+    this.tombstones.delete(sessionId)
+    this.tombstones.add(sessionId)
+    if (this.tombstones.size > MAX_CLOSING_TOMBSTONES) {
+      for (const old of this.tombstones) {
+        if (this.tombstones.size <= MAX_CLOSING_TOMBSTONES) break
+        if (!isStillOpen(old) && old !== sessionId) this.tombstones.delete(old)
+      }
+    }
+    const pending = this.pendingApprovals.get(sessionId)
+    if (pending) {
+      this.pendingApprovals.delete(sessionId)
+      for (const cancel of [...pending]) cancel()
+    }
+  }
+
+  /** Run an async approval handler; cancels immediately on `markClosing` and re-checks on resolve. */
+  dispatchApproval<T>(
+    sessionId: string,
+    handler: () => Promise<T | null>,
+    fallback: () => T,
+    cancelled: T,
+    send: (outcome: T) => void,
+  ): void {
+    let responded = false
+    let set = this.pendingApprovals.get(sessionId)
+    if (!set) { set = new Set(); this.pendingApprovals.set(sessionId, set) }
+    const reply = (outcome: T) => {
+      if (responded) return
+      responded = true
+      set?.delete(cancelNow)
+      if (set && set.size === 0) this.pendingApprovals.delete(sessionId)
+      send(outcome)
+    }
+    const cancelNow = () => reply(cancelled)
+    set.add(cancelNow)
+    void handler()
+      .then((outcome) => reply(this.isClosing(sessionId) ? cancelled : (outcome ?? fallback())))
+      .catch(() => reply(cancelled))
+  }
+}
 
 /** Wait until `ee` emits `rpc-settled` for `sessionId` (or `exit`), timeout, or abort. */
 export function waitPromptSettledOnEmitter(
@@ -39,15 +109,39 @@ export function waitPromptSettledOnEmitter(
   })
 }
 
-export class AcpSessionHandoffError extends Error {
-  constructor(message: string) {
-    super(message)
-    this.name = 'AcpSessionHandoffError'
-  }
+/** Wait until `hasExited()` becomes true (via `exit` event), timeout, or abort. */
+export function waitExitOnEmitter(
+  ee: EventEmitter,
+  hasExited: () => boolean,
+  timeoutMs = DEFAULT_HANDOFF_EXIT_MS,
+  signal?: AbortSignal,
+): Promise<boolean> {
+  if (hasExited()) return Promise.resolve(true)
+  if (signal?.aborted) return Promise.resolve(false)
+  return new Promise<boolean>((resolve) => {
+    let done = false
+    const finish = (ok: boolean) => {
+      if (done) return
+      done = true
+      clearTimeout(timer)
+      ee.off('exit', onExit)
+      signal?.removeEventListener('abort', onAbort)
+      resolve(ok)
+    }
+    const onExit = () => finish(true)
+    const onAbort = () => finish(false)
+    ee.once('exit', onExit)
+    signal?.addEventListener('abort', onAbort, { once: true })
+    const timer = setTimeout(() => finish(hasExited()), Math.max(1, timeoutMs))
+    timer.unref?.()
+    if (hasExited()) finish(true)
+  })
 }
 
 export interface CloseConfirmedHost {
   isAlive(): boolean
+  hasExited(): boolean
+  waitForExit(timeoutMs: number, signal?: AbortSignal): Promise<boolean>
   hasPendingPromptFor(sessionId: string): boolean
   cancelSession(sessionId: string): void
   waitPromptSettled(sessionId: string, timeoutMs: number, signal?: AbortSignal): Promise<boolean>
@@ -58,20 +152,30 @@ export interface CloseConfirmedHost {
 /**
  * Cancel any in-flight prompt, wait for it to settle, then confirm `session/close`
  * without swallowing RPC errors or timeouts. Clears local session state ONLY
- * once the server confirms close, returns `-32002` (already gone), or exits.
+ * once the server confirms close, returns `-32002` (already gone), or the child
+ * process has actually exited (never merely because `close()` flipped `alive`).
  */
 export async function confirmSessionClose(
   host: CloseConfirmedHost,
   sessionId: string,
-  timeoutMs = 3_000,
+  timeoutMs = DEFAULT_HANDOFF_CLOSE_MS,
   signal?: AbortSignal,
 ): Promise<boolean> {
   if (signal?.aborted) throw new Error(`ACP closeSession for ${sessionId} aborted`)
-  if (!host.isAlive()) {
+  if (host.hasExited()) {
     host.clearSessionState(sessionId)
     return true
   }
   const deadline = Date.now() + timeoutMs
+  if (!host.isAlive()) {
+    const exited = await host.waitForExit(Math.max(1, deadline - Date.now()), signal)
+    if (signal?.aborted) throw new Error(`ACP closeSession for ${sessionId} aborted`)
+    if (exited && host.hasExited()) {
+      host.clearSessionState(sessionId)
+      return true
+    }
+    return false
+  }
   try { host.cancelSession(sessionId) } catch { /* peer may already be closing */ }
   while (host.hasPendingPromptFor(sessionId) && host.isAlive()) {
     const remaining = deadline - Date.now()
@@ -80,9 +184,18 @@ export async function confirmSessionClose(
     if (signal?.aborted) throw new Error(`ACP closeSession for ${sessionId} aborted`)
     if (!settled) return false
   }
-  if (!host.isAlive()) {
+  if (host.hasExited()) {
     host.clearSessionState(sessionId)
     return true
+  }
+  if (!host.isAlive()) {
+    const exited = await host.waitForExit(Math.max(1, deadline - Date.now()), signal)
+    if (signal?.aborted) throw new Error(`ACP closeSession for ${sessionId} aborted`)
+    if (exited && host.hasExited()) {
+      host.clearSessionState(sessionId)
+      return true
+    }
+    return false
   }
   const remaining = Math.max(1, deadline - Date.now())
   try {
@@ -91,9 +204,17 @@ export async function confirmSessionClose(
     return true
   } catch (err) {
     if (signal?.aborted) throw err
-    if (!host.isAlive() || (err instanceof AcpRpcError && err.code === -32002)) {
+    if (host.hasExited() || (err instanceof AcpRpcError && err.code === -32002)) {
       host.clearSessionState(sessionId)
       return true
+    }
+    if (!host.isAlive()) {
+      const exited = await host.waitForExit(Math.max(1, deadline - Date.now()), signal)
+      if (signal?.aborted) throw new Error(`ACP closeSession for ${sessionId} aborted`)
+      if (exited && host.hasExited()) {
+        host.clearSessionState(sessionId)
+        return true
+      }
     }
     return false
   }
@@ -103,15 +224,20 @@ export interface SessionHolderLike {
   readonly pid?: number | null
   readonly sessionCount?: number
   isAlive(): boolean
+  /** True only once the OS child process has actually terminated (`close`/`exit`). */
+  hasExited?: () => boolean
+  waitForExit?: (timeoutMs?: number, signal?: AbortSignal) => Promise<boolean>
   hasOpenSession?: (sessionId: string) => boolean
   cancelSession?: (sessionId: string) => void
   /** Strict close that resolves `true` ONLY when close/exit is confirmed. */
   closeSessionConfirmed?: (sessionId: string, timeoutMs?: number, signal?: AbortSignal) => Promise<boolean>
-  /** Legacy/mock close fallback when `closeSessionConfirmed` is absent. */
+  /** Minimal-mock fallback when `closeSessionConfirmed` is absent (treats error/timeout as unresolved). */
   closeSession?: (sessionId: string) => Promise<void>
 }
 
-const SESSION_HANDOFF_CLOSE_MS = 3_000
+function isProcessExited(proc: SessionHolderLike): boolean {
+  return typeof proc.hasExited === 'function' ? proc.hasExited() : !proc.isAlive()
+}
 
 function waitAbortable(promise: Promise<unknown>, signal?: AbortSignal): Promise<boolean> {
   if (signal?.aborted) return Promise.resolve(false)
@@ -153,8 +279,8 @@ async function waitLegacyClose(
 }
 
 /**
- * Per-session FIFO async lock. Abortable while waiting so a cancelled caller
- * exits immediately without stalling later waiters or corrupting queue order.
+ * Pool-local per-session FIFO async lock. Abortable while waiting so a
+ * cancelled caller exits immediately without stalling later waiters.
  */
 export class SessionClaimLock {
   private readonly queues = new Map<string, Promise<void>>()
@@ -191,19 +317,19 @@ export class SessionClaimLock {
 }
 
 /**
- * Release `sessionId` from every OTHER live ACP process (resident or draining)
- * before `except` calls `session/resume`.
+ * Release `sessionId` from every OTHER pool-owned ACP process (resident,
+ * draining, or terminating) before `except` calls `session/resume`.
  *
- * Unlike best-effort cleanup, this distinguishes confirmed close from timeout
- * or RPC error:
- * - If a peer fails to confirm close and holds ONLY `sessionId`, it is forcibly
- *   terminated via `forceTerminate` (when provided) so it cannot keep writing.
- * - If a peer shares other live sessions or remains alive after termination,
- *   this throws `AcpSessionHandoffError` so the caller refuses to dual-resume.
+ * - Distinguishes confirmed close from timeout/RPC error and never treats
+ *   `!isAlive()` alone as process exit when `hasExited()` is still false.
+ * - If an isolated single-session peer fails to confirm close, it is forcibly
+ *   terminated via `forceTerminate` and awaited via `waitForExit()` until actual
+ *   OS exit is observed.
+ * - If a peer shares other live sessions or does not exit within `exitTimeoutMs`,
+ *   throws `AcpSessionHandoffError` so the caller refuses to dual-resume.
  *
- * Note: closing a draining peer's session cancels background work attached to
- * that session on the old process so the newly resumed process owns the
- * trajectory exclusively.
+ * User-visible note: closing a draining peer's session intentionally cancels
+ * background work attached to that session on the old process.
  */
 export async function releaseOtherSessionHolders<P extends SessionHolderLike>(
   candidates: Iterable<P>,
@@ -213,6 +339,7 @@ export async function releaseOtherSessionHolders<P extends SessionHolderLike>(
     signal?: AbortSignal
     log?: (msg: string) => void
     closeTimeoutMs?: number
+    exitTimeoutMs?: number
     forceTerminate?: (proc: P) => void
   } = {},
 ): Promise<number> {
@@ -223,41 +350,54 @@ export async function releaseOtherSessionHolders<P extends SessionHolderLike>(
   for (const proc of candidates) {
     if (proc === opts.except || seen.has(proc)) continue
     seen.add(proc)
-    if (!proc.isAlive() || typeof proc.hasOpenSession !== 'function' || !proc.hasOpenSession(sessionId)) continue
+    if (isProcessExited(proc)) continue
+    if (typeof proc.hasOpenSession !== 'function' || !proc.hasOpenSession(sessionId)) continue
     holders.push(proc)
   }
-  const timeoutMs = opts.closeTimeoutMs ?? SESSION_HANDOFF_CLOSE_MS
+  const timeoutMs = opts.closeTimeoutMs ?? DEFAULT_HANDOFF_CLOSE_MS
+  const exitTimeoutMs = opts.exitTimeoutMs ?? DEFAULT_HANDOFF_EXIT_MS
   for (const proc of holders) {
     if (opts.signal?.aborted) throw new Error(`ACP session ownership handoff for ${sessionId} aborted`)
     const hadOtherSessions = (proc.sessionCount ?? 1) > 1
     opts.log?.(
       `[acp-pool] releasing session ${sessionId} from pid=${proc.pid ?? '?'} before resuming on pid=${opts.except?.pid ?? 'new'}`,
     )
-    try { proc.cancelSession?.(sessionId) } catch { /* peer may already be closing */ }
+    if (proc.isAlive()) {
+      try { proc.cancelSession?.(sessionId) } catch { /* peer may already be closing */ }
+    }
 
     let confirmed = false
     if (typeof proc.closeSessionConfirmed === 'function') {
       confirmed = await proc.closeSessionConfirmed(sessionId, timeoutMs, opts.signal)
-    } else if (typeof proc.closeSession === 'function') {
+    } else if (proc.isAlive() && typeof proc.closeSession === 'function') {
       const outcome = await waitLegacyClose(proc.closeSession(sessionId), timeoutMs, opts.signal)
       if (outcome === 'aborted') throw new Error(`ACP session ownership handoff for ${sessionId} aborted`)
-      confirmed = outcome === 'closed' || !proc.isAlive()
+      confirmed = outcome === 'closed' || isProcessExited(proc)
     } else {
-      confirmed = !proc.isAlive()
+      confirmed = isProcessExited(proc)
     }
 
     if (opts.signal?.aborted) throw new Error(`ACP session ownership handoff for ${sessionId} aborted`)
-    if (confirmed || !proc.isAlive()) continue
+    if (confirmed || isProcessExited(proc)) continue
 
-    if (!hadOtherSessions && opts.forceTerminate) {
+    // Already terminating (`!isAlive()`, e.g. prior killTree still escalating): await actual exit.
+    if (!proc.isAlive() && typeof proc.waitForExit === 'function') {
+      const exited = await proc.waitForExit(exitTimeoutMs, opts.signal)
+      if (opts.signal?.aborted) throw new Error(`ACP session ownership handoff for ${sessionId} aborted`)
+      if (exited && isProcessExited(proc)) continue
+    } else if (!hadOtherSessions && opts.forceTerminate) {
       opts.log?.(
-        `[acp-pool] pid=${proc.pid ?? '?'} did not confirm close for ${sessionId} within ${timeoutMs}ms — forcibly terminating isolated peer`,
+        `[acp-pool] pid=${proc.pid ?? '?'} did not confirm close for ${sessionId} within ${timeoutMs}ms — forcibly terminating isolated peer and awaiting exit`,
       )
       opts.forceTerminate(proc)
-      if (!proc.isAlive()) continue
+      const exited = typeof proc.waitForExit === 'function'
+        ? await proc.waitForExit(exitTimeoutMs, opts.signal)
+        : isProcessExited(proc)
+      if (opts.signal?.aborted) throw new Error(`ACP session ownership handoff for ${sessionId} aborted`)
+      if (exited && isProcessExited(proc)) continue
     }
     throw new AcpSessionHandoffError(
-      `ACP session ownership handoff failed for ${sessionId}: previous pid=${proc.pid ?? '?'} did not confirm close`,
+      `ACP session ownership handoff failed for ${sessionId}: previous pid=${proc.pid ?? '?'} did not confirm close or exit`,
     )
   }
   return holders.length

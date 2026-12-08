@@ -35,7 +35,7 @@ import {
 export { AcpRpcError } from './session-ops.ts'
 export type { AcpOpenSessionResult, AcpProcessOptions, AcpSessionOpenStatus } from './session-ops.ts'
 import { buildAcpSpawnArgs, resolveAcpLogFile, spawnAcpChild } from './spawn.ts'
-import { confirmSessionClose, SessionClaimLock, waitPromptSettledOnEmitter } from './session-handoff.ts'
+import { AcpSessionHandoffError, ClosingSessionGuard, confirmSessionClose, DEFAULT_HANDOFF_EXIT_MS, SessionClaimLock, waitExitOnEmitter, waitPromptSettledOnEmitter } from './session-handoff.ts'
 
 /** Absolute stderr kept per process; older bytes are dropped from the front. */
 const STDERR_MAX_CHARS = 256 * 1024
@@ -60,7 +60,7 @@ export class AcpProcess extends EventEmitter {
   private readonly permissionHandlers = new Map<string, (params: Record<string, unknown>) => Promise<AcpPermissionOutcome | null>>()
   private readonly permissionDeniers = new Map<string, (toolName: string) => boolean>()
   private readonly openSessions = new Set<string>()
-  private readonly closingSessions = new Set<string>()
+  private readonly closing = new ClosingSessionGuard()
   private readonly openClaim = new SessionClaimLock()
   // Last applied mode/model/effort per session (`set_config_option` is not idempotent, #167).
   private readonly sessionConfigs = new Map<string, AcpSessionConfigState>()
@@ -81,6 +81,8 @@ export class AcpProcess extends EventEmitter {
   private identityProbeDone = false
   private identityProbe: Promise<AuthEvidence> | null = null
   private alive = false
+  /** True before spawn and once the child's OS `close` event has actually fired. */
+  private exited = true
   private supportsInlineImages = false
   private supportsSysPromptAppend = false
   private supportsSessionFork = false
@@ -97,6 +99,10 @@ export class AcpProcess extends EventEmitter {
   }
 
   isAlive(): boolean { return this.alive && this.child !== null }
+  hasExited(): boolean { return this.exited }
+  waitForExit(timeoutMs = DEFAULT_HANDOFF_EXIT_MS, signal?: AbortSignal): Promise<boolean> {
+    return waitExitOnEmitter(this, () => this.exited, timeoutMs, signal)
+  }
   get canForkSession(): boolean { return this.supportsSessionFork }
   get advertisedCommands(): readonly AvailableCommand[] { return this.availableCommands }
   get observedPlanTier(): AccountPlanTier | undefined { return this.observedTier }
@@ -163,18 +169,12 @@ export class AcpProcess extends EventEmitter {
 
   /** Reserve per-process `--log-file` path owned by the plugin for empty-turn diagnostics. */
   private resolveLogFile(): string {
-    if (this.logFile === null) {
-      this.logFile = resolveAcpLogFile(this.opts.logFile, this.opts.logDir)
-    }
-    return this.logFile
+    return (this.logFile ??= resolveAcpLogFile(this.opts.logFile, this.opts.logDir))
   }
 
   subscribeSession(sessionId: string, listener: (u: Record<string, unknown>) => void): () => void {
     let set = this.sessionListeners.get(sessionId)
-    if (!set) {
-      set = new Set()
-      this.sessionListeners.set(sessionId, set)
-    }
+    if (!set) { set = new Set(); this.sessionListeners.set(sessionId, set) }
     set.add(listener)
     return () => {
       const current = this.sessionListeners.get(sessionId)
@@ -193,6 +193,7 @@ export class AcpProcess extends EventEmitter {
     const child = spawnAcpChild(this.opts, args, env)
     this.child = child
     this.alive = true
+    this.exited = false
     child.stdin?.on('error', () => {})
 
     const outDec = makeLineDecoder(consoleOutputEncoding())
@@ -203,6 +204,7 @@ export class AcpProcess extends EventEmitter {
       this.consumeStdout(outDec.flush() + '\n')
       this.appendStderr(errDec.flush())
       this.alive = false
+      this.exited = true
       this.child = null
       const tail = this.stderr.slice(-240).trim()
       const err = new Error(`agy acp exited (code=${String(code)}, signal=${String(sig)})${tail !== '' ? `: ${tail}` : ''}`)
@@ -211,17 +213,14 @@ export class AcpProcess extends EventEmitter {
         p.cleanup?.()
         p.reject(err)
       }
-      this.pending.clear()
-      this.openSessions.clear()
-      this.closingSessions.clear()
-      this.sessionConfigs.clear()
-      this.sessionModels.clear()
-      this.sessionCurrentModels.clear()
+      this.pending.clear(); this.openSessions.clear(); this.closing.clearAll()
+      this.sessionConfigs.clear(); this.sessionModels.clear(); this.sessionCurrentModels.clear()
       this.emit('rpc-settled', '')
       this.emit('exit', code, sig)
     })
     child.on('error', (err) => {
       this.alive = false
+      if (child.pid === undefined) { this.exited = true; this.emit('exit', null, null) }
       this.appendStderr(String(err))
     })
   }
@@ -306,8 +305,7 @@ export class AcpProcess extends EventEmitter {
   private handleServerRequest(id: number | string, method: string, params: Record<string, unknown>): void {
     if (method === 'session/request_permission') {
       const sid = typeof params.sessionId === 'string' ? params.sessionId : ''
-      if (sid !== '' && this.closingSessions.has(sid)) {
-        // Closing/closed sessions must fail closed across all modes (including auto/skip).
+      if (this.closing.isClosing(sid)) {
         this.writeLine({ jsonrpc: '2.0', id, result: { outcome: { outcome: 'cancelled' } } })
         return
       }
@@ -317,15 +315,13 @@ export class AcpProcess extends EventEmitter {
       }
       const handler = sid !== '' ? this.permissionHandlers.get(sid) : undefined
       if (handler && this.opts.permissionMode !== 'skip' && this.opts.permissionMode !== 'plan') {
-        void handler(params)
-          .then((outcome) => {
-            const resolved = outcome ?? pickPermissionOption(params, this.opts.permissionMode)
-            if (this.alive) this.writeLine({ jsonrpc: '2.0', id, result: { outcome: resolved } })
-          })
-          .catch(() => {
-            // Fail closed on unexpected approval bridge error.
-            if (this.alive) this.writeLine({ jsonrpc: '2.0', id, result: { outcome: { outcome: 'cancelled' } } })
-          })
+        this.closing.dispatchApproval(
+          sid,
+          () => handler(params),
+          () => pickPermissionOption(params, this.opts.permissionMode),
+          { outcome: 'cancelled' },
+          (outcome) => { if (this.alive) this.writeLine({ jsonrpc: '2.0', id, result: { outcome } }) },
+        )
         return
       }
       const outcome = pickPermissionOption(params, this.opts.permissionMode)
@@ -446,17 +442,14 @@ export class AcpProcess extends EventEmitter {
     let status: AcpSessionOpenStatus = 'created'
     let resumeFailed = false
     if (opts.resumeId) {
-      if (this.openSessions.has(opts.resumeId)) {
-        sid = opts.resumeId
-        status = 'cached'
-      } else {
+      if (this.closing.isClosing(opts.resumeId) && this.openSessions.has(opts.resumeId)) {
+        throw new AcpSessionHandoffError(`ACP session ${opts.resumeId} is quarantined after an unresolved close on pid=${this.pid ?? '?'}`)
+      }
+      if (this.openSessions.has(opts.resumeId)) { sid = opts.resumeId; status = 'cached' }
+      else {
         const restored = await restoreAcpSession(this.sessionOpsHost(), opts.resumeId, opts.cwd, opts.addDirs, opts.signal, opts.mcpServers)
-        if (restored !== null) {
-          sid = restored.sessionId
-          status = restored.status
-        } else {
-          resumeFailed = true
-        }
+        if (restored !== null) { sid = restored.sessionId; status = restored.status }
+        else resumeFailed = true
       }
     }
     if (sid === '') {
@@ -471,7 +464,7 @@ export class AcpProcess extends EventEmitter {
       this.rememberModels(sid, r)
       if (opts.resumeId && sid !== opts.resumeId) this.rebuiltSessions.add(sid)
     }
-    this.closingSessions.delete(sid)
+    if (status !== 'cached') this.closing.clearTombstone(sid)
     this.openSessions.add(sid)
     const reqModel = opts.model?.trim() ?? '', reqEffort = opts.effort?.trim() ?? ''
     const prevConfig = this.sessionConfigs.get(sid) ?? prefillSessionConfigFromCurrentModel(this.sessionCurrentModels.get(sid), this.sessionModels.get(sid), reqModel, reqEffort)
@@ -552,7 +545,7 @@ export class AcpProcess extends EventEmitter {
   }
 
   async closeSession(sessionId: string): Promise<void> {
-    this.closingSessions.add(sessionId)
+    this.closing.markClosing(sessionId, (sid) => this.openSessions.has(sid))
     this.clearSessionState(sessionId)
     if (!this.isAlive()) return
     await this.request('session/close', { sessionId }, 10_000).catch(() => undefined)
@@ -560,9 +553,11 @@ export class AcpProcess extends EventEmitter {
 
   /** Fail-closed close for ownership handoff: waits for active prompt settle and confirms `session/close`. */
   async closeSessionConfirmed(sessionId: string, timeoutMs = 3_000, signal?: AbortSignal): Promise<boolean> {
-    this.closingSessions.add(sessionId)
+    this.closing.markClosing(sessionId, (sid) => this.openSessions.has(sid))
     return confirmSessionClose({
       isAlive: () => this.isAlive(),
+      hasExited: () => this.exited,
+      waitForExit: (ms, sig) => this.waitForExit(ms, sig),
       hasPendingPromptFor: (sid) => this.hasPendingPromptFor(sid),
       cancelSession: (sid) => this.cancelSession(sid),
       waitPromptSettled: (sid, ms, sig) => waitPromptSettledOnEmitter(this, sid, ms, sig),
