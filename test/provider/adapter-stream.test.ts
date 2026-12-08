@@ -26,7 +26,7 @@ test('ok run mirrors tools natively, streams text, and persists the binding', as
   const finish = chunks[chunks.length - 1] as { type: string; reason: { kind: string } }
   assert.equal(finish.type, 'finish')
   assert.equal(finish.reason.kind, 'stop')
-  assert.equal(types[types.length - 2], 'usage')
+  assert.equal(types.includes('usage'), false, 'cumulative result usage must not be emitted without a per-call sample (issue #320)')
   // reasoning-delta only when thought prose is available; fake ok mode may
   // report thinking_tokens without DB prose — empty chips are suppressed.
   assert.ok(types.includes('text-delta'))

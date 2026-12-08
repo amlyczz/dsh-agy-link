@@ -30,16 +30,12 @@ export function isFinishableEvent(ev: AgyEvent, cutOnTool: boolean): boolean {
 
 export function selectSpanUsage(
   pending: RawUsage | null,
-  resultRaw: RawUsage | undefined,
-  anyUsageEmitted: boolean,
+  _resultRaw: RawUsage | undefined,
 ): RawUsage | null {
-  if (pending !== null && (hasUsageBreakdown(pending) || !resultRaw || Object.keys(resultRaw).length === 0)) {
-    return pending
-  }
-  if (resultRaw !== undefined && Object.keys(resultRaw).length > 0 && !anyUsageEmitted) {
-    return resultRaw
-  }
-  return null
+  // The result envelope is CUMULATIVE across the whole agy conversation, not
+  // the current context occupancy. Without a per-call breakdown, emitting it
+  // inflates DSH's pressure meter by tens of times (issue #320), so omit usage.
+  return pending !== null && hasUsageBreakdown(pending) ? pending : null
 }
 
 /**

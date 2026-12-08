@@ -39,7 +39,7 @@ DSH 的 `normalizeUsage()`（宿主 `dsh-token-meter`）要求：`totalTokens` �
 
 ## 4. 实现契约
 
-- **单次调用优先**：`RunRecording.finalUsage()` 在有 `step` 样本时必须返回该样本；`consumeSpanUsage()` 在本轮已发过样本、但最终信封只有累计值时返回 `null`（宁可不发，也不把累计值当上下文）。
+- **单次调用优先，累计信封永不回退（issue #320）**：`RunRecording.finalUsage()` 只在有带真实 breakdown 的 `step` 样本时返回该样本，否则返回 `{}`；`consumeSpanUsage()` 同样只接受这种样本，没有样本时返回 `null`。即使这是本轮第一条 usage，也不能把 `session/prompt` 的会话累计信封当作当前上下文——单轮 48 步曾因此上报 170 万 pressure tokens（真实消息面约 6 万，虚高约 28 倍）。宁可不发，也不虚报。
 - **transcript 尾巴重试**：prompt 返回后若还没读到新样本，最多重试 4×40ms（agy 异步落盘），确保最后一跳的单次计数生效。
 - **辅助调用中性工作区**：`session-title` / `compaction` / `translation` 与宿主声明的自定义 `purpose`（如 `dsh-timeline` 的 `timeline-report`）在 `cfg.auxNeutralWorkspace`（默认 true）下跑在 `<state>/agy-link/aux-cwd`，不带 `--add-dir`，避免加载项目 GEMINI.md/AGENTS.md（每次省 1–2 万 token，且前缀稳定可命中）。显式 `workspaceRoot` 优先。自定义 purpose 不钉 `low` effort——宿主会通过 `prepareCall` 传自己的推理档位（时间线的 `reportReasoningEffort`），钉死 `low` 会静默丢掉它（issue #262）。
 - **原子切模型**：会话响应带 `models.availableModels` 且存在 `${model}-${effort}` 时，用一次 `session/set_model` 完成切换；否则回退 `set_config_option(model) → thought_level` 两步。失败即回退。

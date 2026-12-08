@@ -127,7 +127,7 @@ export function resolveSessionGoal(
 }
 
 /**
- * Resolve the authoritative live DSH plan-mode flag (`pending ?? active`) for a session.
+ * Resolve the authoritative live DSH plan-mode flag (`pending || active`) for a session.
  * Returns `undefined` when `ctx.planMode` or the live agent is unavailable so callers
  * can fall back to `options.system` and current-turn message signals.
  */
@@ -142,8 +142,12 @@ export function resolveSessionPlanMode(ctx: Context, sessionId: string): boolean
     if (!agent || !planMode || typeof planMode.get !== 'function') return undefined
     const state = planMode.get(agent)
     if (!state || typeof state !== 'object') return undefined
-    if (typeof state.pending === 'boolean') return state.pending
-    return typeof state.active === 'boolean' ? state.active : undefined
+    // `pending:false` only means no transition is waiting; it does NOT mean
+    // plan mode is inactive. Stable plan mode is `{ active:true, pending:false }`
+    // and must remain read-only (issue #319).
+    if (state.pending === true || state.active === true) return true
+    if (typeof state.pending === 'boolean' || typeof state.active === 'boolean') return false
+    return undefined
   } catch {
     return undefined
   }

@@ -28,7 +28,7 @@ function userText(text: string, source?: Record<string, unknown>): Message {
 }
 
 /** The usage chunk DSH would receive for a recorded run. */
-function finalUsageChunk(rec: RunRecording, events: readonly AgyEvent[]): Record<string, number> {
+function finalUsageChunk(rec: RunRecording, events: readonly AgyEvent[]): Record<string, number> | null {
   const mapper = new EventMapper({ runId: 'r-acp', cutOnTool: false, usage: rec })
   const chunks: { type?: string; usage?: Record<string, number> }[] = []
   for (let i = 0; i < events.length; i++) {
@@ -37,8 +37,7 @@ function finalUsageChunk(rec: RunRecording, events: readonly AgyEvent[]): Record
     for (const ch of mapper.map(ev, i)) chunks.push(ch as { type?: string; usage?: Record<string, number> })
   }
   const usage = chunks.filter((c) => c.type === 'usage')
-  assert.ok(usage.length > 0, 'the result span emits a usage chunk')
-  return usage[usage.length - 1]?.usage ?? {}
+  return usage[usage.length - 1]?.usage ?? null
 }
 
 describe('issue #158: usage_update is context occupancy, not a usage sample', () => {
@@ -92,11 +91,7 @@ describe('issue #158: usage_update is context occupancy, not a usage sample', ()
       if (ev !== undefined) events.push(ev)
     }
     const usage = finalUsageChunk(rec, events)
-    assert.equal(usage.inputTokens, 41_000, 'input comes from PromptResponse, not from used')
-    assert.equal(usage.outputTokens, 820, 'output is no longer forced to 0')
-    assert.equal(usage.cacheReadTokens, 38_000, 'the cache-read counter survives')
-    assert.equal(usage.reasoningTokens, 90)
-    assert.equal(usage.totalTokens, 79_820)
+    assert.equal(usage, null, 'without a per-call sample the cumulative PromptResponse envelope must be omitted (issue #320)')
   })
 
   test('a step sample still wins when it carries a real breakdown', () => {
@@ -108,12 +103,11 @@ describe('issue #158: usage_update is context occupancy, not a usage sample', ()
     assert.equal(chosen.output_tokens, 160)
   })
 
-  test('an input-only sample yields to the envelope', () => {
+  test('an input-only sample is not promoted by the cumulative envelope', () => {
     const rec = new RunRecording('run-bare')
     rec.noteStepUsage({ input_tokens: 300_000 })
     const chosen = rec.finalUsage({ input_tokens: 41_000, output_tokens: 820 })
-    assert.equal(chosen.output_tokens, 820, 'the envelope keeps the real counts')
-    assert.equal(chosen.input_tokens, 41_000)
+    assert.deepEqual(chosen, {}, 'neither the bare occupancy sample nor the cumulative envelope is a usage sample')
   })
 
   test('hasUsageBreakdown only accepts real token counts', () => {

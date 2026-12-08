@@ -162,6 +162,11 @@ export async function applyAcpSessionConfig(
         .then(() => true)
         .catch(() => false)
       if (signal?.aborted) throw new Error('ACP session config aborted')
+      if (!ok && mode === 'plan') {
+        // Plan mode is a read-only safety contract. Never continue in an unknown
+        // or writable ACP mode when the host could not apply it (issue #319).
+        throw new Error('ACP plan mode could not be enabled (session/set_mode failed); refusing to run with write permissions')
+      }
       if (ok) appliedMode = mode
     } else if (prev?.mode && prev.mode !== 'skip') {
       const ok = await host.request('session/set_mode', { sessionId: sid, modeId: 'default' }, 15_000, signal)

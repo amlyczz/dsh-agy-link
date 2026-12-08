@@ -30,7 +30,7 @@ function collectSpan(rec: RunRecording, from: number, cutOnTool = true): { chunk
   return { chunks, next: i }
 }
 
-test('issue #158: ACP usage_update { used, size } never clobbers PromptResponse.usage', () => {
+test('issue #158/#320: ACP usage_update and cumulative PromptResponse usage are never promoted without a per-call sample', () => {
   const state = createAcpStreamState()
   acpUpdateToAgyEvents('s1', { sessionUpdate: 'usage_update', used: 14157, size: 1048576 }, state)
   assert.equal(state.lastContextUsed, 14157)
@@ -64,17 +64,14 @@ test('issue #158: ACP usage_update { used, size } never clobbers PromptResponse.
     assert.equal(resEv.usage.thinking_tokens, 84)
   }
 
-  // Feed through RunRecording + EventMapper: final usage must match PromptResponse exactly
+  // The raw result still parses, but without a per-call transcript sample the
+  // cumulative envelope must not be emitted as current context occupancy.
   const rec = new RunRecording('r-acp-158')
   for (const ev of textEvs) rec.append(ev)
   rec.append(resEv)
   const { chunks } = collectSpan(rec, 0)
   const usages = chunks.filter((c): c is UsageChunk => c.type === 'usage')
-  assert.equal(usages.length, 1)
-  assert.equal(usages[0]!.usage.inputTokens, 2072)
-  assert.equal(usages[0]!.usage.cacheReadTokens, 12000)
-  assert.equal(usages[0]!.usage.outputTokens, 85)
-  assert.equal(usages[0]!.usage.reasoningTokens, 84)
+  assert.equal(usages.length, 0, 'cumulative PromptResponse usage must be omitted (issue #320)')
 })
 
 test('issue #158: AcpTranscriptUsageTailer reads incremental PLANNER_RESPONSE usage without replaying pre-turn lines', () => {
