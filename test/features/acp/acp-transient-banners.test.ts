@@ -527,3 +527,114 @@ test('ACP split-chunk 503 banner before output stays gated, falls back to CLI wh
     rmSync(dir, { recursive: true, force: true })
   }
 })
+
+test('agent executor step-mismatch banners are recognised as transient without false positives', () => {
+  const stepTypeMismatch = '⚠ agent executor error: expected tool step at index 3242, got CORTEX_STEP_TYPE_PLANNER_RESPONSE'
+  const stepStatusMismatch = '⚠ agent executor error: expected pending tool step at index 3176, got status CORTEX_STEP_STATUS_CANCELED'
+  assert.equal(isAgyFailureBanner(stepTypeMismatch), true)
+  assert.equal(isTransientUpstreamBanner(stepTypeMismatch), true)
+  assert.equal(isAgyFailureBanner(stepStatusMismatch), true)
+  assert.equal(isTransientUpstreamBanner(stepStatusMismatch), true)
+  // Unprefixed prose or unrelated executor errors must NOT be swallowed.
+  for (const lookAlike of [
+    'agent executor error: expected tool step at index 3242, got CORTEX_STEP_TYPE_PLANNER_RESPONSE',
+    'The log showed agent executor error: expected pending tool step at index 10, got status CORTEX_STEP_STATUS_CANCELED',
+    '⚠ agent executor error: fatal schema violation',
+  ]) {
+    assert.equal(isAgyFailureBanner(lookAlike), false, lookAlike)
+    assert.equal(isTransientUpstreamBanner(lookAlike), false, lookAlike)
+  }
+})
+
+test('ACP mid-turn agent executor step-mismatch banner retries up to the bounded limit and recovers cleanly', async () => {
+  const dir = mkdtempSync(join(tmpdir(), 'agy-acp-exec-retry-'))
+  try {
+    const store = new SessionStore(join(dir, 'sessions.json'))
+    const logs: string[] = []
+    let call = 0
+    const prompts: string[] = []
+    const pool = new AcpSessionPool({
+      bin: () => 'agy',
+      cfg: () => defaultConfig(),
+      createProcess: () => {
+        const base = makeFakeProc([])
+        base.prompt = async (opts: { text?: string; onUpdate?: (u: Record<string, unknown>) => void }) => {
+          call += 1
+          prompts.push(opts.text ?? '')
+          if (call === 1) {
+            opts.onUpdate?.({ sessionUpdate: 'tool_call', toolCallId: 'tc-exec-1', name: 'run_command', status: 'in_progress', rawInput: { cmd: 'ls' } })
+            opts.onUpdate?.({ sessionUpdate: 'tool_call_update', toolCallId: 'tc-exec-1', name: 'run_command', status: 'completed', rawOutput: 'ok' })
+            opts.onUpdate?.({
+              sessionUpdate: 'agent_message_chunk',
+              content: { type: 'text', text: '⚠ agent executor error: expected tool step at index 3242, got CORTEX_STEP_TYPE_PLANNER_RESPONSE' },
+            })
+            return { stopReason: 'end_turn' }
+          }
+          opts.onUpdate?.({ sessionUpdate: 'agent_message_chunk', content: { type: 'text', text: 'Recovered after executor mismatch.' } })
+          return { stopReason: 'end_turn' }
+        }
+        return base
+      },
+    })
+    try {
+      const rec = await runAcpAttempt(pool, makeDeps(store, { log: (m) => logs.push(m) }), makeInput(dir), makeSlot())
+      assert.ok(rec !== null)
+      await waitSettled(rec)
+      assert.equal(rec.failureInfo, null, `expected recovery, got ${rec.failureInfo?.message}`)
+      assert.equal(call, 2)
+      assert.equal(prompts[1], 'Continue and provide your response.')
+      assert.ok(logs.some((l) => l.includes('acp mid-turn transient retry (1/2)')), logs.join(' | '))
+      const texts: string[] = []
+      for (let i = 0; i < rec.length; i++) {
+        const ev = rec.eventAt(i)
+        if (ev?.kind === 'step' && ev.stepKind === 'text') texts.push(ev.text)
+      }
+      assert.equal(texts.some((t) => t.includes('agent executor error')), false)
+      assert.ok(texts.some((t) => t.includes('Recovered after executor mismatch.')))
+    } finally {
+      pool.dispose()
+    }
+  } finally {
+    rmSync(dir, { recursive: true, force: true })
+  }
+})
+
+test('ACP mid-turn agent executor step-mismatch stops after MAX_ACP_MID_TURN_TRANSIENT_RETRIES (2) failures', async () => {
+  const dir = mkdtempSync(join(tmpdir(), 'agy-acp-exec-exhaust-'))
+  try {
+    const store = new SessionStore(join(dir, 'sessions.json'))
+    let call = 0
+    const pool = new AcpSessionPool({
+      bin: () => 'agy',
+      cfg: () => defaultConfig(),
+      createProcess: () => {
+        const base = makeFakeProc([])
+        base.prompt = async (opts: { onUpdate?: (u: Record<string, unknown>) => void }) => {
+          call += 1
+          if (call === 1) {
+            opts.onUpdate?.({ sessionUpdate: 'tool_call', toolCallId: 'tc-exec-2', name: 'run_command', status: 'in_progress', rawInput: { cmd: 'ls' } })
+            opts.onUpdate?.({ sessionUpdate: 'tool_call_update', toolCallId: 'tc-exec-2', name: 'run_command', status: 'completed', rawOutput: 'ok' })
+          }
+          opts.onUpdate?.({
+            sessionUpdate: 'agent_message_chunk',
+            content: { type: 'text', text: '⚠ agent executor error: expected pending tool step at index 3176, got status CORTEX_STEP_STATUS_CANCELED' },
+          })
+          return { stopReason: 'end_turn' }
+        }
+        return base
+      },
+    })
+    try {
+      const rec = await runAcpAttempt(pool, makeDeps(store), makeInput(dir), makeSlot())
+      assert.ok(rec !== null)
+      await waitSettled(rec)
+      assert.equal(call, 3, 'initial turn plus at most 2 bounded mid-turn retries')
+      assert.equal(rec.failureInfo?.code, Err.PROCESS_EXIT)
+      assert.match(rec.failureInfo?.message ?? '', /agent executor error/i)
+    } finally {
+      pool.dispose()
+    }
+  } finally {
+    rmSync(dir, { recursive: true, force: true })
+  }
+})

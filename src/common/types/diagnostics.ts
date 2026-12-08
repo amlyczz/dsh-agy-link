@@ -288,7 +288,7 @@ const AGY_INFRA_BANNER =
   /(failed to construct (?:the )?executor|plan model not specified|failed to fetch user info|proxyconnect)/i
 const AGY_TRANSIENT_INFRA_BANNER = /(failed to fetch user info|proxyconnect)/i
 const AGY_TRANSIENT_BANNER =
-  /^⚠\uFE0F?\s*(?:(?:UNAUTHENTICATED\s*\(code 401\)|INTERNAL\s*\(code 500\)|UNAVAILABLE\s*\(code 503\)|DEADLINE_EXCEEDED\s*\(code 504\)|NOT_FOUND\s*\(code 404\))|There was a network issue connecting to the server|Our servers are experiencing high traffic|Model produced invalid output)/i
+  /^⚠\uFE0F?\s*(?:(?:UNAUTHENTICATED\s*\(code 401\)|INTERNAL\s*\(code 500\)|UNAVAILABLE\s*\(code 503\)|DEADLINE_EXCEEDED\s*\(code 504\)|NOT_FOUND\s*\(code 404\))|There was a network issue connecting to the server|Our servers are experiencing high traffic|Model produced invalid output|agent executor error:\s*expected (?:pending )?tool step at index \d+)/i
 const AGY_POLICY_BANNER =
   /^⚠\uFE0F?\s*(?:You do not have a valid license of this product)/i
 

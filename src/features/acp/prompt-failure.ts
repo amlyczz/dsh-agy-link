@@ -96,7 +96,8 @@ export function buildPromptFailure(opts: PromptFailureInput): AcpPromptOutcome {
   // classification comes from the quota evidence, not from the error text.
   const timedOut = liveQf === null && /timed out/i.test(msg)
   const aborted = !opts.quotaCancelled && liveQf === null
-    && (Boolean(input.signal?.aborted) || rec.isAbortRequested || /aborted|cancelled|canceled/i.test(msg))
+    && (Boolean(input.signal?.aborted) || rec.isAbortRequested
+      || (opts.failureBanner === undefined && /aborted|cancelled|canceled/i.test(msg)))
   const outcome: RunOutcome = {
     code: 1,
     signal: null,
