@@ -1,5 +1,15 @@
 # Changelog
 
+## 0.6.147 (2026-12-08)
+
+### English
+
+- **Fix(quota): a model-less third-party quota error no longer cools down the healthy Google/Argon pool (issue #310, PR #312, thanks @dawangjiaowolaixunshan-dot).** When Antigravity rejects a request because the Claude/OpenAI third-party pool is exhausted and suggests switching to Gemini models, the error often omits a `model` field. Callers previously fell back to the active session family (`google` / `argon`), placing healthy Gemini accounts into cooldown and rotating the Google pointer even though Gemini was not the exhausted pool. A shared `isThirdPartyQuotaError()` predicate now routes these failures to the shared `anthropic` + `openai` bucket across `PoolAdmin.recordFailure`, `settleRunFailure`, `finalizeAttempt`, `createLiveQuotaController`, and `createPoolQuotaHooks`. Explicit model evidence still wins; the redirect only applies when no model family was extracted and the input family is `google`/`argon`.
+
+### 中文
+
+- **修复(quota)：不带模型字段的第三方配额错误不再冷却健康的 Google/Argon 池（issue #310、PR #312，感谢 @dawangjiaowolaixunshan-dot）。** 当 Antigravity 因 Claude/OpenAI 第三方池耗尽而拒绝请求、并建议切换到 Gemini 模型时，错误通常不带 `model` 字段。调用方过去会回退到当前会话 family（`google` / `argon`），把健康的 Gemini 账号放进冷却并轮换 Google 指针，尽管耗尽的并不是 Gemini 池。现在统一的 `isThirdPartyQuotaError()` 会把这类失败路由到共享的 `anthropic` + `openai` 桶，覆盖 `PoolAdmin.recordFailure`、`settleRunFailure`、`finalizeAttempt`、`createLiveQuotaController` 与 `createPoolQuotaHooks`。显式模型证据仍优先；只有在未提取到模型 family 且输入 family 为 `google`/`argon` 时才重定向。
+
 ## 0.6.146 (2026-12-08)
 
 ### English
