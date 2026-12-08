@@ -5,6 +5,7 @@ import {
   isImageModelId,
   isModelScopedQuotaFailure,
   isModelScopedQuotaTool,
+  isThirdPartyQuotaError,
   isTransientBurstRateLimit,
   looksLikeAiCreditsLow,
   looksLikeHardRateLimit,
@@ -143,7 +144,12 @@ export function createLiveQuotaController(ctx: LiveQuotaContext): LiveQuotaContr
     const detectedModel = info.model ?? extractQuotaErrorModel(raw)
     const modelScoped = info.modelScoped === true || isModelScopedQuotaFailure(raw) || isImageModelId(detectedModel)
     const modelFam = detectedModel ? modelFamilyOf(detectedModel) : undefined
-    const targetFamily: ModelFamily = modelFam && modelFam !== 'unknown' ? modelFam : ctx.inputFamily
+    const targetFamily: ModelFamily =
+      modelFam && modelFam !== 'unknown'
+        ? modelFam
+        : isThirdPartyQuotaError(raw) && (ctx.inputFamily === 'google' || ctx.inputFamily === 'argon')
+          ? 'anthropic'
+          : ctx.inputFamily
     const resetMs = info.resetMs ?? parseResetDurationMs(raw)
     const resetTime = resetMs && resetMs > 0 ? new Date(Date.now() + resetMs).toISOString() : undefined
 
@@ -279,10 +285,16 @@ export function createPoolQuotaHooks(pool: AccountPoolManager) {
       errorText: string,
       quotaModel?: string,
     ): boolean => {
-      const errModel = extractQuotaErrorModel(errorText) || model
-      const errFam = modelFamilyOf(errModel)
+      const detectedErrModel = extractQuotaErrorModel(errorText)
+      const errModel = detectedErrModel || model
       const mainFam = modelFamilyOf(model)
-      const targetFam = errFam !== 'unknown' ? errFam : mainFam
+      const errFam = detectedErrModel ? modelFamilyOf(detectedErrModel) : 'unknown'
+      const targetFam: ModelFamily =
+        errFam !== 'unknown'
+          ? errFam
+          : isThirdPartyQuotaError(errorText) && (mainFam === 'google' || mainFam === 'argon')
+            ? 'anthropic'
+            : mainFam
       const resetMs = parseResetDurationMs(errorText)
       const resetTime = resetMs && resetMs > 0 ? new Date(Date.now() + resetMs).toISOString() : undefined
       // The caller telling us which bucket ran out (image model) is authoritative:

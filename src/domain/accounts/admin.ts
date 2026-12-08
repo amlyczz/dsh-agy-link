@@ -22,6 +22,7 @@ import {
 } from '../../common/pool-types.ts'
 import { resolvePlanTierMutation } from '../../common/plan-tier.ts'
 import { normalizeModelFamily } from '../../common/quota-bench.ts'
+import { isThirdPartyQuotaError } from '../../common/types/diagnostics.ts'
 import type { PoolSelectionPolicy } from '../../common/routing-types.ts'
 import { applyModelFailure, clearModelCooldown, cooldownUntilFor, dropLegacyModelScopedFamilyCooldowns } from './model-cooldown.ts'
 import { isAccountEligible, orderCandidates, resolveGoogleAnchorAccountId, type DedicatedGroupSource } from './selection.ts'
@@ -482,11 +483,19 @@ export class PoolAdmin {
     if (!acc) return
     acc.cooldowns ??= {}
     const now = Date.now()
-    const prev = effectiveFamilyCooldown(acc, family)
+    const thirdPartyErr = isThirdPartyQuotaError(reason)
+    const thirdPartyRedirect = (family === 'google' || family === 'argon') && thirdPartyErr
+    const effectiveFamily: ModelFamily = thirdPartyRedirect ? 'anthropic' : family
+    const thirdPartyPeer: ModelFamily | undefined =
+      thirdPartyErr && (effectiveFamily === 'anthropic' || effectiveFamily === 'openai')
+        ? (effectiveFamily === 'anthropic' ? 'openai' : 'anthropic')
+        : undefined
+    const prev = effectiveFamilyCooldown(acc, effectiveFamily)
     const failures = (prev?.consecutiveFailures ?? 0) + 1
     const entry = { cooldownUntil: cooldownUntilFor(data, failures, reason, serverResetTime, now), reason, consecutiveFailures: failures, recordedAt: now }
-    acc.cooldowns[family] = entry
-    const peer = sharedArgonPeerFamily(acc, family)
+    acc.cooldowns[effectiveFamily] = entry
+    if (thirdPartyPeer) acc.cooldowns[thirdPartyPeer] = { ...entry }
+    const peer = thirdPartyRedirect ? undefined : sharedArgonPeerFamily(acc, effectiveFamily)
     if (peer) acc.cooldowns[peer] = { ...entry }
     // Only fall back to `lastActiveAccountId` for google (or folded argon).
     const owns = (fam: ModelFamily): boolean => {
@@ -495,7 +504,8 @@ export class PoolAdmin {
       const usesGoogleFallback = fam === 'google' || (fam === 'argon' && argonSharesGoogleGroup(acc))
       return usesGoogleFallback && (data.lastActiveAccountId === id || data.lastActiveAccountId === undefined)
     }
-    if (owns(family)) this.advanceAccount(id, family)
+    if (owns(effectiveFamily)) this.advanceAccount(id, effectiveFamily)
+    if (thirdPartyPeer && owns(thirdPartyPeer)) this.advanceAccount(id, thirdPartyPeer)
     if (peer && owns(peer)) this.advanceAccount(id, peer)
     this.deps.persist()
   }

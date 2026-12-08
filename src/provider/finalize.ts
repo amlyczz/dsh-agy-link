@@ -25,6 +25,7 @@ import {
   Err,
   extractQuotaErrorModel,
   isAuthoritativeAuthError,
+  isThirdPartyQuotaError,
   isTransientBurstRateLimit,
   looksLikeAiCreditsLow,
   looksLikeHardRateLimit,
@@ -256,7 +257,9 @@ function rotateCreditsOnFailure(input: FinalizeInput, failure: AttemptFailure): 
   const { account, pool, family, outcome } = input
   if (!account || !pool) return
   const qf = input.quotaFailover
-  const targetFamily = qf?.family ?? family
+  const thirdPartyErr = isThirdPartyQuotaError(input.rawErrText) || isThirdPartyQuotaError(failure.message)
+  const targetFamily: ModelFamily =
+    qf?.family ?? (thirdPartyErr && (family === 'google' || family === 'argon') ? 'anthropic' : family)
   const resetMs = parseResetDurationMs(input.rawErrText) ?? parseResetDurationMs(failure.message)
   const serverResetTime = qf?.resetTime ?? (resetMs && resetMs > 0 ? new Date(Date.now() + resetMs).toISOString() : undefined)
   const transientBurst = !qf && isTransientBurstRateLimit(input.rawErrText)
@@ -314,7 +317,9 @@ function rotateOnFailure(input: FinalizeInput, failure: AttemptFailure): void {
   // Caller-aborted runs (stop button / steer preemption) are NOT server
   // rate limits and must never slap a cooldown on the account.
   const qf = input.quotaFailover
-  const targetFamily = qf?.family ?? family
+  const thirdPartyErr = isThirdPartyQuotaError(input.rawErrText) || isThirdPartyQuotaError(failure.message)
+  const targetFamily: ModelFamily =
+    qf?.family ?? (thirdPartyErr && (family === 'google' || family === 'argon') ? 'anthropic' : family)
   const resetMs = parseResetDurationMs(input.rawErrText) ?? parseResetDurationMs(failure.message)
   const serverResetTime = qf?.resetTime ?? (resetMs && resetMs > 0 ? new Date(Date.now() + resetMs).toISOString() : undefined)
   const modelScoped =
