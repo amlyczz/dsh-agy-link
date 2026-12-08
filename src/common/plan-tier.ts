@@ -299,7 +299,8 @@ export function isStalePlanTier(
   quotaUnavailable?: QuotaUnavailableState,
   source?: AccountPlanTierSource,
 ): boolean {
-  if (tier === 'free' || tier === 'plus') return ev.has5h
+  if (tier === 'free') return ev.has5h
+  if (tier === 'plus') return ev.has5h || quotaUnavailable?.reason === 'no_summary_access'
   if (tier === 'ultra') {
     return source === 'acp'
       ? quotaUnavailable?.reason === 'no_summary_access' && !ev.has5h

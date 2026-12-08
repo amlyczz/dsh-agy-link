@@ -10,7 +10,8 @@ import { AcpProcess } from '../../../src/features/acp/client.ts'
 import { AcpSessionPool } from '../../../src/features/acp/pool.ts'
 import { runAcpAttempt } from '../../../src/features/acp/run-attempt.ts'
 import { refreshAccountQuotaPipeline, type QuotaRefreshDeps } from '../../../src/features/quota/refresh.ts'
-import { readAgyAcpPlanTier } from '../../../src/host/agy-acp-tier.ts'
+import { probeCliPlanTierWithGate, readAgyAcpPlanTier } from '../../../src/host/agy-acp-tier.ts'
+import { parseAgyUsageResult } from '../../../src/host/agy-usage.ts'
 import { AccountPoolManager } from '../../../src/host/pool.ts'
 import { RunRegistry } from '../../../src/host/run-registry.ts'
 import { SessionStore } from '../../../src/host/sessions.ts'
@@ -617,4 +618,177 @@ test('downgraded Pro clears stale anthropic row, resolves Free/Plus/Pro Trial vi
   } finally {
     cleanupTempDir(dir)
   }
+})
+
+test('REST authoritative summary without Anthropic clears stale row even when modelsCatalog has Claude fallback', async () => {
+  const dir = mkdtempSync(join(tmpdir(), 'agy-rest-stale-anthropic-'))
+  try {
+    const pool = new AccountPoolManager(dir)
+    const acc = pool.createAccountSlot('rest-downgrade')
+    const now = Date.now()
+    const weeklyReset = new Date(now + 6 * 86_400_000).toISOString()
+    const fiveHourReset = new Date(now + 3 * 3_600_000).toISOString()
+    pool.updateAccountQuotas(
+      acc.id,
+      {
+        google: { weeklyFraction: 0.99, updatedAt: now - 86_400_000 },
+        anthropic: {
+          remainingFraction: 1,
+          weeklyFraction: 0,
+          description: 'Models within this group: Claude Opus 5.5, Claude Sonnet 5.5',
+          updatedAt: now - 5 * 86_400_000,
+        },
+      },
+      'rest@example.com',
+    )
+    pool.setAccountPlanTier(acc.id, 'pro', 'inferred')
+
+    const deps: QuotaRefreshDeps = {
+      pool,
+      shouldUseCli: () => false,
+      readCliUsageFamilies: async () => null,
+      getValidAccessToken: async () => 'tok-rest',
+      proxyFor: () => undefined,
+      fetchUserInfo: async () => ({ email: 'rest@example.com' }),
+      fetchQuotaSummary: async () => ({
+        groups: [
+          {
+            displayName: 'Gemini Models',
+            description: 'Models within this group: Gemini 4 Hydrogen',
+            buckets: [{ bucketId: 'gemini-weekly', window: 'weekly', remainingFraction: 0.98, resetTime: weeklyReset }],
+          },
+        ],
+      }),
+      fetchAvailableModels: async () => ({
+        models: {
+          'gemini-4-hydrogen-sonar': { quotaInfo: { remainingFraction: 0.98, resetTime: weeklyReset } },
+          'claude-sonnet-5-5-medium': { quotaInfo: { remainingFraction: 1, resetTime: fiveHourReset } },
+        },
+      }),
+      fetchUserQuota: async () => null,
+      getTokenFilePath: () => join(acc.dir, '.gemini', 'antigravity-cli', 'antigravity-oauth-token'),
+      detectEmailFromLogs: () => 'rest@example.com',
+      readPrimaryCredential: () => null,
+      writePrimaryCredential: () => true,
+      credentialFingerprint: () => null,
+    }
+
+    await refreshAccountQuotaPipeline(deps, pool.getAccount(acc.id)!, false)
+    assert.equal(pool.getAccount(acc.id)?.quotas.anthropic, undefined, 'model fallback must not resurrect omitted anthropic row')
+    assert.equal(pool.getAccount(acc.id)?.planTier, 'free')
+  } finally {
+    cleanupTempDir(dir)
+  }
+})
+
+test('CLI partial or text-table /usage preserves prior anthropic row instead of deleting Claude access', async () => {
+  const dir = mkdtempSync(join(tmpdir(), 'agy-cli-partial-usage-'))
+  try {
+    assert.equal(
+      parseAgyUsageResult(JSON.stringify({
+        event: 'command_result',
+        command: { name: 'usage', data: { groups: [{ name: 'Gemini Models', description: 'Models within this group: Gemini 4 Hydrogen', buckets: [{ id: 'gemini-weekly', window: 'weekly', remaining_fraction: 0.9 }] }] } },
+      }))?.authoritative,
+      true,
+    )
+    assert.equal(parseAgyUsageResult('Gemini Models\tWeekly Limit Remaining\t99%\t2026-12-12T23:34:58Z\n')?.authoritative, false)
+
+    const pool = new AccountPoolManager(dir)
+    const acc = pool.createAccountSlot('partial-cli')
+    const now = Date.now()
+    const priorAnthropic = {
+      remainingFraction: 0.82,
+      resetTime: new Date(now + 2 * 3_600_000).toISOString(),
+      weeklyFraction: 0.9,
+      description: 'Models within this group: Claude Opus 5.5, Claude Sonnet 5.5',
+      updatedAt: now - 120_000,
+    }
+    pool.updateAccountQuotas(
+      acc.id,
+      {
+        google: { remainingFraction: 0.9, weeklyFraction: 0.9, updatedAt: now - 120_000 },
+        anthropic: priorAnthropic,
+      },
+      'partial@example.com',
+    )
+
+    const makePartialDeps = (authoritative: boolean | undefined, groups: QuotaRefreshDeps['lastCliUsageGroups']): QuotaRefreshDeps => ({
+      pool,
+      shouldUseCli: () => true,
+      readCliUsageFamilies: async () => ({
+        google: {
+          remainingFraction: 0.88,
+          weeklyFraction: 0.89,
+          updatedAt: Date.now(),
+        },
+      }),
+      lastCliUsageGroups: groups,
+      lastCliUsageAuthoritative: () => authoritative,
+      getValidAccessToken: async () => null,
+      proxyFor: () => undefined,
+      fetchUserInfo: async () => null,
+      fetchQuotaSummary: async () => null,
+      fetchAvailableModels: async () => null,
+      fetchUserQuota: async () => null,
+      getTokenFilePath: () => join(acc.dir, '.gemini', 'antigravity-cli', 'antigravity-oauth-token'),
+      detectEmailFromLogs: () => 'partial@example.com',
+      readPrimaryCredential: () => null,
+      writePrimaryCredential: () => true,
+      credentialFingerprint: () => null,
+    })
+
+    // 1. Plain-text table fallback (authoritative === false) preserves anthropic.
+    await refreshAccountQuotaPipeline(
+      makePartialDeps(false, () => [{ name: 'Gemini Models', buckets: [{ id: 'gemini-weekly', window: 'weekly', remainingFraction: 0.89 }] }]),
+      pool.getAccount(acc.id)!,
+      false,
+    )
+    assert.deepEqual(pool.getAccount(acc.id)?.quotas.anthropic, priorAnthropic)
+
+    // 2. Partial family map with no raw groups preserves anthropic.
+    pool.getAccount(acc.id)!.quotas.google!.updatedAt = Date.now() - 60_000
+    await refreshAccountQuotaPipeline(makePartialDeps(undefined, () => undefined), pool.getAccount(acc.id)!, false)
+    assert.deepEqual(pool.getAccount(acc.id)?.quotas.anthropic, priorAnthropic)
+  } finally {
+    cleanupTempDir(dir)
+  }
+})
+
+test('probeCliPlanTierWithGate invokes onProbeFailed only after an actual probe attempt, not on gate skips', async () => {
+  const isolatedAcc = {
+    id: 'acc-gate',
+    alias: 'gate',
+    dir: join(tmpdir(), 'agy-gate-acc'),
+    enabled: true,
+    createdAt: 1,
+    cooldowns: {},
+    quotas: {},
+  } as ManagedAccount
+
+  let failed = 0
+  const base = {
+    account: isolatedAcc,
+    agyVersion: '1.5.18',
+    env: process.env,
+    preemptAutoUpdate: false,
+    skipUntil: new Map<string, number>(),
+    cliSlotHoldsAccount: async () => true,
+    prepareCliToken: async () => true,
+    onProbeFailed: () => { failed += 1 },
+  }
+
+  // Missing binary -> gate skip, NOT a probe failure.
+  assert.equal(await probeCliPlanTierWithGate({ ...base, bin: null, readTier: async () => null }), null)
+  assert.equal(failed, 0)
+
+  // Token prep skipped -> gate skip, NOT a probe failure.
+  assert.equal(
+    await probeCliPlanTierWithGate({ ...base, bin: 'agy', prepareCliToken: async () => false, readTier: async () => null }),
+    null,
+  )
+  assert.equal(failed, 0)
+
+  // Real probe ran and returned null -> records probe failure.
+  assert.equal(await probeCliPlanTierWithGate({ ...base, bin: 'agy', readTier: async () => null }), null)
+  assert.equal(failed, 1)
 })

@@ -185,6 +185,8 @@ export interface ProbeCliPlanTierDeps {
   poolDir?: string
   readTier?: typeof readAgyAcpPlanTier
   onUnsupported?: () => void
+  /** Called ONLY when an actual ACP probe ran and returned `null` (never on gate skips / lock contention / missing binary). */
+  onProbeFailed?: () => void
 }
 
 /**
@@ -193,7 +195,8 @@ export interface ProbeCliPlanTierDeps {
  */
 export async function probeCliPlanTierWithGate(deps: ProbeCliPlanTierDeps): Promise<AccountPlanTier | null> {
   const reader = deps.readTier ?? readAgyAcpPlanTier
-  return runWithCliSlotGate({
+  let attempted = false
+  const tier = await runWithCliSlotGate({
     account: deps.account,
     bin: deps.bin,
     agyVersion: deps.agyVersion,
@@ -202,11 +205,16 @@ export async function probeCliPlanTierWithGate(deps: ProbeCliPlanTierDeps): Prom
     poolDir: deps.poolDir,
     cliSlotHoldsAccount: deps.cliSlotHoldsAccount,
     prepareCliToken: deps.prepareCliToken,
-    run: () => reader({
-      bin: deps.bin!,
-      env: deps.env,
-      preemptAutoUpdate: deps.preemptAutoUpdate,
-      ...(deps.onUnsupported ? { onUnsupported: deps.onUnsupported } : {}),
-    }),
+    run: () => {
+      attempted = true
+      return reader({
+        bin: deps.bin!,
+        env: deps.env,
+        preemptAutoUpdate: deps.preemptAutoUpdate,
+        ...(deps.onUnsupported ? { onUnsupported: deps.onUnsupported } : {}),
+      })
+    },
   })
+  if (attempted && tier === null) deps.onProbeFailed?.()
+  return tier
 }

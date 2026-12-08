@@ -23,7 +23,7 @@ import {
 } from '../../common/pool-types.ts'
 import { hasPaidFiveHourEvidence } from '../../common/plan-tier.ts'
 import { QUOTA_FREE_TIER_RETRY_MS, QUOTA_LICENSE_RETRY_MS, QUOTA_SUMMARY_REFUSED_RETRY_MS } from '../../common/timeouts.ts'
-import { shouldReleaseOrphanedCooldown, summaryHasArgonGroup } from '../../domain/quota/buckets.ts'
+import { shouldReleaseOrphanedCooldown, summaryHasAnthropicGroup, summaryHasArgonGroup } from '../../domain/quota/buckets.ts'
 import { inferAccountPlanTier, type PlanTierGroupLike } from '../../domain/quota/tier.ts'
 import type { QuotaSummaryFailure } from './http.ts'
 import {
@@ -120,6 +120,8 @@ export interface QuotaRefreshDeps {
   summaryFailure?(): QuotaSummaryFailure | null
   /** Raw CLI `/usage` groups from the most recent readCliUsageFamilies call. */
   lastCliUsageGroups?(): readonly PlanTierGroupLike[] | undefined
+  /** True when the most recent CLI `/usage` result came from structured JSON (not a text-table fallback). */
+  lastCliUsageAuthoritative?(): boolean | undefined
   /** Active ACP tier probe for manual sync, first-time verification, and periodic re-verification. */
   readCliPlanTier?(account: ManagedAccount, force?: boolean): Promise<AccountPlanTier | null>
   /**
@@ -154,6 +156,23 @@ function looksLikeLegacyProTrial(
     ?? ''
   ).toLowerCase()
   return geminiDesc.includes('hydrogen') && !/\b(?:neon|carbon|argon|orchestrator)\b/.test(geminiDesc)
+}
+
+/**
+ * True when a CLI `/usage` response is a complete structured snapshot (not a
+ * truncated plain-text fallback or partial family map), making it safe to
+ * delete a previously cached `anthropic` row whose group disappeared.
+ */
+function isCompleteCliUsageSnapshot(
+  cliFamilies: Partial<Record<ModelFamily, FamilyQuotaInfo>>,
+  cliGroups: readonly PlanTierGroupLike[] | undefined,
+  authoritative: boolean | undefined,
+): boolean {
+  if (authoritative === false) return false
+  if (!cliGroups || cliGroups.length === 0) return false
+  if (cliFamilies.google === undefined) return false
+  if ((cliFamilies.google.description?.trim() ?? '') === '') return false
+  return cliGroups.every((g) => Array.isArray(g.buckets) && g.buckets.length > 0)
 }
 
 /** Map the HTTP verdict onto the account-level marker. */
@@ -266,7 +285,9 @@ export async function refreshAccountQuotaPipeline(
         }
         deps.pool.forgetDedicatedGroup(account.id, 'argon')
       }
-      if (!cliFamilies.anthropic && account.quotas?.anthropic !== undefined) {
+      const cliGroups = deps.lastCliUsageGroups?.()
+      const cliComplete = isCompleteCliUsageSnapshot(cliFamilies, cliGroups, deps.lastCliUsageAuthoritative?.())
+      if (cliComplete && !cliFamilies.anthropic && account.quotas?.anthropic !== undefined) {
         deps.pool.clearQuotaFamily(account.id, 'anthropic')
       }
       if (!cliFamilies.openai && account.quotas?.openai !== undefined) {
@@ -279,7 +300,6 @@ export async function refreshAccountQuotaPipeline(
       // unreachable · data from <old time>" while the stored quotas kept
       // advancing (issue #151).
       deps.pool.clearQuotaUnavailable(account.id)
-      const cliGroups = deps.lastCliUsageGroups?.()
       const cliTier = inferAccountPlanTier({
         groups: cliGroups,
         quotas: cliFamilies,
@@ -479,8 +499,11 @@ export async function refreshAccountQuotaPipeline(
       }
       deps.pool.forgetDedicatedGroup(account.id, 'argon')
     }
-    if (familyQuotas.anthropic === undefined && account.quotas?.anthropic !== undefined) {
-      deps.pool.clearQuotaFamily(account.id, 'anthropic')
+    if (!summaryHasAnthropicGroup(summaryGroups)) {
+      delete familyQuotas.anthropic
+      if (account.quotas?.anthropic !== undefined) {
+        deps.pool.clearQuotaFamily(account.id, 'anthropic')
+      }
     }
     if (familyQuotas.openai === undefined && account.quotas?.openai !== undefined) {
       deps.pool.clearQuotaFamily(account.id, 'openai')

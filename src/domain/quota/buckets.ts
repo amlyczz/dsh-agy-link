@@ -55,6 +55,22 @@ export function summaryHasArgonGroup(groups: readonly QuotaGroupShape[]): boolea
 }
 
 /**
+ * True when any authoritative summary group covers the `anthropic` (Claude) family.
+ */
+export function summaryHasAnthropicGroup(groups: readonly QuotaGroupShape[]): boolean {
+  return groups.some((group) => {
+    const dName = (group.displayName ?? '').toLowerCase()
+    const desc = (group.description ?? '').toLowerCase()
+    const hasArgonBucket = (group.buckets ?? []).some(
+      (b) => (b.bucketId ?? '').toLowerCase().includes('argon') || (b.displayName ?? '').toLowerCase().includes('argon'),
+    )
+    if (dName.includes('argon') || hasArgonBucket) return false
+    if (dName.includes('gemini') || desc.includes('gemini')) return false
+    return thirdPartyFamiliesForGroup(group.displayName, group.description).includes('anthropic')
+  })
+}
+
+/**
  * Decide whether a family's cooldown belongs to a quota bucket that no longer exists.
  *
  * A cooldown is recorded against the pool that produced the 429. A plan change can

@@ -31,6 +31,8 @@ export interface AgyUsageBucket {
 export interface AgyUsageResult {
   groups: AgyUsageGroup[]
   bankedResets?: BankedQuotaReset[]
+  /** True for structured JSON `command_result` payloads; false for plain-text table fallback. */
+  authoritative?: boolean
 }
 /** One quota group as reported by `agy /usage`. */
 export interface AgyUsageGroup {
@@ -91,7 +93,7 @@ function usageResultFromCommandResult(parsed: Record<string, unknown>): AgyUsage
   }
   if (groups.length === 0) return null
   const bankedResets = parseBankedQuotaResets(data?.banked_resets ?? data?.bankedResets)
-  return { groups, bankedResets }
+  return { groups, bankedResets, authoritative: true }
 }
 
 /**
@@ -122,7 +124,7 @@ export function parseAgyUsageResult(stdout: string): AgyUsageResult | null {
     if (result !== null) return result
   }
   const groups = parseUsageTextTable(stdout)
-  return groups ? { groups } : null
+  return groups ? { groups, authoritative: false } : null
 }
 
 /** Parse `agy -p /usage --output-format stream-json` / `agy usage` stdout into groups. */

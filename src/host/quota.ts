@@ -266,9 +266,9 @@ export class QuotaService {
     return probeCliPlanTierWithGate({
       ...base, preemptAutoUpdate: base.preemptAutoUpdate !== false, skipUntil: this.acpTierSkipUntil,
       onUnsupported: () => this.planTierReverify.markUnsupported(capKey),
+      onProbeFailed: () => this.planTierReverify.markFailed(account.id),
     }).then((tier) => {
       if (tier !== null) this.planTierReverify.markVerified(account.id)
-      else this.planTierReverify.markFailed(account.id)
       return tier
     })
   }
@@ -509,6 +509,7 @@ export class QuotaService {
   private async runQuotaPipeline(account: ManagedAccount, force: boolean): Promise<Partial<Record<ModelFamily, FamilyQuotaInfo>> | null> {
     let summaryFailure: QuotaSummaryFailure | null = null
     let cliGroups: readonly AgyUsageGroup[] | undefined
+    let cliAuthoritative: boolean | undefined
     this.activeSummarySinks.set(account.id, (f) => { summaryFailure = f })
     const deps: QuotaRefreshDeps = {
       pool: this.pool,
@@ -517,6 +518,7 @@ export class QuotaService {
         const detail = await this.readCliUsageDetail(a)
         if (!detail) return null
         cliGroups = detail.groups
+        cliAuthoritative = detail.authoritative
         if (detail.bankedResets !== undefined) {
           this.pool.setAccountBankedResets(a.id, detail.bankedResets)
         }
@@ -535,11 +537,11 @@ export class QuotaService {
       credentialFingerprint: (raw) => credentialFingerprint(raw),
       summaryFailure: () => summaryFailure,
       lastCliUsageGroups: () => cliGroups,
+      lastCliUsageAuthoritative: () => cliAuthoritative,
       readCliPlanTier: (a, isForce) => this.readCliPlanTier(a, isForce),
       planTierReverifyDue: (a) => this.planTierReverify(a.id, a.planTierVerifiedAt),
       planTierProbeSuppressed: (a) => this.planTierReverify.isSuppressed(a.id, `${this.cliDeps.bin?.() ?? ''}|${this.agyVersion() ?? ''}`),
       planTierVerifiedInProcess: (a) => this.planTierReverify.verifiedInProcess(a.id),
-      notePlanTierProbeFailed: (a) => this.planTierReverify.markFailed(a.id),
     }
     return refreshAccountQuotaPipeline(deps, account, force)
   }
