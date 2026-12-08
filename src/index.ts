@@ -217,9 +217,11 @@ export function apply(ctx: Context, entryConfig: Record<string, unknown> = {}): 
     for (const def of agySlashCommandDefinitions({
       deps: () => agyDeps,
       armForcedPlan: services.armForcedPlan, clearForcedPlan: services.clearForcedPlan,
+      armOneShotModel: services.armOneShotModel, clearOneShotModel: services.clearOneShotModel,
+      extraDirsStore: services.extraDirsStore,
       planMode: () => ctx.get('planMode' as never) as { enter?: (agent: unknown) => unknown } | undefined,
     })) {
-      ctx.commands.register(def)
+      try { ctx.commands.register(def) } catch (e) { log('slash command registration failed (' + def.name + '): ' + String(e)) }
     }
   }
 

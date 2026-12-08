@@ -6,8 +6,12 @@ export const DIRECT_AGY_SLASH_COMMANDS = [
   'aboost',
   'aswarm',
   'ateamwork',
+  'aworkflow',
+  'aui',
   'aschedule',
   'abrowser',
+  'aguide',
+  'amodel',
   'acmd',
 ] as const
 

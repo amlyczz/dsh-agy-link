@@ -333,7 +333,7 @@ export const ptBR: AgyDictionary = {
   'config.btwEnabled': 'Ativar perguntas laterais /atw',
   'config.btwEnabledDesc': 'Ativado por padrão. Desative para remover a entrada /atw. Vale após reiniciar.',
   'config.slashCommandsEnabled': 'Ativar os atalhos /a*',
-  'config.slashCommandsEnabledDesc': 'Ativado por padrão. Os atalhos /aplan, /agoal, /agrill, /aboost, /aswarm, /ateamwork, /aschedule, /abrowser, /acmd, /acompact, /afork e /alearn. Desative para tirá-los do menu de comandos; /agy continua funcionando. Vale após reiniciar.',
+  'config.slashCommandsEnabledDesc': 'Ativado por padrão. Os atalhos /aplan, /agoal, /agrill, /aboost, /aswarm, /ateamwork, /aworkflow, /aui, /aschedule, /abrowser, /aguide, /amodel, /aadddir, /acontext, /acmd, /acompact, /afork e /alearn. Desative para tirá-los do menu de comandos; /agy continua funcionando. Vale após reiniciar.',
   'config.tslEnabled': 'Ativar o comando /tsl',
   'config.tslEnabledDesc': 'Ativado por padrão. Desative para tirar /tsl do menu de comandos; a tradução automática e o botão de traduzir continuam funcionando. Vale após reiniciar.',
   'config.btwModel': 'Modelo /atw',

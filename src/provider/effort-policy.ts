@@ -130,9 +130,10 @@ export function resolveAttemptEffort(opts: {
   requestedEffort: unknown
   suppressEffort: boolean
   pinLowEffort: boolean
+  isOneShotOverride?: boolean
   isEffortUnsupported: (model: string) => boolean
 }): string | undefined {
-  const { model, cfg, entry, requestedEffort, suppressEffort, pinLowEffort, isEffortUnsupported } = opts
+  const { model, cfg, entry, requestedEffort, suppressEffort, pinLowEffort, isOneShotOverride, isEffortUnsupported } = opts
   if (suppressEffort) return undefined
   const effectiveId = (model === '' ? cfg.defaultModel : model).toLowerCase()
   const canEvaluate =
@@ -145,9 +146,11 @@ export function resolveAttemptEffort(opts: {
   if (requestedEffort !== undefined) {
     const wanted = String(requestedEffort)
     if (entry && entry.efforts === null) {
+      if (isOneShotOverride) return undefined
       throw new LlmError('model ' + model + ' has no selectable reasoning efforts', Err.UNSUPPORTED_REASONING_EFFORT)
     }
     if (entry && entry.efforts && !entry.efforts.includes(wanted)) {
+      if (isOneShotOverride) return defaultEffortFor(entry, cfg)
       throw new LlmError('reasoning effort ' + wanted + ' is not supported by ' + model, Err.UNSUPPORTED_REASONING_EFFORT)
     }
     return wanted

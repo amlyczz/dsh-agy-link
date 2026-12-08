@@ -7,6 +7,8 @@ import { PROVIDER_ID } from '../common/types.ts'
 import { handleGoal } from './commands/session.ts'
 import { err, ok, type CommandContext, type CommandDeps } from './commands/shared.ts'
 import { handleCompact, handleFork, handleLearn } from './commands/slash-bridge.ts'
+import { handleAadddirCommand, handleAcontextCommand, handleAmodelCommand } from './commands/slash-extras.ts'
+import { createSessionExtraDirsStore, type SessionExtraDirsStore } from './session-slash-state.ts'
 
 export { DIRECT_AGY_SLASH_COMMANDS }
 
@@ -14,6 +16,9 @@ export interface AgySlashCommandsOpts {
   deps: () => CommandDeps
   armForcedPlan: (sessionId: string) => void
   clearForcedPlan?: (sessionId: string) => void
+  armOneShotModel?: (sessionId: string, modelId: string) => void
+  clearOneShotModel?: (sessionId: string) => void
+  extraDirsStore?: SessionExtraDirsStore
   planMode?: () => { enter?: (agent: unknown) => unknown } | undefined
 }
 
@@ -188,6 +193,9 @@ async function handleAgoalCommand(deps: CommandDeps, invocation?: CommandInvocat
 /** Register the full `a`-prefix Antigravity command catalog (except `/atw`, owned by btw-command). */
 export function agySlashCommandDefinitions(opts: AgySlashCommandsOpts): CommandDefinition[] {
   const { deps, armForcedPlan, clearForcedPlan, planMode } = opts
+  const armOneShotModel = opts.armOneShotModel ?? (() => {})
+  const clearOneShotModel = opts.clearOneShotModel
+  const extraDirsStore = opts.extraDirsStore ?? createSessionExtraDirsStore()
   return [
     buildDirectSpec('aplan', 'plan', 'Antigravity 只读规划模式：制定方案，本轮强制禁用写文件修改（/aplan [任务]）', '[规划目标]', false, deps, (raw, _d, inv) => {
       const agent = inv?.agent as FollowupAgentLike | undefined
@@ -214,8 +222,28 @@ export function agySlashCommandDefinitions(opts: AgySlashCommandsOpts): CommandD
     buildDirectSpec('aboost', 'boost', 'Antigravity 深度增强（/boost）：开启深度思考、多视角分析与严格验证（/aboost [任务]）', '[复杂任务]', false, deps),
     buildDirectSpec('aswarm', 'swarm', 'Antigravity 蜂群协作（/swarm）：拆分并行子任务直接开跑（/aswarm <任务>）', '<任务描述>', true, deps, formatSwarmForward),
     buildDirectSpec('ateamwork', 'teamwork', 'Antigravity 多代理协同（/teamwork）：以共享黑板协同执行大项目（/ateamwork <任务>）', '<项目任务>', true, deps),
+    buildDirectSpec('aworkflow', 'run-workflow', 'Antigravity 多阶段流水线（/run-workflow）：编排多步骤与多代理自动执行（/aworkflow <任务>）', '<流水线任务>', true, deps),
+    buildDirectSpec('aui', 'generative_ui', 'Antigravity 交互界面生成（/generative_ui）：在对话内生成交互卡片、图表或小工具（/aui <想法>）', '<界面或图表想法>', true, deps),
     buildDirectSpec('aschedule', 'schedule', 'Antigravity 定时/周期任务（/schedule）：设置计时器或定期巡检（/aschedule <指令>）', '<定时说明>', true, deps, formatScheduleForward),
     buildDirectSpec('abrowser', 'browser', 'Antigravity 浏览器自动化（/browser）：启用网页交互、抓取与核验工作流（/abrowser <任务>）', '<网页任务>', true, deps),
+    buildDirectSpec('aguide', 'antigravity-guide', 'Antigravity 官方指南（/antigravity-guide）：查询内置功能、配置与使用规范（/aguide [问题]）', '[使用或配置问题]', false, deps),
+    {
+      name: 'amodel',
+      description: 'Antigravity 单轮临时切换模型：仅本轮使用指定模型，下一轮自动还原（/amodel <模型> <问题>）',
+      input: { hint: '<model|alias> <prompt> | list', images: true },
+      handler: (invocation) => handleAmodelCommand(deps(), armOneShotModel, clearOneShotModel, dispatchUserTurn, invocation),
+    },
+    {
+      name: 'aadddir',
+      description: 'Antigravity 会话级挂载额外目录：不改全局配置、不重启，临时挂载第二工作区目录（/aadddir <路径|list|rm|clear>）',
+      input: { hint: '<dir> | list | rm <dir> | clear' },
+      handler: (invocation) => handleAadddirCommand(deps(), extraDirsStore, invocation),
+    },
+    {
+      name: 'acontext',
+      description: 'Antigravity 会话上下文占用拆解：查看消息分布、估算词元占比、绑定会话与实测用量（/acontext）',
+      handler: (invocation) => handleAcontextCommand(deps(), extraDirsStore, invocation),
+    },
     buildDirectSpec('acmd', 'acmd', 'Antigravity 原生斜杠命令直通车（/acmd </命令 参数> | list）', '</command [args]> | list', false, deps, formatRawCmd),
     {
       name: 'acompact',

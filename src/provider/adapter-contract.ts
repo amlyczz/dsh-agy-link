@@ -80,6 +80,10 @@ export interface AgyAdapterDeps {
   sessionPlanMode?: (sessionId: string) => boolean | undefined
   /** Consume a one-shot `/aplan` read-only guard armed for the upcoming turn. */
   consumeForcedPlanMode?: (sessionId: string) => boolean
+  /** Consume a one-shot `/amodel` model override armed for the upcoming turn. */
+  consumeOneShotModel?: (sessionId: string) => string | null
+  /** Session-scoped extra `--add-dir` paths mounted via `/aadddir`. */
+  sessionExtraDirs?: (sessionId: string) => readonly string[]
   /** Resolve the latest selected Antigravity model for this session (honored by compaction when DSH passes stale lastUsed). */
   sessionPendingModel?: (sessionId: string) => string | undefined
   /** Last-run telemetry surfaced by /agy status. Process completion and tool failures are distinct. */

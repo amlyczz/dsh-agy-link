@@ -60,6 +60,7 @@ import {
   syncSessionModelSelection,
 } from './service-helpers.ts'
 import { optionalService } from './optional-service.ts'
+import { createOneShotModelGuard, createSessionExtraDirsStore } from './session-slash-state.ts'
 
 function safeCtxGet<T>(ctx: Context, name: string): T | undefined {
   try {
@@ -354,6 +355,8 @@ export function createHostServices(ctx: Context, entryConfig: Record<string, unk
   }
   let adapter!: AgyAdapter
   const forcedPlan = createForcedPlanGuard()
+  const oneShotModel = createOneShotModelGuard()
+  const extraDirsStore = createSessionExtraDirsStore()
   const backgroundWakeup = new BackgroundWakeWatcher({
     getConfig,
     log,
@@ -432,6 +435,8 @@ export function createHostServices(ctx: Context, entryConfig: Record<string, unk
     sessionGoal: (sessionId) => resolveSessionGoal(ctx, sessionId),
     sessionPlanMode: (sessionId) => resolveSessionPlanMode(ctx, sessionId),
     consumeForcedPlanMode: forcedPlan.consume,
+    consumeOneShotModel: oneShotModel.consume,
+    sessionExtraDirs: extraDirsStore.list,
     sessionPendingModel: (sessionId) => resolveSessionPendingModel(ctx, sessionId),
     syncSessionModel: (sessionId, model, effort) => syncSessionModelSelection(ctx, sessionId, model, effort),
     onRun: (info) => { lastRun = info },
@@ -541,7 +546,9 @@ export function createHostServices(ctx: Context, entryConfig: Record<string, unk
   return {
     getConfig, log, notifyPicker, bin, version, resolveVersion, status, store, pool, geminiKeys, routingBus, quota, quotaRefresher, warmup, semaphore,
     catalog, auth, poolAuth, runs, adapter, acpPool, backgroundWakeup, ecosystem, imageService, translation, translationWorkers, btw, setOverride,
-    armForcedPlan: forcedPlan.arm, clearForcedPlan: forcedPlan.clear, readSessionImage: (ref: import('./media.ts').MediaRefLike) => readSessionImage(ctx, dshHome(), ref),
+    armForcedPlan: forcedPlan.arm, clearForcedPlan: forcedPlan.clear,
+    armOneShotModel: oneShotModel.arm, clearOneShotModel: oneShotModel.clear, extraDirsStore,
+    readSessionImage: (ref: import('./media.ts').MediaRefLike) => readSessionImage(ctx, dshHome(), ref),
     readEffortUnsupported: effortStore.read, rememberEffortUnsupported: rememberEffortGuarded,
     sessionsSvc, sessionAuto,
     get lastRun() { return lastRun },

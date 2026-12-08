@@ -310,16 +310,13 @@ export class AgyAdapter extends LlmAdapter {
     const forcedPlan = !isAux && sessionKey !== '' && (this.deps.consumeForcedPlanMode?.(sessionKey) ?? false)
     const agyPermissionMode = effectivePermissionMode(permissionMode, Boolean(bridgeTools.planExit) || forcedPlan, isAux)
     const catalog = this.deps.catalog.get()
-    const rawModel = options.model
+    const oneShotModel = !isAux && sessionKey !== '' ? (this.deps.consumeOneShotModel?.(sessionKey) ?? null) : null
+    const rawModel = oneShotModel || options.model
     const model = resolveModelSlug(rawModel)
     const entry = findEntry(catalog, model)
     const effort = resolveAttemptEffort({
-      model,
-      cfg,
-      entry,
-      requestedEffort: options.reasoningEffort,
-      suppressEffort,
-      pinLowEffort: policy.pinLowEffort,
+      model, cfg, entry, requestedEffort: options.reasoningEffort, suppressEffort,
+      pinLowEffort: policy.pinLowEffort, isOneShotOverride: oneShotModel !== null,
       isEffortUnsupported: (m) => this.isEffortUnsupported(m),
     })
 
@@ -567,7 +564,7 @@ export class AgyAdapter extends LlmAdapter {
       cfg, bin, permissionMode: agyPermissionMode, sessionKey, workspaceRoot, isAux,
       isBackgroundAux: isCompaction || isTitle || isReview || isCustomAux,
       account, prompt, model, activeModel, effort,
-      addDirs: plan.addDirs, persistBinding, binding, messages,
+      addDirs: Array.from(new Set([...plan.addDirs, ...(!isAux && sessionKey !== '' ? (this.deps.sessionExtraDirs?.(sessionKey) ?? []) : [])])), persistBinding, binding, messages,
       newlySentImageIds: plan.newlySentImageIds, systemWatermarks: plannedWatermarks(plan),
       freshPromptPlan: cfg.forwardSystemPrompt ? () => planPrompt(true) : undefined,
       ...(plan.stagedImages.length > 0 ? { stagedImages: plan.stagedImages } : {}),

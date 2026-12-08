@@ -333,7 +333,7 @@ export const en: AgyDictionary = {
   'config.btwEnabled': 'Enable /atw side questions',
   'config.btwEnabledDesc': 'On by default. Turn off to remove the /atw entry. Takes effect on restart.',
   'config.slashCommandsEnabled': 'Enable /a* shortcut commands',
-  'config.slashCommandsEnabledDesc': 'On by default. The /aplan, /agoal, /agrill, /aboost, /aswarm, /ateamwork, /aschedule, /abrowser, /acmd, /acompact, /afork and /alearn shortcuts. Turn off to keep them out of the slash menu; /agy keeps working. Takes effect on restart.',
+  'config.slashCommandsEnabledDesc': 'On by default. The /aplan, /agoal, /agrill, /aboost, /aswarm, /ateamwork, /aworkflow, /aui, /aschedule, /abrowser, /aguide, /amodel, /aadddir, /acontext, /acmd, /acompact, /afork and /alearn shortcuts. Turn off to keep them out of the slash menu; /agy keeps working. Takes effect on restart.',
   'config.tslEnabled': 'Enable the /tsl command',
   'config.tslEnabledDesc': 'On by default. Turn off to keep /tsl out of the slash menu. Automatic translation and the translate button keep working. Takes effect on restart.',
   'config.btwModel': '/atw model',
