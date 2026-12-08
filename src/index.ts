@@ -26,7 +26,7 @@ import { agyNotInstalledMessage } from './provider/call-context.ts'
 import { sweepDir } from './host/media.ts'
 import { sweepMediaCache } from './host/media-transcode.ts'
 import { stateDir } from './common/config.ts'
-import { mcpRegistryTargets, pruneBridgeRegistryTargets, registerBridgeMcpConfig, sanitizeShimPath, startMcpBridge, syncStandaloneSchemaDoctor, teardownBridgeState, type ToolsServiceLike } from './host/mcp-bridge.ts'
+import { createBridgeReadyGate, mcpRegistryTargets, pruneBridgeRegistryTargets, registerBridgeMcpConfig, sanitizeShimPath, startMcpBridge, syncStandaloneSchemaDoctor, teardownBridgeState, type ToolsServiceLike } from './host/mcp-bridge.ts'
 import { observeBridgeAssemblies } from './host/bridge-steps.ts'
 import type { GoalServiceLike } from './host/commands/shared.ts'
 import { runBootHygiene } from './host/boot-hygiene.ts'
@@ -533,8 +533,9 @@ export function apply(ctx: Context, entryConfig: Record<string, unknown> = {}): 
     }
     if (want && bridgeState.bridge === null && !bridgeStarting) {
       bridgeStarting = true
-      let startPromise!: Promise<void>
-      startPromise = (async () => {
+      const gate = createBridgeReadyGate()
+      bridgeState.ready = gate
+      void (async () => {
         try {
           const toolsSvc = ctx.get('tools') as ToolsServiceLike | undefined
           const bridge = await startMcpBridge({
@@ -563,10 +564,10 @@ export function apply(ctx: Context, entryConfig: Record<string, unknown> = {}): 
           log('mcp bridge failed to start: ' + String(e))
         } finally {
           bridgeStarting = false
-          if (bridgeState.ready === startPromise) bridgeState.ready = null
+          gate.settle()
+          if (bridgeState.ready === gate) bridgeState.ready = null
         }
       })()
-      bridgeState.ready = startPromise
     } else if (want && bridgeState.bridge !== null) {
       for (const file of targets) registerBridgeMcpConfig(bridgeState, file, cfg.mcpSchemaDoctor)
     }

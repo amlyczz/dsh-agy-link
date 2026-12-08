@@ -9,6 +9,7 @@ import { geminiKeyAccountId, isGeminiKeyAccountId, type ManagedAccount } from '.
 import { createCatalogDiscoverFn, readGeminiApiKey } from './gemini-key-store.ts'
 import { GeminiKeyPoolManager } from './gemini-key-pool.ts'
 import { BridgeSteps, enterHostStep } from './bridge-steps.ts'
+import { DEFAULT_BRIDGE_READY_TIMEOUT_MS } from './bridge-ready.ts'
 import { AgyAdapter } from './adapter.ts'
 import { AuthHelper } from './auth.ts'
 import { TranslationService, TRANSLATION_RECORD_TYPE, type TranslationRecord } from './translate.ts'
@@ -401,16 +402,13 @@ export function createHostServices(ctx: Context, entryConfig: Record<string, unk
       // instead of firing before bind or during a held `agy_tool` replay cut.
       return enterHostStep(ctx, bridgeSteps, options, mcpServerKey(bridge.port), () => bridge.noteToolsChanged())
     },
-    waitForBridgeReady: (signal) => {
-      const pending = bridgeState.ready
-      if (bridgeState.bridge !== null || !pending || signal?.aborted) return Promise.resolve()
-      return new Promise<void>((resolve) => {
-        const done = () => { clearTimeout(timer); signal?.removeEventListener('abort', done); resolve() }
-        const timer = setTimeout(done, 2_000)
-        timer.unref?.()
-        signal?.addEventListener('abort', done, { once: true })
-        pending.then(done, done)
-      })
+    waitForBridgeReady: async (signal) => {
+      const gate = bridgeState.ready
+      if (bridgeState.bridge !== null || !gate || signal?.aborted) return
+      const settled = await gate.wait(DEFAULT_BRIDGE_READY_TIMEOUT_MS, signal)
+      if (!settled && !signal?.aborted && bridgeState.bridge === null) {
+        log(`mcp bridge still starting after ${DEFAULT_BRIDGE_READY_TIMEOUT_MS}ms — proceeding without bridge scope`, 'warn')
+      }
     },
     bindBridgeRoute: (processRoute, stepRoute) => bridgeState.bridge?.bindProcessRoute(processRoute, stepRoute) ?? (() => {}),
     getAskBridge: () => (askBridgeState.server ? { url: askBridgeState.server.url, token: askBridgeState.server.token } : null),
