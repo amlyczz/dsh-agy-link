@@ -114,6 +114,27 @@ export interface PlanTierEvidence {
  * never distinguish the two, so neither can this function: Ultra now requires a
  * real licence read (see `inferAccountPlanTier`).
  */
+function quotaUpdatedAt(q: FamilyQuotaInfo | undefined): number {
+  return typeof q?.updatedAt === 'number' && Number.isFinite(q.updatedAt) && q.updatedAt > 0 ? q.updatedAt : 0
+}
+
+/**
+ * Sibling family rows strictly newer than `quotas.google`. When `quotas.google`
+ * is at least as fresh as a sibling row, Google is authoritative so an older
+ * pre-downgrade `anthropic` row cannot override a fresh weekly-only Gemini row;
+ * when a sibling row is strictly newer (e.g. Free -> Paid upgrade where 3P
+ * refreshed first), its live evidence still counts.
+ */
+function fresherSiblingQuotas(quotas: Partial<Record<ModelFamily, FamilyQuotaInfo>>): FamilyQuotaInfo[] {
+  const googleTs = quotaUpdatedAt(quotas.google)
+  const out: FamilyQuotaInfo[] = []
+  for (const [fam, q] of Object.entries(quotas)) {
+    if (fam === 'google' || !q) continue
+    if (quotaUpdatedAt(q) > googleTs) out.push(q)
+  }
+  return out
+}
+
 export function collectPlanTierEvidence(input: {
   groups?: readonly PlanTierGroupLike[]
   quotas?: Partial<Record<ModelFamily, FamilyQuotaInfo>>
@@ -135,20 +156,21 @@ export function collectPlanTierEvidence(input: {
   const hasGoogleQuota =
     typeof quotas.google?.remainingFraction === 'number' ||
     typeof quotas.google?.weeklyFraction === 'number'
+  const fresherSiblings = hasGoogleQuota ? fresherSiblingQuotas(quotas) : []
 
   const has5h = geminiGroup
     ? hasFiveHourBucket(geminiGroup)
     : groups.length > 0
       ? groups.some((g) => hasFiveHourBucket(g)) || isPaidQuota5h(quotas.google, now)
       : hasGoogleQuota
-        ? isPaidQuota5h(quotas.google, now)
+        ? isPaidQuota5h(quotas.google, now) || fresherSiblings.some((q) => isPaidQuota5h(q, now))
         : Object.values(quotas).some((q) => isPaidQuota5h(q, now))
   const hasWeekly = geminiGroup
     ? hasWeeklyBucket(geminiGroup)
     : groups.length > 0
       ? groups.some((g) => hasWeeklyBucket(g)) || typeof quotas.google?.weeklyFraction === 'number'
       : hasGoogleQuota
-        ? typeof quotas.google?.weeklyFraction === 'number'
+        ? typeof quotas.google?.weeklyFraction === 'number' || fresherSiblings.some((q) => typeof q.weeklyFraction === 'number')
         : Object.values(quotas).some((q) => typeof q?.weeklyFraction === 'number')
 
   return { argonDedicated, has5h, hasWeekly }

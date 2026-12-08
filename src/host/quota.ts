@@ -259,16 +259,16 @@ export class QuotaService {
   }
 
   /** Probe authoritative plan tier via `agy acp` under the same slot/SSH gates. */
-  private readCliPlanTier(account: ManagedAccount): Promise<AccountPlanTier | null> {
-    // Only a real answer restarts the re-verify window: a failed probe is
-    // retried by the gate's own back-off, never counted as a fresh verification.
+  private readCliPlanTier(account: ManagedAccount, force = false): Promise<AccountPlanTier | null> {
+    if (force) this.acpTierSkipUntil.delete(account.id)
     const base = this.cliGateBase(account)
+    const capKey = `${base.bin ?? ''}|${base.agyVersion ?? ''}`
     return probeCliPlanTierWithGate({
-      ...base,
-      preemptAutoUpdate: base.preemptAutoUpdate !== false,
-      skipUntil: this.acpTierSkipUntil,
+      ...base, preemptAutoUpdate: base.preemptAutoUpdate !== false, skipUntil: this.acpTierSkipUntil,
+      onUnsupported: () => this.planTierReverify.markUnsupported(capKey),
     }).then((tier) => {
       if (tier !== null) this.planTierReverify.markVerified(account.id)
+      else this.planTierReverify.markFailed(account.id)
       return tier
     })
   }
@@ -535,8 +535,11 @@ export class QuotaService {
       credentialFingerprint: (raw) => credentialFingerprint(raw),
       summaryFailure: () => summaryFailure,
       lastCliUsageGroups: () => cliGroups,
-      readCliPlanTier: (a) => this.readCliPlanTier(a),
+      readCliPlanTier: (a, isForce) => this.readCliPlanTier(a, isForce),
       planTierReverifyDue: (a) => this.planTierReverify(a.id, a.planTierVerifiedAt),
+      planTierProbeSuppressed: (a) => this.planTierReverify.isSuppressed(a.id, `${this.cliDeps.bin?.() ?? ''}|${this.agyVersion() ?? ''}`),
+      planTierVerifiedInProcess: (a) => this.planTierReverify.verifiedInProcess(a.id),
+      notePlanTierProbeFailed: (a) => this.planTierReverify.markFailed(a.id),
     }
     return refreshAccountQuotaPipeline(deps, account, force)
   }

@@ -300,7 +300,17 @@ test('readAgyAcpPlanTier probes via session/list+resume or session/new, never ca
     assert.deepEqual(methodsNew, ['initialize', 'session/list', 'session/new', 'session/close'])
 
     const binNoCap = writeFakeAcpScript(dir, { name: 'probe-nocap', tierCapability: false })
-    assert.equal(await readAgyAcpPlanTier({ bin: binNoCap, env: process.env, preemptAutoUpdate: false }), null)
+    let unsupportedCalls = 0
+    assert.equal(
+      await readAgyAcpPlanTier({
+        bin: binNoCap,
+        env: process.env,
+        preemptAutoUpdate: false,
+        onUnsupported: () => { unsupportedCalls += 1 },
+      }),
+      null,
+    )
+    assert.equal(unsupportedCalls, 1, 'missing tier capability invokes onUnsupported callback')
 
     const binCrash = writeFakeAcpScript(dir, { name: 'probe-crash', crash: true })
     assert.equal(await readAgyAcpPlanTier({ bin: binCrash, env: process.env, preemptAutoUpdate: false }), null)

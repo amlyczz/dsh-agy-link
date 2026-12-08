@@ -11,18 +11,40 @@
 /** How long an ACP-verified tier is trusted before the next background re-check. */
 export const ACP_TIER_REVERIFY_MS = 24 * 60 * 60_000
 
+/**
+ * Negative-cache TTL after an `agy acp` tier probe returns `null` (transient
+ * failure or missing metadata). Longer than the hourly background poll so
+ * unattended refreshes do not respawn a failing probe every hour; `force=true`
+ * bypasses this cache.
+ */
+export const ACP_TIER_FAIL_RETRY_MS = 6 * 60 * 60_000
+
 export interface PlanTierReverify {
   /** True when `accountId` has never been verified, or its window has elapsed (checks persisted timestamp too). */
   (accountId: string, persistedVerifiedAt?: number): boolean
   /** Record that `accountId` was just verified by `agy acp`. */
   markVerified(accountId: string): void
+  /** Record a failed (`null`) ACP probe for `accountId` so background polls back off. */
+  markFailed(accountId: string, backoffMs?: number): void
+  /** Record that the current CLI binary/version lacks `_meta.antigravity.tier` support. */
+  markUnsupported(capabilityKey: string, backoffMs?: number): void
+  /** True when background ACP probing is currently suppressed by per-account or capability negative cache. */
+  isSuppressed(accountId: string, capabilityKey?: string): boolean
+  /** True when `accountId` has already been ACP-verified in this host process. */
+  verifiedInProcess(accountId: string): boolean
   /** Drop an account's state (it was removed from the pool). */
   forget(accountId: string): void
 }
 
 /** In-memory + persisted-timestamp per-account windows over an injectable clock. */
-export function createPlanTierReverify(now: () => number = Date.now, windowMs = ACP_TIER_REVERIFY_MS): PlanTierReverify {
+export function createPlanTierReverify(
+  now: () => number = Date.now,
+  windowMs = ACP_TIER_REVERIFY_MS,
+  failBackoffMs = ACP_TIER_FAIL_RETRY_MS,
+): PlanTierReverify {
   const verifiedAt = new Map<string, number>()
+  const failedUntil = new Map<string, number>()
+  const unsupportedUntil = new Map<string, number>()
   const isDue = (accountId: string, persistedVerifiedAt?: number): boolean => {
     const hasMem = verifiedAt.has(accountId)
     if (!hasMem && persistedVerifiedAt === undefined) return true
@@ -33,9 +55,24 @@ export function createPlanTierReverify(now: () => number = Date.now, windowMs = 
   return Object.assign(isDue, {
     markVerified: (accountId: string) => {
       verifiedAt.set(accountId, now())
+      failedUntil.delete(accountId)
     },
+    markFailed: (accountId: string, backoffMs = failBackoffMs) => {
+      failedUntil.set(accountId, now() + backoffMs)
+    },
+    markUnsupported: (capabilityKey: string, backoffMs = windowMs) => {
+      if (capabilityKey) unsupportedUntil.set(capabilityKey, now() + backoffMs)
+    },
+    isSuppressed: (accountId: string, capabilityKey?: string) => {
+      const t = now()
+      if (t < (failedUntil.get(accountId) ?? 0)) return true
+      if (capabilityKey && t < (unsupportedUntil.get(capabilityKey) ?? 0)) return true
+      return false
+    },
+    verifiedInProcess: (accountId: string) => verifiedAt.has(accountId),
     forget: (accountId: string) => {
       verifiedAt.delete(accountId)
+      failedUntil.delete(accountId)
     },
   })
 }

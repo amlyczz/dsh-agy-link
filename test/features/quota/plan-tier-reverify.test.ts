@@ -8,9 +8,10 @@ import { mkdtempSync, rmSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { test } from 'node:test'
+import type { AccountPlanTier } from '../../../src/common/pool-types.ts'
 import { AccountPoolManager } from '../../../src/host/pool.ts'
 import { refreshAccountQuotaPipeline, type QuotaRefreshDeps } from '../../../src/features/quota/refresh.ts'
-import { ACP_TIER_REVERIFY_MS, createPlanTierReverify } from '../../../src/host/plan-tier-reverify.ts'
+import { ACP_TIER_FAIL_RETRY_MS, ACP_TIER_REVERIFY_MS, createPlanTierReverify } from '../../../src/host/plan-tier-reverify.ts'
 
 /** The pipeline serves a snapshot younger than 10s from cache; a later poll must get past it. */
 function ageSnapshot(pool: AccountPoolManager, accId: string): void {
@@ -21,7 +22,7 @@ function ageSnapshot(pool: AccountPoolManager, accId: string): void {
   }
 }
 
-function makeDeps(pool: AccountPoolManager, accId: string, acpResult: () => Promise<'ultra' | 'pro' | null>, reverify?: (id: string) => boolean): QuotaRefreshDeps {
+function makeDeps(pool: AccountPoolManager, accId: string, acpResult: () => Promise<AccountPlanTier | null>, reverify?: (id: string) => boolean): QuotaRefreshDeps {
   const acc = pool.getAccount(accId)!
   return {
     pool,
@@ -134,4 +135,163 @@ test('createPlanTierReverify: one window per account, refreshed by every success
   assert.equal(clocked('a'), true, 'due exactly at the window boundary')
   clocked.forget('a')
   assert.equal(clocked('a'), true, 'a removed account is not remembered forever')
+
+  assert.equal(ACP_TIER_FAIL_RETRY_MS, 6 * 60 * 60_000)
+  clocked.markFailed('a')
+  assert.equal(clocked.isSuppressed('a'), true, 'failed probe enters per-account negative cache')
+  now += ACP_TIER_FAIL_RETRY_MS - 1
+  assert.equal(clocked.isSuppressed('a'), true)
+  now += 1
+  assert.equal(clocked.isSuppressed('a'), false, 'per-account negative cache expires after backoff window')
+
+  clocked.markFailed('a')
+  clocked.markVerified('a')
+  assert.equal(clocked.isSuppressed('a'), false, 'successful verification clears failure backoff')
+  assert.equal(clocked.verifiedInProcess('a'), true)
+
+  clocked.markUnsupported('agy|1.4.0')
+  assert.equal(clocked.isSuppressed('b', 'agy|1.4.0'), true, 'capability negative cache suppresses other accounts on same CLI')
+  assert.equal(clocked.isSuppressed('b', 'agy|1.5.18'), false, 'upgraded CLI capability key is not suppressed')
+})
+
+test('consecutive background polls returning null probe ACP only once; force bypasses negative cache', async () => {
+  const dir = mkdtempSync(join(tmpdir(), 'agy-tier-neg-cache-'))
+  try {
+    const pool = new AccountPoolManager(dir)
+    const acc = pool.createAccountSlot('starter')
+    pool.updateAccountQuotas(acc.id, { google: { weeklyFraction: 0.99 } }, 'starter@example.com')
+
+    let now = 10_000_000
+    const reverify = createPlanTierReverify(() => now)
+    let probes = 0
+    let answer: 'plus' | null = null
+
+    const buildDeps = (): QuotaRefreshDeps => ({
+      ...makeDeps(pool, acc.id, async () => {
+        probes += 1
+        return answer
+      }),
+      readCliUsageFamilies: async () => ({
+        google: {
+          weeklyFraction: 0.99,
+          weeklyResetTime: new Date(Date.now() + 5 * 86_400_000).toISOString(),
+          description: 'Models within this group: Gemini 4 Hydrogen',
+          updatedAt: Date.now(),
+        },
+      }),
+      lastCliUsageGroups: () => [
+        {
+          name: 'Gemini Models',
+          description: 'Models within this group: Gemini 4 Hydrogen',
+          buckets: [{ id: 'gemini-weekly', window: 'weekly', remainingFraction: 0.99 }],
+        },
+      ],
+      planTierReverifyDue: (a) => reverify(a.id, a.planTierVerifiedAt),
+      planTierProbeSuppressed: (a) => reverify.isSuppressed(a.id, 'agy|1.5.18'),
+      planTierVerifiedInProcess: (a) => reverify.verifiedInProcess(a.id),
+      notePlanTierProbeFailed: (a) => reverify.markFailed(a.id),
+    })
+
+    // Poll 1 (background): unverified account probes ACP once -> returns null -> enters negative cache.
+    await refreshAccountQuotaPipeline(buildDeps(), pool.getAccount(acc.id)!, false)
+    assert.equal(probes, 1)
+    assert.equal(pool.getAccount(acc.id)?.planTier, 'free')
+    assert.equal(pool.getAccount(acc.id)?.planTierSource, undefined)
+
+    // Poll 2 (background, 1 hour later): negative cache suppresses repeat ACP probe.
+    now += 60 * 60_000
+    ageSnapshot(pool, acc.id)
+    await refreshAccountQuotaPipeline(buildDeps(), pool.getAccount(acc.id)!, false)
+    assert.equal(probes, 1, 'second consecutive background poll must NOT re-probe ACP during negative cache')
+
+    // Manual sync (force = true) bypasses negative cache immediately.
+    answer = 'plus'
+    ageSnapshot(pool, acc.id)
+    await refreshAccountQuotaPipeline(buildDeps(), pool.getAccount(acc.id)!, true)
+    assert.equal(probes, 2, 'force=true bypasses negative cache')
+    assert.equal(pool.getAccount(acc.id)?.planTier, 'plus')
+    assert.equal(pool.getAccount(acc.id)?.planTierSource, 'acp')
+  } finally {
+    rmSync(dir, { recursive: true, force: true, maxRetries: 10, retryDelay: 30 })
+  }
+})
+
+test('legacy ACP pro account with Hydrogen-only /usage and no 3P triggers one-time migration to pro-trial', async () => {
+  const dir = mkdtempSync(join(tmpdir(), 'agy-legacy-pro-trial-'))
+  try {
+    const pool = new AccountPoolManager(dir)
+    const acc = pool.createAccountSlot('legacy-trial')
+    // Persisted by an older release as ACP 'pro' verified 1 hour ago (reverify window NOT elapsed).
+    pool.setAccountPlanTier(acc.id, 'pro', 'acp')
+    pool.updateAccountQuotas(acc.id, { google: { remainingFraction: 1, weeklyFraction: 0.99 } }, 'trial@example.com')
+
+    const reverify = createPlanTierReverify(() => Date.now())
+    let probes = 0
+    const buildDeps = (acpAnswer: 'pro-trial' | 'pro'): QuotaRefreshDeps => ({
+      ...makeDeps(pool, acc.id, async () => {
+        probes += 1
+        reverify.markVerified(acc.id)
+        return acpAnswer
+      }),
+      readCliUsageFamilies: async () => ({
+        google: {
+          remainingFraction: 1,
+          resetTime: new Date(Date.now() + 4.99 * 3_600_000).toISOString(),
+          weeklyFraction: 0.99,
+          weeklyResetTime: new Date(Date.now() + 5 * 86_400_000).toISOString(),
+          description: 'Models within this group: Gemini 4 Hydrogen',
+          updatedAt: Date.now(),
+        },
+      }),
+      lastCliUsageGroups: () => [
+        {
+          name: 'Gemini Models',
+          description: 'Models within this group: Gemini 4 Hydrogen',
+          buckets: [
+            { id: 'gemini-5h', window: '5h', remainingFraction: 1, resetTime: new Date(Date.now() + 4.99 * 3_600_000).toISOString() },
+            { id: 'gemini-weekly', window: 'weekly', remainingFraction: 0.99 },
+          ],
+        },
+      ],
+      planTierReverifyDue: () => false,
+      planTierProbeSuppressed: (a) => reverify.isSuppressed(a.id),
+      planTierVerifiedInProcess: (a) => reverify.verifiedInProcess(a.id),
+      notePlanTierProbeFailed: (a) => reverify.markFailed(a.id),
+    })
+
+    // First background poll migrates legacy 'pro' -> 'pro-trial' without waiting 24h.
+    ageSnapshot(pool, acc.id)
+    await refreshAccountQuotaPipeline(buildDeps('pro-trial'), pool.getAccount(acc.id)!, false)
+    assert.equal(probes, 1)
+    assert.equal(pool.getAccount(acc.id)?.planTier, 'pro-trial')
+    assert.equal(pool.getAccount(acc.id)?.planTierSource, 'acp')
+
+    // Subsequent background poll skips re-probe.
+    ageSnapshot(pool, acc.id)
+    await refreshAccountQuotaPipeline(buildDeps('pro-trial'), pool.getAccount(acc.id)!, false)
+    assert.equal(probes, 1)
+
+    // If ACP confirms it really is paid 'pro', verifiedInProcess prevents re-probing on the next poll.
+    const accPaid = pool.createAccountSlot('legacy-paid-hydrogen')
+    pool.setAccountPlanTier(accPaid.id, 'pro', 'acp')
+    pool.updateAccountQuotas(accPaid.id, { google: { remainingFraction: 1, weeklyFraction: 0.99 } }, 'paid@example.com')
+    let paidProbes = 0
+    const buildPaidDeps = (): QuotaRefreshDeps => ({
+      ...buildDeps('pro'),
+      readCliPlanTier: async () => {
+        paidProbes += 1
+        reverify.markVerified(accPaid.id)
+        return 'pro'
+      },
+    })
+    ageSnapshot(pool, accPaid.id)
+    await refreshAccountQuotaPipeline(buildPaidDeps(), pool.getAccount(accPaid.id)!, false)
+    assert.equal(paidProbes, 1)
+    assert.equal(pool.getAccount(accPaid.id)?.planTier, 'pro')
+    ageSnapshot(pool, accPaid.id)
+    await refreshAccountQuotaPipeline(buildPaidDeps(), pool.getAccount(accPaid.id)!, false)
+    assert.equal(paidProbes, 1, 'verifiedInProcess prevents repeating legacy Pro Trial re-check')
+  } finally {
+    rmSync(dir, { recursive: true, force: true, maxRetries: 10, retryDelay: 30 })
+  }
 })

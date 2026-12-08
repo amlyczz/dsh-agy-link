@@ -120,14 +120,40 @@ export interface QuotaRefreshDeps {
   summaryFailure?(): QuotaSummaryFailure | null
   /** Raw CLI `/usage` groups from the most recent readCliUsageFamilies call. */
   lastCliUsageGroups?(): readonly PlanTierGroupLike[] | undefined
-  /** Active ACP tier probe for manual sync, first-time paid verification, and periodic re-verification. */
-  readCliPlanTier?(account: ManagedAccount): Promise<AccountPlanTier | null>
+  /** Active ACP tier probe for manual sync, first-time verification, and periodic re-verification. */
+  readCliPlanTier?(account: ManagedAccount, force?: boolean): Promise<AccountPlanTier | null>
   /**
    * True when an ACP-verified tier should be checked again (its re-verify
    * window has elapsed — issue #250). Absent, a verified tier is final until a
    * manual sync.
    */
   planTierReverifyDue?(account: ManagedAccount): boolean
+  /** True when background ACP probing is suppressed by per-account or capability negative cache. */
+  planTierProbeSuppressed?(account: ManagedAccount): boolean
+  /** True when `account` has already been ACP-verified in this host process. */
+  planTierVerifiedInProcess?(account: ManagedAccount): boolean
+  /** Record that an ACP probe returned `null` so subsequent background polls back off. */
+  notePlanTierProbeFailed?(account: ManagedAccount): void
+}
+
+/**
+ * True when an account persisted as ACP `'pro'` by an older release shows the
+ * Hydrogen-only + no-3P `/usage` shape of `Google AI Pro · Trial`, warranting a
+ * one-time re-check instead of waiting up to 24h for the daily re-verify window.
+ */
+function looksLikeLegacyProTrial(
+  account: ManagedAccount,
+  cliFamilies: Partial<Record<ModelFamily, FamilyQuotaInfo>>,
+  cliGroups?: readonly PlanTierGroupLike[],
+): boolean {
+  if (account.planTier !== 'pro' || account.planTierSource !== 'acp') return false
+  if (cliFamilies.anthropic !== undefined) return false
+  const geminiDesc = (
+    cliFamilies.google?.description
+    ?? cliGroups?.find((g) => `${g.name ?? g.displayName ?? ''} ${g.description ?? ''}`.toLowerCase().includes('gemini'))?.description
+    ?? ''
+  ).toLowerCase()
+  return geminiDesc.includes('hydrogen') && !/\b(?:neon|carbon|argon|orchestrator)\b/.test(geminiDesc)
 }
 
 /** Map the HTTP verdict onto the account-level marker. */
@@ -261,23 +287,32 @@ export async function refreshAccountQuotaPipeline(
       const starterLike = account.planTier === 'free' || account.planTier === 'plus'
       const tierUpgradedFromStarter = starterLike && (cliTier === 'pro' || cliTier === 'enterprise')
       const tierDowngradedFromPaid = !starterLike && account.planTier !== undefined && cliTier === 'free'
+      const legacyProTrialRecheck =
+        looksLikeLegacyProTrial(account, cliFamilies, cliGroups)
+        && deps.planTierVerifiedInProcess?.(account) !== true
+      const probeSuppressed = !force && deps.planTierProbeSuppressed?.(account) === true
       const shouldProbeAcpTier =
         deps.readCliPlanTier !== undefined
         && account.planTierOverride === undefined
+        && !probeSuppressed
         && (force
           || tierUpgradedFromStarter
           || tierDowngradedFromPaid
+          || legacyProTrialRecheck
           || (account.planTierSource !== 'acp' && cliTier !== undefined)
           || (account.planTierSource === 'acp' && deps.planTierReverifyDue?.(account) === true))
       const acpTier = shouldProbeAcpTier
-        ? await deps.readCliPlanTier!(account).catch(() => null)
+        ? await deps.readCliPlanTier!(account, force).catch(() => null)
         : null
       if (acpTier !== null && acpTier !== undefined) {
         deps.pool.setAccountPlanTier?.(account.id, acpTier, 'acp')
-      } else if (cliTier !== undefined) {
-        deps.pool.setAccountPlanTier?.(account.id, cliTier, 'inferred', {
-          allowDowngrade: account.planTierSource !== 'acp' && (cliGroups?.length ?? 0) > 0,
-        })
+      } else {
+        if (shouldProbeAcpTier) deps.notePlanTierProbeFailed?.(account)
+        if (cliTier !== undefined) {
+          deps.pool.setAccountPlanTier?.(account.id, cliTier, 'inferred', {
+            allowDowngrade: account.planTierSource !== 'acp' && (cliGroups?.length ?? 0) > 0,
+          })
+        }
       }
       deps.pool.updateAccountQuotas(account.id, cliFamilies, email)
       return cliFamilies

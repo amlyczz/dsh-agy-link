@@ -406,7 +406,8 @@ test('updatedAt-anchored placeholder check stays stable across wall-clock drift 
   )
 })
 
-test('weekly-only google quota ignores stale sibling anthropic 5h row and protects plus/pro-trial mutations', () => {
+test('collectPlanTierEvidence freshness: fresh google suppresses stale anthropic, but fresh anthropic 5h overrides stale google weekly', () => {
+  // Direction 1 (Pro -> Free downgrade): fresh weekly-only google suppresses older leftover anthropic row.
   const downgradedQuotas = {
     google: {
       weeklyFraction: 0.99,
@@ -426,6 +427,35 @@ test('weekly-only google quota ignores stale sibling anthropic 5h row and protec
   assert.equal(inferAccountPlanTier({ quotas: downgradedQuotas }), 'free')
   assert.equal(resolveAccountPlanTier(acc({ quotas: downgradedQuotas, planTier: 'free' })), 'free')
   assert.equal(resolveAccountPlanTier(acc({ quotas: downgradedQuotas, planTier: 'plus', planTierSource: 'acp' })), 'plus')
+
+  // Same-timestamp snapshot (e.g. Plus REST summary where google is weekly-only): google is at least as fresh.
+  const equalAgeQuotas = {
+    google: { weeklyFraction: 0.99, updatedAt: 2_000_000 },
+    anthropic: { remainingFraction: 1, weeklyFraction: 1, updatedAt: 2_000_000 },
+  } as never
+  assert.equal(collectPlanTierEvidence({ quotas: equalAgeQuotas }).has5h, false)
+
+  // Direction 2 (Free -> Paid upgrade): stale weekly-only google + strictly newer anthropic 5h row must infer Pro.
+  const upgradedQuotas = {
+    google: {
+      weeklyFraction: 0.95,
+      weeklyResetTime: '2026-12-12T23:34:58Z',
+      description: 'Models within this group: Gemini 4 Hydrogen',
+      updatedAt: 1_000_000,
+    },
+    anthropic: {
+      remainingFraction: 0.85,
+      resetTime: '2026-12-08T05:00:00Z',
+      weeklyFraction: 0.92,
+      weeklyResetTime: '2026-12-12T23:34:58Z',
+      description: 'Models within this group: Claude Opus 5.5, Claude Sonnet 5.5',
+      updatedAt: 2_000_000,
+    },
+  } as never
+  assert.equal(collectPlanTierEvidence({ quotas: upgradedQuotas }).has5h, true)
+  assert.equal(inferAccountPlanTier({ quotas: upgradedQuotas }), 'pro')
+  assert.equal(resolveAccountPlanTier(acc({ quotas: upgradedQuotas, planTier: 'free' })), 'pro')
+  assert.equal(resolveAccountPlanTier(acc({ quotas: upgradedQuotas, planTier: 'plus', planTierSource: 'acp' })), 'pro')
 
   // Plus shares weekly-only /usage with Free: inferred 'free' must not demote ACP 'plus' unless no_summary_access.
   assert.deepEqual(
