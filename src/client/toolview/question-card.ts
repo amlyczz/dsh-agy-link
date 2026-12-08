@@ -40,17 +40,33 @@ function initialSelectionsFromOutput(
 	return seeded;
 }
 
-export function QuestionCardBody({ model }: { model: MirrorCardModel }): unknown {
+const questionSelectionCache = new Map<string, Record<number, Set<string>>>();
+
+function cloneSelectionMap(src?: Record<number, Set<string>>): Record<number, Set<string>> {
+	const out: Record<number, Set<string>> = {};
+	if (!src) return out;
+	for (const [k, v] of Object.entries(src)) {
+		out[Number(k)] = new Set(v);
+	}
+	return out;
+}
+
+export function QuestionCardBody({ model, cardKey }: { model: MirrorCardModel; cardKey?: string }): unknown {
 	const h = hx;
 	const questions = model.questions ?? [];
-	const [selectedMap, setSelectedMap] = react().useState<Record<number, Set<string>>>(
-		initialSelectionsFromOutput(questions, model.output),
-	);
+	const cacheKey = cardKey || `q:${model.title ?? ''}:${questions.map((q) => q?.question ?? '').join('|')}`;
+	const cached = questionSelectionCache.get(cacheKey);
+	const initialSelection =
+		cached && Object.values(cached).some((s) => s.size > 0)
+			? cloneSelectionMap(cached)
+			: initialSelectionsFromOutput(questions, model.output);
+	const [selectedMap, setSelectedMap] = react().useState<Record<number, Set<string>>>(initialSelection);
 	const [inserted, setInserted] = react().useState(false);
+	const [submitted, setSubmitted] = react().useState(false);
 
 	const toggleOption = (qIdx: number, opt: string, isMulti?: boolean) => {
 		setSelectedMap((prev) => {
-			const next = { ...prev };
+			const next = cloneSelectionMap(prev);
 			const current = new Set(next[qIdx] ?? []);
 			if (isMulti) {
 				if (current.has(opt)) current.delete(opt);
@@ -60,21 +76,31 @@ export function QuestionCardBody({ model }: { model: MirrorCardModel }): unknown
 				current.add(opt);
 			}
 			next[qIdx] = current;
+			questionSelectionCache.set(cacheKey, cloneSelectionMap(next));
 			return next;
 		});
 	};
 
-	const onInsert = () => {
+	const buildAnswerPayload = (): string => {
 		const parts: string[] = [];
 		for (let i = 0; i < questions.length; i++) {
 			const sel = Array.from(selectedMap[i] ?? []);
 			if (sel.length > 0) {
-				parts.push(sel.join('; '));
+				parts.push(questions.length > 1 ? `${i + 1}. ${sel.join('; ')}` : sel.join('; '));
 			}
 		}
-		if (parts.length > 0) {
-			const text = parts.join('\n');
-			insertTextIntoChatComposer(text);
+		return parts.join('\n');
+	};
+
+	const onInsert = (autoSubmit: boolean) => {
+		const payload = buildAnswerPayload();
+		if (!payload) return;
+		const ok = insertTextIntoChatComposer(payload, { replace: autoSubmit, autoSubmit });
+		if (!ok) return;
+		if (autoSubmit) {
+			setSubmitted(true);
+			setTimeout(() => setSubmitted(false), 1800);
+		} else {
 			setInserted(true);
 			setTimeout(() => setInserted(false), 1500);
 		}
@@ -94,7 +120,8 @@ export function QuestionCardBody({ model }: { model: MirrorCardModel }): unknown
 				key: 'opt-' + oIdx,
 				type: 'button',
 				className: cls('agy-tv-q-opt', isChecked && 'selected'),
-				onClick: (e: { stopPropagation: () => void }) => {
+				onClick: (e: { preventDefault?: () => void; stopPropagation: () => void }) => {
+					e.preventDefault?.();
 					e.stopPropagation();
 					toggleOption(i, opt, isMulti);
 				},
@@ -112,21 +139,41 @@ export function QuestionCardBody({ model }: { model: MirrorCardModel }): unknown
 
 	const hasSelection = Object.values(selectedMap).some((s) => s.size > 0);
 
-	return h('div', { className: 'agy-tv-question-wrap' },
+	return h('div', {
+		className: 'agy-tv-question-wrap',
+		onClick: (e: { stopPropagation: () => void }) => e.stopPropagation(),
+	},
 		...qNodes,
 		h('div', { className: 'agy-tv-q-footer' },
-			h('button', {
-				type: 'button',
-				className: cls('agy-tv-q-insert-btn', hasSelection && 'active'),
-				disabled: !hasSelection,
-				onClick: (e: { stopPropagation: () => void }) => {
-					e.stopPropagation();
-					onInsert();
+			h('div', { style: { display: 'flex', gap: '8px', flexWrap: 'wrap' } },
+				h('button', {
+					type: 'button',
+					className: cls('agy-tv-q-submit-btn', 'agy-tv-q-action-btn', hasSelection && 'active'),
+					disabled: !hasSelection,
+					onClick: (e: { preventDefault?: () => void; stopPropagation: () => void }) => {
+						e.preventDefault?.();
+						e.stopPropagation();
+						onInsert(true);
+					},
 				},
-			},
-				inserted
-					? translateOr('question.inserted', '✓ Inserted into the chat')
-					: translateOr('question.insert', '💬 Insert into the chat')
+					submitted
+						? translateOr('question.submitted', '✓ Submitted')
+						: translateOr('question.submit', '✓ Submit answer')
+				),
+				h('button', {
+					type: 'button',
+					className: cls('agy-tv-q-insert-btn', hasSelection && 'active'),
+					disabled: !hasSelection,
+					onClick: (e: { preventDefault?: () => void; stopPropagation: () => void }) => {
+						e.preventDefault?.();
+						e.stopPropagation();
+						onInsert(false);
+					},
+				},
+					inserted
+						? translateOr('question.inserted', '✓ Inserted into the chat')
+						: translateOr('question.insert', '💬 Insert into the chat')
+				),
 			),
 			model.output ? h('div', { className: 'agy-tv-q-answered' }, translateOr('question.recorded', 'Recorded: {value}', { value: String(model.output) })) : null
 		)

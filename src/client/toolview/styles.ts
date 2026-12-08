@@ -461,7 +461,8 @@ const ROW_CSS = `
 	padding-top: 6px;
 	border-top: 1px solid var(--dsw-alias-border-l2, rgba(127, 127, 127, 0.15));
 }
-.agy-tv-q-insert-btn {
+.agy-tv-q-insert-btn,
+.agy-tv-q-submit-btn {
 	padding: 5px 12px;
 	border-radius: 6px;
 	font-size: 12px;
@@ -472,11 +473,16 @@ const ROW_CSS = `
 	cursor: pointer;
 	transition: all 0.15s ease;
 }
-.agy-tv-q-insert-btn:disabled {
+.agy-tv-q-insert-btn {
+	background: transparent;
+}
+.agy-tv-q-insert-btn:disabled,
+.agy-tv-q-submit-btn:disabled {
 	opacity: 0.4;
 	cursor: not-allowed;
 }
-.agy-tv-q-insert-btn:not(:disabled):hover {
+.agy-tv-q-insert-btn:not(:disabled):hover,
+.agy-tv-q-submit-btn:not(:disabled):hover {
 	background: #10b981;
 	color: #fff;
 }

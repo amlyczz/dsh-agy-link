@@ -1,6 +1,10 @@
+import { ASKLIST_CSS, BRACKET_OPT_RE, enhanceBracketedAskLists } from './decisions-asklist.ts';
+import { insertTextIntoChatComposer, type InsertComposerOptions } from './decisions-composer.ts';
 import { observeBodyMutations } from './dom-observer.ts';
 import { translateOr } from './i18n-bridge.ts';
 import { isInteractionLocked, onScrollSettle } from './scroll-guard.ts';
+
+export { insertTextIntoChatComposer, type InsertComposerOptions };
 
 // Interactive User Decision & Choice Quick-Actions for dsh-agy-link.
 //
@@ -80,7 +84,7 @@ const DECISION_CSS = `
   text-overflow: ellipsis;
   white-space: nowrap;
 }
-`;
+` + ASKLIST_CSS;
 
 function injectStyles(): void {
   if (typeof document === 'undefined') return;
@@ -94,45 +98,9 @@ function injectStyles(): void {
   }
 }
 
-/**
- * Insert text directly into DSH's chat composer
- */
-export function insertTextIntoChatComposer(text: string): boolean {
-  if (typeof document === 'undefined' || !text) return false;
-  const inputEl =
-    document.querySelector<HTMLElement>('[data-composer-input]') ??
-    document.querySelector<HTMLElement>('[role="textbox"][contenteditable="true"]') ??
-    document.querySelector<HTMLTextAreaElement>('textarea');
-
-  if (!inputEl) return false;
-  inputEl.focus();
-
-  if (inputEl instanceof HTMLTextAreaElement || inputEl instanceof HTMLInputElement) {
-    const start = inputEl.selectionStart ?? inputEl.value.length;
-    const end = inputEl.selectionEnd ?? inputEl.value.length;
-    inputEl.setRangeText(text, start, end, 'end');
-    inputEl.dispatchEvent(new Event('input', { bubbles: true }));
-    inputEl.dispatchEvent(new Event('change', { bubbles: true }));
-    return true;
-  }
-
-  // Lexical / ContentEditable
-  try {
-    const ok = document.execCommand('insertText', false, text);
-    if (ok) return true;
-  } catch {
-    // ignore
-  }
-
-  // Fallback direct text update
-  const existing = inputEl.textContent?.trim() ?? '';
-  inputEl.textContent = existing ? `${existing} ${text}` : text;
-  inputEl.dispatchEvent(new InputEvent('input', { bubbles: true, inputType: 'insertText', data: text }));
-  return true;
-}
-
 /** Check if text header suggests an actionable decision or choice prompt */
-const DECISION_HEADER_REGEX = /(?:请(?:您)?(?:拍板|指示|决定|选择|决策)|decision|next\s+step|choose|拍板|选择方案)/i;
+const DECISION_HEADER_REGEX = /(?:请(?:您)?(?:拍板|指示|决定|选择|决策|定夺|确认)|下一步(?:怎么走|安排|计划|行动|可选|建议)?|接下来(?:怎么走|怎么做|安排|可选)|怎么走|怎么选|选哪种|选哪条|可选方案|候选方案|选择方案|待确认|拍板|decision|next\s+step|choose)/i;
+const PROMPT_PARA_DECISION_RE = /(?:想怎么|选哪|请选择|哪种方案|请.{0,8}(?:确认|拍板|定夺|指示)|直接告诉我|打算怎么|选一种|选一个|先从哪一步|挑一个|怎么处理|怎么走).*[:：?？]?\s*$/;
 
 interface ExtractedOption {
   num?: string;
@@ -140,30 +108,40 @@ interface ExtractedOption {
   fullText: string;
 }
 
-/** Extract numbered options or choice items from a decision list */
+/** Extract direct numbered options or choice items from a decision list, ignoring nested sub-lists */
 function extractOptionsFromList(container: HTMLElement): ExtractedOption[] {
   const options: ExtractedOption[] = [];
-  const listItems = container.querySelectorAll('li');
+  const directChildren = Array.from(container.children ?? []).filter((el): el is HTMLElement => el.tagName === 'LI');
+  const listItems: HTMLElement[] =
+    directChildren.length > 0
+      ? directChildren
+      : Array.from(container.querySelectorAll<HTMLElement>('li'));
 
-  if (listItems.length > 0) {
-    for (let i = 0; i < listItems.length; i++) {
-      const li = listItems[i];
-      if (!li) continue;
-      const text = (li.textContent ?? '').trim();
-      if (!text) continue;
-
-      // Extract title: up to first colon, dash, or 60 chars
-      const m = text.match(/^([0-9]+[、.．:]\s*)?(.*?)(?:[：:—\-·]|\n|$)/);
-      const num = m?.[1]?.trim() ?? `${i + 1}.`;
-      let title = m?.[2]?.trim() || text.slice(0, 50);
-      if (title.length > 40) title = title.slice(0, 40) + '…';
-
-      options.push({
-        num,
-        title,
-        fullText: text,
-      });
+  for (let i = 0; i < listItems.length; i++) {
+    const li = listItems[i];
+    if (!li) continue;
+    let rawText = li.textContent ?? '';
+    if (typeof li.cloneNode === 'function') {
+      const clone = li.cloneNode(true) as HTMLElement;
+      if (typeof clone.querySelectorAll === 'function') {
+        clone.querySelectorAll('ul, ol').forEach((sub) => sub.remove());
+      }
+      rawText = clone.textContent ?? '';
     }
+    const text = rawText.trim();
+    if (!text) continue;
+
+    // Extract title: avoid splitting on timestamps (e.g. 09:44) or in-word hyphens (e.g. Wi-Fi)
+    const m = text.match(/^([0-9]+[、.．:]\s*)?(.*?)(?:[：—·]|:(?!\d)|\s-\s|\n|$)/);
+    const num = m?.[1]?.trim() ?? `${i + 1}.`;
+    let title = m?.[2]?.trim() || text.slice(0, 50);
+    if (title.length > 40) title = title.slice(0, 40) + '…';
+
+    options.push({
+      num,
+      title,
+      fullText: text,
+    });
   }
 
   return options;
@@ -186,23 +164,40 @@ function extractOptionsFromList(container: HTMLElement): ExtractedOption[] {
  *   2. "a toolbar already exists in this container" — survives React
  *      rebuilding the heading nodes during a virtualizer remount.
  */
+function isFullDom(): boolean {
+  return typeof document !== 'undefined' && (document as { nodeType?: number }).nodeType === 9;
+}
+
+function collectMarkdownContainers(): HTMLElement[] {
+  const containerSet = new Set<HTMLElement>(
+    Array.from(document.querySelectorAll<HTMLElement>('div[class*="_markdown_"], [data-markdown-variant]')),
+  );
+  // Fallback for bracketed ask lists rendered outside standard markdown wrappers.
+  if (isFullDom()) {
+    for (const list of Array.from(document.querySelectorAll<HTMLElement>('ul, ol'))) {
+      if (list.dataset?.agyAsklistEnhanced === 'true') continue;
+      if (typeof list.closest === 'function' && list.closest('nav, aside, [role="menu"], [role="listbox"], pre, code')) continue;
+      const firstLi = list.firstElementChild;
+      if (!firstLi || firstLi.tagName !== 'LI') continue;
+      if (!BRACKET_OPT_RE.test((firstLi.textContent ?? '').trim())) continue;
+      const host =
+        ((typeof list.closest === 'function'
+          ? list.closest('div[class*="_markdown_"], [data-markdown-variant], .markdown-body, [class*="markdown"], article, section')
+          : null) as HTMLElement | null) ?? list.parentElement;
+      if (host) containerSet.add(host);
+    }
+  }
+  return Array.from(containerSet);
+}
+
 export function scanAndEnhanceDecisions(): void {
   if (typeof document === 'undefined') return;
   if (isInteractionLocked()) return;
 
-  const markdownContainers = document.querySelectorAll<HTMLElement>(
-    'div[class*="_markdown_"], [data-markdown-variant]',
-  );
+  const markdownContainers = collectMarkdownContainers();
   for (let i = 0; i < markdownContainers.length; i++) {
     const container = markdownContainers[i];
     if (!container) continue;
-
-    // A previous pass (or the host's own snapshot) already injected a toolbar
-    // into this container. Mark and skip: never inject a duplicate.
-    if (container.querySelector('.agy-decision-container')) {
-      container.dataset.agyDecisionsScanned = 'true';
-      continue;
-    }
 
     // Track text length fingerprint so streaming messages are re-checked as new
     // sections arrive, while idle containers short-circuit in O(1).
@@ -214,15 +209,35 @@ export function scanAndEnhanceDecisions(): void {
     // Mark BEFORE mutating so a self-triggered re-scan short-circuits above.
     container.dataset.agyDecisionsFp = fp;
 
-    // Check headings (h2, h3, h4, or strong paragraphs)
-    const headings = container.querySelectorAll<HTMLElement>('h2, h3, h4, p > strong');
-    let attachedAny = false;
+    // Enhance Markdown `[1][2][3]` interactive ask-lists first (supports incremental streaming items).
+    const askMutated = enhanceBracketedAskLists(container);
+
+    // A previous pass (or virtualizer snapshot) already injected a chip toolbar into this
+    // container, and no streaming growth changed its tracked option count: never duplicate.
+    const existingDecisionBox = container.querySelector('.agy-decision-container');
+    if (existingDecisionBox && container.dataset.agyDecisionsScanned !== 'true') {
+      container.dataset.agyDecisionsScanned = 'true';
+      if (askMutated) container.dataset.agyDecisionsFp = String((container.textContent ?? '').length);
+      continue;
+    }
+
+    // Check headings (h2, h3, h4, p > strong; plus natural prompt paragraphs in full DOM)
+    const headingSelector = isFullDom() ? 'h2, h3, h4, p > strong, p' : 'h2, h3, h4, p > strong';
+    const headings = container.querySelectorAll<HTMLElement>(headingSelector);
+    let attachedAny = askMutated;
     for (let j = 0; j < headings.length; j++) {
       const heading = headings[j];
-      if (!heading || heading.dataset.agyDecisionAttached === 'true') continue;
+      if (!heading) continue;
+      if (typeof heading.closest === 'function' && heading.closest('nav, aside, pre, code, .agy-decision-container, .agy-asklist')) continue;
 
       const headingText = (heading.textContent ?? '').trim();
-      if (!DECISION_HEADER_REGEX.test(headingText)) continue;
+      if (!headingText) continue;
+      const isPlainPara = heading.tagName === 'P';
+      if (isPlainPara) {
+        if (!PROMPT_PARA_DECISION_RE.test(headingText)) continue;
+      } else if (!DECISION_HEADER_REGEX.test(headingText)) {
+        continue;
+      }
 
       // For `p > strong`, the following list is a sibling of `<p>`, not `<strong>`.
       const blockAnchor = heading.tagName === 'STRONG' && heading.parentElement?.tagName === 'P'
@@ -231,20 +246,33 @@ export function scanAndEnhanceDecisions(): void {
       let sibling = blockAnchor.nextElementSibling;
       let targetList: HTMLElement | null = null;
       while (sibling) {
-        if (sibling.tagName === 'OL' || sibling.tagName === 'UL') {
+        if (sibling.tagName === 'OL' || (!isPlainPara && sibling.tagName === 'UL')) {
           targetList = sibling as HTMLElement;
           break;
         }
-        if (/^H[1-4]$/.test(sibling.tagName)) break; // hit another heading
+        if (isPlainPara || /^H[1-4]$/.test(sibling.tagName)) break; // hit another heading
         sibling = sibling.nextElementSibling;
       }
 
-      if (!targetList) continue;
+      if (!targetList || targetList.dataset?.agyAsklistEnhanced === 'true') continue;
+      if (typeof targetList.closest === 'function' && targetList.closest('nav, aside, [role="menu"], [role="listbox"], pre, code')) continue;
 
       const options = extractOptionsFromList(targetList);
-      if (options.length === 0) continue;
+      if (options.length === 0 || (isPlainPara && (options.length < 2 || options.length > 6))) continue;
+
+      const nextSib = targetList.nextElementSibling as HTMLElement | null;
+      const hasCardAfter = Boolean(nextSib && nextSib.className?.includes('agy-decision-container'));
+      const prevCount = Number(targetList.dataset?.agyDecisionCount || '0');
+      if (hasCardAfter && (prevCount === options.length || prevCount === 0)) {
+        heading.dataset.agyDecisionAttached = 'true';
+        continue;
+      }
+      if (hasCardAfter && nextSib && typeof nextSib.remove === 'function') {
+        nextSib.remove();
+      }
 
       heading.dataset.agyDecisionAttached = 'true';
+      if (targetList.dataset) targetList.dataset.agyDecisionCount = String(options.length);
       attachedAny = true;
 
       // Build decision chip toolbar
