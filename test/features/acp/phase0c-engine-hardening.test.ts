@@ -249,3 +249,24 @@ test('Phase 0-C: dsh-ask preserves structured object options and extracts questi
   const extracted = askQuestionsOfCall('agytc-bridge-ask-1', msgs)
   assert.equal(extracted?.[0]?.question, 'Continue?')
 })
+
+test('issue #319: plan mode fails closed when ACP session/set_mode is rejected', async () => {
+  const calls: string[] = []
+  const host = {
+    request: async (method: string) => {
+      calls.push(method)
+      if (method === 'session/set_mode') throw new Error('unsupported mode')
+      return {}
+    },
+    subscribeSession: () => () => {},
+    rememberModels: () => {},
+    closeSession: async () => {},
+    sessionModelsFor: () => undefined,
+  }
+  await assert.rejects(
+    applyAcpSessionConfig(host, 'sid-plan', undefined, { mode: 'plan', model: '', effort: '' }),
+    /plan mode|set_mode/i,
+    'a read-only contract must never silently fall back to a writable mode',
+  )
+  assert.deepEqual(calls, ['session/set_mode'])
+})

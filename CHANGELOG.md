@@ -1,5 +1,19 @@
 # Changelog
 
+## 0.6.149 (2026-12-09)
+
+### English
+
+- **Fix(acp, plan): stable active Plan Mode is no longer masked by `pending:false`, and ACP fails closed if read-only mode cannot be applied (issue #319).** `resolveSessionPlanMode()` returned `state.pending` whenever it was a boolean, so the normal stable state `{ active:true, pending:false }` was reported as **not** planning. The host UI showed Plan Mode while the adapter fell back to the configured writable mode (often `skip`). The resolver now returns `pending || active`. Additionally, `applyAcpSessionConfig()` previously swallowed `session/set_mode` errors; if applying `plan` failed, the turn continued in an unknown/writable ACP mode. It now throws before `session/prompt`, explicitly refusing to run with write permissions.
+- **Fix(usage): cumulative agy result-envelope usage is never emitted without a real per-call sample (issue #320).** `session/prompt` usage is cumulative across the whole agy conversation. When no transcript/step sample existed, `selectSpanUsage()` and `finalUsage()` still forwarded that envelope, so a single 48-step turn with a ~60K-token message surface reported ~1.75M total / ~1.7M pressure tokens (about 28× inflation). Both paths now accept only a per-call sample with a real token breakdown; otherwise they return no usage. This intentionally sacrifices a usage reading rather than corrupting context pressure, compaction decisions, cache-hit display, or provider-switch behavior.
+- **Known limit, documented not changed:** when switching providers, DSH sends the full derived session history (including upstream-designed reasoning replay), and the target provider owns the `input + completion <= window` check and completion reserve. The plugin cannot truncate that history without breaking fidelity; it now reports agy usage honestly and records the boundary in `.spec/context-budget.md`.
+
+### 中文
+
+- **修复(acp / plan)：稳定激活的 Plan Mode 不再被 `pending:false` 掩盖，ACP 无法应用只读模式时 fail-closed（issue #319）。** `resolveSessionPlanMode()` 过去只要 `pending` 是布尔值就返回它，于是正常稳定状态 `{ active:true, pending:false }` 被误报为**不在**计划模式。宿主 UI 显示 Plan Mode，适配器却回退到配置的可写模式（通常是 `skip`）。现在解析器返回 `pending || active`。另外，`applyAcpSessionConfig()` 过去会吞掉 `session/set_mode` 错误；应用 `plan` 失败后仍以未知/可写 ACP 模式继续。现在它会在 `session/prompt` 前抛错，明确拒绝带写权限运行。
+- **修复(usage)：没有真实单次调用样本时，不再上报 agy 的会话累计信封用量（issue #320）。** `session/prompt` 的 usage 是整个 agy 会话的累计值。此前即使没有 transcript/step 样本，`selectSpanUsage()` 与 `finalUsage()` 仍会转发该信封；于是一个 48 步、消息面约 6 万 token 的单轮曾上报约 175 万 total / 约 170 万 pressure tokens（虚高约 28 倍）。现在两条路径都只接受带真实 token breakdown 的单次调用样本，否则不上报 usage。这有意牺牲一次用量读数，而不是污染上下文压力、压缩决策、缓存命中显示或 provider 切换行为。
+- **已知限制（记录未改）**：切换 provider 时 DSH 发送完整派生历史（含上游设计允许的 reasoning 回放），目标 provider 负责 `input + completion <= window` 检查与 completion 预留。插件不能在破坏历史保真度的情况下自行截断；现在只保证 agy 用量如实上报，并把边界记录在 `.spec/context-budget.md`。
+
 ## 0.6.148 (2026-12-08)
 
 ### English

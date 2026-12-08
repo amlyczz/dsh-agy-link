@@ -167,6 +167,8 @@ so they are gated more strictly than the console routes:
 - **A rejected exit_plan_mode is decisive**: if the trailing message contains
   `exit_plan_mode is only available in plan mode`, the session is not planning — this
   is the self-correction that stops a false positive from locking a session forever.
+- **Stable active plan mode is `{ active:true, pending:false }` (issue #319)**：`resolveSessionPlanMode()` 必须返回 `pending || active`，不能把 `pending:false` 当作关闭。否则宿主 UI 显示计划模式，插件却按配置的 `skip` 启动 agy。
+- **ACP plan mode is a fail-closed safety contract (issue #319)**: if `session/set_mode` cannot apply `plan`, `applyAcpSessionConfig()` throws before `session/prompt`. The plugin must never continue in an unknown or writable ACP mode while the host displays Plan Mode.
 
 ## agy protobuf step parser (`src/runtime/agy/db/extract.ts`, issue #116)
 

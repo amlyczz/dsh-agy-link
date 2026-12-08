@@ -88,3 +88,10 @@ test('acp usage: without a per-call sample the emitter refuses the cumulative en
   const second = rec.consumeSpanUsage({ input_tokens: 56640, cache_read_tokens: 4048573, output_tokens: 8007 })
   assert.equal(second, null)
 })
+
+test('issue #320: without a per-call sample the cumulative result envelope is never emitted', () => {
+  const rec = new RunRecording('r-acp-no-step-sample')
+  const cumulative = { input_tokens: 257_986, cache_read_tokens: 1_441_549, output_tokens: 50_000, total_tokens: 1_749_085 }
+  assert.equal(rec.consumeSpanUsage(cumulative), null, 'cumulative session usage must not become current context occupancy')
+  assert.deepEqual(rec.finalUsage(cumulative), {}, 'finalUsage must also refuse the cumulative envelope')
+})

@@ -75,7 +75,6 @@ export class RunRecording {
    */
   private pendingSpanUsage: RawUsage | null = null
   private readonly pendingSpanStepGen = new Map<string, { output: number; thinking: number }>()
-  private anyUsageEmitted = false
   /**
    * Per-step generation timing for token-speed statistics: stepKey ->
    * { startedAt, lastAt, outputTokens }. The last usage sample of a step wins
@@ -307,19 +306,16 @@ export class RunRecording {
    * Returns null when no unconsumed step usage exists (e.g. concurrent tool
    * cuts 2..N, empty tails, or failure with no sample), so callers omit the
    * `{ type: 'usage' }` chunk instead of double-billing or flashing 0/0.
-   * When a bare input-only sample was recorded and a full result envelope
-   * arrived, yield to the envelope so context occupancy never shadows real
-   * cached-read / output counts.
+   * The result envelope is cumulative and is never a fallback; only a real
+   * per-call breakdown may be emitted (issue #320).
    */
-  consumeSpanUsage(resultRaw?: RawUsage): RawUsage | null {
+  consumeSpanUsage(_resultRaw?: RawUsage): RawUsage | null {
     const pending = this.pendingSpanUsage
     if (pending !== null) {
       this.pendingSpanUsage = null
       this.pendingSpanStepGen.clear()
     }
-    const out = selectSpanUsage(pending, resultRaw, this.anyUsageEmitted)
-    if (out !== null) this.anyUsageEmitted = true
-    return out
+    return selectSpanUsage(pending, _resultRaw)
   }
 
   /**
@@ -339,20 +335,14 @@ export class RunRecording {
 
   /**
    * The usage to report for the result envelope: the last per-call step sample
-   * when it actually carries a token breakdown, otherwise the envelope's own
-   * usage (issue #158).
-   *
-   * The sample is only preferred when it reports output / cache / thinking
-   * tokens. A sample that carries nothing but an input figure is a context
-   * occupancy reading, not a usage sample: agy's ACP `usage_update` sends
-   * `{ used, size }`, and promoting that to `{inputTokens: used, outputTokens: 0}`
-   * used to shadow the real `PromptResponse.usage` (0% cache hit, 0 tok/s,
-   * inflated uncached input — issue #158).
+   * when it carries a real token breakdown. The envelope itself is cumulative
+   * across the agy conversation and must never stand in for current context
+   * occupancy (issue #320); an input-only `usage_update` is likewise not a
+   * usage sample (issue #158).
    */
-  finalUsage(resultRaw: RawUsage): RawUsage {
+  finalUsage(_resultRaw: RawUsage): RawUsage {
     const step = this.lastStepUsageRaw
-    if (step === null) return resultRaw
-    return hasUsageBreakdown(step) ? step : resultRaw
+    return step !== null && hasUsageBreakdown(step) ? step : {}
   }
 
   /** Settle the recording: no further events will arrive. */
