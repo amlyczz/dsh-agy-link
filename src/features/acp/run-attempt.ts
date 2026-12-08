@@ -26,6 +26,7 @@ import { beginOrchestrationTurn, instrumentTurn } from '../orchestration/instrum
 
 import { noteContextWindow } from './context-window.ts'
 import { AcpBannerGate } from './banner-gate.ts'
+import { AcpSessionHandoffError } from './session-handoff.ts'
 import type { AcpProcess } from './client.ts'
 import type { AcpSessionPool } from './pool.ts'
 import type { AcpStdioMcpServer } from './session-ops.ts'
@@ -33,17 +34,9 @@ import { buildEmptyAcpTurnMessage, buildPromptFailure } from './prompt-failure.t
 import { acpPromptResultToAgyEvent, acpUpdateToAgyEvents, createAcpStreamState } from './protocol.ts'
 import { rebuildAcpSession } from './rebuild.ts'
 import {
-  applyThinkingOnlyNoReplyFallback,
-  buildAcpPromptOutcome,
-  identityFailureKind,
-  isAgyFailureBanner,
-  recoverAcpPromptResult,
-  settleDispatchedAcpAttempt,
-  settleEarlyAbort,
-  settleIdentityFailure,
-  type AcpPromptFlags,
-  type AcpPromptOutcome,
-  TrailingBannerTracker,
+  applyThinkingOnlyNoReplyFallback, buildAcpPromptOutcome, identityFailureKind, isAgyFailureBanner,
+  recoverAcpPromptResult, settleDispatchedAcpAttempt, settleEarlyAbort, settleEarlyFailure,
+  settleIdentityFailure, type AcpPromptFlags, type AcpPromptOutcome, TrailingBannerTracker,
 } from './settle.ts'
 export { isAgyFailureBanner, shouldSelfHealAcpResult } from './settle.ts'
 import { AcpAsyncHoldTracker, holdAcpAsyncTurnIfNeeded } from './bg-hold.ts'
@@ -486,13 +479,21 @@ export async function runAcpAttempt(
       const resumeId = input.persistBinding ? input.binding?.conversationId : undefined
       // Returning to the original cwd preserves agy's system-prompt prefix and cache hit rate.
       const sessionCwd = resumeId && input.binding?.cwd ? input.binding.cwd : workspaceRoot
-      const opened = await proc.openSession({
-        cwd: sessionCwd, ...(resumeId ? { resumeId } : {}), addDirs: mergedSessionDirs, ...(mcpServers ? { mcpServers } : {}),
-        model: resolveModelSlug(input.activeModel || cfg.defaultModel),
-        ...(input.effort ? { effort: input.effort } : {}), mode: input.permissionMode,
-        ...(input.systemPromptAppend ? { systemPromptAppend: input.systemPromptAppend } : {}),
-        ...(input.signal ? { signal: input.signal } : {}),
-      })
+      const openOwned = async () => {
+        if (resumeId && typeof pool.releaseSessionOwnership === 'function') {
+          await pool.releaseSessionOwnership(resumeId, proc, input.signal)
+        }
+        return proc.openSession({
+          cwd: sessionCwd, ...(resumeId ? { resumeId } : {}), addDirs: mergedSessionDirs, ...(mcpServers ? { mcpServers } : {}),
+          model: resolveModelSlug(input.activeModel || cfg.defaultModel),
+          ...(input.effort ? { effort: input.effort } : {}), mode: input.permissionMode,
+          ...(input.systemPromptAppend ? { systemPromptAppend: input.systemPromptAppend } : {}),
+          ...(input.signal ? { signal: input.signal } : {}),
+        })
+      }
+      const opened = resumeId && typeof pool.withSessionClaim === 'function'
+        ? await pool.withSessionClaim(resumeId, input.signal, openOwned)
+        : await openOwned()
       sid = opened.sessionId
       openedStatus = opened.resumeFailed ? 'rebuilt' : opened.status
       if (opened.resumeFailed) {
@@ -509,6 +510,10 @@ export async function runAcpAttempt(
       const msg = err instanceof Error ? err.message : String(err)
       if (input.signal?.aborted) {
         return settleEarlyAbort(deps, input, slot, input.binding?.conversationId ?? null, msg)
+      }
+      if (err instanceof AcpSessionHandoffError) {
+        deps.log?.(`${msg} — refusing concurrent resume and CLI fallback`)
+        return await settleEarlyFailure(deps, input, slot, input.binding?.conversationId ?? null, { kind: 'error', code: Err.BUSY, message: msg })
       }
       const identityFailure = identityFailureKind(msg)
       // mismatch = another account in the log (AUTH); unproven = userinfo died on the network (NETWORK).

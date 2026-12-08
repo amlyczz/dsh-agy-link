@@ -8,6 +8,7 @@ import { ActiveWorkGuard } from './active-work.ts'
 import { AcpProcess, type AcpProcessOptions } from './client.ts'
 import { ownedAcpLogDir } from './ownership.ts'
 import { effectiveAcpIdleTtlMs, pickPoolCapacityVictim } from './pool-policy.ts'
+import { releaseOtherSessionHolders, SessionClaimLock } from './session-handoff.ts'
 import { realStrayDeps, StraySweeper, type StrayDeps } from './strays.ts'
 import type {
   AcpDrainClosedInfo,
@@ -33,6 +34,8 @@ export class AcpSessionPool {
   /** Retained sessions keyed by agy session id, remembering the DSH session. */
   private readonly retainedSessions = new Map<string, RetainedSession>()
   private readonly draining = new Map<string, DrainingEntry>()
+  /** Discarded/closing processes whose OS exit event has not yet fired. */
+  private readonly terminating = new Set<AcpProcess>()
   private readonly maxProcesses: number
   private readonly maxScopedProcesses: number
   private readonly idleTtlMs: number
@@ -40,6 +43,7 @@ export class AcpSessionPool {
   /** Stray `agy acp` reaper bookkeeping; null when the sweep is disabled. */
   private readonly straySweeper: StraySweeper | null
   private readonly activeWork: ActiveWorkGuard
+  private readonly sessionClaims = new SessionClaimLock()
   private drainSeq = 0
   private slotOverwriteDetectedCount = 0
   private lastSlotRecoveryAt: number | null = null
@@ -94,11 +98,7 @@ export class AcpSessionPool {
   }
 
   private fireIdle(): void {
-    try {
-      this.opts.onIdle?.()
-    } catch {
-      /* a failing idle hook must not break the pool */
-    }
+    try { this.opts.onIdle?.() } catch { /* a failing idle hook must not break the pool */ }
   }
 
   private keyFor(opts: { env?: NodeJS.ProcessEnv; sessionKey?: string; accountId?: string; mode: PermissionMode; sandbox: boolean; agent: string; settingsTag?: string; cwd?: string }): string {
@@ -112,11 +112,7 @@ export class AcpSessionPool {
 
   private drainBudgetMs(): number {
     let minutes = 0
-    try {
-      minutes = this.opts.cfg().backgroundWakeupTtlMinutes
-    } catch {
-      minutes = 0
-    }
+    try { minutes = this.opts.cfg().backgroundWakeupTtlMinutes } catch { minutes = 0 }
     return minutes > 0 ? minutes * 60_000 : DEFAULT_DRAIN_MS
   }
 
@@ -208,6 +204,7 @@ export class AcpSessionPool {
     }
     proc.once('exit', () => {
       this.activeWork.noteProcessExit(proc.pid)
+      this.terminating.delete(proc)
       if (this.procs.get(key) === proc) this.procs.delete(key)
       for (const [id, entry] of [...this.draining.entries()]) {
         if (entry.proc === proc) this.draining.delete(id)
@@ -239,21 +236,12 @@ export class AcpSessionPool {
    * Close a process, optionally skipping the flush window.
    */
   private closeProc(proc: AcpProcess, force: boolean): void {
-    if (force || !proc.isAlive()) {
-      proc.close()
-      return
-    }
+    const exited = typeof proc.hasExited === 'function' ? proc.hasExited() : !proc.isAlive()
+    if (!exited) this.terminating.add(proc)
+    if (force || !proc.isAlive()) { proc.close(); return }
     const graceful = (proc as { closeGracefully?: (ms: number) => Promise<void> }).closeGracefully
     if (typeof graceful === 'function') {
-      void graceful
-        .call(proc, GRACEFUL_EXIT_MS)
-        .catch(() => {
-          try {
-            proc.close()
-          } catch {
-            /* the process may already be gone */
-          }
-        })
+      void graceful.call(proc, GRACEFUL_EXIT_MS).catch(() => { try { proc.close() } catch { /* already gone */ } })
       return
     }
     proc.close()
@@ -512,15 +500,29 @@ export class AcpSessionPool {
     this.stopSweepTimerIfEmpty()
   }
 
-  /** Record that the credential slot was found holding a foreign account. */
-  noteSlotOverwrite(): void {
-    this.slotOverwriteDetectedCount += 1
+  /** Pool-local per-session claim serializing release -> openSession({ resumeId }). */
+  withSessionClaim<T>(sessionId: string, signal: AbortSignal | undefined, fn: () => Promise<T>): Promise<T> {
+    return this.sessionClaims.run(sessionId, signal, fn)
   }
 
-  /** Record that the primary credential was re-asserted into the slot. */
-  noteSlotRecovery(at = Date.now()): void {
-    this.lastSlotRecoveryAt = at
+  /**
+   * Cancel + confirm-close `sessionId` on any OTHER resident/draining/terminating peer
+   * in this pool before `except` resumes it (awaits real OS exit on forced kills).
+   */
+  async releaseSessionOwnership(sessionId: string, except?: AcpProcess, signal?: AbortSignal): Promise<number> {
+    const candidates = [...this.procs.values(), ...[...this.draining.values()].map((e) => e.proc), ...this.terminating]
+    const released = await releaseOtherSessionHolders(candidates, sessionId, {
+      ...(except ? { except } : {}), ...(signal ? { signal } : {}), ...(this.opts.log ? { log: this.opts.log } : {}),
+      forceTerminate: (p) => this.discardProcess(p),
+    })
+    if (released > 0) this.closeFinishedDrains()
+    return released
   }
+
+  /** Record that the credential slot was found holding a foreign account. */
+  noteSlotOverwrite(): void { this.slotOverwriteDetectedCount += 1 }
+  /** Record that the primary credential was re-asserted into the slot. */
+  noteSlotRecovery(at = Date.now()): void { this.lastSlotRecoveryAt = at }
 
   status(): {
     activeProcesses: number
@@ -584,15 +586,10 @@ export class AcpSessionPool {
   }
 
   dispose(): void {
-    this.straySweeper?.dispose()
-    this.activeWork.dispose()
-    if (this.sweepTimer) {
-      clearInterval(this.sweepTimer)
-      this.sweepTimer = null
-    }
-    for (const p of this.procs.values()) p.close()
-    this.procs.clear()
-    for (const entry of this.draining.values()) entry.proc.close()
-    this.draining.clear()
+    this.straySweeper?.dispose(); this.activeWork.dispose()
+    if (this.sweepTimer) { clearInterval(this.sweepTimer); this.sweepTimer = null }
+    for (const p of this.procs.values()) p.close(); this.procs.clear()
+    for (const entry of this.draining.values()) entry.proc.close(); this.draining.clear()
+    this.terminating.clear()
   }
 }

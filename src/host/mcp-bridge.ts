@@ -3,6 +3,8 @@ import type { PluginConfig } from '../common/types.ts'
 export { toMcpName } from '../common/bridge-tools.ts'
 import type { BridgeStep, StepToolSet } from './bridge-steps.ts'
 import { type BridgeExecutePayload } from './bridge-execute-payload.ts'
+import { type BridgeReadyGate } from './bridge-ready.ts'
+export { createBridgeReadyGate, DEFAULT_BRIDGE_READY_TIMEOUT_MS, type BridgeReadyGate } from './bridge-ready.ts'
 import { createServer, type IncomingMessage, type Server, type ServerResponse } from 'node:http'
 import { existsSync, mkdirSync, readFileSync } from 'node:fs'
 import { basename, dirname, join } from 'node:path'
@@ -374,6 +376,8 @@ export function acpMcpServer(bridge: McpBridge, route: string) {
 
 export interface BridgeRegistryState {
   bridge: McpBridge | null
+  /** In-flight startup readiness gate (leak-free Set of waiters). */
+  ready?: BridgeReadyGate | null
   restores: Array<() => void>
   doctorRestores?: Array<() => void>
   /** Optional host logger (schema-doctor wrap decisions are worth a line). */
@@ -424,6 +428,8 @@ export async function teardownBridgeState(state: BridgeRegistryState): Promise<v
   for (const undo of state.restores) undo()
   const bridge = state.bridge
   state.bridge = null
+  state.ready?.settle()
+  state.ready = null
   state.restores = []
   if (bridge !== null) {
     registeredFilesByBridge.delete(bridge)

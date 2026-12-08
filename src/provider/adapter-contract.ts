@@ -21,6 +21,8 @@ import type { AcpSessionNotice, AttemptDeps, AttemptInput, AttemptSlot } from '.
 
 export interface AgyAdapterDeps {
   enterBridgeStep?: (options: AgyGenerateOptions) => BridgeLease | undefined
+  /** Wait briefly for an in-flight MCP bridge startup so the first turn stays scoped. */
+  waitForBridgeReady?: (signal?: AbortSignal) => Promise<void>
   bindBridgeRoute?: (processRoute: string, stepRoute: string) => () => void
   /** Active loopback endpoint for CLI `-p` `PostToolUse` `ask_question` interception. */
   getAskBridge?: () => { url: string; token: string } | null
