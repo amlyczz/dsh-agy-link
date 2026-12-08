@@ -1,5 +1,15 @@
 # Changelog
 
+## 0.6.148 (2026-12-08)
+
+### English
+
+- **Fix(acp): recover from transient `agent executor error` step-mismatch banners instead of ending the turn (PR #317, thanks @Ronnoc).** agy can close an ACP turn with `stopReason: end_turn` after emitting a standalone `⚠ agent executor error: expected [pending ]tool step at index <n>` banner, even though a subsequent `Continue` prompt resumes cleanly. The banner is now classified as a transient upstream failure and uses the existing bounded mid-turn recovery path (at most two retries), rather than surfacing raw banner prose as the final answer. The match requires the leading `⚠` glyph and the exact step-mismatch shape, so unprefixed prose and unrelated/fatal executor errors are not swallowed. `CORTEX_STEP_STATUS_CANCELED` inside such a banner is no longer mistaken for a caller abort; real signal/recording aborts still take precedence.
+
+### 中文
+
+- **修复(acp)：遇到瞬态 `agent executor error` 步骤不匹配横幅时恢复回合，而不是直接结束（PR #317，感谢 @Ronnoc）。** agy 可能先输出独立的 `⚠ agent executor error: expected [pending ]tool step at index <n>` 横幅，再以 `stopReason: end_turn` 关闭 ACP 回合，但随后发送 `Continue` 通常能正常恢复。现在这类横幅会被归类为瞬态上游故障，并走既有的有界回合中恢复路径（最多重试两次），不再把原始横幅文本当成最终回答。匹配要求带 `⚠` 前缀且严格符合步骤不匹配形态，因此没有前缀的散文和无关的致命 executor 错误不会被吞掉。横幅中的 `CORTEX_STEP_STATUS_CANCELED` 也不再被误判为调用方中止；真正的 signal/recording abort 仍优先。
+
 ## 0.6.147 (2026-12-08)
 
 ### English
