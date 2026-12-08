@@ -177,6 +177,7 @@ test('ACP protocol helpers map updates, tool outputs, usage, results, and permis
   const thought = acpUpdateToAgyEvents('s1', { sessionUpdate: 'agent_thought_chunk', content: { type: 'text', text: 'hmm' } }, st)
   assert.equal(thought[0]?.kind, 'step')
   assert.equal((thought[0] as Extract<AgyEvent, { kind: 'step' }>).stepKind, 'thinking')
+  assert.equal((thought[0] as Extract<AgyEvent, { kind: 'step' }>).fragment, true, 'ACP thought chunks are incremental deltas (issue #322)')
 
   const text = acpUpdateToAgyEvents('s1', { sessionUpdate: 'agent_message_chunk', content: { type: 'text', text: 'hi' } }, st)
   assert.equal(text[0]?.kind, 'step')

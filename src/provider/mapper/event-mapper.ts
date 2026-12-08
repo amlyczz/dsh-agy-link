@@ -381,8 +381,9 @@ export class EventMapper {
             if (d) yield d
           } else {
             const prev = this.emittedByKey.get(ev.stepKey) ?? ''
-            const delta = suffixDelta(prev, ev.text)
-            this.emittedByKey.set(ev.stepKey, ev.text)
+            // ACP thought chunks are deltas; snapshots still use suffixDelta (issue #322).
+            const delta = ev.fragment === true ? ev.text : suffixDelta(prev, ev.text)
+            this.emittedByKey.set(ev.stepKey, ev.fragment === true ? prev + ev.text : ev.text)
             const d = this.appendDelta(delta)
             if (d) yield d
           }

@@ -229,6 +229,7 @@ export function acpUpdateToAgyEvents(
         kind: 'step',
         stepKey: `acp-thought-${state.thoughtSeq}`,
         stepKind: 'thinking',
+        fragment: true,
         text: content.text,
         conversationId: sessionId,
       }]

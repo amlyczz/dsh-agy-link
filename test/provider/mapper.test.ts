@@ -512,6 +512,27 @@ test('DB thought arriving on DONE tail is not dropped due to premature thinkingA
   assert.equal(reasoning, '[agy · 438 tokens]\nCritical analysis of constraints.\n')
 })
 
+test('incremental thinking fragments concatenate without injected newlines (issue #322)', () => {
+  const m = newSpan()
+  const chunks = mapAll(m, [
+    { kind: 'step', stepKey: 'thought-1', stepKind: 'thinking', text: "I'm no", fragment: true },
+    { kind: 'step', stepKey: 'thought-1', stepKind: 'thinking', text: 'ting that Select-Object hol', fragment: true },
+    { kind: 'step', stepKey: 'thought-1', stepKind: 'thinking', text: 'ds everything back.', fragment: true },
+  ])
+  const reasoning = chunks.filter((c) => c.type === 'reasoning-delta').map((c) => (c as { text: string }).text).join('')
+  assert.equal(reasoning, "I'm noting that Select-Object holds everything back.")
+})
+
+test('cumulative thinking snapshots still emit only the grown suffix', () => {
+  const m = newSpan()
+  const chunks = mapAll(m, [
+    { kind: 'step', stepKey: 'thought-2', stepKind: 'thinking', text: 'Think' },
+    { kind: 'step', stepKey: 'thought-2', stepKind: 'thinking', text: 'Thinking...' },
+  ])
+  const reasoning = chunks.filter((c) => c.type === 'reasoning-delta').map((c) => (c as { text: string }).text).join('')
+  assert.equal(reasoning, 'Thinking...')
+})
+
 test('stepKind === thinking uses resolvedThoughts when available', () => {
   const thoughtsMap = new Map<number, string>([
     [0, 'In-depth multi-turn planning logic here.'],

@@ -1,5 +1,15 @@
 # Changelog
 
+## 0.6.150 (2026-12-09)
+
+### English
+
+- **Fix(acp,mapper): incremental thought chunks no longer shatter reasoning text into ~20-character lines (issue #322).** ACP `agent_thought_chunk` frames are token-stream deltas, just like `agent_message_chunk`, but only text chunks were marked `fragment:true`. The mapper treated thinking as a cumulative snapshot, so `suffixDelta()` failed `startsWith(prev)` on every fragment and prepended a newline. Thought chunks are now marked as fragments, and the thinking mapper path accumulates them directly; unmarked thinking/subagent snapshots still use suffix semantics. Regression tests cover incremental thought fragments and cumulative thinking snapshots.
+
+### 中文
+
+- **修复(acp / mapper)：增量思考碎片不再被切成约 20 字符一行的碎行（issue #322）。** ACP `agent_thought_chunk` 与 `agent_message_chunk` 一样都是 token 流增量，但此前只有 text chunk 标记了 `fragment:true`。mapper 把 thinking 当作累计快照，于是每片都过不了 `suffixDelta()` 的 `startsWith(prev)`，被补上前导换行。现在 thought chunk 会标记为 fragment，thinking mapper 直接累积追加；未标记的 thinking/subagent 快照仍走原来的 suffix 语义。新增回归测试覆盖增量思考碎片与累计思考快照。
+
 ## 0.6.149 (2026-12-09)
 
 ### English
