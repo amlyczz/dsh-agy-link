@@ -55,7 +55,9 @@ export function summaryHasArgonGroup(groups: readonly QuotaGroupShape[]): boolea
 }
 
 /**
- * True when any authoritative summary group covers the `anthropic` (Claude) family.
+ * True when any authoritative summary group covers the `anthropic` (Claude) family,
+ * checking both group-level names/descriptions and individual bucket IDs/labels
+ * (including legacy top-level `summary.buckets` wrapped under a generic group name).
  */
 export function summaryHasAnthropicGroup(groups: readonly QuotaGroupShape[]): boolean {
   return groups.some((group) => {
@@ -66,8 +68,45 @@ export function summaryHasAnthropicGroup(groups: readonly QuotaGroupShape[]): bo
     )
     if (dName.includes('argon') || hasArgonBucket) return false
     if (dName.includes('gemini') || desc.includes('gemini')) return false
-    return thirdPartyFamiliesForGroup(group.displayName, group.description).includes('anthropic')
+    if (thirdPartyFamiliesForGroup(group.displayName, group.description).includes('anthropic')) return true
+    return (group.buckets ?? []).some((b) => {
+      const fields = `${b.bucketId ?? ''} ${b.displayName ?? ''}`.toLowerCase()
+      return fields.includes('claude') || fields.includes('anthropic') || /(?:^|[-_\s])3p(?:$|[-_\s])/.test(fields)
+    })
   })
+}
+
+function groupHasRecognizedTaxonomy(group: QuotaGroupShape): boolean {
+  const dName = (group.displayName ?? '').toLowerCase()
+  const desc = (group.description ?? '').toLowerCase()
+  const hasArgonBucket = (group.buckets ?? []).some(
+    (b) => (b.bucketId ?? '').toLowerCase().includes('argon') || (b.displayName ?? '').toLowerCase().includes('argon'),
+  )
+  if (dName.includes('argon') || hasArgonBucket) return true
+  if (dName.includes('gemini') || desc.includes('gemini')) return true
+  if (thirdPartyFamiliesForGroup(group.displayName, group.description).length > 0) return true
+  return (group.buckets ?? []).some((b) => {
+    const fields = `${b.bucketId ?? ''} ${b.displayName ?? ''}`.toLowerCase()
+    return fields.includes('claude') || fields.includes('anthropic') || fields.includes('gpt') || fields.includes('openai')
+      || /(?:^|[-_\s])3p(?:$|[-_\s])/.test(fields)
+  })
+}
+
+/**
+ * True when a REST summary carries explicit, recognized `groups[]` and none of
+ * them cover `anthropic` (Claude). Legacy top-level `summary.buckets` payloads
+ * (wrapped under a synthetic generic `'Quota'` group) or unrecognized group
+ * taxonomies return `false` so cached Claude quota is never deleted on an
+ * ambiguous response.
+ */
+export function summaryAuthoritativelyOmitsAnthropic(
+  summary: { groups?: readonly QuotaGroupShape[]; buckets?: readonly unknown[] } | null | undefined,
+  summaryGroups: readonly QuotaGroupShape[],
+): boolean {
+  if (!Array.isArray(summary?.groups) || summary.groups.length === 0) return false
+  if (summaryGroups.length === 0) return false
+  if (!summaryGroups.every(groupHasRecognizedTaxonomy)) return false
+  return !summaryHasAnthropicGroup(summaryGroups)
 }
 
 /**

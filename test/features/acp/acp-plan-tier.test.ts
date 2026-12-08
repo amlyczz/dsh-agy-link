@@ -12,6 +12,7 @@ import { runAcpAttempt } from '../../../src/features/acp/run-attempt.ts'
 import { refreshAccountQuotaPipeline, type QuotaRefreshDeps } from '../../../src/features/quota/refresh.ts'
 import { probeCliPlanTierWithGate, readAgyAcpPlanTier } from '../../../src/host/agy-acp-tier.ts'
 import { parseAgyUsageResult } from '../../../src/host/agy-usage.ts'
+import { summaryAuthoritativelyOmitsAnthropic, summaryHasAnthropicGroup } from '../../../src/domain/quota/buckets.ts'
 import { AccountPoolManager } from '../../../src/host/pool.ts'
 import { RunRegistry } from '../../../src/host/run-registry.ts'
 import { SessionStore } from '../../../src/host/sessions.ts'
@@ -707,6 +708,53 @@ test('REST authoritative summary without Anthropic clears stale row even when mo
     assert.ok(pool.getAccount(accTransient.id)?.quotas.anthropic, 'summary: null must preserve last-known-good anthropic row')
     assert.equal(pool.getAccount(accTransient.id)?.quotas.anthropic?.remainingFraction, 0.77)
     assert.equal(pool.getAccount(accTransient.id)?.planTier, 'pro')
+
+    // Regression: legacy top-level `summary.buckets` (wrapped as generic 'Quota') and
+    // unrecognized group taxonomies must NEVER delete cached anthropic rows.
+    const legacySummary = {
+      buckets: [
+        { bucketId: 'claude-5h', displayName: 'Claude', window: '5h', remainingFraction: 0.9, resetTime: fiveHourReset },
+      ],
+    }
+    assert.equal(
+      summaryHasAnthropicGroup([{ displayName: 'Quota', buckets: legacySummary.buckets }]),
+      true,
+      'bucket-level claude id/label is recognized as anthropic',
+    )
+    assert.equal(
+      summaryAuthoritativelyOmitsAnthropic(legacySummary, [{ displayName: 'Quota', buckets: legacySummary.buckets }]),
+      false,
+      'legacy top-level summary.buckets never authoritatively omits anthropic',
+    )
+    assert.equal(
+      summaryAuthoritativelyOmitsAnthropic(
+        { groups: [{ displayName: 'Gemini Models', buckets: [] }, { displayName: 'Partner Models', buckets: [] }] },
+        [{ displayName: 'Gemini Models', buckets: [] }, { displayName: 'Partner Models', buckets: [] }],
+      ),
+      false,
+      'unrecognized group taxonomy never authoritatively omits anthropic',
+    )
+
+    const accLegacy = pool.createAccountSlot('rest-legacy-buckets')
+    pool.updateAccountQuotas(
+      accLegacy.id,
+      {
+        google: { remainingFraction: 0.9, resetTime: fiveHourReset, weeklyFraction: 0.95, updatedAt: now - 120_000 },
+        anthropic: priorAnthropic,
+      },
+      'legacy@example.com',
+    )
+    pool.setAccountPlanTier(accLegacy.id, 'pro', 'acp')
+    const legacyBucketDeps: QuotaRefreshDeps = {
+      ...deps,
+      fetchUserInfo: async () => ({ email: 'legacy@example.com' }),
+      fetchQuotaSummary: async () => legacySummary,
+      getTokenFilePath: () => join(accLegacy.dir, '.gemini', 'antigravity-cli', 'antigravity-oauth-token'),
+      detectEmailFromLogs: () => 'legacy@example.com',
+    }
+    await refreshAccountQuotaPipeline(legacyBucketDeps, pool.getAccount(accLegacy.id)!, false)
+    assert.ok(pool.getAccount(accLegacy.id)?.quotas.anthropic, 'legacy top-level summary.buckets must preserve anthropic row')
+    assert.equal(pool.getAccount(accLegacy.id)?.planTier, 'pro')
   } finally {
     cleanupTempDir(dir)
   }

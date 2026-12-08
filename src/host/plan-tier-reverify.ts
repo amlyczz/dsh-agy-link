@@ -32,6 +32,10 @@ export interface PlanTierReverify {
   isSuppressed(accountId: string, capabilityKey?: string): boolean
   /** True when `accountId` has already been ACP-verified in this host process. */
   verifiedInProcess(accountId: string): boolean
+  /** True when a paid -> weekly-only downgrade probe already settled for `accountId` since the last paid `/usage`. */
+  isDowngradeHandled(accountId: string): boolean
+  /** Track whether the current weekly-only downgrade signal for `accountId` has already been handled by ACP. */
+  setDowngradeHandled(accountId: string, handled: boolean): void
   /** Drop an account's state (it was removed from the pool). */
   forget(accountId: string): void
 }
@@ -45,6 +49,7 @@ export function createPlanTierReverify(
   const verifiedAt = new Map<string, number>()
   const failedUntil = new Map<string, number>()
   const unsupportedUntil = new Map<string, number>()
+  const downgradeHandled = new Set<string>()
   const isDue = (accountId: string, persistedVerifiedAt?: number): boolean => {
     const hasMem = verifiedAt.has(accountId)
     if (!hasMem && persistedVerifiedAt === undefined) return true
@@ -72,9 +77,15 @@ export function createPlanTierReverify(
       return false
     },
     verifiedInProcess: (accountId: string) => verifiedAt.has(accountId),
+    isDowngradeHandled: (accountId: string) => downgradeHandled.has(accountId),
+    setDowngradeHandled: (accountId: string, handled: boolean) => {
+      if (handled) downgradeHandled.add(accountId)
+      else downgradeHandled.delete(accountId)
+    },
     forget: (accountId: string) => {
       verifiedAt.delete(accountId)
       failedUntil.delete(accountId)
+      downgradeHandled.delete(accountId)
     },
   })
 }

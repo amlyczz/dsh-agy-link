@@ -542,15 +542,13 @@ export class QuotaService {
       planTierReverifyDue: (a) => this.planTierReverify(a.id, a.planTierVerifiedAt),
       planTierProbeSuppressed: (a) => this.planTierReverify.isSuppressed(a.id, `${this.cliDeps.bin?.() ?? ''}|${this.agyVersion() ?? ''}`),
       planTierVerifiedInProcess: (a) => this.planTierReverify.verifiedInProcess(a.id),
+      planTierDowngradeHandled: (a) => this.planTierReverify.isDowngradeHandled(a.id),
+      setPlanTierDowngradeHandled: (a, handled) => this.planTierReverify.setDowngradeHandled(a.id, handled),
     }
     return refreshAccountQuotaPipeline(deps, account, force)
   }
 
-  /**
-   * Refresh quota statistics for all accounts in the pool (hourly background
-   * poll, or a user-triggered sweep). Scheduling lives in features/quota/pool-sweep.ts;
-   * this method only supplies the I/O seams.
-   */
+  /** Refresh quota statistics for all accounts in the pool (hourly poll or user sweep). */
   async refreshAllQuotas(force = false): Promise<void> {
     if (force) this.refreshAllDepth++
     try {

@@ -294,16 +294,26 @@ test('legacy ACP pro account with Hydrogen-only /usage and no 3P triggers one-ti
     await refreshAccountQuotaPipeline(buildPaidDeps(), pool.getAccount(accPaid.id)!, false)
     assert.equal(paidProbes, 1, 'verifiedInProcess prevents repeating legacy Pro Trial re-check')
 
-    // Edge-based downgrade trigger: an ACP pro-trial account seeing weekly-only CLI /usage
-    // probes once on first observation, and does NOT churn ACP on every subsequent background poll.
+    // Explicit downgrade-handled state: an ACP pro-trial account seeing weekly-only CLI /usage
+    // probes once on first observation, does NOT churn ACP on repeat polls (even with a sibling
+    // 5h row), and re-arms immediately after a paid `/usage` poll so a later real downgrade probes.
     const accWeeklyTrial = pool.createAccountSlot('weekly-trial')
     pool.setAccountPlanTier(accWeeklyTrial.id, 'pro-trial', 'acp')
-    pool.updateAccountQuotas(accWeeklyTrial.id, { google: { weeklyFraction: 0.95 } }, 'wtrial@example.com')
+    pool.updateAccountQuotas(
+      accWeeklyTrial.id,
+      {
+        google: { weeklyFraction: 0.95 },
+        anthropic: { remainingFraction: 0.8, resetTime: new Date(Date.now() + 2 * 3_600_000).toISOString(), weeklyFraction: 0.9 },
+      },
+      'wtrial@example.com',
+    )
     let weeklyTrialProbes = 0
+    let weeklyMode = true
     const buildWeeklyTrialDeps = (): QuotaRefreshDeps => ({
       ...buildDeps('pro-trial'),
       readCliUsageFamilies: async () => ({
         google: {
+          ...(weeklyMode ? {} : { remainingFraction: 0.9, resetTime: new Date(Date.now() + 3 * 3_600_000).toISOString() }),
           weeklyFraction: 0.95,
           weeklyResetTime: new Date(Date.now() + 5 * 86_400_000).toISOString(),
           description: 'Models within this group: Gemini 4 Hydrogen',
@@ -314,9 +324,14 @@ test('legacy ACP pro account with Hydrogen-only /usage and no 3P triggers one-ti
         {
           name: 'Gemini Models',
           description: 'Models within this group: Gemini 4 Hydrogen',
-          buckets: [{ id: 'gemini-weekly', window: 'weekly', remainingFraction: 0.95 }],
+          buckets: [
+            ...(weeklyMode ? [] : [{ id: 'gemini-5h', window: '5h', remainingFraction: 0.9, resetTime: new Date(Date.now() + 3 * 3_600_000).toISOString() }]),
+            { id: 'gemini-weekly', window: 'weekly', remainingFraction: 0.95 },
+          ],
         },
       ],
+      planTierDowngradeHandled: (a) => reverify.isDowngradeHandled(a.id),
+      setPlanTierDowngradeHandled: (a, handled) => reverify.setDowngradeHandled(a.id, handled),
       readCliPlanTier: async () => {
         weeklyTrialProbes += 1
         reverify.markVerified(accWeeklyTrial.id)
@@ -326,9 +341,20 @@ test('legacy ACP pro account with Hydrogen-only /usage and no 3P triggers one-ti
     ageSnapshot(pool, accWeeklyTrial.id)
     await refreshAccountQuotaPipeline(buildWeeklyTrialDeps(), pool.getAccount(accWeeklyTrial.id)!, false)
     assert.equal(weeklyTrialProbes, 1)
+    assert.equal(reverify.isDowngradeHandled(accWeeklyTrial.id), true)
     ageSnapshot(pool, accWeeklyTrial.id)
     await refreshAccountQuotaPipeline(buildWeeklyTrialDeps(), pool.getAccount(accWeeklyTrial.id)!, false)
-    assert.equal(weeklyTrialProbes, 1, 'already verified weekly-only pro-trial must not churn ACP every poll')
+    assert.equal(weeklyTrialProbes, 1, 'handled weekly-only pro-trial must not churn ACP every poll')
+
+    // Returning to paid `/usage` re-arms the downgrade edge so a later drop probes once again.
+    weeklyMode = false
+    ageSnapshot(pool, accWeeklyTrial.id)
+    await refreshAccountQuotaPipeline(buildWeeklyTrialDeps(), pool.getAccount(accWeeklyTrial.id)!, false)
+    assert.equal(reverify.isDowngradeHandled(accWeeklyTrial.id), false)
+    weeklyMode = true
+    ageSnapshot(pool, accWeeklyTrial.id)
+    await refreshAccountQuotaPipeline(buildWeeklyTrialDeps(), pool.getAccount(accWeeklyTrial.id)!, false)
+    assert.equal(weeklyTrialProbes, 2, 'fresh paid -> weekly-only edge triggers one new ACP probe')
   } finally {
     rmSync(dir, { recursive: true, force: true, maxRetries: 10, retryDelay: 30 })
   }

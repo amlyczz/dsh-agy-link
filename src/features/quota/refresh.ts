@@ -23,7 +23,7 @@ import {
 } from '../../common/pool-types.ts'
 import { hasPaidFiveHourEvidence } from '../../common/plan-tier.ts'
 import { QUOTA_FREE_TIER_RETRY_MS, QUOTA_LICENSE_RETRY_MS, QUOTA_SUMMARY_REFUSED_RETRY_MS } from '../../common/timeouts.ts'
-import { shouldReleaseOrphanedCooldown, summaryHasAnthropicGroup, summaryHasArgonGroup } from '../../domain/quota/buckets.ts'
+import { shouldReleaseOrphanedCooldown, summaryAuthoritativelyOmitsAnthropic, summaryHasArgonGroup } from '../../domain/quota/buckets.ts'
 import { inferAccountPlanTier, type PlanTierGroupLike } from '../../domain/quota/tier.ts'
 import type { QuotaSummaryFailure } from './http.ts'
 import {
@@ -134,6 +134,10 @@ export interface QuotaRefreshDeps {
   planTierProbeSuppressed?(account: ManagedAccount): boolean
   /** True when `account` has already been ACP-verified in this host process. */
   planTierVerifiedInProcess?(account: ManagedAccount): boolean
+  /** True when a paid -> weekly-only downgrade probe already settled for `account` since the last paid `/usage`. */
+  planTierDowngradeHandled?(account: ManagedAccount): boolean
+  /** Update the explicit downgrade-probe handled state for `account`. */
+  setPlanTierDowngradeHandled?(account: ManagedAccount, handled: boolean): void
   /** Record that an ACP probe returned `null` so subsequent background polls back off. */
   notePlanTierProbeFailed?(account: ManagedAccount): void
 }
@@ -306,13 +310,19 @@ export async function refreshAccountQuotaPipeline(
       })
       const starterLike = account.planTier === 'free' || account.planTier === 'plus'
       const tierUpgradedFromStarter = starterLike && (cliTier === 'pro' || cliTier === 'enterprise')
-      const prevHad5h = hasPaidFiveHourEvidence({ quotas: account.quotas, now })
+      if (cliTier === 'pro' || cliTier === 'enterprise') {
+        deps.setPlanTierDowngradeHandled?.(account, false)
+      }
+      const downgradeAlreadyHandled =
+        deps.planTierDowngradeHandled !== undefined
+          ? deps.planTierDowngradeHandled(account)
+          : deps.planTierVerifiedInProcess?.(account) === true
       const tierDowngradedFromPaid =
         cliComplete
         && !starterLike
         && account.planTier !== undefined
         && cliTier === 'free'
-        && (prevHad5h || deps.planTierVerifiedInProcess?.(account) !== true)
+        && !downgradeAlreadyHandled
       const legacyProTrialRecheck =
         looksLikeLegacyProTrial(account, cliFamilies, cliGroups)
         && deps.planTierVerifiedInProcess?.(account) !== true
@@ -332,6 +342,9 @@ export async function refreshAccountQuotaPipeline(
         : null
       if (acpTier !== null && acpTier !== undefined) {
         deps.pool.setAccountPlanTier?.(account.id, acpTier, 'acp')
+        if (cliComplete && cliTier === 'free') {
+          deps.setPlanTierDowngradeHandled?.(account, acpTier !== 'free' && acpTier !== 'plus')
+        }
       } else {
         if (shouldProbeAcpTier) deps.notePlanTierProbeFailed?.(account)
         if (cliTier !== undefined) {
@@ -505,7 +518,7 @@ export async function refreshAccountQuotaPipeline(
       }
       deps.pool.forgetDedicatedGroup(account.id, 'argon')
     }
-    if (summaryAuthoritative && !summaryHasAnthropicGroup(summaryGroups)) {
+    if (summaryAuthoritative && summaryAuthoritativelyOmitsAnthropic(summary, summaryGroups)) {
       delete familyQuotas.anthropic
       if (account.quotas?.anthropic !== undefined) {
         deps.pool.clearQuotaFamily(account.id, 'anthropic')

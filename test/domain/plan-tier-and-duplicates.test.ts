@@ -443,6 +443,22 @@ test('collectPlanTierEvidence freshness: fresh google suppresses stale anthropic
   assert.equal(collectPlanTierEvidence({ quotas: equalAgeLiveSiblingQuotas }).has5h, true)
   assert.equal(inferAccountPlanTier({ quotas: equalAgeLiveSiblingQuotas }), 'pro')
 
+  // Legacy data where both google and sibling omit updatedAt (0 === 0):
+  // live consumed/dated sibling 5h still counts, while undated 100% dummy stays non-5h.
+  const legacyNoTimestampLive: Partial<Record<ModelFamily, FamilyQuotaInfo>> = {
+    google: { weeklyFraction: 0.95 },
+    anthropic: { remainingFraction: 0.8, resetTime: '2026-12-08T05:00:00Z', weeklyFraction: 0.9 },
+  }
+  assert.equal(collectPlanTierEvidence({ quotas: legacyNoTimestampLive }).has5h, true)
+  assert.equal(inferAccountPlanTier({ quotas: legacyNoTimestampLive }), 'pro')
+
+  const legacyNoTimestampDummy: Partial<Record<ModelFamily, FamilyQuotaInfo>> = {
+    google: { weeklyFraction: 0.95 },
+    anthropic: { remainingFraction: 1, weeklyFraction: 0 },
+  }
+  assert.equal(collectPlanTierEvidence({ quotas: legacyNoTimestampDummy }).has5h, false)
+  assert.equal(inferAccountPlanTier({ quotas: legacyNoTimestampDummy }), 'free')
+
   // Direction 2 (Free -> Paid upgrade): stale weekly-only google + strictly newer anthropic 5h row must infer Pro.
   const upgradedQuotas: Partial<Record<ModelFamily, FamilyQuotaInfo>> = {
     google: {

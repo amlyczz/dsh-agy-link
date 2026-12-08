@@ -123,9 +123,9 @@ function quotaUpdatedAt(q: FamilyQuotaInfo | undefined): number {
  * that should not be masked by a weekly-only `quotas.google` row:
  * - Strictly older (`ts < googleTs`): ignored (leftover pre-downgrade row).
  * - Strictly newer (`ts > googleTs`): any paid 5h reading counts (e.g. Free -> Paid upgrade).
- * - Same snapshot (`ts === googleTs > 0`): active/dated 5h readings count
- *   (`remainingFraction < 0.999` or non-empty `resetTime`), while an undated
- *   100% dummy placeholder (`{ remainingFraction: 1 }` on Plus REST summaries) does not.
+ * - Equal timestamp (`ts === googleTs`, including legacy rows where both omit `updatedAt`):
+ *   active/dated 5h readings count (`remainingFraction < 0.999` or non-empty `resetTime`),
+ *   while an undated 100% dummy placeholder (`{ remainingFraction: 1 }` on Plus REST summaries) does not.
  */
 function hasLiveSibling5h(
   quotas: Partial<Record<ModelFamily, FamilyQuotaInfo>>,
@@ -136,7 +136,7 @@ function hasLiveSibling5h(
     if (fam === 'google' || !q || !isPaidQuota5h(q, now)) continue
     const ts = quotaUpdatedAt(q)
     if (ts > googleTs) return true
-    if (ts === googleTs && googleTs > 0) {
+    if (ts === googleTs) {
       const hasReset = typeof q.resetTime === 'string' && q.resetTime.trim() !== ''
       if (q.remainingFraction! < 0.999 || hasReset) return true
     }
@@ -148,8 +148,7 @@ function hasLiveSiblingWeekly(quotas: Partial<Record<ModelFamily, FamilyQuotaInf
   const googleTs = quotaUpdatedAt(quotas.google)
   for (const [fam, q] of Object.entries(quotas)) {
     if (fam === 'google' || !q || typeof q.weeklyFraction !== 'number') continue
-    const ts = quotaUpdatedAt(q)
-    if (ts > googleTs || (ts === googleTs && googleTs > 0)) return true
+    if (quotaUpdatedAt(q) >= googleTs) return true
   }
   return false
 }
