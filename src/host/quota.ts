@@ -268,7 +268,7 @@ export class QuotaService {
       onUnsupported: () => this.planTierReverify.markUnsupported(capKey),
       onProbeFailed: () => this.planTierReverify.markFailed(account.id),
     }).then((tier) => {
-      if (tier !== null) this.planTierReverify.markVerified(account.id)
+      if (tier !== null) this.planTierReverify.markVerified(account.id, capKey)
       return tier
     })
   }

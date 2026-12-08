@@ -152,6 +152,8 @@ test('createPlanTierReverify: one window per account, refreshed by every success
   clocked.markUnsupported('agy|1.4.0')
   assert.equal(clocked.isSuppressed('b', 'agy|1.4.0'), true, 'capability negative cache suppresses other accounts on same CLI')
   assert.equal(clocked.isSuppressed('b', 'agy|1.5.18'), false, 'upgraded CLI capability key is not suppressed')
+  clocked.markVerified('a', 'agy|1.4.0')
+  assert.equal(clocked.isSuppressed('b', 'agy|1.4.0'), false, 'successful probe clears stale capability suppression')
 })
 
 test('consecutive background polls returning null probe ACP only once; force bypasses negative cache', async () => {
@@ -291,6 +293,42 @@ test('legacy ACP pro account with Hydrogen-only /usage and no 3P triggers one-ti
     ageSnapshot(pool, accPaid.id)
     await refreshAccountQuotaPipeline(buildPaidDeps(), pool.getAccount(accPaid.id)!, false)
     assert.equal(paidProbes, 1, 'verifiedInProcess prevents repeating legacy Pro Trial re-check')
+
+    // Edge-based downgrade trigger: an ACP pro-trial account seeing weekly-only CLI /usage
+    // probes once on first observation, and does NOT churn ACP on every subsequent background poll.
+    const accWeeklyTrial = pool.createAccountSlot('weekly-trial')
+    pool.setAccountPlanTier(accWeeklyTrial.id, 'pro-trial', 'acp')
+    pool.updateAccountQuotas(accWeeklyTrial.id, { google: { weeklyFraction: 0.95 } }, 'wtrial@example.com')
+    let weeklyTrialProbes = 0
+    const buildWeeklyTrialDeps = (): QuotaRefreshDeps => ({
+      ...buildDeps('pro-trial'),
+      readCliUsageFamilies: async () => ({
+        google: {
+          weeklyFraction: 0.95,
+          weeklyResetTime: new Date(Date.now() + 5 * 86_400_000).toISOString(),
+          description: 'Models within this group: Gemini 4 Hydrogen',
+          updatedAt: Date.now(),
+        },
+      }),
+      lastCliUsageGroups: () => [
+        {
+          name: 'Gemini Models',
+          description: 'Models within this group: Gemini 4 Hydrogen',
+          buckets: [{ id: 'gemini-weekly', window: 'weekly', remainingFraction: 0.95 }],
+        },
+      ],
+      readCliPlanTier: async () => {
+        weeklyTrialProbes += 1
+        reverify.markVerified(accWeeklyTrial.id)
+        return 'pro-trial'
+      },
+    })
+    ageSnapshot(pool, accWeeklyTrial.id)
+    await refreshAccountQuotaPipeline(buildWeeklyTrialDeps(), pool.getAccount(accWeeklyTrial.id)!, false)
+    assert.equal(weeklyTrialProbes, 1)
+    ageSnapshot(pool, accWeeklyTrial.id)
+    await refreshAccountQuotaPipeline(buildWeeklyTrialDeps(), pool.getAccount(accWeeklyTrial.id)!, false)
+    assert.equal(weeklyTrialProbes, 1, 'already verified weekly-only pro-trial must not churn ACP every poll')
   } finally {
     rmSync(dir, { recursive: true, force: true, maxRetries: 10, retryDelay: 30 })
   }

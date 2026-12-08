@@ -119,20 +119,39 @@ function quotaUpdatedAt(q: FamilyQuotaInfo | undefined): number {
 }
 
 /**
- * Sibling family rows strictly newer than `quotas.google`. When `quotas.google`
- * is at least as fresh as a sibling row, Google is authoritative so an older
- * pre-downgrade `anthropic` row cannot override a fresh weekly-only Gemini row;
- * when a sibling row is strictly newer (e.g. Free -> Paid upgrade where 3P
- * refreshed first), its live evidence still counts.
+ * True when a non-Google sibling family row carries genuine 5-hour evidence
+ * that should not be masked by a weekly-only `quotas.google` row:
+ * - Strictly older (`ts < googleTs`): ignored (leftover pre-downgrade row).
+ * - Strictly newer (`ts > googleTs`): any paid 5h reading counts (e.g. Free -> Paid upgrade).
+ * - Same snapshot (`ts === googleTs > 0`): active/dated 5h readings count
+ *   (`remainingFraction < 0.999` or non-empty `resetTime`), while an undated
+ *   100% dummy placeholder (`{ remainingFraction: 1 }` on Plus REST summaries) does not.
  */
-function fresherSiblingQuotas(quotas: Partial<Record<ModelFamily, FamilyQuotaInfo>>): FamilyQuotaInfo[] {
+function hasLiveSibling5h(
+  quotas: Partial<Record<ModelFamily, FamilyQuotaInfo>>,
+  now: number,
+): boolean {
   const googleTs = quotaUpdatedAt(quotas.google)
-  const out: FamilyQuotaInfo[] = []
   for (const [fam, q] of Object.entries(quotas)) {
-    if (fam === 'google' || !q) continue
-    if (quotaUpdatedAt(q) > googleTs) out.push(q)
+    if (fam === 'google' || !q || !isPaidQuota5h(q, now)) continue
+    const ts = quotaUpdatedAt(q)
+    if (ts > googleTs) return true
+    if (ts === googleTs && googleTs > 0) {
+      const hasReset = typeof q.resetTime === 'string' && q.resetTime.trim() !== ''
+      if (q.remainingFraction! < 0.999 || hasReset) return true
+    }
   }
-  return out
+  return false
+}
+
+function hasLiveSiblingWeekly(quotas: Partial<Record<ModelFamily, FamilyQuotaInfo>>): boolean {
+  const googleTs = quotaUpdatedAt(quotas.google)
+  for (const [fam, q] of Object.entries(quotas)) {
+    if (fam === 'google' || !q || typeof q.weeklyFraction !== 'number') continue
+    const ts = quotaUpdatedAt(q)
+    if (ts > googleTs || (ts === googleTs && googleTs > 0)) return true
+  }
+  return false
 }
 
 export function collectPlanTierEvidence(input: {
@@ -156,21 +175,20 @@ export function collectPlanTierEvidence(input: {
   const hasGoogleQuota =
     typeof quotas.google?.remainingFraction === 'number' ||
     typeof quotas.google?.weeklyFraction === 'number'
-  const fresherSiblings = hasGoogleQuota ? fresherSiblingQuotas(quotas) : []
 
   const has5h = geminiGroup
     ? hasFiveHourBucket(geminiGroup)
     : groups.length > 0
       ? groups.some((g) => hasFiveHourBucket(g)) || isPaidQuota5h(quotas.google, now)
       : hasGoogleQuota
-        ? isPaidQuota5h(quotas.google, now) || fresherSiblings.some((q) => isPaidQuota5h(q, now))
+        ? isPaidQuota5h(quotas.google, now) || hasLiveSibling5h(quotas, now)
         : Object.values(quotas).some((q) => isPaidQuota5h(q, now))
   const hasWeekly = geminiGroup
     ? hasWeeklyBucket(geminiGroup)
     : groups.length > 0
       ? groups.some((g) => hasWeeklyBucket(g)) || typeof quotas.google?.weeklyFraction === 'number'
       : hasGoogleQuota
-        ? typeof quotas.google?.weeklyFraction === 'number' || fresherSiblings.some((q) => typeof q.weeklyFraction === 'number')
+        ? typeof quotas.google?.weeklyFraction === 'number' || hasLiveSiblingWeekly(quotas)
         : Object.values(quotas).some((q) => typeof q?.weeklyFraction === 'number')
 
   return { argonDedicated, has5h, hasWeekly }

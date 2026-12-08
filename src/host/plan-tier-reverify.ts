@@ -23,7 +23,7 @@ export interface PlanTierReverify {
   /** True when `accountId` has never been verified, or its window has elapsed (checks persisted timestamp too). */
   (accountId: string, persistedVerifiedAt?: number): boolean
   /** Record that `accountId` was just verified by `agy acp`. */
-  markVerified(accountId: string): void
+  markVerified(accountId: string, capabilityKey?: string): void
   /** Record a failed (`null`) ACP probe for `accountId` so background polls back off. */
   markFailed(accountId: string, backoffMs?: number): void
   /** Record that the current CLI binary/version lacks `_meta.antigravity.tier` support. */
@@ -53,9 +53,11 @@ export function createPlanTierReverify(
     return now() - latest >= windowMs
   }
   return Object.assign(isDue, {
-    markVerified: (accountId: string) => {
+    markVerified: (accountId: string, capabilityKey?: string) => {
       verifiedAt.set(accountId, now())
       failedUntil.delete(accountId)
+      if (capabilityKey) unsupportedUntil.delete(capabilityKey)
+      else unsupportedUntil.clear()
     },
     markFailed: (accountId: string, backoffMs = failBackoffMs) => {
       failedUntil.set(accountId, now() + backoffMs)

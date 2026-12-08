@@ -676,6 +676,37 @@ test('REST authoritative summary without Anthropic clears stale row even when mo
     await refreshAccountQuotaPipeline(deps, pool.getAccount(acc.id)!, false)
     assert.equal(pool.getAccount(acc.id)?.quotas.anthropic, undefined, 'model fallback must not resurrect omitted anthropic row')
     assert.equal(pool.getAccount(acc.id)?.planTier, 'free')
+
+    // Regression: when REST summary fails (`summary: null`), prior anthropic row must survive!
+    const accTransient = pool.createAccountSlot('rest-summary-null')
+    const priorAnthropic = {
+      remainingFraction: 0.77,
+      resetTime: fiveHourReset,
+      weeklyFraction: 0.88,
+      description: 'Models within this group: Claude Opus 5.5, Claude Sonnet 5.5',
+      updatedAt: now - 120_000,
+    }
+    pool.updateAccountQuotas(
+      accTransient.id,
+      {
+        google: { remainingFraction: 0.9, resetTime: fiveHourReset, weeklyFraction: 0.95, updatedAt: now - 120_000 },
+        anthropic: priorAnthropic,
+      },
+      'transient@example.com',
+    )
+    pool.setAccountPlanTier(accTransient.id, 'pro', 'acp')
+    const nullSummaryDeps: QuotaRefreshDeps = {
+      ...deps,
+      fetchUserInfo: async () => ({ email: 'transient@example.com' }),
+      fetchQuotaSummary: async () => null,
+      summaryFailure: () => ({ kind: 'network', status: 0, detail: 'ECONNRESET' }),
+      getTokenFilePath: () => join(accTransient.dir, '.gemini', 'antigravity-cli', 'antigravity-oauth-token'),
+      detectEmailFromLogs: () => 'transient@example.com',
+    }
+    await refreshAccountQuotaPipeline(nullSummaryDeps, pool.getAccount(accTransient.id)!, false)
+    assert.ok(pool.getAccount(accTransient.id)?.quotas.anthropic, 'summary: null must preserve last-known-good anthropic row')
+    assert.equal(pool.getAccount(accTransient.id)?.quotas.anthropic?.remainingFraction, 0.77)
+    assert.equal(pool.getAccount(accTransient.id)?.planTier, 'pro')
   } finally {
     cleanupTempDir(dir)
   }

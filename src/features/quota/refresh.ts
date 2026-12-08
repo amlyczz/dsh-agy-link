@@ -306,7 +306,13 @@ export async function refreshAccountQuotaPipeline(
       })
       const starterLike = account.planTier === 'free' || account.planTier === 'plus'
       const tierUpgradedFromStarter = starterLike && (cliTier === 'pro' || cliTier === 'enterprise')
-      const tierDowngradedFromPaid = !starterLike && account.planTier !== undefined && cliTier === 'free'
+      const prevHad5h = hasPaidFiveHourEvidence({ quotas: account.quotas, now })
+      const tierDowngradedFromPaid =
+        cliComplete
+        && !starterLike
+        && account.planTier !== undefined
+        && cliTier === 'free'
+        && (prevHad5h || deps.planTierVerifiedInProcess?.(account) !== true)
       const legacyProTrialRecheck =
         looksLikeLegacyProTrial(account, cliFamilies, cliGroups)
         && deps.planTierVerifiedInProcess?.(account) !== true
@@ -499,7 +505,7 @@ export async function refreshAccountQuotaPipeline(
       }
       deps.pool.forgetDedicatedGroup(account.id, 'argon')
     }
-    if (!summaryHasAnthropicGroup(summaryGroups)) {
+    if (summaryAuthoritative && !summaryHasAnthropicGroup(summaryGroups)) {
       delete familyQuotas.anthropic
       if (account.quotas?.anthropic !== undefined) {
         deps.pool.clearQuotaFamily(account.id, 'anthropic')

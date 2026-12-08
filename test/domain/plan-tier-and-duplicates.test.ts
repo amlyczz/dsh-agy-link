@@ -428,12 +428,20 @@ test('collectPlanTierEvidence freshness: fresh google suppresses stale anthropic
   assert.equal(resolveAccountPlanTier(acc({ quotas: downgradedQuotas, planTier: 'free' })), 'free')
   assert.equal(resolveAccountPlanTier(acc({ quotas: downgradedQuotas, planTier: 'plus', planTierSource: 'acp' })), 'plus')
 
-  // Same-timestamp snapshot (e.g. Plus REST summary where google is weekly-only): google is at least as fresh.
-  const equalAgeQuotas: Partial<Record<ModelFamily, FamilyQuotaInfo>> = {
+  // Same-timestamp snapshot: an undated 100% dummy 3p-5h (Plus REST summary) stays non-5h,
+  // while a genuine active/dated sibling 5h row from the same snapshot still counts as 5h.
+  const equalAgeDummyQuotas: Partial<Record<ModelFamily, FamilyQuotaInfo>> = {
     google: { weeklyFraction: 0.99, updatedAt: 2_000_000 },
     anthropic: { remainingFraction: 1, weeklyFraction: 1, updatedAt: 2_000_000 },
   }
-  assert.equal(collectPlanTierEvidence({ quotas: equalAgeQuotas }).has5h, false)
+  assert.equal(collectPlanTierEvidence({ quotas: equalAgeDummyQuotas }).has5h, false)
+
+  const equalAgeLiveSiblingQuotas: Partial<Record<ModelFamily, FamilyQuotaInfo>> = {
+    google: { weeklyFraction: 0.99, updatedAt: 2_000_000 },
+    anthropic: { remainingFraction: 0.85, resetTime: '2026-12-08T05:00:00Z', weeklyFraction: 0.92, updatedAt: 2_000_000 },
+  }
+  assert.equal(collectPlanTierEvidence({ quotas: equalAgeLiveSiblingQuotas }).has5h, true)
+  assert.equal(inferAccountPlanTier({ quotas: equalAgeLiveSiblingQuotas }), 'pro')
 
   // Direction 2 (Free -> Paid upgrade): stale weekly-only google + strictly newer anthropic 5h row must infer Pro.
   const upgradedQuotas: Partial<Record<ModelFamily, FamilyQuotaInfo>> = {
