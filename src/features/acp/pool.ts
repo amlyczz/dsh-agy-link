@@ -7,7 +7,7 @@ import { slotGuardStats } from '../../domain/credentials/guards.ts'
 import { ActiveWorkGuard } from './active-work.ts'
 import { AcpProcess, type AcpProcessOptions } from './client.ts'
 import { ownedAcpLogDir } from './ownership.ts'
-import { effectiveAcpIdleTtlMs, pickPoolCapacityVictim } from './pool-policy.ts'
+import { effectiveAcpIdleTtlMs, pickPoolCapacityVictim, releaseOtherSessionHolders } from './pool-policy.ts'
 import { realStrayDeps, StraySweeper, type StrayDeps } from './strays.ts'
 import type {
   AcpDrainClosedInfo,
@@ -94,11 +94,7 @@ export class AcpSessionPool {
   }
 
   private fireIdle(): void {
-    try {
-      this.opts.onIdle?.()
-    } catch {
-      /* a failing idle hook must not break the pool */
-    }
+    try { this.opts.onIdle?.() } catch { /* a failing idle hook must not break the pool */ }
   }
 
   private keyFor(opts: { env?: NodeJS.ProcessEnv; sessionKey?: string; accountId?: string; mode: PermissionMode; sandbox: boolean; agent: string; settingsTag?: string; cwd?: string }): string {
@@ -512,15 +508,20 @@ export class AcpSessionPool {
     this.stopSweepTimerIfEmpty()
   }
 
-  /** Record that the credential slot was found holding a foreign account. */
-  noteSlotOverwrite(): void {
-    this.slotOverwriteDetectedCount += 1
+  /** Cancel + close `sessionId` on any OTHER resident/draining process before `except` resumes it. */
+  async releaseSessionOwnership(sessionId: string, except?: AcpProcess, signal?: AbortSignal): Promise<number> {
+    const candidates = [...this.procs.values(), ...[...this.draining.values()].map((e) => e.proc)]
+    const released = await releaseOtherSessionHolders(candidates, sessionId, {
+      ...(except ? { except } : {}), ...(signal ? { signal } : {}), ...(this.opts.log ? { log: this.opts.log } : {}),
+    })
+    if (released > 0) this.closeFinishedDrains()
+    return released
   }
 
+  /** Record that the credential slot was found holding a foreign account. */
+  noteSlotOverwrite(): void { this.slotOverwriteDetectedCount += 1 }
   /** Record that the primary credential was re-asserted into the slot. */
-  noteSlotRecovery(at = Date.now()): void {
-    this.lastSlotRecoveryAt = at
-  }
+  noteSlotRecovery(at = Date.now()): void { this.lastSlotRecoveryAt = at }
 
   status(): {
     activeProcesses: number

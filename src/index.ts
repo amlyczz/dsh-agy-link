@@ -53,7 +53,7 @@ export function apply(ctx: Context, entryConfig: Record<string, unknown> = {}): 
     sessionsSvc, sessionAuto, mediaDir, bridgeState, webServerPort,
   } = services
 
-  observeBridgeAssemblies(ctx, services.bridgeSteps, () => bridgeState.bridge !== null)
+  observeBridgeAssemblies(ctx, services.bridgeSteps, () => bridgeState.bridge !== null || (getConfig().mcpBridge && getConfig().enabled))
 
   // Boot-time pool/store hygiene: stale staging logs, keychains, credential slot.
   runBootHygiene(services)
@@ -533,7 +533,8 @@ export function apply(ctx: Context, entryConfig: Record<string, unknown> = {}): 
     }
     if (want && bridgeState.bridge === null && !bridgeStarting) {
       bridgeStarting = true
-      void (async () => {
+      let startPromise!: Promise<void>
+      startPromise = (async () => {
         try {
           const toolsSvc = ctx.get('tools') as ToolsServiceLike | undefined
           const bridge = await startMcpBridge({
@@ -562,8 +563,10 @@ export function apply(ctx: Context, entryConfig: Record<string, unknown> = {}): 
           log('mcp bridge failed to start: ' + String(e))
         } finally {
           bridgeStarting = false
+          if (bridgeState.ready === startPromise) bridgeState.ready = null
         }
       })()
+      bridgeState.ready = startPromise
     } else if (want && bridgeState.bridge !== null) {
       for (const file of targets) registerBridgeMcpConfig(bridgeState, file, cfg.mcpSchemaDoctor)
     }

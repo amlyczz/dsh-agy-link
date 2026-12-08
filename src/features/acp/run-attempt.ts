@@ -484,6 +484,9 @@ export async function runAcpAttempt(
         unbindRoute = deps.bindBridgeRoute?.(proc.processRoute, input.bridgeRoute)
       }
       const resumeId = input.persistBinding ? input.binding?.conversationId : undefined
+      if (resumeId && typeof pool.releaseSessionOwnership === 'function') {
+        await pool.releaseSessionOwnership(resumeId, proc, input.signal)
+      }
       // Returning to the original cwd preserves agy's system-prompt prefix and cache hit rate.
       const sessionCwd = resumeId && input.binding?.cwd ? input.binding.cwd : workspaceRoot
       const opened = await proc.openSession({

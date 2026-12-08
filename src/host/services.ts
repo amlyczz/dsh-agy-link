@@ -401,6 +401,17 @@ export function createHostServices(ctx: Context, entryConfig: Record<string, unk
       // instead of firing before bind or during a held `agy_tool` replay cut.
       return enterHostStep(ctx, bridgeSteps, options, mcpServerKey(bridge.port), () => bridge.noteToolsChanged())
     },
+    waitForBridgeReady: (signal) => {
+      const pending = bridgeState.ready
+      if (bridgeState.bridge !== null || !pending || signal?.aborted) return Promise.resolve()
+      return new Promise<void>((resolve) => {
+        const done = () => { clearTimeout(timer); signal?.removeEventListener('abort', done); resolve() }
+        const timer = setTimeout(done, 2_000)
+        timer.unref?.()
+        signal?.addEventListener('abort', done, { once: true })
+        pending.then(done, done)
+      })
+    },
     bindBridgeRoute: (processRoute, stepRoute) => bridgeState.bridge?.bindProcessRoute(processRoute, stepRoute) ?? (() => {}),
     getAskBridge: () => (askBridgeState.server ? { url: askBridgeState.server.url, token: askBridgeState.server.token } : null),
     getConfig,

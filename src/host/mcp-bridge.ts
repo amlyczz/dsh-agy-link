@@ -374,6 +374,8 @@ export function acpMcpServer(bridge: McpBridge, route: string) {
 
 export interface BridgeRegistryState {
   bridge: McpBridge | null
+  /** In-flight startup promise so early turns wait briefly instead of running unscoped. */
+  ready?: Promise<void> | null
   restores: Array<() => void>
   doctorRestores?: Array<() => void>
   /** Optional host logger (schema-doctor wrap decisions are worth a line). */
@@ -424,6 +426,7 @@ export async function teardownBridgeState(state: BridgeRegistryState): Promise<v
   for (const undo of state.restores) undo()
   const bridge = state.bridge
   state.bridge = null
+  state.ready = null
   state.restores = []
   if (bridge !== null) {
     registeredFilesByBridge.delete(bridge)

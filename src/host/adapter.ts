@@ -215,6 +215,9 @@ export class AgyAdapter extends LlmAdapter {
   /** Effort, model, and aux-quota self-healing wrapper around streamAttempt (issue #67, PR #100). */
   override async *stream(options: GenerateOptions): AsyncIterable<StreamChunk> {
     let effective = options as AgyGenerateOptions
+    if (this.deps.getConfig().mcpBridge && this.deps.waitForBridgeReady) {
+      await this.deps.waitForBridgeReady(effective.signal)
+    }
     if (effective.purpose === 'compaction' && effective.sessionId !== undefined && this.deps.sessionPendingModel) {
       const pending = this.deps.sessionPendingModel(String(effective.sessionId))
       if (pending && pending !== '' && pending !== effective.model) {
