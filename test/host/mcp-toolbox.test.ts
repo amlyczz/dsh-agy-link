@@ -1,15 +1,10 @@
-// agy enforces a 20k toolbox ceiling by dropping the LARGEST tools, which are
-// often the host's core ones. The guard runs after the upstream trimming stages
-// and prunes non-core tools first, degrades to essential tools, then fails
-// closed instead of letting agy silently drop something it needs.
 import assert from 'node:assert/strict'
 import { describe, test } from 'node:test'
 import {
   DEFAULT_MCP_TOKEN_BUDGET,
   estimateMcpToolsTokens,
-  fitMcpToolboxOverflow,
+  fitMcpEagerTools,
   isCoreMcpTool,
-  isEssentialMcpTool,
 } from '../../src/host/mcp-toolbox.ts'
 
 const tool = (name: string, descriptionBytes: number) => ({
@@ -18,71 +13,19 @@ const tool = (name: string, descriptionBytes: number) => ({
   inputSchema: { type: 'object' as const, properties: {} },
 })
 
-describe('MCP toolbox overflow guard', () => {
-  test('a toolbox within budget is returned unchanged, in order', () => {
-    const tools = [tool('read', 40), tool('custom_tool', 40)]
-    const out = fitMcpToolboxOverflow(tools, 10_000)
-    assert.deepEqual(out.map(t => t.name), ['read', 'custom_tool'])
+describe('MCP eager toolbox budget', () => {
+  test('essential tools are selected first when the core schemas cannot all fit', () => {
+    const tools = [tool('web_search', 130), tool('read', 130), tool('bash', 130)]
+    const budget = estimateMcpToolsTokens(tools.slice(1))
+    const eager = fitMcpEagerTools(tools, budget)
+    assert.deepEqual(eager.map(t => t.name), ['read', 'bash'])
+    assert.ok(estimateMcpToolsTokens(eager) <= budget)
   })
 
-  test('non-core tools are pruned largest-first until the toolbox fits', () => {
-    const logs: string[] = []
-    const tools = [
-      tool('read', 200),
-      tool('huge_noncore', 30_000),
-      tool('small_noncore', 200),
-    ]
-    const out = fitMcpToolboxOverflow(tools, 6_000, m => logs.push(m))
-    assert.deepEqual(out.map(t => t.name), ['read', 'small_noncore'])
-    assert.match(logs.join('\n'), /pruned 1 non-core: huge_noncore/)
-  })
-
-  test('a core tool survives even when it is the largest', () => {
-    // `run_code` is the PTC entry point: pruning non-core must never take it.
-    const tools = [tool('run_code', 6_000), tool('huge_noncore', 40_000)]
-    const out = fitMcpToolboxOverflow(tools, 6_000)
-    assert.deepEqual(out.map(t => t.name), ['run_code'])
-  })
-
-  test('an oversized single core tool fails closed rather than shipping', () => {
-    const tools = [tool('run_code', 40_000), tool('small_noncore', 200)]
-    assert.throws(() => fitMcpToolboxOverflow(tools, 6_000), /AGY_MCP_BUDGET_EXCEEDED/)
-  })
-
-  test('only essential tools remain when pruning non-core is not enough', () => {
-    const logs: string[] = []
-    // `web_search` is core but not essential: pruning non-core cannot drop it,
-    // so the guard has to degrade to the essential set to fit.
-    const tools = [
-      tool('web_search', 60_000),
-      tool('read', 200),
-      tool('custom_a', 60_000),
-    ]
-    const out = fitMcpToolboxOverflow(tools, 1_000, m => logs.push(m))
-    assert.deepEqual(out.map(t => t.name), ['read'])
-    assert.match(logs.join('\n'), /degraded to essential 1 tools/)
-  })
-
-  test('an unfittable essential set fails closed with AGY_MCP_BUDGET_EXCEEDED', () => {
-    const tools = [tool('subagent', 60_000), tool('read', 60_000)]
-    assert.throws(
-      () => fitMcpToolboxOverflow(tools, 1_000),
-      (err: NodeJS.ErrnoException & { tokens?: number; limit?: number }) => {
-        assert.equal(err.message, 'AGY_MCP_BUDGET_EXCEEDED')
-        assert.equal(err.code, 'AGY_MCP_BUDGET_EXCEEDED')
-        assert.equal(err.limit, 1_000)
-        assert.ok(typeof err.tokens === 'number' && err.tokens > 1_000)
-        return true
-      },
-    )
-  })
-
-  test('a throwing logger never breaks the fit', () => {
-    const tools = [tool('read', 200), tool('huge_noncore', 30_000)]
-    assert.deepEqual(
-      fitMcpToolboxOverflow(tools, 6_000, () => { throw new Error('logger down') }).map(t => t.name),
-      ['read'],
-    )
+  test('an oversized essential tool leaves space for smaller tools', () => {
+    const tools = [tool('run_code', 60_000), tool('read', 200)]
+    assert.deepEqual(fitMcpEagerTools(tools, 1_000).map(t => t.name), ['read'])
+    assert.deepEqual(fitMcpEagerTools(tools, 20), [])
   })
 
   test('the estimator matches agy: ceil(utf8Bytes / 3) over compact JSON', () => {
@@ -92,12 +35,12 @@ describe('MCP toolbox overflow guard', () => {
     assert.ok(estimateMcpToolsTokens(tools, 'indent2') >= compact)
   })
 
-  test('core and essential classification covers host families', () => {
+  test('core classification uses the original name for host tools', () => {
     assert.equal(isCoreMcpTool(tool('read', 1)), true)
     assert.equal(isCoreMcpTool(tool('team_task_create', 1)), true)
     assert.equal(isCoreMcpTool(tool('custom_tool', 1)), false)
-    assert.equal(isEssentialMcpTool(tool('custom_tool', 1)), false)
-    assert.equal(isEssentialMcpTool(tool('sws_subagent', 1)), true)
+    assert.equal(isCoreMcpTool(tool('mcp_bash', 1)), false)
+    assert.equal(isCoreMcpTool({ ...tool('mcp_bash', 1), dshName: 'bash' }), true)
   })
 
   test('the default budget stays below the agy 20k hard ceiling', () => {

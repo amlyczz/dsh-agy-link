@@ -106,11 +106,11 @@ describe('Slice 4: Reverse MCP Bridge 4x hardening', () => {
     assert.equal(nodeProps.id?.type, 'string')
   })
 
-  it('attaches antigravity/alwaysLoad _meta and trims verbose descriptions under the 18k token ceiling without dropping any tool', () => {
+  it('trims verbose core schemas to keep them eager within the token budget', () => {
     const hugeDesc = 'Detailed tool documentation explaining every single edge case and parameter. '.repeat(40)
     const raw: McpToolDef[] = Array.from({ length: 40 }, (_, i) => ({
       name: `tool_${i}`,
-      dshName: `dsh.tool_${i}`,
+      dshName: `team_task_${i}`,
       description: hugeDesc,
       inputSchema: {
         type: 'object',
@@ -138,7 +138,7 @@ describe('Slice 4: Reverse MCP Bridge 4x hardening', () => {
     // (not the description-stubbing stage 2) is what must bring it under budget.
     const raw: McpToolDef[] = Array.from({ length: 60 }, (_, i) => ({
       name: `tool_${i}`,
-      dshName: `dsh.tool_${i}`,
+      dshName: `team_task_${i}`,
       description: `Tool ${i}: does a focused thing.`,
       inputSchema: {
         type: 'object',
@@ -173,6 +173,18 @@ describe('Slice 4: Reverse MCP Bridge 4x hardening', () => {
     assert.deepEqual(props.options?.required, ['depth'])
     assert.equal((props.options?.properties as Record<string, Record<string, unknown>>).depth?.default, 1)
     assert.equal('description' in (props.options?.properties as Record<string, Record<string, unknown>>).depth!, false)
+  })
+
+  it('keeps an oversized core schema callable when it cannot be preloaded', () => {
+    const tool: McpToolDef = {
+      name: 'read',
+      dshName: 'read',
+      description: 'Read a file',
+      inputSchema: { type: 'object', properties: { path: { type: 'string' } }, required: ['path'] },
+      _meta: { customFlag: 'keep-me' },
+    }
+    const logger = () => { throw new Error('logger down') }
+    assert.deepEqual(prepareMcpTools([tool], 20, 0, logger), [tool])
   })
 
   it('extracts MCP image + text content blocks when a tool returns images', () => {

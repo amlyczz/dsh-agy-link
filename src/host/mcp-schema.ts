@@ -1,17 +1,15 @@
-// Reverse MCP Bridge schema hardening for Google Antigravity (`agy`).
-//
-// `agy` validates MCP tool schemas with Go RE2, enforces a strict 20,000-token
-// toolbox ceiling (`ceil(utf8Bytes / 3)`, dropping the largest tools when over
-// budget), and hides large tools behind lazy-loading unless marked with
-// `_meta: { "antigravity/alwaysLoad": true }`.
-//
-// This pure module hardens DSH tool definitions so `agy`'s "building toolbox"
-// stage never crashes and no tool is silently dropped or hidden.
+/**
+ * [INPUT]: DSH tool schemas, AGY token estimates, and preload limits.
+ * [OUTPUT]: Gemini-compatible schemas and the complete MCP discovery catalog.
+ * [POS]: Schema preparation for the reverse bridge. See .spec/security-hardening.md.
+ * [PROTOCOL]: 变更时更新此头部，然后检查 CLAUDE.md
+ */
 
 import {
   DEFAULT_MCP_TOKEN_BUDGET as AGY_MCP_SAFE_TOKEN_BUDGET,
   estimateMcpToolsTokens,
-  fitMcpToolboxOverflow,
+  fitMcpEagerTools,
+  isCoreMcpTool,
 } from './mcp-toolbox.ts'
 
 export interface McpToolDef {
@@ -22,8 +20,10 @@ export interface McpToolDef {
   _meta?: Record<string, unknown>
 }
 
+const AGY_ALWAYS_LOAD_KEY = 'antigravity/alwaysLoad'
+
 export const AGY_ALWAYS_LOAD_META: Readonly<Record<string, boolean>> = {
-  'antigravity/alwaysLoad': true,
+  [AGY_ALWAYS_LOAD_KEY]: true,
 }
 
 const RE2_UNSUPPORTED_RE = /\(\?[=!<]|(^|[^\\])(?:\\\\)*\\[1-9]/
@@ -381,50 +381,24 @@ export function estimateToolWireBytes(tool: McpToolDef): number {
   )
 }
 
-function applyAlwaysLoadPolicy(tools: readonly McpToolDef[], alwaysLoadMaxBytes: number): McpToolDef[] {
-  const cap = Number.isFinite(alwaysLoadMaxBytes) && alwaysLoadMaxBytes > 0 ? Math.floor(alwaysLoadMaxBytes) : 0
-  return tools.map((t) => {
-    if (cap === 0 || estimateToolWireBytes(t) <= cap) {
-      return { ...t, _meta: { ...AGY_ALWAYS_LOAD_META, ...(t._meta ?? {}) } }
-    }
-    const { ['antigravity/alwaysLoad']: _dropped, ...restMeta } = t._meta ?? {}
-    const { _meta: _prevMeta, ...restTool } = t
-    return Object.keys(restMeta).length > 0 ? { ...restTool, _meta: restMeta } : restTool
-  })
+function deferMcpTool(tool: McpToolDef): McpToolDef {
+  const { _meta, ...restTool } = tool
+  const { [AGY_ALWAYS_LOAD_KEY]: _alwaysLoad, ...restMeta } = _meta ?? {}
+  return Object.keys(restMeta).length > 0 ? { ...restTool, _meta: restMeta } : restTool
 }
 
-/**
- * Sanitize every tool's schema, attach `_meta: { 'antigravity/alwaysLoad': true }`
- * (optionally omitting it for tools above `alwaysLoadMaxBytes` when > 0), and
- * progressively trim verbose descriptions if the serialized toolbox exceeds
- * `maxTokens` (default 18,000, safely under agy's 20,000 hard drop ceiling).
- */
-export function prepareMcpTools(
-  rawTools: readonly McpToolDef[],
-  maxTokens = AGY_MCP_SAFE_TOKEN_BUDGET,
-  alwaysLoadMaxBytes = 0,
-  log?: (message: string) => void,
-): McpToolDef[] {
-  let tools: McpToolDef[] = rawTools.map((t) => ({
-    ...t,
-    // `enforceArrayItems` is a post-condition, not a nicety: agy forwards these
-    // schemas to Google verbatim, and one array without `items` fails the whole
-    // turn with INVALID_ARGUMENT (see findArraysMissingItems).
-    inputSchema: enforceArrayItems(sanitizeMcpSchema(t.inputSchema)),
-    _meta: { ...AGY_ALWAYS_LOAD_META, ...(t._meta ?? {}) },
-  }))
-
-  if (estimateMcpToolsTokens(tools) <= maxTokens) return applyAlwaysLoadPolicy(tools, alwaysLoadMaxBytes)
+function fitCoreMcpTools(tools: McpToolDef[], maxTokens: number): McpToolDef[] {
+  if (estimateMcpToolsTokens(tools) <= maxTokens) return tools
 
   // Stage 1: strip `title` fields across schemas
   tools = tools.map((t) => ({ ...t, inputSchema: stripTitles(t.inputSchema) as Record<string, unknown> }))
-  if (estimateMcpToolsTokens(tools) <= maxTokens) return applyAlwaysLoadPolicy(tools, alwaysLoadMaxBytes)
+  if (estimateMcpToolsTokens(tools) <= maxTokens) return tools
 
   // Stage 1b: drop nested property prose, keep the tool + top-level descriptions
   // (issue #215). Recovers much more than stubbing every description, and the
   // parameters keep their names, types, enums and `required`.
   tools = tools.map((t) => ({ ...t, inputSchema: stripNestedDescriptions(t.inputSchema) as Record<string, unknown> }))
-  if (estimateMcpToolsTokens(tools) <= maxTokens) return applyAlwaysLoadPolicy(tools, alwaysLoadMaxBytes)
+  if (estimateMcpToolsTokens(tools) <= maxTokens) return tools
 
   // Stage 2: progressive description trimming (never drops any tool!)
   const caps = [320, 180, 100, 60, 32]
@@ -434,14 +408,41 @@ export function prepareMcpTools(
       description: t.description.length > cap ? t.description.slice(0, cap - 1).trimEnd() + '…' : t.description,
       inputSchema: trimDescriptions(t.inputSchema, cap) as Record<string, unknown>,
     }))
-    if (estimateMcpToolsTokens(tools) <= maxTokens) return applyAlwaysLoadPolicy(tools, alwaysLoadMaxBytes)
+    if (estimateMcpToolsTokens(tools) <= maxTokens) return tools
   }
 
-  // Final guard: Stage 1b/2 cannot shrink tool NAMES, and tool names alone can
-  // exceed the budget on a large catalogue. Keep every essential/core tool,
-  // stub the rest, and report AGY_MCP_BUDGET_EXCEEDED instead of letting agy
-  // silently drop tools at its own 20k ceiling.
-  return applyAlwaysLoadPolicy(fitMcpToolboxOverflow(tools, maxTokens, log), alwaysLoadMaxBytes)
+  return fitMcpEagerTools(tools, maxTokens)
+}
+
+/** Keep the full admitted catalog and budget only the tools AGY preloads. */
+export function prepareMcpTools(
+  rawTools: readonly McpToolDef[],
+  maxTokens = AGY_MCP_SAFE_TOKEN_BUDGET,
+  alwaysLoadMaxBytes = 0,
+  log?: (message: string) => void,
+): McpToolDef[] {
+  const cap = Number.isFinite(alwaysLoadMaxBytes) && alwaysLoadMaxBytes > 0 ? Math.floor(alwaysLoadMaxBytes) : 0
+  const catalog = rawTools.map((rawTool) => {
+    const tool = {
+      ...rawTool,
+      // Gemini rejects the whole request if an array is missing `items`.
+      inputSchema: enforceArrayItems(sanitizeMcpSchema(rawTool.inputSchema)),
+      _meta: { ...AGY_ALWAYS_LOAD_META, ...rawTool._meta },
+    }
+    return cap > 0 && estimateToolWireBytes(tool) > cap ? deferMcpTool(tool) : tool
+  })
+
+  const eager = catalog.filter(tool => tool._meta?.[AGY_ALWAYS_LOAD_KEY] === true)
+  if (estimateMcpToolsTokens(eager) <= maxTokens) return catalog
+
+  const core = fitCoreMcpTools(eager.filter(isCoreMcpTool), maxTokens)
+  const selected = new Map(core.map(tool => [tool.name, tool]))
+  try {
+    log?.(`[mcp] eager budget <= ${maxTokens} tokens: preloading ${core.length} of ${catalog.length} tools`)
+  } catch { /* logging must never break a turn */ }
+  return catalog.map(tool => tool._meta?.[AGY_ALWAYS_LOAD_KEY] === true
+    ? selected.get(tool.name) ?? deferMcpTool(tool)
+    : tool)
 }
 
 /** Extract MCP-compatible content blocks (text + image) when a tool returns image blocks. */
