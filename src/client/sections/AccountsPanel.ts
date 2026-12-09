@@ -336,8 +336,11 @@ interface CardHeaderCtx {
 
 function extractActionUrl(text?: string): string | undefined {
 	if (!text) return undefined;
-	const m = text.match(/https:\/\/[^\s)\]>.,;"']+/);
-	return m ? m[0] : undefined;
+	// Match full https URL (including dots in hostname/query) and strip only trailing sentence punctuation.
+	const m = text.match(/https:\/\/[^\s)\]>"']+/);
+	if (!m) return undefined;
+	const url = m[0].replace(/[.,;]+$/, '');
+	return url.length > 'https://'.length ? url : undefined;
 }
 
 function renderPlanTierBadge(t: Translator, tier: AccountPlanTier | undefined): unknown {

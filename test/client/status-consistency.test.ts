@@ -357,3 +357,50 @@ test('VALIDATION_REQUIRED summary refusal marks authRequired consistently and he
     rmSync(dir, { recursive: true, force: true })
   }
 })
+
+test('AccountsPanel preserves full https verification URL in validation badge href instead of truncating at first dot', () => {
+  const t = ((k: string) => k) as never
+  const now = Date.now()
+  const fullUrl = 'https://accounts.google.com/v3/signin/continue?plt=abc123&continue=https://developers.google.com/gemini-code-assist/auth/auth_success_gemini&sarp=1&scc=1&flowName=GlifWebSignIn&authuser'
+  const valAcc = {
+    id: 'acc_val',
+    alias: 'g98',
+    email: 'g98@example.com',
+    dir: '/tmp/g98',
+    enabled: true,
+    createdAt: 1,
+    cooldowns: {},
+    quotas: {},
+    authRequired: true,
+    authError: `VALIDATION_REQUIRED (${fullUrl})`,
+    quotaUnavailable: {
+      reason: 'validation_required',
+      since: now,
+      retryAfter: now + 60_000,
+      actionUrl: fullUrl,
+    },
+  }
+
+  const tree = JSON.stringify(AccountsPanel({
+    t,
+    pool: { mode: 'sequential', accounts: [valAcc], primaryAccountId: 'acc_other' } as never,
+    accounts: [valAcc] as never,
+    loadingAction: null,
+    proxyInputs: {},
+    setProxyInputs: () => {},
+    editingProxyId: null,
+    setEditingProxyId: () => {},
+    aliasInputs: {},
+    setAliasInputs: () => {},
+    editingAliasId: null,
+    setEditingAliasId: () => {},
+    expandedModels: {},
+    toggleExpand: () => {},
+    optimisticActiveByFamily: {},
+    warmupState: null,
+    handlers: noopHandlers,
+  }))
+
+  assert.ok(tree.includes(fullUrl), 'badge anchor href must preserve the full accounts.google.com verification URL')
+  assert.equal(tree.includes('"href":"https://accounts"'), false, 'must never truncate verification URL at the first dot')
+})
