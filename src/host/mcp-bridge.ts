@@ -1,3 +1,10 @@
+/**
+ * [INPUT]: DSH tool steps, bridge capabilities, scope, and allowlist.
+ * [OUTPUT]: Authorized tool discovery and dispatch over the loopback bridge.
+ * [POS]: Host transport for the reverse MCP bridge. See .spec/security-hardening.md.
+ * [PROTOCOL]: 变更时更新此头部，然后检查 CLAUDE.md
+ */
+
 import { bridgeAllows, projectBridgeTools, INTERNAL_TOOL_NAMES, toolNameBudget } from '../common/bridge-tools.ts'
 import type { PluginConfig } from '../common/types.ts'
 export { toMcpName } from '../common/bridge-tools.ts'
@@ -165,15 +172,7 @@ export function startMcpBridge(opts: {
             description: tool.description,
             inputSchema: { type: 'object', ...tool.parameters },
           }))
-        let tools
-        try {
-          tools = prepareMcpTools(rawTools, AGY_MCP_SAFE_TOKEN_BUDGET, opts.alwaysLoadMaxBytes?.() ?? 0, message => opts.log?.(message))
-        } catch (err) {
-          const budget = err as { code?: string; tokens?: number; limit?: number; tools?: number }
-          if (budget?.code !== 'AGY_MCP_BUDGET_EXCEEDED') throw err
-          sendJson(res, 503, { error: 'AGY_MCP_BUDGET_EXCEEDED', tokens: budget.tokens, limit: budget.limit, tools: budget.tools })
-          return
-        }
+        const tools = prepareMcpTools(rawTools, AGY_MCP_SAFE_TOKEN_BUDGET, opts.alwaysLoadMaxBytes?.() ?? 0, opts.log)
         // An empty list with no step binding is a capability state, not "every
         // tool was filtered": say so, so a client can tell the two apart
         // (issue #257). Carry the current epoch so `bridge.mjs` can park on

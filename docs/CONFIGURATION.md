@@ -99,7 +99,7 @@ Resolution order (highest first): `DSH_AGY_*` environment variable → runtime o
 | `askQuestionBridge` | `DSH_AGY_ASK_QUESTION_BRIDGE` | `true` | Bridge CLI `-p` `ask_question` (`PostToolUse` hook) and MCP `ask_user_question` directly to DSH's interactive `ctx.userQuestions` UI |
 | `hooksConfigPath` | `DSH_AGY_HOOKS_CONFIG_PATH` | `''` | Explicit agy `hooks.json` path (empty = `<agy home>/.gemini/config/hooks.json`) |
 | `mcpUseHostToolPolicy` | `—` | `false` | In `acp` + `host-only` bridge mode, let the live DSH step authorize its five native subagent tools. |
-| `mcpAlwaysLoadMaxBytes` | `DSH_AGY_MCP_ALWAYS_LOAD_MAX_BYTES` | `0` (disabled) | Opt-in per-tool serialized byte cap for `antigravity/alwaysLoad`. When `0`, every bridged tool is marked `alwaysLoad: true`. When positive (e.g. `600`), larger tools omit `alwaysLoad` so `agy` keeps them lazy (`call_mcp_tool`) instead of dropping them in setups that hit an ACP eager-tool limit |
+| `mcpAlwaysLoadMaxBytes` | `DSH_AGY_MCP_ALWAYS_LOAD_MAX_BYTES` | `0` (disabled) | Optional per-tool byte cap for `antigravity/alwaysLoad`. A positive value (e.g. `600`) keeps larger tools lazy. The bridge always applies its aggregate eager budget and keeps deferred tools discoverable via `call_mcp_tool`. Lazy loading for client-supplied ACP servers requires AGY 1.5.26 or later |
 
 Scope selection takes effect when the bridge is enabled. It applies to discovery, direct calls and the inner tools available to PTC. With an explicit allowlist, include both `run_code` and the inner tools you need. For bridged tools that share an AGY built-in name, the prompt names the session's MCP server and requires that route.
 
