@@ -1,5 +1,17 @@
 # Changelog
 
+## 0.6.152 (2026-12-09)
+
+### English
+
+- **Fix(quota, plan): distinguish Google AI Plus / Pro Trial and prevent stale third-party quota from resurrecting downgraded accounts (PR #309, thanks @Ronnoc).** ACP tier metadata now maps `g1-plus-tier` to `plus` and `g1-pro-tier` with `Trial` to `pro-trial`; ACP-verified Plus/Pro Trial resist conservative quota re-inference. Authoritative CLI/REST cleanup removes stale `anthropic` rows only when the snapshot is complete and explicitly omits Claude, while legacy top-level buckets, empty groups, partial CLI output, and unrecognized taxonomies preserve last-known-good data. Explicit group member lists take precedence over generic `3p` bucket names. ACP tier probes are negative-cached only after a real failed attempt, and an explicit downgrade-handled edge prevents repeated ACP resume/close churn on weekly-only accounts.
+- **Fix(client): preserve the full HTTPS verification URL in the account badge.** The URL extractor stopped at dots in hostnames/query strings and could truncate the actionable verification link. It now keeps the full URL and strips only trailing sentence punctuation.
+
+### 中文
+
+- **修复(quota / plan)：区分 Google AI Plus 与 Pro Trial，防止陈旧第三方配额把已降级账号重新判为付费（PR #309，感谢 @Ronnoc）。** ACP tier 元数据现在把 `g1-plus-tier` 映射为 `plus`，把带 `Trial` 的 `g1-pro-tier` 映射为 `pro-trial`；ACP 已验证的 Plus/Pro Trial 不再被保守配额推断覆盖。权威 CLI/REST 只有在快照完整且明确不含 Claude 时才清理陈旧 `anthropic` 行；旧版顶层 buckets、空分组、CLI 部分输出和未识别分类都保留 last-known-good。显式分组成员列表优先于通用 `3p` bucket 名称。ACP tier 探针只在真实失败后退避，显式降级边沿状态避免周配额账号反复 ACP resume/close。
+- **修复(client)：账号徽章保留完整 HTTPS 验证 URL。** URL 提取器过去会在主机名/查询串中的点处截断，导致可操作的验证链接不完整；现在保留完整 URL，只移除句尾标点。
+
 ## 0.6.151 (2026-12-09)
 
 ### English
