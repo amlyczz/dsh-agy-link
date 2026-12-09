@@ -29,6 +29,7 @@ import type { QuotaSummaryFailure } from './http.ts'
 import {
   buildFamilyQuotas,
   buildModelsCatalog,
+  keepDrainedWindows,
   parseBankedQuotaResets,
   type DiscoveredModelsResponse,
   type QuotaSummaryResponse,
@@ -353,7 +354,9 @@ export async function refreshAccountQuotaPipeline(
           })
         }
       }
-      deps.pool.updateAccountQuotas(account.id, cliFamilies, email)
+      // A cached CLI print (its background quota refresh can be cancelled at
+      // exit) must not raise a window that can only drain.
+      deps.pool.updateAccountQuotas(account.id, keepDrainedWindows(account.quotas, cliFamilies), email)
       return cliFamilies
     }
   }

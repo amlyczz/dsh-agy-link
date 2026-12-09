@@ -316,6 +316,50 @@ function fallbackFamilyRow(params: {
   )
 }
 
+/**
+ * Keep a lower 5h/weekly fraction while the window boundary is unchanged.
+ *
+ * A cached `agy /usage` print arrives re-stamped with a fresh updatedAt but
+ * older numbers: the CLI's background `retrieveUserQuotaSummary` refresh is
+ * cancelled when the print-mode process exits. A window can only drain until
+ * its reset time changes, so a higher value for the same boundary is stale by
+ * construction (same rule as `keptWeekly` above, applied at the pool merge).
+ */
+export function keepDrainedWindows(
+  prev: Partial<Record<ModelFamily, FamilyQuotaInfo>> | undefined,
+  incoming: Partial<Record<ModelFamily, FamilyQuotaInfo>>,
+): Partial<Record<ModelFamily, FamilyQuotaInfo>> {
+  const out: Partial<Record<ModelFamily, FamilyQuotaInfo>> = {}
+  for (const [family, next] of Object.entries(incoming) as [ModelFamily, FamilyQuotaInfo | undefined][]) {
+    if (!next) {
+      out[family] = next
+      continue
+    }
+    const before = prev?.[family]
+    if (!before) {
+      out[family] = next
+      continue
+    }
+    const merged = { ...next }
+    if (
+      sameQuotaWindow(before.weeklyResetTime, merged.weeklyResetTime) &&
+      typeof before.weeklyFraction === 'number' &&
+      (merged.weeklyFraction ?? 1) > before.weeklyFraction
+    ) {
+      merged.weeklyFraction = before.weeklyFraction
+    }
+    if (
+      sameQuotaWindow(before.resetTime, merged.resetTime) &&
+      typeof before.remainingFraction === 'number' &&
+      (merged.remainingFraction ?? 1) > before.remainingFraction
+    ) {
+      merged.remainingFraction = before.remainingFraction
+    }
+    out[family] = merged
+  }
+  return out
+}
+
 function ingestModelCatalog(params: {
   modelsCatalog: Record<string, DiscoveredModelEntry>
   prevQuotas: Partial<Record<ModelFamily, FamilyQuotaInfo>>
