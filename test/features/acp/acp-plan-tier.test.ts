@@ -728,12 +728,70 @@ test('REST authoritative summary without Anthropic clears stale row even when mo
     )
     assert.equal(
       summaryAuthoritativelyOmitsAnthropic(
-        { groups: [{ displayName: 'Gemini Models', buckets: [] }, { displayName: 'Partner Models', buckets: [] }] },
-        [{ displayName: 'Gemini Models', buckets: [] }, { displayName: 'Partner Models', buckets: [] }],
+        {
+          groups: [
+            { displayName: 'Gemini Models', buckets: [{ bucketId: 'gemini-weekly' }] },
+            { displayName: 'Partner Models', buckets: [{ bucketId: '3p-5h' }] },
+          ],
+        },
+        [
+          { displayName: 'Gemini Models', buckets: [{ bucketId: 'gemini-weekly' }] },
+          { displayName: 'Partner Models', buckets: [{ bucketId: '3p-5h' }] },
+        ],
       ),
       false,
-      'unrecognized group taxonomy never authoritatively omits anthropic',
+      'unrecognized group taxonomy (even with generic 3p bucket) never authoritatively omits anthropic',
     )
+    assert.equal(
+      summaryAuthoritativelyOmitsAnthropic(
+        { groups: [{ displayName: 'Gemini Models', buckets: [] }] },
+        [{ displayName: 'Gemini Models', buckets: [] }],
+      ),
+      false,
+      'empty-bucket groups fail completeness guard and never authoritatively omit anthropic',
+    )
+
+    // Regression: explicit GPT-only member list under legacy "Claude and GPT models" title
+    // with generic `3p-*` buckets must NOT be overridden back to Anthropic.
+    const gptOnlySummary = {
+      groups: [
+        {
+          displayName: 'Gemini Models',
+          description: 'Models within this group: Gemini 4 Hydrogen',
+          buckets: [{ bucketId: 'gemini-weekly', window: 'weekly', remainingFraction: 0.98, resetTime: weeklyReset }],
+        },
+        {
+          displayName: 'Claude and GPT models',
+          description: 'Models within this group: GPT-OSS 120B',
+          buckets: [
+            { bucketId: '3p-5h', window: '5h', remainingFraction: 0.9, resetTime: fiveHourReset },
+            { bucketId: '3p-weekly', window: 'weekly', remainingFraction: 0.95, resetTime: weeklyReset },
+          ],
+        },
+      ],
+    }
+    assert.equal(summaryHasAnthropicGroup(gptOnlySummary.groups), false, 'explicit GPT-only member list overrides generic 3p-* buckets')
+    assert.equal(summaryAuthoritativelyOmitsAnthropic(gptOnlySummary, gptOnlySummary.groups), true)
+
+    const accGptOnly = pool.createAccountSlot('rest-gpt-only')
+    pool.updateAccountQuotas(
+      accGptOnly.id,
+      {
+        google: { weeklyFraction: 0.99, updatedAt: now - 120_000 },
+        anthropic: priorAnthropic,
+      },
+      'gptonly@example.com',
+    )
+    const gptOnlyDeps: QuotaRefreshDeps = {
+      ...deps,
+      fetchUserInfo: async () => ({ email: 'gptonly@example.com' }),
+      fetchQuotaSummary: async () => gptOnlySummary,
+      getTokenFilePath: () => join(accGptOnly.dir, '.gemini', 'antigravity-cli', 'antigravity-oauth-token'),
+      detectEmailFromLogs: () => 'gptonly@example.com',
+    }
+    await refreshAccountQuotaPipeline(gptOnlyDeps, pool.getAccount(accGptOnly.id)!, false)
+    assert.equal(pool.getAccount(accGptOnly.id)?.quotas.anthropic, undefined, 'GPT-only member list + 3p-* buckets clears stale anthropic')
+    assert.ok(pool.getAccount(accGptOnly.id)?.quotas.openai, 'GPT-only member list retains openai quota')
 
     const accLegacy = pool.createAccountSlot('rest-legacy-buckets')
     pool.updateAccountQuotas(
