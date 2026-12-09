@@ -71,6 +71,7 @@ Google Cloud Code / Antigravity 风控网关会联合校验 TLS 指纹（Go `cry
 - **摘要被拒时没有可匹配的桶**：免费账号的 `retrieveUserQuotaSummary` 恒 403 PERMISSION_DENIED，`familyQuotas` 为空，于是旧 fallback 把**周读数写进了 5 小时行** —— 屏幕上就是「5 小时额度 100% · 周额度（空白）· 重置 11/30 22:46」外加一个 Pro 徽章，四者描述的都是账号根本没有的桶（实测 2026-11-23/24，主账号）。
 - **规则**：`ingestModelCatalog` 在「该族没有摘要行」时，若读数按上述判据是周窗口，就只写 `weeklyFraction`/`weeklyResetTime`，5 小时槽位保持「未知」；有真 5 小时读数（<6h）才写 5 小时行。摘要权威时行为不变（按 `sameQuotaWindow` 匹配）。
 - **已落盘的错行必须能自愈**：`undoWeeklyInFiveHourSlot()` 把「5 小时行里装着周窗口、且周行缺失或与该窗口同一时刻」的行搬回周行。否则 `mergeFallbackFamilyQuota` 会用它当「last-known-good」把错误和旧时间戳一起永久冻住（面板上的「数据停留在 …」正是这么来的）。
+- **同一窗口的配额分数只降不升（issue #327）**：`agy /usage` 在后台刷新被 print 模式退出取消时可能返回缓存旧值，解析层却会重新盖上 `updatedAt`。CLI 配额持久化前必须经 `keepDrainedWindows()`：reset 边界不变时保留较低的 5h `remainingFraction` 与周 `weeklyFraction`；新 reset 边界、更低传入值或无旧行正常接受。窗口内真实恢复/升级与既有周窗口规则一样等到下次 reset 才体现。
 - **套餐徽章必须与卡片一致**：`isStalePlanTier('pro', ev, quotaUnavailable)` —— 账号处于 `no_summary_access` 且**没有任何 5h 证据**时，持久化的 `pro` 与证据矛盾，按 Free 呈现。有 5h 读数的付费账号不受瞬时拒绝影响（`has5h` 仍成立）。
 
 ### 订阅档位判别（Free / Plus / Pro Trial / Pro / Ultra / Enterprise）：权威来源为 `agy acp` `_meta.antigravity.tier`（2026-11-24 / 2026-11-29 / 2026-12-07）

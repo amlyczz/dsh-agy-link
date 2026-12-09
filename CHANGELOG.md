@@ -1,5 +1,15 @@
 # Changelog
 
+## 0.6.153 (2026-12-10)
+
+### English
+
+- **Fix(quota): a cached CLI `/usage` print can no longer raise a draining 5h/weekly window (issue #327, PR #328, thanks @elexstra).** agy can serve stored quota numbers when its background `retrieveUserQuotaSummary` refresh is cancelled at print-mode exit. The plugin re-parsed those older values and stamped them with a fresh `updatedAt`, overwriting newer, lower fractions in `pool.json`. The CLI quota path now applies `keepDrainedWindows()` before persisting: when the reset boundary is unchanged, the lower existing 5h `remainingFraction` / weekly `weeklyFraction` wins; a new window, a lower incoming value, or a family without a prior row is accepted normally. The freshness stamp is still updated. As with the existing weekly guard, a genuine mid-window recovery/upgrade remains hidden until the next reset.
+
+### 中文
+
+- **修复(quota)：缓存的 CLI `/usage` 输出不能再抬高正在消耗的 5h/周窗口（issue #327、PR #328，感谢 @elexstra）。** agy 在 print 模式退出、后台 `retrieveUserQuotaSummary` 刷新被取消时，可能返回已存储的旧配额数字。插件重新解析后盖上新的 `updatedAt`，于是用较高旧值覆盖 `pool.json` 中较低的新值。现在 CLI 配额路径在持久化前应用 `keepDrainedWindows()`：reset 边界不变时，保留较低的 5h `remainingFraction` / 周 `weeklyFraction`；新窗口、更低的传入值、或没有旧行的 family 正常接受。新鲜度时间戳仍会更新。与既有周窗口规则一致，真正的窗口内恢复/升级会等到下次 reset 才体现。
+
 ## 0.6.152 (2026-12-09)
 
 ### English
