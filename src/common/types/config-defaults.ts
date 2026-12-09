@@ -72,6 +72,7 @@ export function defaultConfig(): PluginConfig {
     askQuestionBridge: true,
     hooksConfigPath: '',
     mcpUseHostToolPolicy: false,
+    mcpPtcDirectBypass: false,
     mcpAlwaysLoadMaxBytes: 0,
     rateLimitPerMinute: 0,
     autoFallbackModel: false,

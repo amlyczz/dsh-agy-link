@@ -220,6 +220,7 @@ export function resolveConfig(
     askQuestionBridge: asBool(get('askQuestionBridge')) ?? base.askQuestionBridge,
     hooksConfigPath: asString(get('hooksConfigPath')) ?? base.hooksConfigPath,
     mcpUseHostToolPolicy: asBool(get('mcpUseHostToolPolicy')) ?? base.mcpUseHostToolPolicy,
+    mcpPtcDirectBypass: asBool(get('mcpPtcDirectBypass')) ?? base.mcpPtcDirectBypass,
     mcpAlwaysLoadMaxBytes: (() => {
       const v = asNum(get('mcpAlwaysLoadMaxBytes'))
       return v !== undefined && v >= 0 ? Math.floor(v) : base.mcpAlwaysLoadMaxBytes
@@ -413,6 +414,10 @@ export function resolveConfig(
   if (env.DSH_AGY_MCP_ALWAYS_LOAD_MAX_BYTES !== undefined) {
     const cap = asNum(env.DSH_AGY_MCP_ALWAYS_LOAD_MAX_BYTES)
     if (cap !== undefined && cap >= 0) cfg.mcpAlwaysLoadMaxBytes = Math.floor(cap)
+  }
+  if (env.DSH_AGY_MCP_PTC_DIRECT_BYPASS !== undefined) {
+    const db = asBool(env.DSH_AGY_MCP_PTC_DIRECT_BYPASS)
+    if (db !== undefined) cfg.mcpPtcDirectBypass = db
   }
   if (env.DSH_AGY_MCP_CONFIG_PATH) cfg.mcpConfigPath = env.DSH_AGY_MCP_CONFIG_PATH
   if (env.DSH_AGY_MCP_CONFIG_SCOPE !== undefined) {

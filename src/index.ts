@@ -544,6 +544,7 @@ export function apply(ctx: Context, entryConfig: Record<string, unknown> = {}): 
             allowlist: () => getConfig().mcpToolAllowlist,
             scope: () => getConfig().mcpBridgeScope,
             alwaysLoadMaxBytes: () => getConfig().mcpAlwaysLoadMaxBytes,
+            ptcDirectBypass: () => getConfig().mcpPtcDirectBypass,
             resolveStep: token => services.bridgeSteps.resolve(token),
             ...mcpBridgeUserQuestionsOpts(ctx, { getConfig, resolveAgent: resolveSessionAgent, activeRun: (id) => adapter.activeRun(id) }),
             log,

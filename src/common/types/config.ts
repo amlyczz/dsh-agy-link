@@ -226,6 +226,15 @@ export interface PluginConfig {
   /** Let the DSH executor authorize its own session-scoped subagent tools. */
   mcpUseHostToolPolicy: boolean
   /**
+   * Opt-in single-tool direct bypass under PTC steps (default: false).
+   * Calls admitted non-`run_code` tools directly through `tools.execute`
+   * (reusing the same `allows`, `toolSet`/`toolStep`, initiator boundary,
+   * approval, and audit path) without wrapping in `run_code` or waiting on
+   * `runSerializedPtc`. Falls back once and latches if the host rejects
+   * direct calls with `only run_code is callable directly`.
+   */
+  mcpPtcDirectBypass: boolean
+  /**
    * Opt-in per-tool wire-byte cap for `antigravity/alwaysLoad` (0 = disabled, default).
    * When > 0, bridged tools whose serialized definition exceeds this cap omit
    * `antigravity/alwaysLoad` so agy keeps them lazy instead of dropping them.

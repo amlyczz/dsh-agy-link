@@ -13,6 +13,8 @@ import { readJsonBody } from './read-json-body.ts'
 import { AGY_MCP_SAFE_TOKEN_BUDGET, prepareMcpTools } from './mcp-schema.ts'
 import { resolveStepSchemas } from './mcp-ptc.ts'
 import { executeBridgeToolCall } from './mcp-bridge-dispatch.ts'
+import { BridgeTraceRecorder, makeBridgeAbortReason, type BridgeCallTraceRecord } from './mcp-bridge-trace.ts'
+export type { BridgeAbortSource, BridgeCallTimings, BridgeCallTraceRecord } from './mcp-bridge-trace.ts'
 import { agyConfigHome, agyMcpConfigPath, applySchemaDoctor, BRIDGE_SERVER_KEY, invalidateToolStateCaches, makeRegistryRestore, mcpRegistryTargets, mcpServerKey, sanitizeShimPath, syncStandaloneSchemaDoctor, writePrivateMcpFile } from './mcp-registry.ts'
 export { agyConfigHome, agyMcpConfigPath, mcpRegistryTargets, mcpServerKey } from './mcp-registry.ts'
 import { pruneBridgeEntries, pruneDeadBridgeEntries } from './mcp-registry-prune.ts'
@@ -67,6 +69,8 @@ export interface McpBridge {
   toolsEpoch(): number
   /** Bind a persistent process route token to the active step route for one turn. */
   bindProcessRoute(processRoute: string, stepRoute: string): () => void
+  /** Recent structured `/call` flight-recorder traces (bounded ring buffer). */
+  recentTraces(): BridgeCallTraceRecord[]
   close(): Promise<void>
 }
 
@@ -117,6 +121,12 @@ export function startMcpBridge(opts: {
   callRebindWaitMs?: number
   /** Bounded backoff delays (ms) when retrying `PTC_RUNTIME_CONFLICT` (issue #303). */
   ptcConflictRetryDelaysMs?: readonly number[]
+  /** Optional structured per-call flight-recorder observer. */
+  onTrace?: (record: BridgeCallTraceRecord) => void
+  /** Max entries retained by `bridge.recentTraces()` (default 200). */
+  maxTraceEntries?: number
+  /** Opt-in single-tool direct bypass under PTC-collapsed steps (default: false). */
+  ptcDirectBypass?: () => boolean
 }): Promise<McpBridge> {
   const toolPolicy = () => bridgeAllows(opts.scope?.() ?? 'all', opts.allowlist())
   const canDirectAsk = () => (opts.askQuestionBridge ? opts.askQuestionBridge() : true) && opts.userQuestions?.() !== undefined
@@ -132,6 +142,10 @@ export function startMcpBridge(opts: {
   }
   const token = randomBytes(24).toString('hex')
   const toolChanges = new ToolChangeHub()
+  const traceRecorder = new BridgeTraceRecorder({
+    ...(opts.maxTraceEntries !== undefined ? { maxEntries: opts.maxTraceEntries } : {}),
+    ...(opts.onTrace !== undefined ? { onTrace: opts.onTrace } : {}),
+  })
   const noteToolsChanged = (): void => toolChanges.noteChanged()
   const routeAliases = createProcessRouteAliases(noteToolsChanged)
   const bindProcessRoute = routeAliases.bind
@@ -183,7 +197,10 @@ export function startMcpBridge(opts: {
         return;
       }
       if (req.method === 'POST' && (url === '/call' || url === '/mcp/call')) {
+        const callStartedAt = Date.now()
+        const callStartedPerfMs = performance.now()
         const body = await readJsonBody(req, { maxBytes: opts.maxBodyBytes ?? MCP_MAX_BODY_BYTES })
+        const bodyReadMs = performance.now() - callStartedPerfMs
         if (body.tooLarge) {
           sendJson(res, 413, { error: 'request body too large' })
           return
@@ -198,9 +215,16 @@ export function startMcpBridge(opts: {
         // the next bind instead of failing a call the client already holds a
         // route for (issue #291). Bounded, and skipped when the bridge has no
         // step resolver at all.
+        let initialRebindWaitMs = 0
         if (opts.resolveStep) {
           // Re-resolve AFTER the body: a large payload lets a sibling cut the span (issue #297).
-          step = resolveBoundStep(); noStep = !step; if (noStep) { await waitForToolChange(toolChanges, res, opts.callRebindWaitMs ?? 1_500); step = resolveBoundStep(); noStep = !step }
+          step = resolveBoundStep(); noStep = !step
+          if (noStep) {
+            const waitStart = performance.now()
+            await waitForToolChange(toolChanges, res, opts.callRebindWaitMs ?? 1_500)
+            initialRebindWaitMs = performance.now() - waitStart
+            step = resolveBoundStep(); noStep = !step
+          }
         }
         const svc = opts.tools()
         if (!svc) {
@@ -225,9 +249,12 @@ export function startMcpBridge(opts: {
         // tool, the caller and the outcome - never the arguments, which may
         // carry file contents or secrets.
         const startedAt = Date.now()
-        const audit = (outcome: string): void => {
+        const audit = (outcome: string, detail?: string): void => {
           try {
-            opts.log?.('mcp call ' + dshName + ' [' + outcome + '] ' + (Date.now() - startedAt) + 'ms')
+            opts.log?.(
+              'mcp call ' + dshName + ' [' + outcome + '] ' + (Date.now() - startedAt) + 'ms'
+              + (detail ? ' ' + detail : ''),
+            )
           } catch {
             /* logging must never break the call */
           }
@@ -255,13 +282,13 @@ export function startMcpBridge(opts: {
           // `Cannot read properties of undefined (reading 'aborted')`.
           // Abort when the MCP client goes away so the tool can stop early.
           const controller = new AbortController()
-          const abortIfOpen = (): void => {
-            if (!res.writableEnded) controller.abort()
+          const abortIfOpen = (detail: string): void => {
+            if (!res.writableEnded && !controller.signal.aborted) {
+              controller.abort(makeBridgeAbortReason('http_client_abort', detail))
+            }
           }
-          req.once('aborted', abortIfOpen)
-          res.once('close', () => {
-            if (!res.writableEnded) controller.abort()
-          })
+          req.once('aborted', () => abortIfOpen('http request aborted by client'))
+          res.once('close', () => abortIfOpen('http response closed before end'))
           // PTC mode rejects model-direct tool calls. 0.2.1 gates that on a
           // per-call `parent` token, 0.2.2 on the execution source, so keep the
           // token only for a PTC surface: native calls must not carry it (a
@@ -298,6 +325,12 @@ export function startMcpBridge(opts: {
             callRebindWaitMs: opts.callRebindWaitMs ?? 1_500,
             ...(opts.ptcConflictRetryDelaysMs ? { ptcConflictRetryDelaysMs: opts.ptcConflictRetryDelaysMs } : {}),
             audit,
+            startedAt: callStartedAt,
+            startedPerfMs: callStartedPerfMs,
+            bodyReadMs,
+            initialRebindWaitMs,
+            traceRecorder,
+            ptcDirectBypass: opts.ptcDirectBypass?.() === true,
           })
           sendJson(res, out.status, out.body)
         } catch (e) {
@@ -326,6 +359,7 @@ export function startMcpBridge(opts: {
         noteToolsChanged,
         toolsEpoch: () => toolChanges.current(),
         bindProcessRoute,
+        recentTraces: () => traceRecorder.snapshot(),
         close: () => new Promise<void>((done) => {
           routeAliases.clear()
           toolChanges.releaseAll()

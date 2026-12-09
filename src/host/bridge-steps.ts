@@ -3,6 +3,7 @@ import { randomBytes } from 'node:crypto'
 import type { Context } from '@deepseek-ai/cordis'
 import type { GenerateOptions } from '@deepseek-ai/dsh-llm'
 import { drainPtcQueue, isPtcCollapsedSchemas, resolveStepSchemas, type PtcToolsServiceView } from './mcp-ptc.ts'
+import { makeBridgeAbortReason, type BridgeAbortSource } from './mcp-bridge-trace.ts'
 
 export type StepSchemas = NonNullable<GenerateOptions['tools']>
 export interface StepToolSet {
@@ -35,6 +36,15 @@ export interface BridgeStep extends AssemblyStep {
   schemas: StepSchemas
   /** Re-enter the host driver's initiator scope for this validated live step. */
   runInInitiator?: <T>(fn: () => T) => T
+  /** Flight-recorder correlation identifiers populated by `BridgeSteps.enter()`. */
+  stepId?: string
+  leaseId?: string
+  /** Raw turn-level abort signal (separate from lease-scoped `stop`). */
+  turnSignal?: AbortSignal
+  /** Lease-local stop signal (separate from `turnSignal`). */
+  stopSignal?: AbortSignal
+  /** True once a clean continuation handoff transferred the route to a newer step. */
+  isHandedOff?: () => boolean
 }
 
 /**
@@ -117,7 +127,7 @@ interface LeaseEntry {
   /** A later step took this lease over; it must not drain or abort the queue. */
   handedOff?: boolean
   /** `keepStepAlive` leaves the superseded step's execution signal intact. */
-  readonly release: (opts?: { keepStepAlive?: boolean }) => void
+  readonly release: (opts?: { keepStepAlive?: boolean; abortSource?: Exclude<BridgeAbortSource, 'none'>; abortDetail?: string }) => void
 }
 
 /** True when the step's tool set has already been disposed by the host. */
@@ -136,9 +146,17 @@ export class BridgeSteps {
   private readonly owners = new WeakMap<object, { key: string; token: string }>()
   private readonly leases = new WeakMap<object, LeaseEntry>()
   private readonly active = new Map<string, BridgeStep & { stop: AbortController }>()
+  private nextLeaseSeq = 0
 
-  private revoke(token: string): void {
-    this.active.get(token)?.stop.abort()
+  private revoke(
+    token: string,
+    abortSource: Exclude<BridgeAbortSource, 'none'> = 'lease_closed',
+    abortDetail = 'bridge route revoked',
+  ): void {
+    const active = this.active.get(token)
+    if (active && !active.stop.signal.aborted) {
+      active.stop.abort(makeBridgeAbortReason(abortSource, abortDetail))
+    }
     this.active.delete(token)
   }
 
@@ -149,7 +167,10 @@ export class BridgeSteps {
       const prevAssembly = this.assemblies.get(agent)
       const previous = this.owners.get(agent)
       if (previous && (prevAssembly?.signal !== signal || !sameAdmittedTools(prevAssembly, tools))) {
-        this.revoke(previous.token)
+        const reason = prevAssembly?.signal !== signal
+          ? { source: 'user_turn_abort' as const, detail: 'captured new turn signal' }
+          : { source: 'step_toolset_changed' as const, detail: 'admitted tool set changed across capture' }
+        this.revoke(previous.token, reason.source, reason.detail)
       }
       this.assemblies.set(agent, { agent, signal, ...tools })
     }
@@ -179,15 +200,9 @@ export class BridgeSteps {
     }
     const stop = new AbortController()
     const signal = AbortSignal.any([assembly.signal, stop.signal])
-    const step: BridgeStep & { stop: AbortController } = {
-      ...assembly,
-      schemas: options.tools ?? [],
-      signal,
-      stop,
-      ...(runInInitiator
-        ? { runInInitiator: <T>(fn: () => T): T => (signal.aborted ? fn() : runInInitiator(fn)) }
-        : {}),
-    }
+    const seq = ++this.nextLeaseSeq
+    const stepId = `step-${seq}`
+    const leaseId = `lease-${seq}`
     let token: string | undefined
     let heldUntil: Promise<void> | undefined
     let released = false
@@ -195,22 +210,46 @@ export class BridgeSteps {
       if (!handoff) return
       const prev = handoff
       handoff = undefined
-      prev.release({ keepStepAlive })
+      prev.release({
+        keepStepAlive,
+        abortSource: 'lease_closed',
+        abortDetail: 'superseding step closed without binding',
+      })
     }
-    const release = (opts?: { keepStepAlive?: boolean }) => {
+    const release = (opts?: { keepStepAlive?: boolean; abortSource?: Exclude<BridgeAbortSource, 'none'>; abortDetail?: string }) => {
       if (released) return
       released = true
       assembly.signal.removeEventListener('abort', onTurnAbort)
       const wasActive = token !== undefined && this.active.get(token) === step
+      const abortSource: Exclude<BridgeAbortSource, 'none'> = opts?.abortSource
+        ?? (assembly.signal.aborted ? 'user_turn_abort' : 'lease_closed')
+      const abortDetail = opts?.abortDetail
+        ?? (assembly.signal.aborted ? 'user turn aborted' : 'bridge lease released')
       // A clean continuation handoff hands in-flight calls to `assembly.signal`
       // instead of killing them (issue #282); every other release still aborts.
-      if (opts?.keepStepAlive !== true) stop.abort()
-      if (wasActive && token !== undefined) this.revoke(token)
+      if (opts?.keepStepAlive !== true && !stop.signal.aborted) {
+        stop.abort(makeBridgeAbortReason(abortSource, abortDetail))
+      }
+      if (wasActive && token !== undefined) this.revoke(token, abortSource, abortDetail)
       releaseHandoff()
       if (wasActive) onChange?.()
     }
-    const onTurnAbort = () => release()
+    const onTurnAbort = () => release({ abortSource: 'user_turn_abort', abortDetail: 'user turn aborted' })
     const entry: LeaseEntry = { stop, signal: assembly.signal, held: false, release }
+    const step: BridgeStep & { stop: AbortController } = {
+      ...assembly,
+      schemas: options.tools ?? [],
+      signal,
+      stop,
+      stepId,
+      leaseId,
+      turnSignal: assembly.signal,
+      stopSignal: stop.signal,
+      isHandedOff: () => entry.handedOff === true,
+      ...(runInInitiator
+        ? { runInInitiator: <T>(fn: () => T): T => (signal.aborted ? fn() : runInInitiator(fn)) }
+        : {}),
+    }
     this.leases.set(agent, entry)
     assembly.signal.addEventListener('abort', onTurnAbort, { once: true })
     const hold = (until: Promise<void>) => {
@@ -238,7 +277,7 @@ export class BridgeSteps {
       if (this.leases.get(agent) !== entry) throw new Error('The host step has been superseded')
       let owner = this.owners.get(agent)
       if (!owner || owner.key !== key) {
-        if (owner) this.revoke(owner.token)
+        if (owner) this.revoke(owner.token, 'step_owner_changed', 'bridge owner key changed')
         owner = { key, token: randomBytes(32).toString('hex') }
         this.owners.set(agent, owner)
       }
@@ -251,7 +290,7 @@ export class BridgeSteps {
       // `prevActive.stop` also drives in-flight `/call` execution signals, so a
       // clean continuation handoff must let those calls finish (issue #282).
       if (prevActive && prevActive !== step && !sameNames(prevActive.admittedNames ?? [], step.admittedNames ?? [])) {
-        prevActive.stop.abort()
+        prevActive.stop.abort(makeBridgeAbortReason('step_toolset_changed', 'admitted tool set changed across bind'))
       }
       releaseHandoff(true)
       onChange?.()

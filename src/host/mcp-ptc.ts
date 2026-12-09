@@ -58,8 +58,38 @@ export const DEFAULT_PTC_CONFLICT_RETRY_DELAYS_MS: readonly number[] = [40, 80, 
 
 const PTC_CONFLICT_RE = /PTC_RUNTIME_CONFLICT|persistent PTC does not accept concurrent runs/i
 const STALE_PTC_TOOL_RE = /\btools(?:\.[A-Za-z0-9_$]+|\[['"][^'"]+['"]\])\s+is not a function|unknown tool|Cannot read properties of undefined\s*\(reading\s+['"]?(?:tools|call)/i
+const HOST_PTC_ONLY_RE = /only\s+[`"']?run_code[`"']?\s+is callable directly|from inside a\s+[`"']?run_code[`"']?\s+program instead/i
 
 const ptcQueues = new WeakMap<object, Promise<void>>()
+const ptcDirectUnsupported = new WeakSet<object>()
+
+export function isDirectBypassLatchedUnsupported(owner: unknown): boolean {
+  return Boolean(owner && (typeof owner === 'object' || typeof owner === 'function') && ptcDirectUnsupported.has(owner as object))
+}
+
+export function latchDirectBypassUnsupported(owner: unknown): void {
+  if (owner && (typeof owner === 'object' || typeof owner === 'function')) {
+    ptcDirectUnsupported.add(owner as object)
+  }
+}
+
+export function resetDirectBypassLatch(owner: unknown): void {
+  if (owner && (typeof owner === 'object' || typeof owner === 'function')) {
+    ptcDirectUnsupported.delete(owner as object)
+  }
+}
+
+/**
+ * Match ONLY DSH's pre-dispatch PTC surface rejection (`only run_code is callable
+ * directly`). This check runs before `tools/pre-execute` and before any tool
+ * body executes, so falling back to `run_code` has zero side effects. Never
+ * matches permission denials, sandbox errors, or real tool execution errors.
+ */
+export function isHostPtcOnlyRejection(err: unknown, settled: unknown, text: string): boolean {
+  if (err !== undefined && HOST_PTC_ONLY_RE.test(err instanceof Error ? err.message : String(err))) return true
+  if (!settled || typeof settled !== 'object' || (settled as { isError?: boolean }).isError !== true) return false
+  return HOST_PTC_ONLY_RE.test(text)
+}
 
 function waitGateOrAbort(prev: Promise<void>, signal: AbortSignal): Promise<void> {
   if (signal.aborted) return Promise.reject(signal.reason ?? new Error('aborted'))
@@ -89,8 +119,10 @@ export async function runSerializedPtc<T>(
   owner: unknown,
   signal: AbortSignal,
   fn: () => Promise<T>,
+  onQueueWait?: (ms: number) => void,
 ): Promise<T> {
   if (!owner || (typeof owner !== 'object' && typeof owner !== 'function')) {
+    onQueueWait?.(0)
     return fn()
   }
   const key = owner as object
@@ -99,10 +131,21 @@ export async function runSerializedPtc<T>(
   const gate = new Promise<void>((resolve) => { release = resolve })
   const nextTail = prev.then(() => gate, () => gate)
   ptcQueues.set(key, nextTail)
+  const queueStart = performance.now()
+  let waitRecorded = false
+  const recordWait = (): void => {
+    if (waitRecorded) return
+    waitRecorded = true
+    onQueueWait?.(performance.now() - queueStart)
+  }
   try {
     await waitGateOrAbort(prev, signal)
+    recordWait()
     if (signal.aborted) throw signal.reason ?? new Error('aborted')
     return await fn()
+  } catch (err) {
+    recordWait()
+    throw err
   } finally {
     release()
     if (ptcQueues.get(key) === nextTail) ptcQueues.delete(key)
@@ -195,8 +238,9 @@ export function resolveBridgeCallTarget(
   step: PtcStepLike | undefined,
   targetName: string,
   targetArgs: unknown,
+  opts?: { directBypass?: boolean },
 ): { name: string; args: unknown } {
-  if (!step || targetName === 'run_code' || !isPtcCollapsedSchemas(step.schemas)) {
+  if (!step || targetName === 'run_code' || !isPtcCollapsedSchemas(step.schemas) || opts?.directBypass === true) {
     return { name: targetName, args: targetArgs ?? {} }
   }
   const runCodeDesc = step.schemas.find(t => t.name === 'run_code')?.description ?? ''
