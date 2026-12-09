@@ -91,7 +91,7 @@ export const ptBR: AgyDictionary = {
   'account.collapsedCoolingHint': ' ({families} em espera)',
   'account.poolHeading': 'Pool de contas ({count})',
   'account.removed': 'Conta removida: {alias}',
-  'plan.ultra': 'Ultra', 'plan.pro': 'Pro', 'plan.free': 'Grátis', 'plan.enterprise': 'Enterprise',
+  'plan.ultra': 'Ultra', 'plan.pro': 'Pro', 'plan.pro-trial': 'Pro Trial', 'plan.plus': 'Plus', 'plan.free': 'Grátis', 'plan.enterprise': 'Enterprise',
   'quota.modelPaused': 'Modelo pausado', 'quota.fiveHour': 'Cota de 5 horas', 'quota.weekly': 'Cota semanal', 'quota.refreshed': 'Cota atualizada', 'quota.refreshStarted': 'Sincronizando a cota — os números atualizam em breve', 'quota.windowReset': 'Redefinida · disponível', 'quota.windowResetStale': 'janela já redefinida · dados de {time}',
   'quota.unactivated': 'Não ativada',
   'quota.unactivatedTitle': 'Não ativada · aqueça para iniciar',

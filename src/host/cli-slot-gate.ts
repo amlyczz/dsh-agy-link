@@ -84,7 +84,7 @@ export async function probeCliUsageWithGate(opts: {
   poolDir?: string
   cliSlotHoldsAccount: (account: ManagedAccount) => Promise<boolean>
   prepareCliToken: (account: ManagedAccount, withSlotSync?: boolean) => Promise<boolean>
-}): Promise<{ families: ReturnType<typeof usageGroupsToFamilies>; groups: readonly AgyUsageGroup[]; bankedResets?: BankedQuotaReset[] } | null> {
+}): Promise<{ families: ReturnType<typeof usageGroupsToFamilies>; groups: readonly AgyUsageGroup[]; bankedResets?: BankedQuotaReset[]; authoritative?: boolean } | null> {
   if (!opts.bin) return null
   const result = await runWithCliSlotGate({
     account: opts.account,
@@ -108,6 +108,7 @@ export async function probeCliUsageWithGate(opts: {
     families: usageGroupsToFamilies(result.groups),
     groups: result.groups,
     ...(result.bankedResets !== undefined ? { bankedResets: result.bankedResets } : {}),
+    ...(result.authoritative !== undefined ? { authoritative: result.authoritative } : {}),
   }
 }
 

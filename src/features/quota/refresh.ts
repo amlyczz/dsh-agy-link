@@ -23,7 +23,7 @@ import {
 } from '../../common/pool-types.ts'
 import { hasPaidFiveHourEvidence } from '../../common/plan-tier.ts'
 import { QUOTA_FREE_TIER_RETRY_MS, QUOTA_LICENSE_RETRY_MS, QUOTA_SUMMARY_REFUSED_RETRY_MS } from '../../common/timeouts.ts'
-import { shouldReleaseOrphanedCooldown, summaryHasArgonGroup } from '../../domain/quota/buckets.ts'
+import { shouldReleaseOrphanedCooldown, summaryAuthoritativelyOmitsAnthropic, summaryHasArgonGroup } from '../../domain/quota/buckets.ts'
 import { inferAccountPlanTier, type PlanTierGroupLike } from '../../domain/quota/tier.ts'
 import type { QuotaSummaryFailure } from './http.ts'
 import {
@@ -120,14 +120,63 @@ export interface QuotaRefreshDeps {
   summaryFailure?(): QuotaSummaryFailure | null
   /** Raw CLI `/usage` groups from the most recent readCliUsageFamilies call. */
   lastCliUsageGroups?(): readonly PlanTierGroupLike[] | undefined
-  /** Active ACP tier probe for manual sync, first-time paid verification, and periodic re-verification. */
-  readCliPlanTier?(account: ManagedAccount): Promise<AccountPlanTier | null>
+  /** True when the most recent CLI `/usage` result came from structured JSON (not a text-table fallback). */
+  lastCliUsageAuthoritative?(): boolean | undefined
+  /** Active ACP tier probe for manual sync, first-time verification, and periodic re-verification. */
+  readCliPlanTier?(account: ManagedAccount, force?: boolean): Promise<AccountPlanTier | null>
   /**
    * True when an ACP-verified tier should be checked again (its re-verify
    * window has elapsed — issue #250). Absent, a verified tier is final until a
    * manual sync.
    */
   planTierReverifyDue?(account: ManagedAccount): boolean
+  /** True when background ACP probing is suppressed by per-account or capability negative cache. */
+  planTierProbeSuppressed?(account: ManagedAccount): boolean
+  /** True when `account` has already been ACP-verified in this host process. */
+  planTierVerifiedInProcess?(account: ManagedAccount): boolean
+  /** True when a paid -> weekly-only downgrade probe already settled for `account` since the last paid `/usage`. */
+  planTierDowngradeHandled?(account: ManagedAccount): boolean
+  /** Update the explicit downgrade-probe handled state for `account`. */
+  setPlanTierDowngradeHandled?(account: ManagedAccount, handled: boolean): void
+  /** Record that an ACP probe returned `null` so subsequent background polls back off. */
+  notePlanTierProbeFailed?(account: ManagedAccount): void
+}
+
+/**
+ * True when an account persisted as ACP `'pro'` by an older release shows the
+ * Hydrogen-only + no-3P `/usage` shape of `Google AI Pro · Trial`, warranting a
+ * one-time re-check instead of waiting up to 24h for the daily re-verify window.
+ */
+function looksLikeLegacyProTrial(
+  account: ManagedAccount,
+  cliFamilies: Partial<Record<ModelFamily, FamilyQuotaInfo>>,
+  cliGroups?: readonly PlanTierGroupLike[],
+): boolean {
+  if (account.planTier !== 'pro' || account.planTierSource !== 'acp') return false
+  if (cliFamilies.anthropic !== undefined) return false
+  const geminiDesc = (
+    cliFamilies.google?.description
+    ?? cliGroups?.find((g) => `${g.name ?? g.displayName ?? ''} ${g.description ?? ''}`.toLowerCase().includes('gemini'))?.description
+    ?? ''
+  ).toLowerCase()
+  return geminiDesc.includes('hydrogen') && !/\b(?:neon|carbon|argon|orchestrator)\b/.test(geminiDesc)
+}
+
+/**
+ * True when a CLI `/usage` response is a complete structured snapshot (not a
+ * truncated plain-text fallback or partial family map), making it safe to
+ * delete a previously cached `anthropic` row whose group disappeared.
+ */
+function isCompleteCliUsageSnapshot(
+  cliFamilies: Partial<Record<ModelFamily, FamilyQuotaInfo>>,
+  cliGroups: readonly PlanTierGroupLike[] | undefined,
+  authoritative: boolean | undefined,
+): boolean {
+  if (authoritative === false) return false
+  if (!cliGroups || cliGroups.length === 0) return false
+  if (cliFamilies.google === undefined) return false
+  if ((cliFamilies.google.description?.trim() ?? '') === '') return false
+  return cliGroups.every((g) => Array.isArray(g.buckets) && g.buckets.length > 0)
 }
 
 /** Map the HTTP verdict onto the account-level marker. */
@@ -240,6 +289,11 @@ export async function refreshAccountQuotaPipeline(
         }
         deps.pool.forgetDedicatedGroup(account.id, 'argon')
       }
+      const cliGroups = deps.lastCliUsageGroups?.()
+      const cliComplete = isCompleteCliUsageSnapshot(cliFamilies, cliGroups, deps.lastCliUsageAuthoritative?.())
+      if (cliComplete && !cliFamilies.anthropic && account.quotas?.anthropic !== undefined) {
+        deps.pool.clearQuotaFamily(account.id, 'anthropic')
+      }
       if (!cliFamilies.openai && account.quotas?.openai !== undefined) {
         deps.pool.clearQuotaFamily(account.id, 'openai')
       }
@@ -250,33 +304,54 @@ export async function refreshAccountQuotaPipeline(
       // unreachable · data from <old time>" while the stored quotas kept
       // advancing (issue #151).
       deps.pool.clearQuotaUnavailable(account.id)
-      const cliGroups = deps.lastCliUsageGroups?.()
       const cliTier = inferAccountPlanTier({
         groups: cliGroups,
         quotas: cliFamilies,
       })
-      const isKnownFree =
-        account.planTier === 'free' && cliTier !== 'pro' && cliTier !== 'enterprise' && cliTier !== 'ultra'
-      const tierUpgradedFromFree = account.planTier === 'free' && (cliTier === 'pro' || cliTier === 'enterprise')
+      const starterLike = account.planTier === 'free' || account.planTier === 'plus'
+      const tierUpgradedFromStarter = starterLike && (cliTier === 'pro' || cliTier === 'enterprise')
+      if (cliTier === 'pro' || cliTier === 'enterprise') {
+        deps.setPlanTierDowngradeHandled?.(account, false)
+      }
+      const downgradeAlreadyHandled =
+        deps.planTierDowngradeHandled !== undefined
+          ? deps.planTierDowngradeHandled(account)
+          : deps.planTierVerifiedInProcess?.(account) === true
+      const tierDowngradedFromPaid =
+        cliComplete
+        && !starterLike
+        && account.planTier !== undefined
+        && cliTier === 'free'
+        && !downgradeAlreadyHandled
+      const legacyProTrialRecheck =
+        looksLikeLegacyProTrial(account, cliFamilies, cliGroups)
+        && deps.planTierVerifiedInProcess?.(account) !== true
+      const probeSuppressed = !force && deps.planTierProbeSuppressed?.(account) === true
       const shouldProbeAcpTier =
         deps.readCliPlanTier !== undefined
         && account.planTierOverride === undefined
-        && (force || !isKnownFree)
+        && !probeSuppressed
         && (force
-          || tierUpgradedFromFree
-          || (account.planTierSource !== 'acp' && cliTier === 'pro')
-          || (account.planTierSource === 'acp'
-            && (deps.planTierReverifyDue?.(account) === true
-              || (cliTier === 'free' && account.planTier !== 'free'))))
+          || tierUpgradedFromStarter
+          || tierDowngradedFromPaid
+          || legacyProTrialRecheck
+          || (account.planTierSource !== 'acp' && cliTier !== undefined)
+          || (account.planTierSource === 'acp' && deps.planTierReverifyDue?.(account) === true))
       const acpTier = shouldProbeAcpTier
-        ? await deps.readCliPlanTier!(account).catch(() => null)
+        ? await deps.readCliPlanTier!(account, force).catch(() => null)
         : null
       if (acpTier !== null && acpTier !== undefined) {
         deps.pool.setAccountPlanTier?.(account.id, acpTier, 'acp')
-      } else if (cliTier !== undefined) {
-        deps.pool.setAccountPlanTier?.(account.id, cliTier, 'inferred', {
-          allowDowngrade: account.planTierSource !== 'acp' && (cliGroups?.length ?? 0) > 0,
-        })
+        if (cliComplete && cliTier === 'free') {
+          deps.setPlanTierDowngradeHandled?.(account, acpTier !== 'free' && acpTier !== 'plus')
+        }
+      } else {
+        if (shouldProbeAcpTier) deps.notePlanTierProbeFailed?.(account)
+        if (cliTier !== undefined) {
+          deps.pool.setAccountPlanTier?.(account.id, cliTier, 'inferred', {
+            allowDowngrade: account.planTierSource !== 'acp' && (cliGroups?.length ?? 0) > 0,
+          })
+        }
       }
       deps.pool.updateAccountQuotas(account.id, cliFamilies, email)
       return cliFamilies
@@ -442,6 +517,12 @@ export async function refreshAccountQuotaPipeline(
         deps.pool.clearCooldown(account.id, 'argon')
       }
       deps.pool.forgetDedicatedGroup(account.id, 'argon')
+    }
+    if (summaryAuthoritative && summaryAuthoritativelyOmitsAnthropic(summary, summaryGroups)) {
+      delete familyQuotas.anthropic
+      if (account.quotas?.anthropic !== undefined) {
+        deps.pool.clearQuotaFamily(account.id, 'anthropic')
+      }
     }
     if (familyQuotas.openai === undefined && account.quotas?.openai !== undefined) {
       deps.pool.clearQuotaFamily(account.id, 'openai')

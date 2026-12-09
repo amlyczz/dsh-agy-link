@@ -73,20 +73,36 @@ Google Cloud Code / Antigravity 风控网关会联合校验 TLS 指纹（Go `cry
 - **已落盘的错行必须能自愈**：`undoWeeklyInFiveHourSlot()` 把「5 小时行里装着周窗口、且周行缺失或与该窗口同一时刻」的行搬回周行。否则 `mergeFallbackFamilyQuota` 会用它当「last-known-good」把错误和旧时间戳一起永久冻住（面板上的「数据停留在 …」正是这么来的）。
 - **套餐徽章必须与卡片一致**：`isStalePlanTier('pro', ev, quotaUnavailable)` —— 账号处于 `no_summary_access` 且**没有任何 5h 证据**时，持久化的 `pro` 与证据矛盾，按 Free 呈现。有 5h 读数的付费账号不受瞬时拒绝影响（`has5h` 仍成立）。
 
-### Pro / Ultra 判别：配额不区分支档，权威来源为 `agy acp` `_meta.antigravity.tier`（2026-11-24 / 2026-11-29）
+### 订阅档位判别（Free / Plus / Pro Trial / Pro / Ultra / Enterprise）：权威来源为 `agy acp` `_meta.antigravity.tier`（2026-11-24 / 2026-11-29 / 2026-12-07）
 
 实测结论（agy 1.5.15–1.5.18）：
 
 - **所有付费账号的 Gemini 组 description 都枚举 `… Gemini 4 Argon …`**，且 `groups` 里没有独立的 Argon 组；所有账号的模型目录也都列出 argon 模型。于是「description 含 argon / 目录含 argon 模型 ⇒ Ultra（折叠共享池）」这条判据对 **Pro 与 Ultra 同样为真**，把 6 个 Pro 账号全部标成了 Ultra（用户报告：「我大多数都是 pro」）。
-- `/usage` 的 JSON 与 REST 配额接口仍不含任何 tier 字段；本机也没有持久化的用户档位（`jetski_state.pbtxt` 只有 onboarding 状态）。
+- `/usage` 的 JSON 与 REST 配额接口仍不含任何 tier 字段；且 **Free** 与 **Plus** 的 `/usage` 返回完全一致（均为周配额、`Gemini 4 Hydrogen`、无 3P 分组），**Pro · Trial** 亦仅有 `Gemini 4 Hydrogen`、无 3P 分组；本机也没有持久化的用户档位（`jetski_state.pbtxt` 只有 onboarding 状态）。
 - `loadCodeAssist`（cloudcode-pa）在外部直调或缺少 scope 时不能作为节点侧依据，且消费级凭据的 `:fetchLicenses` 在直连时返回 403/404，**绝不在 Node.js 侧直调 `loadCodeAssist` / `fetchLicenses`**。
-- **权威来源（2026-11-29 实测 agy 1.5.18）**：官方 `agy acp` 二进制在 `initialize` 声明 `agentCapabilities._meta.antigravity.tier: true`，并在 `session/new`、`session/resume`、`session/load` 响应中直接返回 `_meta.antigravity.tier`（含 Google Family Group 共享的 Ultra 账号 `q98` → `{"id":"g1-ultra-tier","name":"Google AI Ultra"}`；普通 Pro 账号 `god` → `{"id":"g1-pro-tier","name":"Google AI Pro"}`）。
-- **零风险采集与持久化规则**：
+- **权威来源（实测 agy 1.5.18）**：官方 `agy acp` 二进制在 `initialize` 声明 `agentCapabilities._meta.antigravity.tier: true`，并在 `session/new`、`session/resume`、`session/load` 响应中直接返回 `_meta.antigravity.tier`：`parseAcpPlanTier()` 映射为：
+  - `g1-ultra-tier` / `Google AI Ultra` → `'ultra'`
+  - `g1-pro-tier` / `Google AI Pro` → `'pro'`
+  - `g1-pro-tier` + `name`（或 `id`）含 `Trial`（如 `Google AI Pro · Trial`）→ `'pro-trial'`
+  - `g1-plus-tier`（即使 `name` 为 `Antigravity Starter Quota`）→ `'plus'`
+  - `free-tier` / `legacy` → `'free'`
+  - `enterprise` / `business` / `workspace` / `paygo` / `gcp-*` → `'enterprise'`
+- **零风险采集、陈旧 3P 清理与持久化规则**：
   1. **被动零成本采集**：`AcpProcess.openSession()` 从每次 `session/new` / `session/resume` / `session/load` 响应中解析 `parseAcpPlanTier(r)`；在 `runAcpAttempt()` 通过 Gate 2 身份核验（`assertIdentity`）后，写入 `pool.setAccountPlanTier(account.id, tier, 'acp')`，记录 `planTierSource: 'acp'`。
-  2. **主动 ACP 探针（`src/host/agy-acp-tier.ts`）**：`readAgyAcpPlanTier()` 遵循与 `/usage` 相同的 SSH 隔离 / Windows 凭据槽锁门控（绝不调用 ACP `authenticate`，绝不弹浏览器），仅经 `initialize` → `session/list` → `session/resume`（无可用会话时回退 `session/new`）→ `session/close` 获取 `_meta.antigravity.tier`。在 `/usage` 之后**串行**触发，触发条件为：用户手动点击「同步」（`force = true`）**或**付费账号首次校验（`account.planTierSource !== 'acp' && cliTier === 'pro'`，且未设置 `planTierOverride`）。
-  3. **防误判与防覆盖不变量**：无 `planTierSource === 'acp'` 佐证的历史持久化 `planTier: 'ultra'` 仍由 `isStalePlanTier()` 判为过期并重算回 `'pro'`（保留原防伪规则）；一旦 `planTierSource === 'acp'` 落地，常规配额轮询的保守 `'pro'`/`'free'` 推断（`resolvePlanTierMutation(..., 'inferred')`）不得在缺少 `no_summary_access`（或明确 `allowDowngrade`）时降级或抹除 `planTierSource`，多宿主并发写入时 `PoolStore.persist()` 三方合并同步采纳更新的 `'acp'` 档位；账号被外部换号重登（`resetAccountIdentity`）或明确降级为免费版（`no_summary_access` 且无 5h 证据）时清除 `planTierSource`。此外，CLI `/usage` 与摘要 `groups[]` 中的 5h 桶仅剔除 Unix 纪元零值哨兵（`1970-01-01`，#143），绝不把闲置付费账号满血 5h（`100%`、约 5h 后重置）误判成 Free 占位符；无 `groups` 的纯快照占位判定（`isUnmetered5hPlaceholder`）必须锚定 `updatedAt`（缺省时回退 `now`），防止随时间推移从 Free 漂移回 Pro 再被轮询打回。
-- **用户手动指定档位**（`planTierOverride` + `/agy plan <id|alias> <pro|ultra|free|enterprise|auto>`，`src/host/commands/pool.ts`）仍拥有最高优先级，不受自动推断与 ACP 探测覆盖。
-- 锚点：`test/domain/plan-tier-and-duplicates.test.ts`、`test/features/acp/acp-plan-tier.test.ts`、`test/features/quota/quota-weekly-window-filing.test.ts`。
+  2. **主动 ACP 探针与负缓存（`src/host/agy-acp-tier.ts`、`src/host/plan-tier-reverify.ts`）**：`readAgyAcpPlanTier()` 遵循与 `/usage` 相同的 SSH 隔离 / Windows 凭据槽锁门控（绝不调用 ACP `authenticate`，绝不弹浏览器），仅经 `initialize` → `session/list` → `session/resume`（无可用会话时回退 `session/new`）→ `session/close` 获取 `_meta.antigravity.tier`。在 `/usage` 之后**串行**触发，触发条件为（未设置 `planTierOverride` 时）：
+     - 用户手动点击「同步」（`force = true`，绕过负缓存）；
+     - 尚未做过 ACP 校验的账号（`account.planTierSource !== 'acp' && cliTier !== undefined`，首次校验区分 Free / Plus / Pro Trial / Pro / Ultra）；
+     - 起步档（`free`/`plus`）与付费档之间发生升降级信号（`tierUpgradedFromStarter` / `tierDowngradedFromPaid`）；
+     - 历史版本已持久化为 ACP `'pro'` 但 `/usage` 呈 Hydrogen-only 且无 `anthropic` 组的账号执行**进程内一次性复核**（及时将旧 `Pro Trial` 从 `pro` 迁移为 `pro-trial`，无需等满 24h）；
+     - 已 ACP 校验账号到达 24h 复核窗口（`ACP_TIER_REVERIFY_MS`）。
+     - **失败负缓存**：仅当实际拉起 `agy acp` 探针并返回 `null`（网络/超时/无字段）时，经 `onProbeFailed` 按账号写入 `ACP_TIER_FAIL_RETRY_MS`（6 小时）负缓存——门控跳过、凭据槽锁竞争或缺失二进制绝不触发 6 小时抑制；若 `initialize` 缺少 `agentCapabilities._meta.antigravity.tier: true`，按 CLI 二进制/版本能力键写入 24 小时能力级负缓存。后台轮询在负缓存窗口内跳过探测，绝不每小时重复拉起失败子进程；手动同步（`force = true`）绕过负缓存，探测成功（`markVerified`）立即同时清除该账号失败负缓存与对应能力级负缓存。
+  3. **陈旧 `anthropic` 清理与按新鲜度裁决**：
+     - **REST 路径**：以显式、完整（每组均含非空 `buckets`）且可识别的权威 `summary.groups` 为事实源（`summaryAuthoritativelyOmitsAnthropic(summary, summaryGroups)`）。当 `thirdPartyFamiliesForGroup()` 给出非空显式成员列表时以该列表为唯一准绳（绝不用通用 `3p-*` bucket 标记覆盖 GPT-only 成员列表）；仅在组元数据无族信息时回退检查显式 `claude`/`anthropic` bucket 标记。当且仅当权威 `summary.groups` 全部完整可识别且不含 `anthropic` 时，`refreshAccountQuotaPipeline()` 同步删除模型回退合成的 `familyQuotas.anthropic` 并调用 `clearQuotaFamily(account.id, 'anthropic')`；摘要失败/缺失（`summary: null`）、空桶组、旧版顶层 `summary.buckets` 合成组或未识别分组分类均保留既有 `anthropic` 缓存。
+     - **CLI 路径**：仅当 `/usage` 为完整结构化 JSON 快照（`authoritative !== false`、存在带非空 `description` 的 `google` 组且每个组均含桶）且省略 `anthropic` 时才清理陈旧 `anthropic` 行；纯文本表回退或残缺/截断快照必须保留原 `anthropic` 缓存，避免误判无 Claude 能力或触发 ACP 会话轮换。降级 ACP 探针通过显式 `downgradeHandled` 边沿状态控制（付费 `/usage` 重新复位、ACP 确认仍属付费档后置位），避免同周期反复探测。
+     - 无 `groups` 时（如 `resolveAccountPlanTier()` 仅读持久化 `acc.quotas`），`collectPlanTierEvidence()` **按 `updatedAt` 新鲜度裁决**：严格更旧的兄弟族行（`sibling.updatedAt < google.updatedAt`）被忽略（防止降级前残留 `anthropic` 把周配额 `google` 翻回 `pro`）；严格更新的兄弟族行（`sibling.updatedAt > google.updatedAt`）以及同时间戳（含双方缺省 `updatedAt` 的旧数据）中真实活跃/带 `resetTime` 的兄弟族 5h 行仍纳入证据（仅忽略无 `resetTime` 的 `100%` 占位行）。
+  4. **防误判与防覆盖不变量**：无 `planTierSource === 'acp'` 佐证的历史持久化 `planTier: 'ultra'` 仍由 `isStalePlanTier()` 判为过期并重算回 `'pro'`（保留原防伪规则）；一旦 `planTierSource === 'acp'` 落地，常规配额轮询的保守 `'pro'`/`'free'` 推断（`resolvePlanTierMutation(..., 'inferred')`）不得在缺少 `no_summary_access`（或明确 `allowDowngrade`）时降级或抹除 `planTierSource`——尤其 ACP `'plus'` 与 Free 共享周配额形态，仅可被 ACP 响应或 `no_summary_access` 降级为 `'free'`（且只读 `isStalePlanTier('plus')` 与写入端保持一致，遇到 `no_summary_access` 时同样判为过期回落 `'free'`）；ACP `'pro-trial'` 同样免受保守 `'pro'` 推断覆盖。多宿主并发写入时 `PoolStore.persist()` 三方合并同步采纳更新的 `'acp'` 档位；账号被外部换号重登（`resetAccountIdentity`）或明确降级为免费版（`no_summary_access` 且无 5h 证据）时清除 `planTierSource`。此外，CLI `/usage` 与摘要 `groups[]` 中的 5h 桶仅剔除 Unix 纪元零值哨兵（`1970-01-01`，#143），绝不把闲置付费账号满血 5h（`100%`、约 5h 后重置）误判成 Free 占位符；无 `groups` 的纯快照占位判定（`isUnmetered5hPlaceholder`）必须锚定 `updatedAt`（缺省时回退 `now`），防止随时间推移从 Free 漂移回 Pro 再被轮询打回。
+- **用户手动指定档位**（`planTierOverride` + `/agy plan <id|alias> <pro|pro-trial|plus|ultra|free|enterprise|auto>`，`src/host/commands/pool.ts`）仍拥有最高优先级，不受自动推断与 ACP 探测覆盖。
+- 锚点：`test/domain/plan-tier-and-duplicates.test.ts`、`test/features/acp/acp-plan-tier.test.ts`、`test/features/quota/plan-tier-reverify.test.ts`、`test/features/quota/quota-weekly-window-filing.test.ts`。
 
 ## 3. Proto3 零值省略与耗尽态解析
 

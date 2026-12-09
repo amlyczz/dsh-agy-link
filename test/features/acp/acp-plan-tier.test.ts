@@ -10,7 +10,9 @@ import { AcpProcess } from '../../../src/features/acp/client.ts'
 import { AcpSessionPool } from '../../../src/features/acp/pool.ts'
 import { runAcpAttempt } from '../../../src/features/acp/run-attempt.ts'
 import { refreshAccountQuotaPipeline, type QuotaRefreshDeps } from '../../../src/features/quota/refresh.ts'
-import { readAgyAcpPlanTier } from '../../../src/host/agy-acp-tier.ts'
+import { probeCliPlanTierWithGate, readAgyAcpPlanTier } from '../../../src/host/agy-acp-tier.ts'
+import { parseAgyUsageResult } from '../../../src/host/agy-usage.ts'
+import { summaryAuthoritativelyOmitsAnthropic, summaryHasAnthropicGroup } from '../../../src/domain/quota/buckets.ts'
 import { AccountPoolManager } from '../../../src/host/pool.ts'
 import { RunRegistry } from '../../../src/host/run-registry.ts'
 import { SessionStore } from '../../../src/host/sessions.ts'
@@ -300,7 +302,17 @@ test('readAgyAcpPlanTier probes via session/list+resume or session/new, never ca
     assert.deepEqual(methodsNew, ['initialize', 'session/list', 'session/new', 'session/close'])
 
     const binNoCap = writeFakeAcpScript(dir, { name: 'probe-nocap', tierCapability: false })
-    assert.equal(await readAgyAcpPlanTier({ bin: binNoCap, env: process.env, preemptAutoUpdate: false }), null)
+    let unsupportedCalls = 0
+    assert.equal(
+      await readAgyAcpPlanTier({
+        bin: binNoCap,
+        env: process.env,
+        preemptAutoUpdate: false,
+        onUnsupported: () => { unsupportedCalls += 1 },
+      }),
+      null,
+    )
+    assert.equal(unsupportedCalls, 1, 'missing tier capability invokes onUnsupported callback')
 
     const binCrash = writeFakeAcpScript(dir, { name: 'probe-crash', crash: true })
     assert.equal(await readAgyAcpPlanTier({ bin: binCrash, env: process.env, preemptAutoUpdate: false }), null)
@@ -494,4 +506,426 @@ test('idle paid Pro and Ultra accounts (100% 5h resetting in 5h) never flap to F
   } finally {
     cleanupTempDir(dir)
   }
+})
+
+test('downgraded Pro clears stale anthropic row, resolves Free/Plus/Pro Trial via ACP, and skips repeat background probes', async () => {
+  const dir = mkdtempSync(join(tmpdir(), 'agy-downgrade-starter-tier-'))
+  try {
+    const pool = new AccountPoolManager(dir)
+    const freeAcc = pool.createAccountSlot('free-slot')
+    const plusAcc = pool.createAccountSlot('plus-slot')
+    const trialAcc = pool.createAccountSlot('trial-slot')
+
+    const staleAnthropic = {
+      remainingFraction: 1,
+      weeklyFraction: 0,
+      weeklyResetTime: '2026-12-01T18:41:42Z',
+      description: 'Models within this group: Claude Sonnet 4.6, Claude Opus 4.6',
+      updatedAt: Date.now() - 5 * 86_400_000,
+    }
+    pool.updateAccountQuotas(freeAcc.id, { google: { weeklyFraction: 0.99 }, anthropic: staleAnthropic }, 'free@example.com')
+    pool.setAccountPlanTier(freeAcc.id, 'pro', 'inferred')
+    pool.updateAccountQuotas(plusAcc.id, { google: { weeklyFraction: 0.99 }, anthropic: staleAnthropic }, 'plus@example.com')
+    pool.setAccountPlanTier(plusAcc.id, 'pro', 'inferred')
+    pool.updateAccountQuotas(trialAcc.id, { google: { weeklyFraction: 0.99 }, anthropic: staleAnthropic }, 'trial@example.com')
+    pool.setAccountPlanTier(trialAcc.id, 'pro', 'inferred')
+
+    const makeWeeklyDeps = (
+      accDir: string,
+      email: string,
+      acpAnswer: () => Promise<'free' | 'plus' | 'pro-trial' | null>,
+      with5h = false,
+    ): QuotaRefreshDeps => {
+      const now = Date.now()
+      const reset5h = new Date(now + 4.99 * 3_600_000).toISOString()
+      const resetWeekly = new Date(now + 6 * 86_400_000).toISOString()
+      return {
+        pool,
+        shouldUseCli: () => true,
+        readCliUsageFamilies: async () => ({
+          google: {
+            ...(with5h ? { remainingFraction: 1, resetTime: reset5h } : {}),
+            weeklyFraction: 0.99,
+            weeklyResetTime: resetWeekly,
+            description: 'Models within this group: Gemini 4 Hydrogen',
+            updatedAt: now,
+          },
+        }),
+        lastCliUsageGroups: () => [
+          {
+            name: 'Gemini Models',
+            description: 'Models within this group: Gemini 4 Hydrogen',
+            buckets: [
+              ...(with5h ? [{ id: 'gemini-5h', window: '5h', remainingFraction: 1, resetTime: reset5h }] : []),
+              { id: 'gemini-weekly', window: 'weekly', remainingFraction: 0.99, resetTime: resetWeekly },
+            ],
+          },
+        ],
+        readCliPlanTier: acpAnswer,
+        planTierReverifyDue: () => false,
+        getValidAccessToken: async () => null,
+        proxyFor: () => undefined,
+        fetchUserInfo: async () => null,
+        fetchQuotaSummary: async () => null,
+        fetchAvailableModels: async () => null,
+        fetchUserQuota: async () => null,
+        getTokenFilePath: () => join(accDir, '.gemini', 'antigravity-cli', 'antigravity-oauth-token'),
+        detectEmailFromLogs: () => email,
+        readPrimaryCredential: () => null,
+        writePrimaryCredential: () => true,
+        credentialFingerprint: () => null,
+      }
+    }
+
+    // 1. Even if ACP probe returns null, downgraded Pro -> Free sticks and stale anthropic is cleared.
+    await refreshAccountQuotaPipeline(makeWeeklyDeps(freeAcc.dir, 'free@example.com', async () => null), pool.getAccount(freeAcc.id)!, false)
+    assert.equal(pool.getAccount(freeAcc.id)?.quotas.anthropic, undefined)
+    assert.equal(pool.getAccount(freeAcc.id)?.planTier, 'free')
+
+    // 2. When ACP confirms 'free', it locks as ACP-verified and stops re-probing while fresh.
+    pool.getAccount(freeAcc.id)!.quotas.google!.updatedAt = Date.now() - 60_000
+    let freeProbes = 0
+    await refreshAccountQuotaPipeline(makeWeeklyDeps(freeAcc.dir, 'free@example.com', async () => { freeProbes += 1; return 'free' }), pool.getAccount(freeAcc.id)!, false)
+    assert.equal(freeProbes, 1)
+    assert.equal(pool.getAccount(freeAcc.id)?.planTier, 'free')
+    assert.equal(pool.getAccount(freeAcc.id)?.planTierSource, 'acp')
+    pool.getAccount(freeAcc.id)!.quotas.google!.updatedAt = Date.now() - 60_000
+    await refreshAccountQuotaPipeline(makeWeeklyDeps(freeAcc.dir, 'free@example.com', async () => { freeProbes += 1; return 'free' }), pool.getAccount(freeAcc.id)!, false)
+    assert.equal(freeProbes, 1, 'ACP-verified free skips repeat background probes while fresh')
+
+    // 3. Plus account with weekly-only /usage resolves to 'plus' via ACP and stays 'plus' without repeat probes.
+    let plusProbes = 0
+    await refreshAccountQuotaPipeline(makeWeeklyDeps(plusAcc.dir, 'plus@example.com', async () => { plusProbes += 1; return 'plus' }), pool.getAccount(plusAcc.id)!, false)
+    assert.equal(plusProbes, 1)
+    assert.equal(pool.getAccount(plusAcc.id)?.quotas.anthropic, undefined)
+    assert.equal(pool.getAccount(plusAcc.id)?.planTier, 'plus')
+    assert.equal(pool.getAccount(plusAcc.id)?.planTierSource, 'acp')
+    pool.getAccount(plusAcc.id)!.quotas.google!.updatedAt = Date.now() - 60_000
+    await refreshAccountQuotaPipeline(makeWeeklyDeps(plusAcc.dir, 'plus@example.com', async () => { plusProbes += 1; return 'plus' }), pool.getAccount(plusAcc.id)!, false)
+    assert.equal(plusProbes, 1, 'ACP-verified plus skips repeat background probes while fresh')
+    assert.equal(pool.getAccount(plusAcc.id)?.planTier, 'plus')
+
+    // 4. Pro Trial account resolves to 'pro-trial' via ACP and stays 'pro-trial' across later polls.
+    let trialProbes = 0
+    await refreshAccountQuotaPipeline(makeWeeklyDeps(trialAcc.dir, 'trial@example.com', async () => { trialProbes += 1; return 'pro-trial' }, true), pool.getAccount(trialAcc.id)!, false)
+    assert.equal(trialProbes, 1)
+    assert.equal(pool.getAccount(trialAcc.id)?.quotas.anthropic, undefined)
+    assert.equal(pool.getAccount(trialAcc.id)?.planTier, 'pro-trial')
+    assert.equal(pool.getAccount(trialAcc.id)?.planTierSource, 'acp')
+    pool.getAccount(trialAcc.id)!.quotas.google!.updatedAt = Date.now() - 60_000
+    await refreshAccountQuotaPipeline(makeWeeklyDeps(trialAcc.dir, 'trial@example.com', async () => { trialProbes += 1; return 'pro-trial' }, true), pool.getAccount(trialAcc.id)!, false)
+    assert.equal(trialProbes, 1)
+    assert.equal(pool.getAccount(trialAcc.id)?.planTier, 'pro-trial')
+  } finally {
+    cleanupTempDir(dir)
+  }
+})
+
+test('REST authoritative summary without Anthropic clears stale row even when modelsCatalog has Claude fallback', async () => {
+  const dir = mkdtempSync(join(tmpdir(), 'agy-rest-stale-anthropic-'))
+  try {
+    const pool = new AccountPoolManager(dir)
+    const acc = pool.createAccountSlot('rest-downgrade')
+    const now = Date.now()
+    const weeklyReset = new Date(now + 6 * 86_400_000).toISOString()
+    const fiveHourReset = new Date(now + 3 * 3_600_000).toISOString()
+    pool.updateAccountQuotas(
+      acc.id,
+      {
+        google: { weeklyFraction: 0.99, updatedAt: now - 86_400_000 },
+        anthropic: {
+          remainingFraction: 1,
+          weeklyFraction: 0,
+          description: 'Models within this group: Claude Opus 5.5, Claude Sonnet 5.5',
+          updatedAt: now - 5 * 86_400_000,
+        },
+      },
+      'rest@example.com',
+    )
+    pool.setAccountPlanTier(acc.id, 'pro', 'inferred')
+
+    const deps: QuotaRefreshDeps = {
+      pool,
+      shouldUseCli: () => false,
+      readCliUsageFamilies: async () => null,
+      getValidAccessToken: async () => 'tok-rest',
+      proxyFor: () => undefined,
+      fetchUserInfo: async () => ({ email: 'rest@example.com' }),
+      fetchQuotaSummary: async () => ({
+        groups: [
+          {
+            displayName: 'Gemini Models',
+            description: 'Models within this group: Gemini 4 Hydrogen',
+            buckets: [{ bucketId: 'gemini-weekly', window: 'weekly', remainingFraction: 0.98, resetTime: weeklyReset }],
+          },
+        ],
+      }),
+      fetchAvailableModels: async () => ({
+        models: {
+          'gemini-4-hydrogen-sonar': { quotaInfo: { remainingFraction: 0.98, resetTime: weeklyReset } },
+          'claude-sonnet-5-5-medium': { quotaInfo: { remainingFraction: 1, resetTime: fiveHourReset } },
+        },
+      }),
+      fetchUserQuota: async () => null,
+      getTokenFilePath: () => join(acc.dir, '.gemini', 'antigravity-cli', 'antigravity-oauth-token'),
+      detectEmailFromLogs: () => 'rest@example.com',
+      readPrimaryCredential: () => null,
+      writePrimaryCredential: () => true,
+      credentialFingerprint: () => null,
+    }
+
+    await refreshAccountQuotaPipeline(deps, pool.getAccount(acc.id)!, false)
+    assert.equal(pool.getAccount(acc.id)?.quotas.anthropic, undefined, 'model fallback must not resurrect omitted anthropic row')
+    assert.equal(pool.getAccount(acc.id)?.planTier, 'free')
+
+    // Regression: when REST summary fails (`summary: null`), prior anthropic row must survive!
+    const accTransient = pool.createAccountSlot('rest-summary-null')
+    const priorAnthropic = {
+      remainingFraction: 0.77,
+      resetTime: fiveHourReset,
+      weeklyFraction: 0.88,
+      description: 'Models within this group: Claude Opus 5.5, Claude Sonnet 5.5',
+      updatedAt: now - 120_000,
+    }
+    pool.updateAccountQuotas(
+      accTransient.id,
+      {
+        google: { remainingFraction: 0.9, resetTime: fiveHourReset, weeklyFraction: 0.95, updatedAt: now - 120_000 },
+        anthropic: priorAnthropic,
+      },
+      'transient@example.com',
+    )
+    pool.setAccountPlanTier(accTransient.id, 'pro', 'acp')
+    const nullSummaryDeps: QuotaRefreshDeps = {
+      ...deps,
+      fetchUserInfo: async () => ({ email: 'transient@example.com' }),
+      fetchQuotaSummary: async () => null,
+      summaryFailure: () => ({ kind: 'network', status: 0, detail: 'ECONNRESET' }),
+      getTokenFilePath: () => join(accTransient.dir, '.gemini', 'antigravity-cli', 'antigravity-oauth-token'),
+      detectEmailFromLogs: () => 'transient@example.com',
+    }
+    await refreshAccountQuotaPipeline(nullSummaryDeps, pool.getAccount(accTransient.id)!, false)
+    assert.ok(pool.getAccount(accTransient.id)?.quotas.anthropic, 'summary: null must preserve last-known-good anthropic row')
+    assert.equal(pool.getAccount(accTransient.id)?.quotas.anthropic?.remainingFraction, 0.77)
+    assert.equal(pool.getAccount(accTransient.id)?.planTier, 'pro')
+
+    // Regression: legacy top-level `summary.buckets` (wrapped as generic 'Quota') and
+    // unrecognized group taxonomies must NEVER delete cached anthropic rows.
+    const legacySummary = {
+      buckets: [
+        { bucketId: 'claude-5h', displayName: 'Claude', window: '5h', remainingFraction: 0.9, resetTime: fiveHourReset },
+      ],
+    }
+    assert.equal(
+      summaryHasAnthropicGroup([{ displayName: 'Quota', buckets: legacySummary.buckets }]),
+      true,
+      'bucket-level claude id/label is recognized as anthropic',
+    )
+    assert.equal(
+      summaryAuthoritativelyOmitsAnthropic(legacySummary, [{ displayName: 'Quota', buckets: legacySummary.buckets }]),
+      false,
+      'legacy top-level summary.buckets never authoritatively omits anthropic',
+    )
+    assert.equal(
+      summaryAuthoritativelyOmitsAnthropic(
+        {
+          groups: [
+            { displayName: 'Gemini Models', buckets: [{ bucketId: 'gemini-weekly' }] },
+            { displayName: 'Partner Models', buckets: [{ bucketId: '3p-5h' }] },
+          ],
+        },
+        [
+          { displayName: 'Gemini Models', buckets: [{ bucketId: 'gemini-weekly' }] },
+          { displayName: 'Partner Models', buckets: [{ bucketId: '3p-5h' }] },
+        ],
+      ),
+      false,
+      'unrecognized group taxonomy (even with generic 3p bucket) never authoritatively omits anthropic',
+    )
+    assert.equal(
+      summaryAuthoritativelyOmitsAnthropic(
+        { groups: [{ displayName: 'Gemini Models', buckets: [] }] },
+        [{ displayName: 'Gemini Models', buckets: [] }],
+      ),
+      false,
+      'empty-bucket groups fail completeness guard and never authoritatively omit anthropic',
+    )
+
+    // Regression: explicit GPT-only member list under legacy "Claude and GPT models" title
+    // with generic `3p-*` buckets must NOT be overridden back to Anthropic.
+    const gptOnlySummary = {
+      groups: [
+        {
+          displayName: 'Gemini Models',
+          description: 'Models within this group: Gemini 4 Hydrogen',
+          buckets: [{ bucketId: 'gemini-weekly', window: 'weekly', remainingFraction: 0.98, resetTime: weeklyReset }],
+        },
+        {
+          displayName: 'Claude and GPT models',
+          description: 'Models within this group: GPT-OSS 120B',
+          buckets: [
+            { bucketId: '3p-5h', window: '5h', remainingFraction: 0.9, resetTime: fiveHourReset },
+            { bucketId: '3p-weekly', window: 'weekly', remainingFraction: 0.95, resetTime: weeklyReset },
+          ],
+        },
+      ],
+    }
+    assert.equal(summaryHasAnthropicGroup(gptOnlySummary.groups), false, 'explicit GPT-only member list overrides generic 3p-* buckets')
+    assert.equal(summaryAuthoritativelyOmitsAnthropic(gptOnlySummary, gptOnlySummary.groups), true)
+
+    const accGptOnly = pool.createAccountSlot('rest-gpt-only')
+    pool.updateAccountQuotas(
+      accGptOnly.id,
+      {
+        google: { weeklyFraction: 0.99, updatedAt: now - 120_000 },
+        anthropic: priorAnthropic,
+      },
+      'gptonly@example.com',
+    )
+    const gptOnlyDeps: QuotaRefreshDeps = {
+      ...deps,
+      fetchUserInfo: async () => ({ email: 'gptonly@example.com' }),
+      fetchQuotaSummary: async () => gptOnlySummary,
+      getTokenFilePath: () => join(accGptOnly.dir, '.gemini', 'antigravity-cli', 'antigravity-oauth-token'),
+      detectEmailFromLogs: () => 'gptonly@example.com',
+    }
+    await refreshAccountQuotaPipeline(gptOnlyDeps, pool.getAccount(accGptOnly.id)!, false)
+    assert.equal(pool.getAccount(accGptOnly.id)?.quotas.anthropic, undefined, 'GPT-only member list + 3p-* buckets clears stale anthropic')
+    assert.ok(pool.getAccount(accGptOnly.id)?.quotas.openai, 'GPT-only member list retains openai quota')
+
+    const accLegacy = pool.createAccountSlot('rest-legacy-buckets')
+    pool.updateAccountQuotas(
+      accLegacy.id,
+      {
+        google: { remainingFraction: 0.9, resetTime: fiveHourReset, weeklyFraction: 0.95, updatedAt: now - 120_000 },
+        anthropic: priorAnthropic,
+      },
+      'legacy@example.com',
+    )
+    pool.setAccountPlanTier(accLegacy.id, 'pro', 'acp')
+    const legacyBucketDeps: QuotaRefreshDeps = {
+      ...deps,
+      fetchUserInfo: async () => ({ email: 'legacy@example.com' }),
+      fetchQuotaSummary: async () => legacySummary,
+      getTokenFilePath: () => join(accLegacy.dir, '.gemini', 'antigravity-cli', 'antigravity-oauth-token'),
+      detectEmailFromLogs: () => 'legacy@example.com',
+    }
+    await refreshAccountQuotaPipeline(legacyBucketDeps, pool.getAccount(accLegacy.id)!, false)
+    assert.ok(pool.getAccount(accLegacy.id)?.quotas.anthropic, 'legacy top-level summary.buckets must preserve anthropic row')
+    assert.equal(pool.getAccount(accLegacy.id)?.planTier, 'pro')
+  } finally {
+    cleanupTempDir(dir)
+  }
+})
+
+test('CLI partial or text-table /usage preserves prior anthropic row instead of deleting Claude access', async () => {
+  const dir = mkdtempSync(join(tmpdir(), 'agy-cli-partial-usage-'))
+  try {
+    assert.equal(
+      parseAgyUsageResult(JSON.stringify({
+        event: 'command_result',
+        command: { name: 'usage', data: { groups: [{ name: 'Gemini Models', description: 'Models within this group: Gemini 4 Hydrogen', buckets: [{ id: 'gemini-weekly', window: 'weekly', remaining_fraction: 0.9 }] }] } },
+      }))?.authoritative,
+      true,
+    )
+    assert.equal(parseAgyUsageResult('Gemini Models\tWeekly Limit Remaining\t99%\t2026-12-12T23:34:58Z\n')?.authoritative, false)
+
+    const pool = new AccountPoolManager(dir)
+    const acc = pool.createAccountSlot('partial-cli')
+    const now = Date.now()
+    const priorAnthropic = {
+      remainingFraction: 0.82,
+      resetTime: new Date(now + 2 * 3_600_000).toISOString(),
+      weeklyFraction: 0.9,
+      description: 'Models within this group: Claude Opus 5.5, Claude Sonnet 5.5',
+      updatedAt: now - 120_000,
+    }
+    pool.updateAccountQuotas(
+      acc.id,
+      {
+        google: { remainingFraction: 0.9, weeklyFraction: 0.9, updatedAt: now - 120_000 },
+        anthropic: priorAnthropic,
+      },
+      'partial@example.com',
+    )
+
+    const makePartialDeps = (authoritative: boolean | undefined, groups: QuotaRefreshDeps['lastCliUsageGroups']): QuotaRefreshDeps => ({
+      pool,
+      shouldUseCli: () => true,
+      readCliUsageFamilies: async () => ({
+        google: {
+          remainingFraction: 0.88,
+          weeklyFraction: 0.89,
+          updatedAt: Date.now(),
+        },
+      }),
+      lastCliUsageGroups: groups,
+      lastCliUsageAuthoritative: () => authoritative,
+      getValidAccessToken: async () => null,
+      proxyFor: () => undefined,
+      fetchUserInfo: async () => null,
+      fetchQuotaSummary: async () => null,
+      fetchAvailableModels: async () => null,
+      fetchUserQuota: async () => null,
+      getTokenFilePath: () => join(acc.dir, '.gemini', 'antigravity-cli', 'antigravity-oauth-token'),
+      detectEmailFromLogs: () => 'partial@example.com',
+      readPrimaryCredential: () => null,
+      writePrimaryCredential: () => true,
+      credentialFingerprint: () => null,
+    })
+
+    // 1. Plain-text table fallback (authoritative === false) preserves anthropic.
+    await refreshAccountQuotaPipeline(
+      makePartialDeps(false, () => [{ name: 'Gemini Models', buckets: [{ id: 'gemini-weekly', window: 'weekly', remainingFraction: 0.89 }] }]),
+      pool.getAccount(acc.id)!,
+      false,
+    )
+    assert.deepEqual(pool.getAccount(acc.id)?.quotas.anthropic, priorAnthropic)
+
+    // 2. Partial family map with no raw groups preserves anthropic.
+    pool.getAccount(acc.id)!.quotas.google!.updatedAt = Date.now() - 60_000
+    await refreshAccountQuotaPipeline(makePartialDeps(undefined, () => undefined), pool.getAccount(acc.id)!, false)
+    assert.deepEqual(pool.getAccount(acc.id)?.quotas.anthropic, priorAnthropic)
+  } finally {
+    cleanupTempDir(dir)
+  }
+})
+
+test('probeCliPlanTierWithGate invokes onProbeFailed only after an actual probe attempt, not on gate skips', async () => {
+  const isolatedAcc = {
+    id: 'acc-gate',
+    alias: 'gate',
+    dir: join(tmpdir(), 'agy-gate-acc'),
+    enabled: true,
+    createdAt: 1,
+    cooldowns: {},
+    quotas: {},
+  } as ManagedAccount
+
+  let failed = 0
+  const base = {
+    account: isolatedAcc,
+    agyVersion: '1.5.18',
+    env: process.env,
+    preemptAutoUpdate: false,
+    skipUntil: new Map<string, number>(),
+    cliSlotHoldsAccount: async () => true,
+    prepareCliToken: async () => true,
+    onProbeFailed: () => { failed += 1 },
+  }
+
+  // Missing binary -> gate skip, NOT a probe failure.
+  assert.equal(await probeCliPlanTierWithGate({ ...base, bin: null, readTier: async () => null }), null)
+  assert.equal(failed, 0)
+
+  // Token prep skipped -> gate skip, NOT a probe failure.
+  assert.equal(
+    await probeCliPlanTierWithGate({ ...base, bin: 'agy', prepareCliToken: async () => false, readTier: async () => null }),
+    null,
+  )
+  assert.equal(failed, 0)
+
+  // Real probe ran and returned null -> records probe failure.
+  assert.equal(await probeCliPlanTierWithGate({ ...base, bin: 'agy', readTier: async () => null }), null)
+  assert.equal(failed, 1)
 })

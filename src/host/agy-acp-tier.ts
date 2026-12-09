@@ -22,6 +22,8 @@ export interface ReadAgyAcpPlanTierOptions {
   timeoutMs?: number
   signal?: AbortSignal
   preemptAutoUpdate?: boolean
+  /** Called when `initialize` succeeds without `agentCapabilities._meta.antigravity.tier: true`. */
+  onUnsupported?: () => void
 }
 
 function spawnAcpProbeChild(bin: string, cwd: string, env: NodeJS.ProcessEnv): ChildProcess {
@@ -129,7 +131,10 @@ export async function readAgyAcpPlanTier(opts: ReadAgyAcpPlanTierOptions): Promi
 
   try {
     const initRes = await rpc('initialize', { protocolVersion: 1, clientCapabilities: {} })
-    if (!serverSupportsAcpTier(initRes)) return null
+    if (!serverSupportsAcpTier(initRes)) {
+      opts.onUnsupported?.()
+      return null
+    }
 
     const listRes = await rpc('session/list', { cwd }).catch(() => null)
     const sessions = Array.isArray(listRes?.sessions) ? listRes.sessions : []
@@ -179,6 +184,9 @@ export interface ProbeCliPlanTierDeps {
   prepareCliToken: (account: ManagedAccount, withSlotSync?: boolean) => Promise<boolean>
   poolDir?: string
   readTier?: typeof readAgyAcpPlanTier
+  onUnsupported?: () => void
+  /** Called ONLY when an actual ACP probe ran and returned `null` (never on gate skips / lock contention / missing binary). */
+  onProbeFailed?: () => void
 }
 
 /**
@@ -187,7 +195,8 @@ export interface ProbeCliPlanTierDeps {
  */
 export async function probeCliPlanTierWithGate(deps: ProbeCliPlanTierDeps): Promise<AccountPlanTier | null> {
   const reader = deps.readTier ?? readAgyAcpPlanTier
-  return runWithCliSlotGate({
+  let attempted = false
+  const tier = await runWithCliSlotGate({
     account: deps.account,
     bin: deps.bin,
     agyVersion: deps.agyVersion,
@@ -196,6 +205,16 @@ export async function probeCliPlanTierWithGate(deps: ProbeCliPlanTierDeps): Prom
     poolDir: deps.poolDir,
     cliSlotHoldsAccount: deps.cliSlotHoldsAccount,
     prepareCliToken: deps.prepareCliToken,
-    run: () => reader({ bin: deps.bin!, env: deps.env, preemptAutoUpdate: deps.preemptAutoUpdate }),
+    run: () => {
+      attempted = true
+      return reader({
+        bin: deps.bin!,
+        env: deps.env,
+        preemptAutoUpdate: deps.preemptAutoUpdate,
+        ...(deps.onUnsupported ? { onUnsupported: deps.onUnsupported } : {}),
+      })
+    },
   })
+  if (attempted && tier === null) deps.onProbeFailed?.()
+  return tier
 }

@@ -55,6 +55,67 @@ export function summaryHasArgonGroup(groups: readonly QuotaGroupShape[]): boolea
 }
 
 /**
+ * True when any authoritative summary group covers the `anthropic` (Claude) family.
+ *
+ * Explicit group/member taxonomy (`thirdPartyFamiliesForGroup`) wins whenever it
+ * returns a nonempty family list, so a GPT-only member list under a legacy title
+ * with `3p-*` buckets is never overridden back to Anthropic. Bucket-level checks
+ * only inspect explicit `claude`/`anthropic` markers when group metadata carries
+ * no family list (e.g. legacy top-level `summary.buckets`).
+ */
+export function summaryHasAnthropicGroup(groups: readonly QuotaGroupShape[]): boolean {
+  return groups.some((group) => {
+    const dName = (group.displayName ?? '').toLowerCase()
+    const desc = (group.description ?? '').toLowerCase()
+    const hasArgonBucket = (group.buckets ?? []).some(
+      (b) => (b.bucketId ?? '').toLowerCase().includes('argon') || (b.displayName ?? '').toLowerCase().includes('argon'),
+    )
+    if (dName.includes('argon') || hasArgonBucket) return false
+    if (dName.includes('gemini') || desc.includes('gemini')) return false
+    const explicitFamilies = thirdPartyFamiliesForGroup(group.displayName, group.description)
+    if (explicitFamilies.length > 0) return explicitFamilies.includes('anthropic')
+    return (group.buckets ?? []).some((b) => {
+      const fields = `${b.bucketId ?? ''} ${b.displayName ?? ''}`.toLowerCase()
+      return fields.includes('claude') || fields.includes('anthropic')
+    })
+  })
+}
+
+function groupHasRecognizedTaxonomy(group: QuotaGroupShape): boolean {
+  const dName = (group.displayName ?? '').toLowerCase()
+  const desc = (group.description ?? '').toLowerCase()
+  const hasArgonBucket = (group.buckets ?? []).some(
+    (b) => (b.bucketId ?? '').toLowerCase().includes('argon') || (b.displayName ?? '').toLowerCase().includes('argon'),
+  )
+  if (dName.includes('argon') || hasArgonBucket) return true
+  if (dName.includes('gemini') || desc.includes('gemini')) return true
+  if (thirdPartyFamiliesForGroup(group.displayName, group.description).length > 0) return true
+  return (group.buckets ?? []).some((b) => {
+    const fields = `${b.bucketId ?? ''} ${b.displayName ?? ''}`.toLowerCase()
+    return fields.includes('claude') || fields.includes('anthropic') || fields.includes('gpt') || fields.includes('openai')
+  })
+}
+
+/**
+ * True when a REST summary carries explicit, complete (`buckets.length > 0`),
+ * recognized `groups[]` and none of them cover `anthropic` (Claude). Legacy
+ * top-level `summary.buckets` payloads, empty-bucket groups, or unrecognized
+ * group taxonomies return `false` so cached Claude quota is never deleted on an
+ * ambiguous or partial response.
+ */
+export function summaryAuthoritativelyOmitsAnthropic(
+  summary: { groups?: readonly QuotaGroupShape[]; buckets?: readonly unknown[] } | null | undefined,
+  summaryGroups: readonly QuotaGroupShape[],
+): boolean {
+  if (!Array.isArray(summary?.groups) || summary.groups.length === 0) return false
+  if (summaryGroups.length === 0) return false
+  if (!summaryGroups.every((g) => Array.isArray(g.buckets) && g.buckets.length > 0 && groupHasRecognizedTaxonomy(g))) {
+    return false
+  }
+  return !summaryHasAnthropicGroup(summaryGroups)
+}
+
+/**
  * Decide whether a family's cooldown belongs to a quota bucket that no longer exists.
  *
  * A cooldown is recorded against the pool that produced the 429. A plan change can
