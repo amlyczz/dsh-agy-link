@@ -36,7 +36,7 @@ test('writeJsonAtomic refuses to publish an unparsable snapshot over a good file
 
 
 // ---- Risk Control & Proto3 Zero-Quota Regression Tests ----
-import { buildFamilyQuotas, buildModelsCatalog } from '../../src/domain/quota/parse.ts'
+import { buildFamilyQuotas, buildModelsCatalog, keepDrainedWindows } from '../../src/domain/quota/parse.ts'
 import { summaryHasArgonGroup } from '../../src/domain/quota/buckets.ts'
 import { AGY_ENDPOINTS } from '../../src/host/oauth.ts'
 
@@ -183,4 +183,40 @@ test('a Claude-only 3P summary group does not synthesize a phantom openai bucket
   })
   assert.equal(familyQuotas.anthropic?.weeklyFraction, 0.99)
   assert.equal(familyQuotas.openai, undefined, 'Claude-only 3P member list must not mirror onto openai')
+})
+
+// ---- Monotonic window guard: a re-stamped cached /usage print must not raise a draining window ----
+
+const WINDOW_5H = '2026-12-09T04:35:27Z'
+const WINDOW_WEEK = '2026-12-12T21:51:19Z'
+
+test('keepDrainedWindows keeps the lower fraction when the reset boundary is unchanged', () => {
+  const prev = { google: { remainingFraction: 0.9, resetTime: WINDOW_5H, weeklyFraction: 0.09, weeklyResetTime: WINDOW_WEEK, updatedAt: 1 } }
+  const incoming = { google: { remainingFraction: 0.98, resetTime: WINDOW_5H, weeklyFraction: 0.104, weeklyResetTime: WINDOW_WEEK, updatedAt: 2 } }
+  const out = keepDrainedWindows(prev, incoming)
+  assert.equal(out.google?.remainingFraction, 0.9)
+  assert.equal(out.google?.weeklyFraction, 0.09)
+  assert.equal(out.google?.updatedAt, 2, 'the freshness stamp is still accepted')
+})
+
+test('keepDrainedWindows accepts a higher fraction for a new window', () => {
+  const prev = { google: { remainingFraction: 0.9, resetTime: WINDOW_5H, weeklyFraction: 0.09, weeklyResetTime: WINDOW_WEEK } }
+  const incoming = { google: { remainingFraction: 0.98, resetTime: '2026-12-09T09:35:27Z', weeklyFraction: 0.104, weeklyResetTime: '2026-12-19T21:51:19Z' } }
+  const out = keepDrainedWindows(prev, incoming)
+  assert.equal(out.google?.remainingFraction, 0.98)
+  assert.equal(out.google?.weeklyFraction, 0.104)
+})
+
+test('keepDrainedWindows always accepts a lower fraction', () => {
+  const prev = { google: { remainingFraction: 0.9, resetTime: WINDOW_5H, weeklyFraction: 0.09, weeklyResetTime: WINDOW_WEEK } }
+  const incoming = { google: { remainingFraction: 0.5, resetTime: WINDOW_5H, weeklyFraction: 0.04, weeklyResetTime: WINDOW_WEEK } }
+  const out = keepDrainedWindows(prev, incoming)
+  assert.equal(out.google?.remainingFraction, 0.5)
+  assert.equal(out.google?.weeklyFraction, 0.04)
+})
+
+test('keepDrainedWindows passes through a family with no prior row', () => {
+  const incoming = { argon: { remainingFraction: 0.7, resetTime: WINDOW_5H, weeklyFraction: 0.3, weeklyResetTime: WINDOW_WEEK } }
+  const out = keepDrainedWindows(undefined, incoming)
+  assert.deepEqual(out.argon, incoming.argon)
 })
