@@ -1,6 +1,6 @@
 /**
- * [INPUT]: DSH tool steps, bridge capabilities, scope, and allowlist.
- * [OUTPUT]: Authorized tool discovery and dispatch over the loopback bridge.
+ * [INPUT]: DSH tool steps, AGY capabilities, scope, and allowlist.
+ * [OUTPUT]: Versioned tool discovery and authorized dispatch over loopback.
  * [POS]: Host transport for the reverse MCP bridge. See .spec/security-hardening.md.
  * [PROTOCOL]: 变更时更新此头部，然后检查 CLAUDE.md
  */
@@ -107,6 +107,7 @@ export function startMcpBridge(opts: {
   allowlist: () => string
   scope?: () => PluginConfig['mcpBridgeScope']
   alwaysLoadMaxBytes?: () => number
+  lazyMcpTools?: () => boolean
   /** Map the spawning DSH session id to the agent the call runs on behalf of. */
   resolveAgent?: (sessionId: string) => unknown | Promise<unknown>
   resolveStep?: (token: string) => BridgeStep | undefined
@@ -172,13 +173,21 @@ export function startMcpBridge(opts: {
             description: tool.description,
             inputSchema: { type: 'object', ...tool.parameters },
           }))
-        const tools = prepareMcpTools(rawTools, AGY_MCP_SAFE_TOKEN_BUDGET, opts.alwaysLoadMaxBytes?.() ?? 0, opts.log)
+        let tools
+        try {
+          tools = prepareMcpTools(rawTools, AGY_MCP_SAFE_TOKEN_BUDGET, opts.alwaysLoadMaxBytes?.() ?? 0, opts.log, opts.lazyMcpTools?.() ?? true)
+        } catch (err) {
+          const budget = err as { code?: string; tokens?: number; limit?: number; tools?: number }
+          if (budget?.code !== 'AGY_MCP_BUDGET_EXCEEDED') throw err
+          sendJson(res, 503, { error: budget.code, tokens: budget.tokens, limit: budget.limit, tools: budget.tools })
+          return
+        }
         // An empty list with no step binding is a capability state, not "every
         // tool was filtered": say so, so a client can tell the two apart
         // (issue #257). Carry the current epoch so `bridge.mjs` can park on
         // `/tools/wait` without racing a concurrent rebind. MCP clients ignore
         // unknown fields.
-        sendJson(res, 200, { tools, ...(noStep ? { reason: 'no-step-binding', epoch: toolChanges.current() } : {}) })
+        sendJson(res, 200, { tools, epoch: toolChanges.current(), ...(noStep ? { reason: 'no-step-binding' } : {}) })
         return;
       }
       if (req.method === 'POST' && (url === '/call' || url === '/mcp/call')) {

@@ -233,6 +233,7 @@ let toolsEpoch = -1
 let watchingTools = false
 const toolWatch = new AbortController()
 let lastToolsKey = null
+let sawUnboundTools = false
 
 function publicTools(tools) {
   return tools.map(({ _dshName, ...t }) => t)
@@ -241,21 +242,26 @@ function publicTools(tools) {
 async function watchTools() {
   while (!toolWatch.signal.aborted) {
     try {
-      const res = await post('/tools/wait?epoch=' + toolsEpoch, {}, toolWatch.signal)
+      const watchedEpoch = toolsEpoch
+      const res = await post('/tools/wait?epoch=' + watchedEpoch, {}, toolWatch.signal)
       if (toolWatch.signal.aborted) break
       if (res.status === 200 && res.body && typeof res.body.epoch === 'number') {
         const next = res.body.epoch
-        if (toolsEpoch === -1) {
+        if (toolsEpoch === -1 && !sawUnboundTools) {
           toolsEpoch = next
           continue
         }
-        if (next !== toolsEpoch) {
+        // A concurrent empty tools/list can observe an unbound step during the
+        // initial long-poll handshake, even if that poll returns the same epoch.
+        if (next !== toolsEpoch || (watchedEpoch === -1 && sawUnboundTools)) {
           const snapshot = await fetchTools(toolWatch.signal)
           if (toolWatch.signal.aborted) break
-          toolsEpoch = next
+          toolsEpoch = snapshot.epoch ?? next
           if (snapshot.reason === 'no-step-binding') continue
           const nextKey = JSON.stringify(publicTools(snapshot.tools))
-          if (ROUTE !== '' && lastToolsKey !== null && nextKey === lastToolsKey) continue
+          const wasUnbound = sawUnboundTools
+          sawUnboundTools = false
+          if (!wasUnbound && ROUTE !== '' && lastToolsKey !== null && nextKey === lastToolsKey) continue
           lastToolsKey = nextKey
           send({ jsonrpc: '2.0', method: 'notifications/tools/list_changed' })
         }
@@ -285,7 +291,9 @@ async function handle(id, method, params) {
   if (method === 'tools/list') {
     const res = await fetchTools()
     const pub = publicTools(res.tools)
-    if (res.reason !== 'no-step-binding') lastToolsKey = JSON.stringify(pub)
+    sawUnboundTools = res.reason === 'no-step-binding'
+    if (toolsEpoch === -1 && res.epoch !== undefined) toolsEpoch = res.epoch
+    if (!sawUnboundTools) lastToolsKey = JSON.stringify(pub)
     send({ jsonrpc: '2.0', id, result: { tools: pub } })
     return;
   }

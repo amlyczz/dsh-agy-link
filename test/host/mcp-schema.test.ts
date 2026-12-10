@@ -5,6 +5,7 @@ import {
   AGY_MCP_SAFE_TOKEN_BUDGET,
   enforceArrayItems,
   estimateMcpToolsTokens,
+  estimateToolWireBytes,
   extractMcpContentBlocks,
   findArraysMissingItems,
   prepareMcpTools,
@@ -185,6 +186,47 @@ describe('Slice 4: Reverse MCP Bridge 4x hardening', () => {
     }
     const logger = () => { throw new Error('logger down') }
     assert.deepEqual(prepareMcpTools([tool], 20, 0, logger), [tool])
+  })
+
+  it('defaults preload by original DSH name and honors explicit metadata and the byte cap', () => {
+    const external: McpToolDef = {
+      name: 'projected_search', dshName: 'mcp__gefei__search', description: 'Search documents',
+      inputSchema: { type: 'object', properties: { query: { type: 'string', description: 'Terms to search' } } },
+      _meta: { customFlag: 'preserve' },
+    }
+    const eagerExternal = { ...external, name: 'projected_find', dshName: 'mcp__gefei__find',
+      _meta: { ...external._meta, ...AGY_ALWAYS_LOAD_META } }
+    const lazyNative = { ...external, name: 'local_search', dshName: 'local_search',
+      _meta: { 'antigravity/alwaysLoad': false } }
+    const eagerNative = { ...external, name: 'mcp__projected__local', dshName: 'local_find' }
+    const prepared = prepareMcpTools([external, eagerExternal, lazyNative, eagerNative])
+    assert.deepEqual(prepared, [external, eagerExternal, lazyNative, {
+      ...eagerNative, _meta: { ...AGY_ALWAYS_LOAD_META, ...eagerNative._meta },
+    }])
+    const [capped] = prepareMcpTools([eagerExternal], AGY_MCP_SAFE_TOKEN_BUDGET, estimateToolWireBytes(eagerExternal) - 1)
+    assert.deepEqual(capped, { ...eagerExternal, _meta: external._meta })
+  })
+
+  it('preserves parameter keys and object values while stripping only schema prose', () => {
+    const value = { title: 'value title', description: 'value description' }
+    const tool: McpToolDef = {
+      name: 'custom', dshName: 'custom', description: 'tool description',
+      inputSchema: {
+        type: 'object', title: 'Schema title', description: 'Input contract', required: ['description'],
+        properties: {
+          description: { type: 'object', description: 'long nested prose '.repeat(200), default: value, enum: [value] },
+          title: { type: 'string', title: 'nested schema title' },
+        },
+        patternProperties: { title: { type: 'string', description: 'long nested prose '.repeat(200) } },
+      },
+    }
+    const [prepared] = prepareMcpTools([tool], 220)
+    assert.equal(prepared?._meta?.['antigravity/alwaysLoad'], true)
+    assert.deepEqual(prepared?.inputSchema, {
+      type: 'object', description: 'Input contract', required: ['description'],
+      properties: { description: { type: 'object', default: value, enum: [value] }, title: { type: 'string' } },
+      patternProperties: { title: { type: 'string' } },
+    })
   })
 
   it('extracts MCP image + text content blocks when a tool returns images', () => {

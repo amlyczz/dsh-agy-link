@@ -1,9 +1,17 @@
 /**
  * [INPUT]: Sanitized reverse MCP tool definitions and the AGY token budget.
- * [OUTPUT]: Token estimates, core classification, and a bounded eager subset.
+ * [OUTPUT]: AGY preload capability, tool classification, and bounded tool catalogs.
  * [POS]: Preload policy for the reverse bridge. See .spec/security-hardening.md.
  * [PROTOCOL]: 变更时更新此头部，然后检查 CLAUDE.md
  */
+
+import { semverAtLeast } from '../domain/quota/identity.ts'
+
+export const MIN_LAZY_MCP_AGY_VERSION = '1.5.26'
+
+export function supportsLazyMcpTools(version: string | null | undefined): boolean {
+  return semverAtLeast(version, MIN_LAZY_MCP_AGY_VERSION)
+}
 
 export interface ToolLike {
   name: string
@@ -80,6 +88,8 @@ const CORE_MCP_TOOL_PREFIXES = ['sws_', 'team_task_', 'subagent', 'grill_', 'job
 
 const ESSENTIAL_MCP_TOOL_NAMES = new Set([
   'run_code',
+  'tool_search',
+  'defer_execute_tool',
   'sws_team_dispatch',
   'sws_subagent',
   'sws_selfcheck',
@@ -127,17 +137,99 @@ export function isCoreMcpTool(tool: ToolLike): boolean {
   return CORE_MCP_TOOL_NAMES.has(key) || CORE_MCP_TOOL_PREFIXES.some(p => key.startsWith(p))
 }
 
-function isEssentialMcpTool(tool: ToolLike): boolean {
-  return ESSENTIAL_MCP_TOOL_NAMES.has(toolKey(tool))
+export function isEssentialMcpTool(tool: ToolLike): boolean {
+  const name = toolKey(tool)
+  return ESSENTIAL_MCP_TOOL_NAMES.has(name) || name.startsWith('team_task_')
+}
+
+export function isExternalMcpTool(tool: ToolLike): boolean {
+  return toolKey(tool).startsWith('mcp__')
+}
+
+/** Track exactly the serialized array size without re-encoding prior tools. */
+export function createMcpToolBudget(maxTokens: number, selected: readonly ToolLike[] = []): (tool: ToolLike) => boolean {
+  // With these JSON values, indentation only adds bytes, so blend also uses indent2.
+  const indent = getMcpTokenMetric() === 'compact' ? undefined : 2
+  let bytes = Buffer.byteLength(JSON.stringify(selected, null, indent))
+  return tool => {
+    // A single-tool array includes two brackets. For indent2 the comma
+    // replaces a newline between elements; compact arrays need an extra byte.
+    const next = bytes + Buffer.byteLength(JSON.stringify([tool], null, indent)) - 2
+      + (indent === undefined && bytes > 2 ? 1 : 0)
+    if (Math.ceil(next / 3) > maxTokens) return false
+    bytes = next
+    return true
+  }
 }
 
 /** Prefer essential tools when the compressed core set still exceeds the eager budget. */
 export function fitMcpEagerTools<T extends ToolLike>(tools: readonly T[], maxTokens: number): T[] {
-  const metric = getMcpTokenMetric()
   const prioritized = [...tools].sort((a, b) => Number(isEssentialMcpTool(b)) - Number(isEssentialMcpTool(a)))
-  const eager: T[] = []
-  for (const tool of prioritized) {
-    if (estimateMcpToolsTokens([...eager, tool], metric) <= maxTokens) eager.push(tool)
+  return prioritized.filter(createMcpToolBudget(maxTokens))
+}
+
+/**
+ * Overflow guard called after upstream schema trimming stages still leave the
+ * toolbox above `maxTokens`: prune largest non-core tools first, then degrade
+ * to essential tools, or fail closed with `AGY_MCP_BUDGET_EXCEEDED`.
+ */
+export function fitMcpToolboxOverflow<T extends ToolLike>(
+  tools: readonly T[],
+  maxTokens = DEFAULT_MCP_TOKEN_BUDGET,
+  log?: (message: string) => void,
+): T[] {
+  const metric = getMcpTokenMetric()
+  const tokens = (list: readonly T[]): number => estimateMcpToolsTokens(list, metric)
+  const emit = (message: string): void => {
+    try { log?.(message) } catch { /* logging must never break a turn */ }
   }
-  return eager
+
+  if (tokens(tools) <= maxTokens) return [...tools]
+
+  const beforeTokens = tokens(tools)
+  const beforeCount = tools.length
+  const pruned: string[] = []
+  const nonCore = tools
+    .map((t, idx) => ({
+      idx,
+      name: toolKey(t),
+      keep: isCoreMcpTool(t) || isEssentialMcpTool(t),
+      bytes: Buffer.byteLength(JSON.stringify(t), 'utf8'),
+    }))
+    .filter(e => !e.keep)
+    .sort((a, b) => b.bytes - a.bytes)
+
+  const dropped = new Set<number>()
+  let current: T[] = [...tools]
+  for (const entry of nonCore) {
+    if (tokens(current) <= maxTokens) break
+    dropped.add(entry.idx)
+    pruned.push(entry.name)
+    current = tools.filter((_, i) => !dropped.has(i))
+  }
+
+  let stage: 'enforced' | 'degraded' = 'enforced'
+  if (tokens(current) > maxTokens) {
+    current = tools.filter(t => isEssentialMcpTool(t) || CORE_MCP_TOOL_PREFIXES.some(p => toolKey(t).startsWith(p)))
+    stage = 'degraded'
+  }
+
+  const finalTokens = tokens(current)
+  if (finalTokens > maxTokens) {
+    emit(`[mcp] [error] budget guard exceeded <= ${maxTokens} tokens (metric=${metric}): ${finalTokens} tokens (tools=${current.length}, stage=${stage}, pruned=${pruned.length})`)
+    throw Object.assign(new Error('AGY_MCP_BUDGET_EXCEEDED'), {
+      code: 'AGY_MCP_BUDGET_EXCEEDED',
+      tokens: finalTokens,
+      limit: maxTokens,
+      tools: current.length,
+      metric,
+    })
+  }
+
+  if (stage === 'enforced') {
+    emit(`[mcp] budget guard enforced <= ${maxTokens} tokens (metric=${metric}): ${beforeCount} -> ${current.length} tools (${beforeTokens} -> ${finalTokens} tokens, pruned ${pruned.length} non-core: ${pruned.slice(0, 8).join(', ')}${pruned.length > 8 ? ', …' : ''})`)
+  } else {
+    emit(`[mcp] budget guard degraded to essential ${current.length} tools / ${finalTokens} tokens`)
+  }
+  return current
 }

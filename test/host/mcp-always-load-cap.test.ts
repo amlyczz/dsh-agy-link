@@ -6,9 +6,43 @@ import { describe, it } from 'node:test'
 import { resolve } from 'node:path'
 import { resolveConfig } from '../../src/common/config.ts'
 import { BridgeSteps } from '../../src/host/bridge-steps.ts'
-import { startMcpBridge } from '../../src/host/mcp-bridge.ts'
+import { startMcpBridge, type McpBridge } from '../../src/host/mcp-bridge.ts'
 import { AGY_MCP_SAFE_TOKEN_BUDGET, estimateMcpToolsTokens, estimateToolWireBytes, prepareMcpTools, type McpToolDef } from '../../src/host/mcp-schema.ts'
+import { supportsLazyMcpTools } from '../../src/host/mcp-toolbox.ts'
 import { validateConfigValue } from '../../src/transport/http/routes/config.ts'
+
+const bridgeScript = resolve('src/host/bridge.mjs')
+const alwaysLoad = (tool: McpToolDef) => tool._meta?.['antigravity/alwaysLoad'] === true
+const schema = (name: string, description = name, prose = '') => ({
+  name, description,
+  parameters: { type: 'object', properties: { mode: { type: 'string', enum: ['fast', 'slow'], description: prose } }, required: ['mode'] },
+})
+
+async function withBridgeStdio(bridge: McpBridge, route: string, run: (rpc: (
+  method: string, params?: Record<string, unknown>,
+) => Promise<{ result?: { tools?: McpToolDef[]; content?: Array<{ type: string; text: string }> }; error?: { code: number } }>) => Promise<void>) {
+  const child = spawn(process.execPath, [bridgeScript], {
+    env: { ...process.env, DSH_MCP_URL: bridge.url, DSH_MCP_TOKEN: bridge.token, DSH_MCP_ROUTE: route },
+    stdio: ['pipe', 'pipe', 'pipe'],
+  })
+  const closed = once(child, 'exit')
+  const lines = createInterface({ input: child.stdout })[Symbol.asyncIterator]()
+  let nextId = 1
+  try {
+    await run(async (method, params = {}) => {
+      const id = nextId++
+      child.stdin.write(JSON.stringify({ jsonrpc: '2.0', id, method, params }) + '\n')
+      const line = await lines.next()
+      assert.equal(line.done, false, 'bridge exited before replying')
+      const response = JSON.parse(line.value)
+      assert.equal(response.id, id)
+      return response
+    })
+  } finally {
+    child.stdin.end()
+    await closed
+  }
+}
 
 describe('mcpAlwaysLoadMaxBytes opt-in cap', () => {
   it('defaults to 0 (disabled) and resolves from overrides and env', () => {
@@ -31,7 +65,7 @@ describe('mcpAlwaysLoadMaxBytes opt-in cap', () => {
     assert.notEqual(validateConfigValue('mcpAlwaysLoadMaxBytes', '600'), null)
   })
 
-  it('keeps alwaysLoad on every tool when disabled (0), and omits it only above the cap when set', () => {
+  it('keeps DSH tools eager when the per-tool cap is off and defers oversized tools when it is on', () => {
     const small: McpToolDef = {
       name: 'custom_small',
       dshName: 'custom_small',
@@ -93,7 +127,6 @@ describe('mcpAlwaysLoadMaxBytes opt-in cap', () => {
     const lease = steps.enter(agent, { sessionId: agent.session.id, signal, tools: schemas })!
     const routeToken = lease.bind('acc-1')
 
-    const bridgeScript = resolve('src/host/bridge.mjs')
     const bridge = await startMcpBridge({
       bridgeScript,
       allowlist: () => '',
@@ -105,50 +138,188 @@ describe('mcpAlwaysLoadMaxBytes opt-in cap', () => {
       }),
     })
 
-    const child = spawn(process.execPath, [bridgeScript], {
-      env: { ...process.env, DSH_MCP_URL: bridge.url, DSH_MCP_TOKEN: bridge.token, DSH_MCP_ROUTE: routeToken },
-      stdio: ['pipe', 'pipe', 'pipe'],
-    })
-    const rl = createInterface({ input: child.stdout })
-    let nextId = 1
-    const rpc = async (method: string, params: Record<string, unknown> = {}) => {
-      const id = nextId++
-      child.stdin.write(JSON.stringify({ jsonrpc: '2.0', id, method, params }) + '\n')
-      const [line] = (await once(rl, 'line')) as [string]
-      return JSON.parse(line) as {
-        result?: { tools?: McpToolDef[]; content?: Array<{ type: string; text: string }> }
-        error?: { code: number }
-      }
-    }
-
     try {
-      await rpc('initialize')
-      const uncapped = (await rpc('tools/list')).result?.tools ?? []
-      assert.deepEqual(uncapped.map(t => t.name), schemas.map(t => t.name))
-      const eager = uncapped.filter(t => t._meta?.['antigravity/alwaysLoad'] === true)
-      assert.deepEqual(eager.map(t => t.name), ['read', 'run_code', 'bash', 'send_message'])
-      assert.ok(estimateMcpToolsTokens(eager) <= AGY_MCP_SAFE_TOKEN_BUDGET)
-      const brief = uncapped.at(-1)!
-      assert.equal(brief.description, 'Update the team brief')
-      assert.deepEqual(brief.inputSchema, schemas.at(-1)!.parameters)
-      for (const [name, args] of [['send_message', { message: 'hello' }], ['update_team_brief', { brief: 'done' }]]) {
-        const response = await rpc('tools/call', { name, arguments: args })
-        assert.deepEqual(response.result?.content, [{ type: 'text', text: name }])
-      }
-      assert.equal((await rpc('tools/call', { name: 'unadmitted_tool' })).error?.code, -32602)
+      await withBridgeStdio(bridge, routeToken, async rpc => {
+        await rpc('initialize')
+        const uncapped = (await rpc('tools/list')).result?.tools ?? []
+        assert.deepEqual(uncapped.map(t => t.name), schemas.map(t => t.name))
+        const eager = uncapped.filter(alwaysLoad)
+        assert.deepEqual(eager.slice(0, 4).map(t => t.name), ['read', 'run_code', 'bash', 'send_message'])
+        assert.ok(eager.some(t => t.name.startsWith('plugin_tool_')))
+        assert.ok(estimateMcpToolsTokens(eager) <= AGY_MCP_SAFE_TOKEN_BUDGET)
+        const brief = uncapped.at(-1)!
+        assert.equal(brief.description, 'Update the team brief')
+        assert.deepEqual(brief.inputSchema, schemas.at(-1)!.parameters)
+        for (const [name, args] of [['send_message', { message: 'hello' }], ['update_team_brief', { brief: 'done' }]]) {
+          const response = await rpc('tools/call', { name, arguments: args })
+          assert.deepEqual(response.result?.content, [{ type: 'text', text: name }])
+        }
+        assert.equal((await rpc('tools/call', { name: 'unadmitted_tool' })).error?.code, -32602)
 
-      // Cap = 600: small tool stays alwaysLoad, oversized tool stays lazy (no _meta re-injection)
-      cap = 600
-      const capped = (await rpc('tools/list')).result?.tools ?? []
-      assert.deepEqual(capped.map(t => t.name), schemas.map(t => t.name))
-      assert.equal(capped.find((t) => t.name === 'read')?._meta?.['antigravity/alwaysLoad'], true)
-      assert.equal(capped.find((t) => t.name === 'run_code')?._meta?.['antigravity/alwaysLoad'], undefined)
+        cap = 600
+        const capped = (await rpc('tools/list')).result?.tools ?? []
+        assert.deepEqual(capped.map(t => t.name), schemas.map(t => t.name))
+        assert.equal(capped.find((t) => t.name === 'read')?._meta?.['antigravity/alwaysLoad'], true)
+        assert.equal(capped.find((t) => t.name === 'run_code')?._meta?.['antigravity/alwaysLoad'], undefined)
+      })
     } finally {
-      rl.close()
-      child.stdin.end()
-      await once(child, 'exit')
       lease.close()
       await bridge.close()
     }
   })
 })
+
+it('keeps native preload bytes stable as a large external MCP catalog changes', { timeout: 10_000 }, async t => {
+  const native = ['send_message', 'update_team_charter', 'team_schedule_create', 'tool_search']
+    .map(name => schema(name, name, 'Detailed DSH argument description.'))
+  const external = Array.from({ length: 150 }, (_, i) => schema(
+    `mcp__${i % 2 === 0 ? 'gefei' : 'chrome'}__tool_${i}`, 'External MCP tool', 'External argument documentation. '.repeat(32),
+  ))
+  const externalDeclarations = external.map(({ name, description, parameters }) => ({ name, description, inputSchema: parameters }))
+  assert.ok(estimateMcpToolsTokens(externalDeclarations) > 25_000)
+  let schemas = native
+  const bridge = await startMcpBridge({
+    bridgeScript, allowlist: () => '', lazyMcpTools: () => supportsLazyMcpTools('1.5.26'),
+    tools: () => ({ schemas: () => schemas,
+      execute: async ({ calls }) => ({ results: calls.map(call => ({ callId: call.id, result: { text: call.name } })) }) }),
+  })
+  t.after(() => bridge.close())
+  await withBridgeStdio(bridge, '', async rpc => {
+    const list = async () => (await rpc('tools/list')).result!.tools!
+    const baseline = await list()
+    assert.deepEqual(baseline.map(tool => tool.name), native.map(tool => tool.name))
+    assert.deepEqual(baseline.map(tool => tool.inputSchema), native.map(tool => tool.parameters))
+    assert.ok(baseline.every(alwaysLoad))
+    const preloadBytes = Buffer.from(JSON.stringify(baseline))
+
+    schemas = [native[0]!, ...external.slice(0, 75), ...native.slice(1), ...external.slice(75)]
+    const mixed = await list()
+    assert.deepEqual(mixed.map(tool => tool.name), schemas.map(tool => tool.name))
+    assert.ok(preloadBytes.equals(Buffer.from(JSON.stringify(mixed.filter(alwaysLoad)))), 'preload bytes after adding external tools')
+    const externalByName = new Map(mixed.map(tool => [tool.name, tool]))
+    for (const tool of external) {
+      const listed = externalByName.get(tool.name)!
+      assert.equal(listed._meta?.['antigravity/alwaysLoad'], undefined)
+      assert.deepEqual(listed.inputSchema, tool.parameters)
+    }
+    for (const { name } of [external[0]!, external[75]!, external[149]!]) {
+      assert.deepEqual((await rpc('tools/call', { name, arguments: { mode: 'fast' } })).result?.content, [{ type: 'text', text: name }])
+    }
+
+    schemas = schemas.filter(tool => tool !== external[0] && tool !== external[149])
+    const afterRemoval = await list()
+    assert.equal(afterRemoval.length, mixed.length - 2)
+    assert.ok(preloadBytes.equals(Buffer.from(JSON.stringify(afterRemoval.filter(alwaysLoad)))), 'preload bytes after removing external tools')
+  })
+})
+
+it('uses the legacy budget until AGY can call a catalog with zero eager tools', { timeout: 10_000 }, async t => {
+  const largeSchema = (name: string) => ({ name, description: name,
+    parameters: { type: 'object', properties: { mode: { type: 'string', enum: ['x'.repeat(60_000)] } } } })
+  const legacyCatalog = [largeSchema('mcp__ext__oversized'), schema('read'), schema('mcp__ext__small')]
+  let schemas = legacyCatalog
+  let version: string | null = null
+  const bridge = await startMcpBridge({
+    bridgeScript, allowlist: () => '', lazyMcpTools: () => supportsLazyMcpTools(version),
+    alwaysLoadMaxBytes: () => supportsLazyMcpTools(version) ? 0 : 1,
+    tools: () => ({ schemas: () => schemas,
+      execute: async ({ calls }) => ({ results: calls.map(call => ({ callId: call.id, result: { text: call.name } })) }) }),
+  })
+  t.after(() => bridge.close())
+  const list = () => fetch(bridge.url + '/tools', { headers: { authorization: 'Bearer ' + bridge.token } })
+  const essentials = [largeSchema('read'), largeSchema('send_message')]
+  for (version of [null, '1.5.25']) {
+    schemas = legacyCatalog
+    const pruned = await list()
+    assert.equal(pruned.status, 200)
+    const { tools } = await pruned.json() as { tools: McpToolDef[] }
+    assert.deepEqual(tools.map(tool => tool.name), ['read', 'mcp__ext__small'])
+    assert.ok(tools.every(alwaysLoad), 'the per-tool lazy cap is inactive in legacy mode')
+
+    schemas = essentials
+    const overflow = await list()
+    assert.equal(overflow.status, 503)
+    const error = await overflow.json() as { error: string; tools: number; tokens: number; limit: number }
+    assert.equal(error.error, 'AGY_MCP_BUDGET_EXCEEDED')
+    assert.equal(error.tools, essentials.length)
+    assert.ok(error.tokens > error.limit)
+  }
+
+  version = '1.5.26'
+  bridge.noteToolsChanged()
+  await withBridgeStdio(bridge, '', async rpc => {
+    const tools = (await rpc('tools/list')).result?.tools ?? []
+    assert.deepEqual(tools.map(tool => tool.name), essentials.map(tool => tool.name))
+    assert.equal(tools.some(alwaysLoad), false)
+    for (const [i, tool] of tools.entries()) {
+      assert.deepEqual(tool.inputSchema, essentials[i]!.parameters)
+      assert.deepEqual((await rpc('tools/call', { name: tool.name })).result?.content, [{ type: 'text', text: tool.name }])
+    }
+  })
+})
+
+for (const [mode, entryNames] of [
+  ['Standard', ['send_message']],
+  ['PTC', ['run_code', 'send_message']],
+  ['Deferred', ['tool_search', 'defer_execute_tool', 'send_message']],
+] as const) {
+  it(`${mode} compacts and backfills native eager tools without changing external schemas`, async t => {
+    const entries = entryNames.map(name => schema(name))
+    const verbose = '详细说明。'.repeat(6_000)
+    const pluginCompact = schema('update_team_charter', 'Update charter', verbose)
+    const pluginOriginal = schema('team_schedule_create', 's'.repeat(7_000), 'Plan mode')
+    const external = schema('mcp__ext__verbose', 'External tool', verbose)
+    const large = schema('plugin_large', 'L'.repeat(51_000), 'Keep this argument description')
+    const fill = schema('plugin_fill', 'f'.repeat(30_000), 'Fill mode')
+    const tail = schema('plugin_tail', 'T'.repeat(24_000), 'Full tail schema')
+    const small = schema('plugin_small')
+    let schemas = [external, pluginCompact, ...entries]
+    const executions: Array<{ name: string; arguments: string }> = []
+    const agent = { session: { id: 'mode-test' } }
+    const signal = new AbortController().signal
+    const bridge = await startMcpBridge({
+      bridgeScript, allowlist: () => '', lazyMcpTools: () => supportsLazyMcpTools('1.5.26'),
+      resolveStep: token => token === 'mode-route' ? {
+        agent, signal, schemas: mode === 'PTC' ? [entries[0]!] : schemas,
+        toolSet: { view: scope => scope === agent ? new Map(schemas.map(tool => [tool.name, tool])) : new Map() },
+      } : undefined,
+      tools: () => ({
+        schemas: scope => scope === agent ? schemas : [],
+        execute: async ({ calls }) => {
+          executions.push(...calls)
+          return { results: calls.map(call => ({ callId: call.id, result: { text: 'ok' } })) }
+        },
+      }),
+    })
+    t.after(() => bridge.close())
+    const headers = { authorization: 'Bearer ' + bridge.token, 'x-dsh-route': 'mode-route' }
+    const list = async () => {
+      const res = await fetch(bridge.url + '/tools', { headers })
+      assert.equal(res.status, 200)
+      const { tools } = await res.json() as { tools: McpToolDef[] }
+      assert.deepEqual(tools.map(tool => tool.dshName), schemas.map(tool => tool.name))
+      assert.ok(estimateMcpToolsTokens(tools.filter(alwaysLoad)) <= AGY_MCP_SAFE_TOKEN_BUDGET)
+      return tools
+    }
+    const light = await list()
+    assert.deepEqual(light.filter(alwaysLoad).map(tool => tool.dshName), [pluginCompact.name, ...entryNames])
+    assert.deepEqual(light[0]!.inputSchema, external.parameters)
+    assert.deepEqual(light[1]!.inputSchema, { type: 'object', properties: { mode: { type: 'string', enum: ['fast', 'slow'] } }, required: ['mode'] })
+
+    schemas = [external, pluginCompact, pluginOriginal, large, fill, tail, small, ...entries]
+    const pressured = await list()
+    assert.deepEqual(pressured.filter(alwaysLoad).map(tool => tool.dshName),
+      [pluginCompact.name, pluginOriginal.name, fill.name, small.name, ...entryNames])
+    assert.deepEqual(pressured[0]!.inputSchema, external.parameters)
+    assert.deepEqual(pressured[1]!.inputSchema, light[1]!.inputSchema, 'compact schema fits when the original does not')
+    assert.deepEqual(pressured[2]!.inputSchema, pluginOriginal.parameters, 'keep full schema for tools that fit')
+    assert.deepEqual(pressured[5]!.inputSchema, tail.parameters, 'deferred native tools retain their full schemas')
+    const call = await fetch(bridge.url + '/call', {
+      method: 'POST', headers, body: JSON.stringify({ dshName: external.name, arguments: { mode: 'fast' } }),
+    })
+    assert.equal(call.status, 200)
+    assert.equal((await call.json() as { ok: boolean }).ok, true)
+    assert.equal(executions[0]?.name, mode === 'PTC' ? 'run_code' : external.name)
+    if (mode === 'PTC') assert.match(executions[0]!.arguments, /mcp__ext__verbose/)
+  })
+}

@@ -99,9 +99,15 @@ Resolution order (highest first): `DSH_AGY_*` environment variable → runtime o
 | `askQuestionBridge` | `DSH_AGY_ASK_QUESTION_BRIDGE` | `true` | Bridge CLI `-p` `ask_question` (`PostToolUse` hook) and MCP `ask_user_question` directly to DSH's interactive `ctx.userQuestions` UI |
 | `hooksConfigPath` | `DSH_AGY_HOOKS_CONFIG_PATH` | `''` | Explicit agy `hooks.json` path (empty = `<agy home>/.gemini/config/hooks.json`) |
 | `mcpUseHostToolPolicy` | `—` | `false` | In `acp` + `host-only` bridge mode, let the live DSH step authorize its five native subagent tools. |
-| `mcpAlwaysLoadMaxBytes` | `DSH_AGY_MCP_ALWAYS_LOAD_MAX_BYTES` | `0` (disabled) | Optional per-tool byte cap for `antigravity/alwaysLoad`. A positive value (e.g. `600`) keeps larger tools lazy. The bridge always applies its aggregate eager budget and keeps deferred tools discoverable via `call_mcp_tool`. Lazy loading for client-supplied ACP servers requires AGY 1.5.26 or later |
+| `mcpAlwaysLoadMaxBytes` | `DSH_AGY_MCP_ALWAYS_LOAD_MAX_BYTES` | `0` (disabled) | Optional per-tool preload cap for AGY 1.5.26 or later. A positive value such as `600` keeps larger tools lazy and available through `call_mcp_tool`. |
 
 Scope selection takes effect when the bridge is enabled. It applies to discovery, direct calls and the inner tools available to PTC. With an explicit allowlist, include both `run_code` and the inner tools you need. For bridged tools that share an AGY built-in name, the prompt names the session's MCP server and requires that route.
+
+AGY 1.5.26 or later preloads native DSH and plugin tools with their full sanitized schemas by default. Bridged external `mcp__*` tools are lazy by default and callable through `call_mcp_tool` with their full sanitized schemas. They use preload budget only when their definition explicitly requests preloading. Adding or removing default-lazy external tools does not trigger compression of DSH tool schemas.
+
+When the eager set exceeds 18,000 tokens, the bridge first drops schema titles and nested descriptions. If the set still exceeds budget, the bridge prioritizes mode entry points and essential tools, fills remaining space with native DSH and plugin tools, and defers overflow tools with full sanitized schemas. Older or unknown AGY versions use the legacy overflow guard, which compresses and prunes the toolbox and returns `503 AGY_MCP_BUDGET_EXCEEDED` when the essential set still exceeds the budget.
+
+At startup or reconnect, the bridge may initially return an empty tool list while it waits for a DSH step. When that step binds, the bridge notifies AGY to refresh the list, including when the bind overlaps the initial watcher handshake.
 
 When a chat step includes host tools and either `mcpBridge` or `forwardSystemPrompt` is off, the host logs once per distinct set of tools and disabled settings. Both switches off produce an informational message. Exactly one switch off produces a warning. Each message explains how to enable the missing capability. `GET /plugins/agy-link/status` reports the most recent chat step's `bridgeDiagnostic.hostTools` and `bridgeDiagnostic.disabledSettings`. A healthy chat step clears it to `null`. In PTC the diagnostic identifies the projected `run_code` executor. Changing either setting remains an explicit user action.
 

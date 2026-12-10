@@ -2,9 +2,15 @@ import assert from 'node:assert/strict'
 import { describe, test } from 'node:test'
 import {
   DEFAULT_MCP_TOKEN_BUDGET,
+  MIN_LAZY_MCP_AGY_VERSION,
+  createMcpToolBudget,
   estimateMcpToolsTokens,
   fitMcpEagerTools,
+  fitMcpToolboxOverflow,
   isCoreMcpTool,
+  isEssentialMcpTool,
+  isExternalMcpTool,
+  supportsLazyMcpTools,
 } from '../../src/host/mcp-toolbox.ts'
 
 const tool = (name: string, descriptionBytes: number) => ({
@@ -14,6 +20,31 @@ const tool = (name: string, descriptionBytes: number) => ({
 })
 
 describe('MCP eager toolbox budget', () => {
+  test('only known AGY versions from 1.5.26 support lazy client MCP tools', () => {
+    assert.equal(MIN_LAZY_MCP_AGY_VERSION, '1.5.26')
+    for (const version of [null, undefined, 'unavailable', '1.5.25']) assert.equal(supportsLazyMcpTools(version), false)
+    for (const version of ['1.5.26', '1.5.27', '1.10.0', '2.0.0']) assert.equal(supportsLazyMcpTools(version), true)
+  })
+
+  for (const metric of ['compact', 'indent2', 'blend'] as const) {
+    test(`incremental ${metric} budget matches full UTF-8 serialization`, t => {
+      const previous = process.env.DSH_AGY_MCP_TOKEN_METRIC
+      t.after(() => {
+        if (previous === undefined) delete process.env.DSH_AGY_MCP_TOKEN_METRIC
+        else process.env.DSH_AGY_MCP_TOKEN_METRIC = previous
+      })
+      process.env.DSH_AGY_MCP_TOKEN_METRIC = metric
+      const first = { ...tool('read', 1), description: '工具🙂' }
+      const second = tool('write', 20)
+      const limit = estimateMcpToolsTokens([first, second], metric)
+      const fits = createMcpToolBudget(limit, [first])
+      assert.equal(fits(tool('too_large', 1000)), false)
+      assert.equal(fits(second), true)
+      assert.equal(fits(tool('third', 1)), false)
+      assert.deepEqual(fitMcpEagerTools([first, second], limit - 1), [first])
+    })
+  }
+
   test('essential tools are selected first when the core schemas cannot all fit', () => {
     const tools = [tool('web_search', 130), tool('read', 130), tool('bash', 130)]
     const budget = estimateMcpToolsTokens(tools.slice(1))
@@ -41,6 +72,23 @@ describe('MCP eager toolbox budget', () => {
     assert.equal(isCoreMcpTool(tool('custom_tool', 1)), false)
     assert.equal(isCoreMcpTool(tool('mcp_bash', 1)), false)
     assert.equal(isCoreMcpTool({ ...tool('mcp_bash', 1), dshName: 'bash' }), true)
+    for (const name of ['run_code', 'tool_search', 'defer_execute_tool', 'team_task_reassign']) {
+      assert.equal(isEssentialMcpTool({ ...tool('projected_name', 1), dshName: name }), true)
+    }
+  })
+
+  test('identifies external MCP tools by the original namespace after name projection', () => {
+    assert.equal(isExternalMcpTool({ ...tool('compressed', 1), dshName: 'mcp__search__find' }), true)
+    assert.equal(isExternalMcpTool({ ...tool('mcp__projected__find', 1), dshName: 'local_find' }), false)
+    assert.equal(isExternalMcpTool(tool('mcp_search', 1)), false)
+  })
+
+  test('legacy overflow removes the largest non-core tool before dropping to essentials', () => {
+    const tools = [tool('tiny_plugin', 10), tool('largest_plugin', 800), tool('read', 20), tool('web_search', 400)]
+    const withoutLargest = [tools[0]!, tools[2]!, tools[3]!]
+    assert.deepEqual(fitMcpToolboxOverflow(tools, estimateMcpToolsTokens(withoutLargest)), withoutLargest)
+    assert.deepEqual(fitMcpToolboxOverflow(tools, estimateMcpToolsTokens([tools[2]!])), [tools[2]])
+    assert.throws(() => fitMcpToolboxOverflow(tools, 1), { code: 'AGY_MCP_BUDGET_EXCEEDED' })
   })
 
   test('the default budget stays below the agy 20k hard ceiling', () => {
