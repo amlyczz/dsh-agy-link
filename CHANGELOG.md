@@ -1,5 +1,15 @@
 # Changelog
 
+## 0.6.155 (2026-12-10)
+
+### English
+
+- **Fix(client): restore the narrow Settings > Antigravity layout with container queries (issue #331, PR #332, thanks @Joey0609).** The account grid used viewport media queries, so a wide desktop window forced two columns inside DSH's narrower Settings pane, squeezing quota rows and card controls. The grid and compact quota-column rules now use the `.agy-console` container width; the Settings slot registers a stacked variant that stays single-column, while the plugin page and desktop modal retain their responsive two-column layout. Modal sizing remains viewport-based.
+
+### 中文
+
+- **修复(client)：用容器查询恢复「设置 > Antigravity」窄面板布局（issue #331、PR #332，感谢 @Joey0609）。** 账号网格过去使用视口媒体查询，宽屏桌面窗口会在 DSH 较窄的设置面板里强制两列，挤压配额行与卡片控件。现在网格和紧凑配额列规则改为按 `.agy-console` 容器宽度判断；设置槽位注册的 stacked 变体保持单列，插件页与桌面弹窗仍保留响应式两列。弹窗尺寸继续按视口控制。
+
 ## 0.6.154 (2026-12-10)
 
 ### English
