@@ -2,6 +2,13 @@
 // layout rules composed at the end of GLOBAL_CSS.
 
 export const RESPONSIVE_CSS = `
+.agy-console {
+	container-type: inline-size;
+	container-name: agy-console;
+}
+.agy-console.agy-console-stacked {
+	container-name: agy-console-stacked;
+}
 .agy-account-grid {
 	display: grid;
 	grid-template-columns: 1fr;
@@ -121,15 +128,13 @@ export const RESPONSIVE_CSS = `
 	}
 }
 
-/* Z Fold unfolded inner display & small tablets: 2-column account grid */
-@media (min-width: 720px) {
+/* Wide console containers (Plugins page, desktop modal, Z Fold unfolded): 2-column account grid.
+   Scoped to container width so narrow hosts auto-stack; .agy-console-stacked (DSH Settings) stays 1-column. */
+@container agy-console (min-width: 720px) {
 	.agy-account-grid {
 		grid-template-columns: repeat(2, minmax(0, 1fr));
 		gap: 10px;
 		align-items: start;
-	}
-	.agy-modal-panel {
-		max-width: min(94vw, 840px);
 	}
 	.agy-account-grid .agy-quota-line > span:first-child {
 		width: 56px !important;
@@ -145,14 +150,24 @@ export const RESPONSIVE_CSS = `
 	}
 }
 
-@media (min-width: 960px) {
-	.agy-modal-panel {
-		max-width: min(92vw, 900px);
-	}
+@container agy-console (min-width: 900px) {
 	.agy-account-grid .agy-quota-line > div:nth-child(4) {
 		width: 146px !important;
 		min-width: 146px !important;
 		max-width: 146px !important;
+	}
+}
+
+/* Z Fold unfolded inner display & small tablets: viewport-sized modal panel */
+@media (min-width: 720px) {
+	.agy-modal-panel {
+		max-width: min(94vw, 840px);
+	}
+}
+
+@media (min-width: 960px) {
+	.agy-modal-panel {
+		max-width: min(92vw, 900px);
 	}
 }
 
