@@ -2,7 +2,9 @@ import assert from 'node:assert/strict'
 import { describe, test } from 'node:test'
 import {
   DEFAULT_MCP_TOKEN_BUDGET,
+  LAZY_MCP_PROBE_TIMEOUT_MS,
   MIN_LAZY_MCP_AGY_VERSION,
+  createLazyMcpCapability,
   createMcpToolBudget,
   estimateMcpToolsTokens,
   fitMcpEagerTools,
@@ -17,6 +19,74 @@ const tool = (name: string, descriptionBytes: number) => ({
   name,
   description: 'x'.repeat(descriptionBytes),
   inputSchema: { type: 'object' as const, properties: {} },
+})
+
+describe('cold-start MCP capability', () => {
+  test('known versions return immediately without probing', () => {
+    assert.equal(LAZY_MCP_PROBE_TIMEOUT_MS, 2_000)
+    for (const [version, expected] of [['1.5.25', false], ['1.5.26', true]] as const) {
+      const capability = createLazyMcpCapability({ version: () => version, resolveVersion: () => assert.fail('unexpected probe') })
+      assert.equal(capability(), expected)
+    }
+  })
+
+  test('concurrent cold-start calls share one version probe', async () => {
+    let calls = 0
+    let finish!: (version: string) => void
+    const pendingVersion = new Promise<string>(resolve => { finish = resolve })
+    const capability = createLazyMcpCapability({ version: () => '', resolveVersion: () => { calls++; return pendingVersion } })
+    const first = capability()
+    assert.equal(capability(), first)
+    await Promise.resolve()
+    assert.equal(calls, 1)
+    finish('1.5.27')
+    assert.equal(await first, true)
+    assert.equal(capability(), first)
+  })
+
+  for (const result of ['throw', 'reject', 'null'] as const) {
+    test(`a ${result} probe resolves conservatively and later known versions take precedence`, async () => {
+      let calls = 0
+      let version: string | null = null
+      const capability = createLazyMcpCapability({
+        version: () => version,
+        resolveVersion: () => {
+          calls++
+          if (result === 'throw') throw new Error('spawn failed')
+          return result === 'reject' ? Promise.reject(new Error('probe failed')) : null
+        },
+      })
+      const first = capability()
+      assert.equal(await first, false)
+      assert.equal(capability(), first)
+      assert.equal(calls, 1)
+      version = '1.5.26'
+      assert.equal(capability(), true)
+      assert.equal(calls, 1)
+    })
+  }
+
+  test('a stalled probe returns at the deadline and the cached version can still become ready', async t => {
+    t.mock.timers.enable({ apis: ['setTimeout'] })
+    let calls = 0
+    let version: string | undefined
+    let complete!: (version: string) => void
+    const pendingVersion = new Promise<string>(resolve => { complete = resolve })
+    const capability = createLazyMcpCapability({
+      version: () => version, timeoutMs: 25,
+      resolveVersion: async () => { calls++; version = await pendingVersion; return version },
+    })
+    const first = capability()
+    await Promise.resolve()
+    assert.equal(calls, 1)
+    t.mock.timers.tick(25)
+    assert.equal(await first, false)
+    assert.equal(capability(), first)
+    complete('1.5.27')
+    await pendingVersion
+    assert.equal(capability(), true)
+    assert.equal(calls, 1)
+  })
 })
 
 describe('MCP eager toolbox budget', () => {

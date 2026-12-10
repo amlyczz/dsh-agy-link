@@ -8,7 +8,7 @@ import { resolveConfig } from '../../src/common/config.ts'
 import { BridgeSteps } from '../../src/host/bridge-steps.ts'
 import { acpMcpServer, mcpServerKey, startMcpBridge, type McpBridge } from '../../src/host/mcp-bridge.ts'
 import { AGY_MCP_SAFE_TOKEN_BUDGET, estimateMcpToolsTokens, estimateToolWireBytes, prepareMcpTools, type McpToolDef } from '../../src/host/mcp-schema.ts'
-import { supportsLazyMcpTools } from '../../src/host/mcp-toolbox.ts'
+import { createLazyMcpCapability, supportsLazyMcpTools } from '../../src/host/mcp-toolbox.ts'
 import { validateConfigValue } from '../../src/transport/http/routes/config.ts'
 
 const bridgeScript = resolve('src/host/bridge.mjs')
@@ -17,6 +17,16 @@ const schema = (name: string, description = name, prose = '') => ({
   name, description,
   parameters: { type: 'object', properties: { mode: { type: 'string', enum: ['fast', 'slow'], description: prose } }, required: ['mode'] },
 })
+const schemaWithLargeEnum = (name: string, bytes = 60_000) => ({
+  name, description: name,
+  parameters: { type: 'object', properties: { mode: { type: 'string', enum: ['x'.repeat(bytes)] } } },
+})
+
+function deferredVersion() {
+  let resolve!: (version: string) => void
+  const promise = new Promise<string>(done => { resolve = done })
+  return { promise, resolve }
+}
 
 async function withBridgeStdio(bridge: McpBridge, route: string, run: (rpc: (
   method: string, params?: Record<string, unknown>,
@@ -266,9 +276,7 @@ it('keeps native preload bytes stable as a large external MCP catalog changes', 
 })
 
 it('uses the legacy budget until AGY can call a catalog with zero eager tools', { timeout: 10_000 }, async t => {
-  const largeSchema = (name: string) => ({ name, description: name,
-    parameters: { type: 'object', properties: { mode: { type: 'string', enum: ['x'.repeat(60_000)] } } } })
-  const legacyCatalog = [largeSchema('mcp__ext__oversized'), schema('read'), schema('mcp__ext__small')]
+  const legacyCatalog = [schemaWithLargeEnum('mcp__ext__oversized'), schema('read'), schema('mcp__ext__small')]
   let schemas = legacyCatalog
   let version: string | null = null
   const bridge = await startMcpBridge({
@@ -279,7 +287,7 @@ it('uses the legacy budget until AGY can call a catalog with zero eager tools', 
   })
   t.after(() => bridge.close())
   const list = () => fetch(bridge.url + '/tools', { headers: { authorization: 'Bearer ' + bridge.token } })
-  const essentials = [largeSchema('read'), largeSchema('send_message')]
+  const essentials = [schemaWithLargeEnum('read'), schemaWithLargeEnum('send_message')]
   for (version of [null, '1.5.25']) {
     schemas = legacyCatalog
     const pruned = await list()
@@ -308,6 +316,106 @@ it('uses the legacy budget until AGY can call a catalog with zero eager tools', 
       assert.deepEqual((await rpc('tools/call', { name: tool.name })).result?.content, [{ type: 'text', text: tool.name }])
     }
   })
+})
+
+it('cold start skips unbound routes and shares the version probe across first tool lists', { timeout: 8_000 }, async t => {
+  const expected = [schema('send_message'), ...Array.from({ length: 150 }, (_, i) => schemaWithLargeEnum(`mcp__ext__tool_${i}`, 1_000))]
+  const makeStep = (id: string, schemas: typeof expected) => ({ agent: { session: { id } }, signal: t.signal, schemas,
+    toolSet: { view: () => new Map(schemas.map(tool => [tool.name, tool])) } })
+  const steps = new Map([['route-a', makeStep('a', expected)], ['route-b', makeStep('b', expected)]])
+  const pendingVersion = deferredVersion()
+  let probes = 0
+  let checks = 0
+  let bothChecking!: () => void
+  const checking = new Promise<void>(resolve => { bothChecking = resolve })
+  const capability = createLazyMcpCapability({ version: () => null,
+    resolveVersion: () => { probes++; return pendingVersion.promise } })
+  const bridge = await startMcpBridge({
+    bridgeScript, allowlist: () => '', resolveStep: route => steps.get(route),
+    lazyMcpTools: () => {
+      const decision = capability()
+      if (++checks === 2) bothChecking()
+      return decision
+    },
+    tools: () => ({ schemas: () => [], execute: async () => undefined }),
+  })
+  t.after(() => bridge.close())
+  const list = (route: string, method = 'GET') => fetch(bridge.url + '/tools', {
+    method, headers: { authorization: 'Bearer ' + bridge.token, 'x-dsh-route': route }, signal: t.signal,
+  })
+  const unbound = await list('unbound')
+  assert.equal(unbound.status, 200)
+  assert.deepEqual(await unbound.json(), { tools: [], epoch: 0, reason: 'no-step-binding' })
+  assert.equal(checks, 0)
+  assert.equal(probes, 0)
+
+  const requests = [list('route-a'), list('route-b', 'POST')]
+  await checking
+  const replacement = [...expected, schema('new_step_tool')]
+  steps.set('route-a', makeStep('a', replacement))
+  bridge.noteToolsChanged('route-a')
+  pendingVersion.resolve('1.5.27')
+  const responses = await Promise.all(requests)
+  assert.equal(probes, 1)
+  for (const [i, response] of responses.entries()) {
+    assert.equal(response.status, 200)
+    const { tools, epoch } = await response.json() as { tools: McpToolDef[]; epoch: number }
+    assert.deepEqual(tools.map(tool => tool.dshName), (i === 0 ? replacement : expected).map(tool => tool.name))
+    assert.deepEqual(tools.filter(alwaysLoad).map(tool => tool.dshName), i === 0 ? ['send_message', 'new_step_tool'] : ['send_message'])
+    assert.equal(epoch, i === 0 ? 1 : 0)
+    assert.deepEqual(tools[150]!.inputSchema, expected[150]!.parameters)
+  }
+})
+
+for (const failure of ['throw', 'reject'] as const) {
+  it(`a capability ${failure} falls back to the legacy overflow response`, async t => {
+    const bridge = await startMcpBridge({
+      bridgeScript, allowlist: () => '',
+      lazyMcpTools: () => {
+        if (failure === 'throw') throw new Error('unexpected capability error')
+        return Promise.reject(new Error('unexpected capability rejection'))
+      },
+      tools: () => ({ schemas: () => [schemaWithLargeEnum('read')], execute: async () => undefined }),
+    })
+    t.after(() => bridge.close())
+    const list = await fetch(bridge.url + '/tools', { headers: { authorization: 'Bearer ' + bridge.token } })
+    assert.equal(list.status, 503)
+    assert.equal((await list.json() as { error: string }).error, 'AGY_MCP_BUDGET_EXCEEDED')
+  })
+}
+
+it('an expired cold-start probe falls back, then a late version publishes the lazy catalog', { timeout: 8_000 }, async t => {
+  const pendingVersion = deferredVersion()
+  let version: string | null = null
+  let probes = 0
+  const oversized = schemaWithLargeEnum('read')
+  const bridge = await startMcpBridge({
+    bridgeScript, allowlist: () => '',
+    lazyMcpTools: createLazyMcpCapability({ version: () => version, timeoutMs: 25,
+      resolveVersion: async () => {
+        probes++
+        version = await pendingVersion.promise
+        bridge.noteToolsChanged()
+        return version
+      },
+    }),
+    tools: () => ({ schemas: () => [oversized], execute: async () => undefined }),
+  })
+  t.after(() => bridge.close())
+  const get = (path: string) => fetch(bridge.url + path, { headers: { authorization: 'Bearer ' + bridge.token }, signal: t.signal })
+  const first = await get('/tools')
+  assert.equal(first.status, 503)
+  assert.equal((await first.json() as { error: string }).error, 'AGY_MCP_BUDGET_EXCEEDED')
+  const epoch = bridge.toolsEpoch()
+  const changed = get('/tools/wait?epoch=' + epoch)
+  pendingVersion.resolve('1.5.27')
+  assert.deepEqual(await (await changed).json(), { epoch: epoch + 1 })
+  const retry = await get('/tools')
+  assert.equal(retry.status, 200)
+  const catalog = await retry.json() as { tools: McpToolDef[]; epoch: number }
+  assert.equal(catalog.epoch, epoch + 1)
+  assert.deepEqual(catalog.tools, [{ name: 'read', dshName: 'read', description: 'read', inputSchema: oversized.parameters }])
+  assert.equal(probes, 1)
 })
 
 for (const [mode, entryNames] of [

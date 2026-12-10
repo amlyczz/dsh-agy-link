@@ -1,5 +1,5 @@
 /**
- * [INPUT]: DSH tool steps, AGY capabilities, scope, and allowlist.
+ * [INPUT]: DSH tool steps, AGY capability probes, scope, and allowlist.
  * [OUTPUT]: Route-scoped tool discovery and authorized dispatch over loopback.
  * [POS]: Host transport for the reverse MCP bridge. See .spec/security-hardening.md.
  * [PROTOCOL]: 变更时更新此头部，然后检查 CLAUDE.md
@@ -107,7 +107,7 @@ export function startMcpBridge(opts: {
   allowlist: () => string
   scope?: () => PluginConfig['mcpBridgeScope']
   alwaysLoadMaxBytes?: () => number
-  lazyMcpTools?: () => boolean
+  lazyMcpTools?: () => boolean | Promise<boolean>
   /** Map the spawning DSH session id to the agent the call runs on behalf of. */
   resolveAgent?: (sessionId: string) => unknown | Promise<unknown>
   resolveStep?: (token: string) => BridgeStep | undefined
@@ -169,22 +169,37 @@ export function startMcpBridge(opts: {
           sendJson(res, 503, { error: 'tools service unavailable' })
           return
         }
-        const baseSchemas = step ? resolveStepSchemas(step, svc) : (noStep ? [] : svc.schemas(await resolveSessionAgent(req)))
-        const schemas = projectMcpAskSchemas(baseSchemas, canDirectAsk(), !noStep)
-        const allows = toolPolicy()
+        const sessionAgent = opts.resolveStep ? undefined : await resolveSessionAgent(req)
         const port = (server.address() as { port?: number } | null)?.port ?? 0
         const requestedKey = req.headers['x-dsh-server-key']
         const serverKey = typeof requestedKey === 'string' && matchesBridgeServerKey(requestedKey, port) ? requestedKey : mcpServerKey(port)
-        const rawTools = projectBridgeTools(schemas, name => allows(name) && (name !== 'run_code' || !!step), toolNameBudget(serverKey))
-          .map(({ name, tool }) => ({
+        const listRawTools = () => {
+          const baseSchemas = step ? resolveStepSchemas(step, svc) : (noStep ? [] : svc.schemas(sessionAgent))
+          const schemas = projectMcpAskSchemas(baseSchemas, canDirectAsk(), !noStep)
+          const allows = toolPolicy()
+          return projectBridgeTools(schemas, name => allows(name) && (name !== 'run_code' || !!step), toolNameBudget(serverKey)).map(({ name, tool }) => ({
             name,
             dshName: tool.name,
             description: tool.description,
             inputSchema: { type: 'object', ...tool.parameters },
           }))
+        }
+        let rawTools = listRawTools()
+        let lazyMcpTools = true
+        if (rawTools.length > 0) {
+          const epoch = toolChanges.current(rawRoute)
+          lazyMcpTools = await Promise.resolve().then(() => opts.lazyMcpTools?.() ?? true).catch(() => false)
+          // A step or the allowlist can change while the version probe is pending.
+          const currentStep = resolveBoundStep()
+          if (currentStep !== step || toolChanges.current(rawRoute) !== epoch) {
+            step = currentStep
+            noStep = !!opts.resolveStep && !step
+            rawTools = listRawTools()
+          }
+        }
         let tools
         try {
-          tools = prepareMcpTools(rawTools, AGY_MCP_SAFE_TOKEN_BUDGET, opts.alwaysLoadMaxBytes?.() ?? 0, opts.log, opts.lazyMcpTools?.() ?? true)
+          tools = prepareMcpTools(rawTools, AGY_MCP_SAFE_TOKEN_BUDGET, opts.alwaysLoadMaxBytes?.() ?? 0, opts.log, lazyMcpTools)
         } catch (err) {
           const budget = err as { code?: string; tokens?: number; limit?: number; tools?: number }
           if (budget?.code !== 'AGY_MCP_BUDGET_EXCEEDED') throw err

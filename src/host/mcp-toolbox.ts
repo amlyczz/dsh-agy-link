@@ -1,6 +1,6 @@
 /**
  * [INPUT]: Sanitized reverse MCP tool definitions and the AGY token budget.
- * [OUTPUT]: AGY preload capability, tool classification, and bounded tool catalogs.
+ * [OUTPUT]: Bounded AGY capability detection, tool classification, and catalogs.
  * [POS]: Preload policy for the reverse bridge. See .spec/security-hardening.md.
  * [PROTOCOL]: 变更时更新此头部，然后检查 CLAUDE.md
  */
@@ -8,9 +8,33 @@
 import { semverAtLeast } from '../domain/quota/identity.ts'
 
 export const MIN_LAZY_MCP_AGY_VERSION = '1.5.26'
+export const LAZY_MCP_PROBE_TIMEOUT_MS = 2_000
 
 export function supportsLazyMcpTools(version: string | null | undefined): boolean {
   return semverAtLeast(version, MIN_LAZY_MCP_AGY_VERSION)
+}
+
+export function createLazyMcpCapability(opts: {
+  version: () => string | null | undefined
+  resolveVersion: () => Promise<string | null | undefined> | string | null | undefined
+  timeoutMs?: number
+}): () => boolean | Promise<boolean> {
+  let probe: Promise<boolean> | undefined
+  return () => {
+    const known = opts.version()
+    if (known) return supportsLazyMcpTools(known)
+    if (probe) return probe
+
+    let timer: ReturnType<typeof setTimeout> | undefined
+    const timeout = new Promise<null>(resolve => {
+      timer = setTimeout(() => resolve(null), opts.timeoutMs ?? LAZY_MCP_PROBE_TIMEOUT_MS)
+      timer.unref?.()
+    })
+    probe = Promise.race([Promise.resolve().then(() => opts.resolveVersion()).catch(() => null), timeout])
+      .then(probed => supportsLazyMcpTools(probed ?? opts.version()))
+      .finally(() => clearTimeout(timer))
+    return probe
+  }
 }
 
 export interface ToolLike {

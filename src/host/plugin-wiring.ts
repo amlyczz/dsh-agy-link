@@ -26,7 +26,7 @@ import {
   teardownBridgeState,
   type ToolsServiceLike,
 } from './mcp-bridge.ts'
-import { supportsLazyMcpTools } from './mcp-toolbox.ts'
+import { createLazyMcpCapability } from './mcp-toolbox.ts'
 import { sweepDir } from './media.ts'
 import { sweepMediaCache } from './media-transcode.ts'
 import { defineAgyMirrorTool, MIRROR_TOOL_NAME } from './mirror-tool.ts'
@@ -66,7 +66,6 @@ export function mountBootProbes(
     const vp = (async () => {
       try {
         services.status.version = await services.resolveVersion()
-        services.bridgeState.bridge?.noteToolsChanged()
         setRuntimeAgyVersion(services.status.version)
         catalog.syncAgyVersion(services.status.version)
         if (services.status.version && compareVersions(services.status.version, MIN_AGY_VERSION) < 0) {
@@ -356,7 +355,7 @@ export function mountMcpBridgeController(
           allowlist: () => getConfig().mcpToolAllowlist,
           scope: () => getConfig().mcpBridgeScope,
           alwaysLoadMaxBytes: () => getConfig().mcpAlwaysLoadMaxBytes,
-          lazyMcpTools: () => supportsLazyMcpTools(services.status.version),
+          lazyMcpTools: createLazyMcpCapability({ version: () => services.status.version, resolveVersion: services.resolveVersion }),
           resolveStep: (token) => services.bridgeSteps.resolve(token),
           ...mcpBridgeUserQuestionsOpts(ctx, { getConfig, resolveAgent: resolveSessionAgent, activeRun: (id) => adapter.activeRun(id) }),
           log,
