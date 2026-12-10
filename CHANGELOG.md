@@ -1,5 +1,15 @@
 # Changelog
 
+## 0.6.154 (2026-12-10)
+
+### English
+
+- **Fix(models, acp): preserve readable model display names across ACP ingestion and self-heal poisoned `model-catalog.json` caches.** When an `agy` binary upgrade cleared the catalog cache and an ACP session opened before `agy models` completed, `ingestAcpModels()` stored raw slugs as labels and `stripEffortLabel()` clipped the effort word while leaving a trailing hyphen (`gemini-4-neon-`). That `this.current` entry was marked `source: 'discovered'`, so later `agy models` refreshes and quota-catalog merges could not overwrite the corrupted placeholder (`gemini-4-neon- !== gemini-4-neon`). ACP `availableModels` now propagates human-readable labels (`name`/`displayName`/`display_name`/`label`/`title`), `stripEffortLabel()` strips delimiter + effort cleanly without trailing `-`, `isPlaceholderModelName()` lets authoritative CLI, quota, and fallback names upgrade placeholders across `foldEfforts()`, `mergeCatalogWithQuotaModels()`, `getAllKnownModels()`, `refresh()`, and `ingestAcpModels()`, and `hydrateFromDisk()` self-heals existing poisoned disk caches on startup while keeping `discoveredAt = 0` on unresolved ACP catalogs so `agy models` still runs.
+
+### 中文
+
+- **修复(models / acp)：ACP 模型采集保留可读显示名，并在启动时自愈被污染的 `model-catalog.json` 缓存。** 当 `agy` 版本升级清空旧缓存、而后台 `agy models` 尚未返回时，若先触发 ACP 会话，`ingestAcpModels()` 会用原始 slug 充当显示名，且 `stripEffortLabel()` 只剥离档位词而残留尾随连字符（如 `gemini-4-neon-`）。由于该结果被标为 `source: 'discovered'`，后续 `agy models` 刷新和配额目录合并都无法覆盖这类坏名字（`gemini-4-neon- !== gemini-4-neon`）。现在 ACP `availableModels` 会透传可读显示名（`name`/`displayName`/`display_name`/`label`/`title`），`stripEffortLabel()` 连同分隔符一起干净剥离，`isPlaceholderModelName()` 让 `foldEfforts()`、`mergeCatalogWithQuotaModels()`、`getAllKnownModels()`、`refresh()` 与 `ingestAcpModels()` 在拿到真实名称时立即升级占位名；`hydrateFromDisk()` 会在冷启动时自动净化磁盘上的尾随 `-` 与占位名并原子回写，对仍含未解析占位名的 ACP 预填目录保留 `discoveredAt = 0` 以确保 `agy models` 仍可触发探测。
+
 ## 0.6.153 (2026-12-10)
 
 ### English
