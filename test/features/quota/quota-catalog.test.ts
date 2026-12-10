@@ -89,6 +89,19 @@ test('mergeCatalogWithQuotaModels unions efforts and lets a quota row fill a pla
 	assert.equal(merged[0]?.name, 'Gemini 4 Neon (Low)', 'placeholder name is upgraded, not duplicated')
 })
 
+test('mergeCatalogWithQuotaModels upgrades trailing-hyphen and effort-suffixed placeholders using quota displayName', () => {
+	const discovered: CatalogEntry[] = [
+		{ id: 'gemini-4-neon', name: 'gemini-4-neon-', efforts: ['low', 'high'] },
+		{ id: 'gemini-4-hydrogen', name: 'gemini-4-hydrogen-high', efforts: ['high'] },
+	]
+	const merged = mergeCatalogWithQuotaModels(discovered, [
+		{ id: 'gemini-4-neon', name: 'Gemini 4 Neon', efforts: ['low'] },
+		{ id: 'gemini-4-hydrogen', name: 'Gemini 4 Hydrogen', efforts: ['low', 'high'] },
+	])
+	assert.equal(merged.find((m) => m.id === 'gemini-4-neon')?.name, 'Gemini 4 Neon')
+	assert.equal(merged.find((m) => m.id === 'gemini-4-hydrogen')?.name, 'Gemini 4 Hydrogen')
+})
+
 test('mergeCatalogWithQuotaModels disambiguates display names the upstream snapshot duplicates', () => {
 	// Live evidence: four unrelated legacy slugs all report "Gemini 3.5 Flash Lite".
 	// None of them is a stem of the others, so every one falls back to its slug.

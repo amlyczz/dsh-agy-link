@@ -19,7 +19,7 @@ import {
   type JsonRpcResponse,
 } from './protocol.ts'
 import { runAcpTurn, type AcpPromptOptions } from './turn.ts'
-import { collectAdvertisedModelIds, extractCurrentModelId, prefillSessionConfigFromCurrentModel } from './session-models.ts'
+import { collectAdvertisedModels, extractCurrentModelId, prefillSessionConfigFromCurrentModel, type AcpAdvertisedModel } from './session-models.ts'
 import {
   AcpRpcError,
   applyAcpSessionConfig,
@@ -66,6 +66,7 @@ export class AcpProcess extends EventEmitter {
   private readonly sessionConfigs = new Map<string, AcpSessionConfigState>()
   /** Advertised model ids per session (atomic `${model}-${effort}` switch). */
   private readonly sessionModels = new Map<string, Set<string>>()
+  private readonly modelLabels = new Map<string, string>()
   private readonly sessionCurrentModels = new Map<string, string>()
   readonly processRoute: string | undefined
   private buffer = ''
@@ -145,6 +146,9 @@ export class AcpProcess extends EventEmitter {
     for (const ids of this.sessionModels.values()) for (const id of ids) out.add(id)
     return [...out]
   }
+  get advertisedModels(): AcpAdvertisedModel[] {
+    return this.advertisedModelIds.map((slug) => ({ slug, label: this.modelLabels.get(slug) ?? slug }))
+  }
   hasOpenSession(sessionId: string): boolean { return this.openSessions.has(sessionId) }
   consumeRebuiltSession(sessionId: string): boolean { return this.rebuiltSessions.delete(sessionId) }
 
@@ -214,7 +218,7 @@ export class AcpProcess extends EventEmitter {
         p.reject(err)
       }
       this.pending.clear(); this.openSessions.clear(); this.closing.clearAll()
-      this.sessionConfigs.clear(); this.sessionModels.clear(); this.sessionCurrentModels.clear()
+      this.sessionConfigs.clear(); this.sessionModels.clear(); this.modelLabels.clear(); this.sessionCurrentModels.clear()
       this.emit('rpc-settled', '')
       this.emit('exit', code, sig)
     })
@@ -491,8 +495,11 @@ export class AcpProcess extends EventEmitter {
 
   /** Record advertised model ids, currentModelId and `_meta.antigravity.tier` from session responses. */
   private rememberModels(sid: string, r: Record<string, unknown>): void {
-    const ids = collectAdvertisedModelIds(r)
-    if (ids.size > 0) this.sessionModels.set(sid, ids)
+    const advertised = collectAdvertisedModels(r)
+    if (advertised.length > 0) {
+      this.sessionModels.set(sid, new Set(advertised.map((m) => m.slug)))
+      for (const m of advertised) if (m.label !== m.slug || !this.modelLabels.has(m.slug)) this.modelLabels.set(m.slug, m.label)
+    }
     const currentModelId = extractCurrentModelId(r)
     if (currentModelId !== undefined) this.sessionCurrentModels.set(sid, currentModelId)
     const tier = parseAcpPlanTier(r)

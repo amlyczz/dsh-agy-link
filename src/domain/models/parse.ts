@@ -106,6 +106,17 @@ function extractModelList(parsed: unknown): RawModel[] | null {
   return out
 }
 
+export function isPlaceholderModelName(id: string, name: string | undefined | null): boolean {
+  const cleanName = typeof name === 'string' ? name.trim() : ''
+  if (cleanName === '') return true
+  const cleanId = typeof id === 'string' ? id.trim().toLowerCase() : ''
+  if (cleanId === '') return false
+  const lowerName = cleanName.toLowerCase()
+  if (lowerName === cleanId || lowerName.replace(/-+$/, '') === cleanId) return true
+  const split = splitEffortSuffix(lowerName)
+  return split.effort !== undefined && split.base === cleanId
+}
+
 /** Fold Gemini/Argon/Claude effort variants into base + effort set (spec ADR-10). */
 export function foldEfforts(raw: readonly RawModel[]): CatalogEntry[] {
   const bases = new Map<string, { label: string; efforts: Set<string> }>()
@@ -123,13 +134,26 @@ export function foldEfforts(raw: readonly RawModel[]): CatalogEntry[] {
       const hasBare = slugSet.has(base)
       const hasSibling = raw.some((x) => x.slug !== r.slug && splitEffortSuffix(x.slug).base === base)
       if (hasBare || hasSibling) {
-        const entry = bases.get(base) ?? { label: stripEffortLabel(r.label, eff), efforts: new Set<string>() }
-        entry.efforts.add(eff)
-        bases.set(base, entry)
+        const stripped = stripEffortLabel(r.label, eff)
+        const existing = bases.get(base)
+        if (existing) {
+          if (isPlaceholderModelName(base, existing.label) && !isPlaceholderModelName(base, stripped)) {
+            existing.label = stripped
+          }
+          existing.efforts.add(eff)
+        } else {
+          bases.set(base, { label: stripped, efforts: new Set<string>([eff]) })
+        }
         continue
       }
     }
     verbatim.push({ id: r.slug, name: r.label, efforts: null })
+  }
+  for (const v of verbatim) {
+    const baseEntry = bases.get(v.id)
+    if (baseEntry && isPlaceholderModelName(v.id, baseEntry.label) && !isPlaceholderModelName(v.id, v.name)) {
+      baseEntry.label = v.name.trim()
+    }
   }
   const folded: CatalogEntry[] = []
   for (const [id, v] of bases) {
@@ -149,10 +173,12 @@ export function foldEfforts(raw: readonly RawModel[]): CatalogEntry[] {
 }
 
 function stripEffortLabel(label: string, eff: string): string {
-  const byLabel = label.replace(EFFORT_LABEL_SUFFIX_RE, '').trim()
-  if (byLabel !== label.trim()) return byLabel
-  const re = new RegExp('\\s*\\(?' + eff + '\\)?\\s*$', 'i')
-  return label.replace(re, '').trim()
+  const trimmed = label.trim()
+  const byLabel = trimmed.replace(EFFORT_LABEL_SUFFIX_RE, '').trim()
+  if (byLabel !== trimmed) return byLabel
+  const escaped = eff.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')
+  const re = new RegExp('(?:[\\s-]+\\(?|\\s*\\()' + escaped + '\\)?\\s*$', 'i')
+  return trimmed.replace(re, '').trim()
 }
 
 export function buildFallbackCatalog(defs: readonly FallbackModelDef[]): CatalogEntry[] {
@@ -181,7 +207,10 @@ export function sanitizeCatalogEntries(models: readonly CatalogEntry[]): {
       continue
     }
     seen.add(id)
-    const name = typeof m.name === 'string' && m.name.trim() !== '' ? m.name.trim() : id
+    const rawName = typeof m.name === 'string' ? m.name.trim() : ''
+    const name = rawName === '' || (rawName.endsWith('-') && rawName.toLowerCase().replace(/-+$/, '') === id.toLowerCase())
+      ? id
+      : rawName
     entries.push({ id, name, efforts: normalizeEfforts(m.efforts) })
   }
   return { entries, dropped }

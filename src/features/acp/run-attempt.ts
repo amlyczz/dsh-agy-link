@@ -503,7 +503,8 @@ export async function runAcpAttempt(
       }
       const verifiedTier = opened.planTier ?? proc.observedPlanTier
       if (account && verifiedTier !== undefined) deps.pool?.setAccountPlanTier?.(account.id, verifiedTier, 'acp')
-      if (Array.isArray(proc.advertisedModelIds) && proc.advertisedModelIds.length > 0) deps.onAcpModels?.(proc.advertisedModelIds, account?.id)
+      const acpModels = Array.isArray(proc.advertisedModels) && proc.advertisedModels.length > 0 ? proc.advertisedModels : proc.advertisedModelIds
+      if (Array.isArray(acpModels) && acpModels.length > 0) deps.onAcpModels?.(acpModels, account?.id)
       break
     } catch (err) {
       releaseRoute()

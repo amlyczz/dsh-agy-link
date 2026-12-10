@@ -13,7 +13,7 @@
 // everything in.
 import type { ModelFamily, ModelQuotaInfo, ManagedAccount } from '../../common/pool-types.ts'
 import { accountHasArgon, effectiveFamilyQuota, modelFamilyOf } from '../../common/pool-types.ts'
-import { foldEfforts } from './parse.ts'
+import { foldEfforts, isPlaceholderModelName } from './parse.ts'
 import type { CatalogEntry, RawModel } from './parse.ts'
 
 /** Families whose quota rows describe models the picker may offer. */
@@ -77,7 +77,7 @@ export function mergeCatalogWithQuotaModels(
   const byId = new Map<string, CatalogEntry>()
   const index = new Map<string, number>()
 
-  const add = (entry: CatalogEntry, allowOverrideName: boolean): void => {
+  const add = (entry: CatalogEntry): void => {
     const existingAt = index.get(entry.id)
     if (existingAt === undefined) {
       index.set(entry.id, merged.length)
@@ -88,14 +88,16 @@ export function mergeCatalogWithQuotaModels(
     const existing = byId.get(entry.id)
     if (!existing) return
     const efforts = unionEfforts(existing.efforts, entry.efforts)
-    const name = allowOverrideName && existing.name === existing.id && entry.name !== entry.id ? entry.name : existing.name
+    const name = isPlaceholderModelName(existing.id, existing.name) && !isPlaceholderModelName(entry.id, entry.name)
+      ? entry.name
+      : existing.name
     const next: CatalogEntry = { id: existing.id, name, efforts }
     byId.set(entry.id, next)
     merged[existingAt] = next
   }
 
-  for (const entry of discovered) add(entry, false)
-  for (const entry of quota) add(entry, true)
+  for (const entry of discovered) add(entry)
+  for (const entry of quota) add(entry)
   return disambiguateLabels(merged)
 }
 

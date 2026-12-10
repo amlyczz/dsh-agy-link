@@ -21,6 +21,11 @@
 - 当显式传入 `accountId` 探测单账号目录而该账号缺失、已停用或处于 `authRequired` 时，必须直接失败返回，**严禁回退借用主账号或当前活跃账号代探并将结果写入 `accountId`**；`POST /plugins/agy-link/pool/refresh-quota` 单账号同步时显式传 `catalog.forceRefresh(id)`，全量同步与选号自愈（`refreshQuota`）同步触发 `catalog.warmAccounts()`；全局 `forceRefresh()` 发现成功时同步将结果归属写入实际被探测的 `probedAccount.id` 账号目录，防止全局目录已列出模型而该账号 `accountCatalogs` 仍为空。
 - **CLI 虚拟编排模型（`gemini-pro-orchestrator-neon` / `gemini-pro-orchestrator` / `gemini-pro-orchestrator-argon` / `gemini-pro-orchestrator-g1-pro`）与 `-xhigh`/`-tiered-*` 后缀兼容**：Google REST 配额接口（`fetchAvailableModels`）只返回底层模型（`gemini-4-neon-*`、`gemini-4-carbon-*`、`gemini-4-argon-*`）而不包含 CLI 编排 slug；`accountSupportsModel()` 在单账号目录尚未预热或陈旧时，允许分别凭 `gemini-4-neon`、`gemini-4-carbon` 配额证据与 `accountHasArgon` 判定可用性，避免 Pro/Ultra 账号误报 `lack model "gemini-pro-orchestrator*"`。
 - **持久化磁盘缓存（`<stateDir>/model-catalog.json`）**：`ModelCatalog` 将已发现的全局与分账号目录连同 `agyVersion` 与 `discoveredAt` 原子落盘；宿主冷启动时 0ms 同步水合真实模型列表（若 `agy --version` 升级则自动失效重探），`warmAccounts()` 自动跳过仍在 `ttlMs` 有效期内的已缓存账号并在剩余未缓存探测间保持随机错峰抖动。
+- **ACP 显示名透传与占位名自愈**：
+  - ACP `session/new|resume|load` 的 `models.availableModels` 在保留可读显示名（`name`/`displayName`/`display_name`/`label`/`title`）时同步喂入 `ingestAcpModels()`；仅提供原始 slug 时，按当前已有目录、同池其他已发现账号目录与 `DEFAULT_FALLBACK_MODELS` 补齐显示名，严禁把未解析的原始 slug 锁死为全局权威名称。
+  - `stripEffortLabel()` 剥离分隔符与档位词（含连字符 slug 如 `gemini-4-neon-high` → `gemini-4-neon`），不得残留尾随 `-` 或误切普通词尾（如 `Yellow`）。
+  - `isPlaceholderModelName()` 将空名、原始 id、尾随 `-` 残片（`<id>-`）及带档位后缀 slug 统一视作可升级占位名：`foldEfforts()`、`mergeCatalogWithQuotaModels()`、`ModelCatalog.getAllKnownModels()`、`ModelCatalog.refresh()` 与 `ModelCatalog.hydrateFromDisk()` 遇到更优可读名称时均原地升级。
+  - `hydrateFromDisk()` 启动时自动净化尾随 `-` 脏名并从分账号目录 / `DEFAULT_FALLBACK_MODELS` 补齐占位名后原子回写磁盘；仍含未解析占位名的 ACP 预填目录保持 `discoveredAt = 0`，确保 `agy models` 仍可执行真实探测（`refreshIfNeeded()` 对 `discoveredAt === 0` 同样受 `FALLBACK_RETRY_MS` 节流防风暴）。
 - Windows 下对隔离辅账号执行 `agy models` 时必须受 `acquireCredentialSlot` 保护，防止读取到系统槽内主账号的模型清单张冠李戴（issue #108/#109）。
 
 ## 3. Argon 与套餐权限判定优先级（`accountHasArgon` 与 `getAccountCatalog`）

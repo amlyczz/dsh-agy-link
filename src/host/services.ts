@@ -453,7 +453,7 @@ export function createHostServices(ctx: Context, entryConfig: Record<string, unk
         ? [acpMcpServer(bridge, route)] : undefined
       return runAcpAttempt(acpPool, {
         ...attemptDeps,
-        onAcpModels: (ids, accId) => catalog.ingestAcpModels(ids, accId),
+        onAcpModels: (models, accId) => catalog.ingestAcpModels(models, accId),
         requestApproval: (req) => requestDshApproval(ctx, req),
         ...(servers && bridge && route ? { hostOwnsMcpApproval: (name: string) =>
           bridgeState.bridge === bridge && ownsNativeSubagentApproval(

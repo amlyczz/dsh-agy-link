@@ -8,15 +8,18 @@ import { accountHasArgon, isArgonModel } from '../common/pool-types.ts'
 import { isAccountCriticalAuth } from '../common/quota-bench.ts'
 import { staggerJitterMs } from '../domain/quota/identity.ts'
 import type { AccountPoolManager } from './pool.ts'
+import { normalizeEfforts } from '../common/reasoning.ts'
 import {
   buildFallbackCatalog,
   foldEfforts,
+  isPlaceholderModelName,
   isUnauthenticatedModelsFallback,
   parseModelsOutput,
   sameCatalogEntry,
   sanitizeCatalogEntries,
   type Catalog,
   type CatalogEntry,
+  type RawModel,
 } from '../domain/models/parse.ts'
 
 export { accountHasArgon, isArgonModel }
@@ -25,6 +28,7 @@ export {
   defaultEffortFor,
   findEntry,
   foldEfforts,
+  isPlaceholderModelName,
   isUnauthenticatedModelsFallback,
   parseModelsOutput,
   resolveModelSlug,
@@ -86,7 +90,49 @@ export class ModelCatalog {
     this.hydrateFromDisk()
   }
 
-  private sanitizePersisted(cat: Catalog | undefined): Catalog | null {
+  private resolveDisplayName(id: string, candidate: string, preferred?: readonly CatalogEntry[]): string {
+    const trimmed = typeof candidate === 'string' ? candidate.trim() : ''
+    if (!isPlaceholderModelName(id, trimmed)) return trimmed
+    const search = (entries: readonly CatalogEntry[] | undefined): string | null => {
+      if (!entries) return null
+      for (const e of entries) {
+        if (e.id === id && !isPlaceholderModelName(id, e.name)) return e.name.trim()
+      }
+      return null
+    }
+    const fromPreferred = search(preferred)
+    if (fromPreferred) return fromPreferred
+    for (const cat of this.accountCatalogs.values()) {
+      if (cat.source !== 'discovered') continue
+      const found = search(cat.models)
+      if (found) return found
+    }
+    if (this.current.source === 'discovered') {
+      const fromCurrent = search(this.current.models)
+      if (fromCurrent) return fromCurrent
+    }
+    for (const def of this.fallbackDefs) {
+      if (def.id === id && !isPlaceholderModelName(id, def.name)) return def.name.trim()
+    }
+    return id
+  }
+
+  private upgradePlaceholderNames(
+    target: readonly CatalogEntry[],
+    sources?: readonly CatalogEntry[],
+  ): { models: CatalogEntry[]; changed: boolean } {
+    let changed = false
+    const models = target.map((entry) => {
+      if (!isPlaceholderModelName(entry.id, entry.name)) return entry
+      const next = this.resolveDisplayName(entry.id, entry.name, sources)
+      if (next === entry.name) return entry
+      changed = true
+      return { ...entry, name: next }
+    })
+    return { models, changed }
+  }
+
+  private sanitizePersisted(cat: Catalog | undefined): { catalog: Catalog; repaired: boolean } | null {
     if (!cat || cat.source !== 'discovered' || !Array.isArray(cat.models)) return null
     const rawEntries = sanitizeCatalogEntries(cat.models).entries
     if (rawEntries.length === 0) return null
@@ -95,10 +141,16 @@ export class ModelCatalog {
       name: e.name,
       efforts: e.efforts.length === 0 ? null : e.efforts,
     }))
+    const repaired =
+      rawEntries.length !== cat.models.length ||
+      entries.some((e, i) => cat.models[i]?.name !== e.name || cat.models[i]?.id !== e.id)
     return {
-      source: 'discovered',
-      models: entries,
-      discoveredAt: typeof cat.discoveredAt === 'number' && Number.isFinite(cat.discoveredAt) ? cat.discoveredAt : 0,
+      catalog: {
+        source: 'discovered',
+        models: entries,
+        discoveredAt: typeof cat.discoveredAt === 'number' && Number.isFinite(cat.discoveredAt) ? cat.discoveredAt : 0,
+      },
+      repaired,
     }
   }
 
@@ -111,13 +163,37 @@ export class ModelCatalog {
       const liveVer = this.options.agyVersion?.() ?? null
       if (liveVer && parsed.agyVersion && parsed.agyVersion !== liveVer) return
       this.persistedAgyVersion = parsed.agyVersion ?? null
+      let repaired = false
       const cur = this.sanitizePersisted(parsed.current)
-      if (cur) this.current = cur
+      if (cur) {
+        this.current = cur.catalog
+        if (cur.repaired) repaired = true
+      }
       if (parsed.accounts && typeof parsed.accounts === 'object') {
         for (const [accId, rawCat] of Object.entries(parsed.accounts)) {
           const valid = this.sanitizePersisted(rawCat)
-          if (valid) this.accountCatalogs.set(accId, valid)
+          if (valid) {
+            this.accountCatalogs.set(accId, valid.catalog)
+            if (valid.repaired) repaired = true
+          }
         }
+      }
+      if (this.current.source === 'discovered') {
+        const upgraded = this.upgradePlaceholderNames(this.current.models)
+        if (upgraded.changed) {
+          this.current = { ...this.current, models: upgraded.models }
+          repaired = true
+        }
+      }
+      for (const [accId, cat] of this.accountCatalogs.entries()) {
+        const upgraded = this.upgradePlaceholderNames(cat.models)
+        if (upgraded.changed) {
+          this.accountCatalogs.set(accId, { ...cat, models: upgraded.models })
+          repaired = true
+        }
+      }
+      if (repaired) {
+        this.persistToDisk()
       }
     } catch {
       // ignore corrupt cache file
@@ -172,12 +248,20 @@ export class ModelCatalog {
 
   getAllKnownModels(accounts: readonly ManagedAccount[] = []): readonly CatalogEntry[] {
     const list: CatalogEntry[] = []
-    const seen = new Set<string>()
+    const indexById = new Map<string, number>()
     const addEntries = (entries: readonly CatalogEntry[]) => {
       for (const m of entries) {
-        if (!m || !m.id || seen.has(m.id)) continue
-        seen.add(m.id)
-        list.push(m)
+        if (!m || !m.id) continue
+        const idx = indexById.get(m.id)
+        if (idx === undefined) {
+          indexById.set(m.id, list.length)
+          list.push(m)
+        } else {
+          const existing = list[idx]!
+          if (isPlaceholderModelName(existing.id, existing.name) && !isPlaceholderModelName(m.id, m.name)) {
+            list[idx] = { ...existing, name: m.name }
+          }
+        }
       }
     }
     if (this.current.source === 'discovered') {
@@ -267,11 +351,22 @@ export class ModelCatalog {
     return [...out]
   }
 
-  /** Feed live model ids advertised by ACP `session/new` / `session/resume` into the catalog. */
-  ingestAcpModels(modelIds: readonly string[], accountId?: string): void {
-    const clean = modelIds.map((id) => (typeof id === 'string' ? id.trim() : '')).filter(Boolean)
-    if (clean.length === 0) return
-    const folded = foldEfforts(clean.map((slug) => ({ slug, label: slug })))
+  /** Feed live models advertised by ACP `session/new` / `session/resume` into the catalog. */
+  ingestAcpModels(models: readonly (string | RawModel)[], accountId?: string): void {
+    const raw: RawModel[] = []
+    for (const item of models) {
+      if (typeof item === 'string') {
+        const slug = item.trim()
+        if (slug !== '') raw.push({ slug, label: slug })
+      } else if (item && typeof item.slug === 'string') {
+        const slug = item.slug.trim()
+        if (slug === '') continue
+        const label = typeof item.label === 'string' && item.label.trim() !== '' ? item.label.trim() : slug
+        raw.push({ slug, label })
+      }
+    }
+    if (raw.length === 0) return
+    const folded = foldEfforts(raw)
     if (folded.length === 0) return
     const target = accountId ? this.accountCatalogs.get(accountId) : this.current
     const existing = target?.source === 'discovered' ? target.models : []
@@ -279,29 +374,53 @@ export class ModelCatalog {
     let changed = false
     const nextModels = [...existing]
     for (const entry of folded) {
+      const resolvedName = this.resolveDisplayName(entry.id, entry.name, existing)
       const prev = byId.get(entry.id)
       if (!prev) {
-        byId.set(entry.id, entry)
-        nextModels.push(entry)
+        const added: CatalogEntry = { ...entry, name: resolvedName }
+        byId.set(entry.id, added)
+        nextModels.push(added)
         changed = true
-      } else if (entry.efforts && entry.efforts.length > 0) {
-        const union = [...new Set([...(prev.efforts ?? []), ...entry.efforts])]
-        if (!prev.efforts || union.length > prev.efforts.length) {
+      } else {
+        const nextName = isPlaceholderModelName(prev.id, prev.name) && !isPlaceholderModelName(entry.id, resolvedName)
+          ? resolvedName
+          : prev.name
+        const union = entry.efforts && entry.efforts.length > 0
+          ? normalizeEfforts([...(prev.efforts ?? []), ...entry.efforts])
+          : prev.efforts
+        const effortsChanged = Boolean(
+          entry.efforts && entry.efforts.length > 0 && union && (!prev.efforts || union.length > prev.efforts.length),
+        )
+        if (nextName !== prev.name || effortsChanged) {
           const idx = nextModels.findIndex((m) => m.id === entry.id)
-          const merged: CatalogEntry = { ...prev, efforts: union }
+          const merged: CatalogEntry = { ...prev, name: nextName, efforts: effortsChanged ? union : prev.efforts }
           byId.set(entry.id, merged)
           if (idx >= 0) nextModels[idx] = merged
           changed = true
         }
       }
     }
-    if (!changed) return
-    const nextCat: Catalog = { source: 'discovered', models: nextModels, discoveredAt: Date.now() }
-    if (accountId) {
-      this.accountCatalogs.set(accountId, nextCat)
-      if (this.current.source !== 'discovered') this.current = nextCat
-    } else {
-      this.current = nextCat
+    let currentUpgraded = false
+    if (accountId && this.current.source === 'discovered') {
+      const upgraded = this.upgradePlaceholderNames(this.current.models, nextModels)
+      if (upgraded.changed) {
+        this.current = { ...this.current, models: upgraded.models }
+        currentUpgraded = true
+      }
+    }
+    if (!changed && !currentUpgraded) return
+    if (changed) {
+      const hasUnresolvedPlaceholder = nextModels.some((m) => isPlaceholderModelName(m.id, m.name))
+      const discoveredAt = target?.source === 'discovered' && target.discoveredAt > 0
+        ? target.discoveredAt
+        : (hasUnresolvedPlaceholder ? 0 : Date.now())
+      const nextCat: Catalog = { source: 'discovered', models: nextModels, discoveredAt }
+      if (accountId) {
+        this.accountCatalogs.set(accountId, nextCat)
+        if (this.current.source !== 'discovered') this.current = nextCat
+      } else {
+        this.current = nextCat
+      }
     }
     this.persistToDisk()
     this.onUpdate?.()
@@ -331,7 +450,7 @@ export class ModelCatalog {
       const age = now - targetCat.discoveredAt
       if (targetCat.source === 'discovered' && age < this.ttlMs) return
       const last = accountId ? (this.accountAttemptAt.get(accountId) ?? 0) : this.lastAttemptAt
-      if (targetCat.source === 'fallback' && now - last < ModelCatalog.FALLBACK_RETRY_MS) return
+      if ((targetCat.source === 'fallback' || targetCat.discoveredAt === 0) && now - last < ModelCatalog.FALLBACK_RETRY_MS) return
       if (accountId) this.accountAttemptAt.set(accountId, now)
       else this.lastAttemptAt = now
     } else {
@@ -399,7 +518,7 @@ export class ModelCatalog {
           const newModels = foldEfforts(raw)
           const newCatalog: Catalog = { source: 'discovered', models: newModels, discoveredAt: Date.now() }
           const prev = accountId ? (this.accountCatalogs.get(accountId) ?? { source: 'fallback' as const, models: [], discoveredAt: 0 }) : this.current
-          const changed =
+          let changed =
             prev.source !== 'discovered' ||
             prev.models.length !== newModels.length ||
             prev.models.some((m, i) => !sameCatalogEntry(m, newModels[i]))
@@ -407,6 +526,12 @@ export class ModelCatalog {
             this.accountCatalogs.set(accountId, newCatalog)
             if (this.current.source !== 'discovered') {
               this.current = newCatalog
+            } else {
+              const upgraded = this.upgradePlaceholderNames(this.current.models, newModels)
+              if (upgraded.changed) {
+                this.current = { ...this.current, models: upgraded.models }
+                changed = true
+              }
             }
           } else {
             this.current = newCatalog

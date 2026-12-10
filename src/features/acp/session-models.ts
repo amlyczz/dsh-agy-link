@@ -4,22 +4,44 @@
 // occasionally bare strings). An id that already embeds the effort
 // (`gemini-4-hydrogen-xhigh`) lets one atomic `session/set_model` replace the
 // model→thought_level double switch (issue #167).
-export function collectAdvertisedModelIds(result: Record<string, unknown>): Set<string> {
-  const ids = new Set<string>()
+export interface AcpAdvertisedModel {
+  slug: string
+  label: string
+}
+
+export function collectAdvertisedModels(result: Record<string, unknown>): AcpAdvertisedModel[] {
   const models = result.models
-  if (models === null || typeof models !== 'object') return ids
+  if (models === null || typeof models !== 'object') return []
   const avail = (models as Record<string, unknown>).availableModels
-  if (!Array.isArray(avail)) return ids
+  if (!Array.isArray(avail)) return []
+  const out: AcpAdvertisedModel[] = []
+  const indexBySlug = new Map<string, number>()
   for (const entry of avail) {
-    if (typeof entry === 'string' && entry !== '') {
-      ids.add(entry)
-      continue
+    let rawSlug: unknown
+    let rawLabel: unknown
+    if (typeof entry === 'string') {
+      rawSlug = entry
+    } else if (entry !== null && typeof entry === 'object') {
+      const o = entry as Record<string, unknown>
+      rawSlug = o.modelId ?? o.id
+      rawLabel = o.name ?? o.displayName ?? o.display_name ?? o.label ?? o.title
     }
-    if (entry === null || typeof entry !== 'object') continue
-    const id = (entry as Record<string, unknown>).modelId
-    if (typeof id === 'string' && id !== '') ids.add(id)
+    const slug = typeof rawSlug === 'string' ? rawSlug.trim() : ''
+    if (slug === '') continue
+    const label = typeof rawLabel === 'string' && rawLabel.trim() !== '' ? rawLabel.trim() : slug
+    const idx = indexBySlug.get(slug)
+    if (idx === undefined) {
+      indexBySlug.set(slug, out.length)
+      out.push({ slug, label })
+    } else if (out[idx]!.label === slug && label !== slug) {
+      out[idx] = { slug, label }
+    }
   }
-  return ids
+  return out
+}
+
+export function collectAdvertisedModelIds(result: Record<string, unknown>): Set<string> {
+  return new Set(collectAdvertisedModels(result).map((m) => m.slug))
 }
 
 export function extractCurrentModelId(result: Record<string, unknown>): string | undefined {

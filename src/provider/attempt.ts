@@ -41,7 +41,7 @@ export { createAttemptSlot, type AttemptSlot } from './attempt-slot.ts'
 import { buildAgyEnv, pickProxy } from '../runtime/net/account-env.ts'
 import { markRequestDone } from '../runtime/agy/reaper.ts'
 import type { SpawnLimiter } from './spawn-limiter.ts'
-import { resolveModelSlug } from '../host/models.ts'
+import { resolveModelSlug, type RawModel } from '../host/models.ts'
 import { resolveEffectiveAgySettings } from './attempt-settings.ts'
 export { orchestratorSettingsCoveredByAcp, resolveEffectiveAgySettings } from './attempt-settings.ts'
 import { warnWatermarkDrop, type RunTelemetry } from './finalize.ts'
@@ -94,8 +94,8 @@ export interface AttemptDeps {
   runAcp?: (deps: AttemptDeps, input: AttemptInput, slot: AttemptSlot) => Promise<RunRecording | null>
   /** Bind a persistent ACP process MCP route to the active step route for one turn. */
   bindBridgeRoute?: (processRoute: string, stepRoute: string) => () => void
-  /** Feed live model ids advertised by ACP session open responses into ModelCatalog. */
-  onAcpModels?: (modelIds: readonly string[], accountId?: string) => void
+  /** Feed live models advertised by ACP session open responses into ModelCatalog. */
+  onAcpModels?: (models: readonly (string | RawModel)[], accountId?: string) => void
   /** Cached `agy --version` string (enables lock-free SSH_CONNECTION isolation on Windows agy >= 1.5). */
   agyVersion?: () => string | null
   /** On-demand `agy --version` probe when boot probe has not settled yet. */
