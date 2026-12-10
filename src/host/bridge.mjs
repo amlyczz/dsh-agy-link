@@ -10,7 +10,7 @@ import { createInterface } from 'node:readline'
 // the legacy text fallback in the host's /call envelope.
 const MAX_RESPONSE_BYTES = 32 * 1024 * 1024
 
-function httpPostJson({ baseUrl, token, session, route, path, body, timeoutMs, signal }) {
+function httpPostJson({ baseUrl, token, session, route, serverKey = '', path, body, timeoutMs, signal }) {
   return new Promise((resolve, reject) => {
     if (baseUrl === '' || token === '') {
       reject(new Error('bridge not configured (missing URL/TOKEN)'))
@@ -29,6 +29,7 @@ function httpPostJson({ baseUrl, token, session, route, path, body, timeoutMs, s
         Authorization: 'Bearer ' + token,
         ...(session === '' ? {} : { 'X-DSH-Session': session }),
         ...(route === '' ? {} : { 'X-DSH-Route': route }),
+        ...(serverKey === '' ? {} : { 'X-DSH-Server-Key': serverKey }),
       },
       ...(timeoutMs > 0 ? { timeout: timeoutMs } : {}),
       ...(signal ? { signal } : {}),
@@ -147,6 +148,7 @@ const URL_BASE = process.env.DSH_MCP_URL || ''
 const TOKEN = process.env.DSH_MCP_TOKEN || ''
 const SESSION = process.env.DSH_MCP_SESSION || ''
 const ROUTE = process.env.DSH_MCP_ROUTE || ''
+const SERVER_KEY = process.env.DSH_MCP_SERVER_KEY || ''
 const PROTOCOL = '2024-11-05'
 const STEP_WAIT_MS = (() => {
   const raw = Number(process.env.DSH_MCP_STEP_WAIT_MS)
@@ -157,7 +159,7 @@ function post(path, body, signal, timeoutMs = 600000) {
   if (URL_BASE === '' || TOKEN === '') {
     return Promise.reject(new Error('bridge not configured (missing DSH_MCP_URL/DSH_MCP_TOKEN)'))
   }
-  return httpPostJson({ baseUrl: URL_BASE, token: TOKEN, session: SESSION, route: ROUTE, path, body, timeoutMs, signal })
+  return httpPostJson({ baseUrl: URL_BASE, token: TOKEN, session: SESSION, route: ROUTE, serverKey: SERVER_KEY, path, body, timeoutMs, signal })
 }
 
 function formatHttpError(res) {

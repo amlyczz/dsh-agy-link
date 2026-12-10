@@ -42,6 +42,7 @@ export interface BridgeCallDispatchInput {
   res: ServerResponse
   clientSignal: AbortSignal
   toolChanges: ToolChangeHub
+  route?: string
   resolveBoundStep?: () => BridgeStep | undefined
   callRebindWaitMs: number
   ptcConflictRetryDelaysMs?: readonly number[]
@@ -101,7 +102,7 @@ export async function executeBridgeToolCall(
       step = immediate
       return true
     }
-    await waitForToolChange(toolChanges, res, callRebindWaitMs)
+    await waitForToolChange(toolChanges, res, callRebindWaitMs, opts.route)
     step = resolveBoundStep()
     return Boolean(step)
   }
@@ -172,7 +173,7 @@ export async function executeBridgeToolCall(
         if (next && next !== step && !next.signal.aborted && !isStepDisposed(next)) {
           step = next
         } else {
-          await waitForToolChange(toolChanges, res, callRebindWaitMs)
+          await waitForToolChange(toolChanges, res, callRebindWaitMs, opts.route)
           step = resolveBoundStep()
         }
         if (step) continue

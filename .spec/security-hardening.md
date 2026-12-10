@@ -210,11 +210,13 @@ so they are gated more strictly than the console routes:
   - 两个端点必须共用同一路由：只给 `/call` 路由、`/tools` 不路由，会让**注册在 preset 内的工具**（`present`、`todo_write`、`job_*`、`schedule_*`、`office_*`）在列表里完全消失，即使已加入 `mcpToolAllowlist`——调用能成功、列表却看不见，属于最难排查的一类不一致（issue #150）。
   - 仅当宿主未接入步骤解析器（`resolveStep`）时才回落到 `X-DSH-Session` → agent；已接入却无匹配步骤时目录为空，不回落。回落规则只有一处（`resolveSessionAgent()`）：先按原值查（裸子会话 key 不得改写），查不到且未带 `session-` 前缀时再试一次前缀形式。
 - 启用反向桥的 ACP 会话按路由使用独立的进程。步骤结束后，两端停止接受工具请求，直到宿主为该会话绑定新的有效步骤。
+- `mcpConfigScope: acp` 使用 `dsh-tools-<port>-<6hex>` 作为会话专属服务名，避免同账号的并发会话共享工具描述缓存。工具名压缩、模型路由提示和审批都使用该名称及 64 字符上限。全局和工作区注册沿用 `dsh-tools-<port>`。桥关闭时仅清理本端口在注册目录及已用 ACP 账号目录中的桥接工具缓存。
 - **步骤工具集的跨版本字段名**：`system-prompt/assemble` 在 DSH 0.2.2 给的是 `toolSet`（`ResolvedToolSet`，带 `view(scope)`），0.2.3 改名为 `toolStep`（`ToolStep`，带 `declarations`）。`BridgeSteps.capture()` 必须两种都认，`tools.execute()` 的载荷也要同时带上 `toolSet` 与 `toolStep`（各自版本读自己那个字段）——只认旧字段时 capture 静默不存、步骤永不绑定、agy 进程拿不到 `DSH_MCP_ROUTE`、`/tools` 永远返回空列表（issue #260）。从 `toolStep` 适配出的 `view(scope)` 必须继续拒绝非本 agent 的 scope，不得因为改名而放宽准入边界。测试：`test/host/mcp-bridge-toolstep.test.ts`。
 - **步骤租约跨回放切口必须连续绑定，且「干净接管」不得杀掉在途调用（PR #277 / issue #282）**：`agy_tool` 镜像回放期间 recording 仍存活，租约通过 `hold(rec.whenSettled())` 保持路由，直到 recording settle、回合 abort 或下一步原子接管（先 `active.set(token, step)` 再释放旧租约）。接管时**只有准入工具集真正变化才 abort 旧步骤的 `stop`**——旧 `stop` 同时驱动在途 `/call` 的执行信号，干净接管下 abort 会掐断已开始的 MCP 调用（用户与 HTTP 客户端都没取消）。租约释放分两种：`keepStepAlive`（干净接管，旧 step 的 `stop` 不 abort，仅由 `assembly.signal` 兜底）与普通释放（回合结束/收窄，abort）。
 - **准入工具集要按「名字快照」比较，不能按对象身份（issue #282）**：DSH 0.2.2 每个 `preStep` 都传新的 `ResolvedToolSet`，0.2.3 每步重包 `toolStep`；`capture()` 必须在 toolSet 仍打开时快照 `admittedNames`（排序）并以此比较，否则每个续接步骤都会误吊销租约。
 - **DSH 0.2.2 的 `toolSet.dispose()` 窗口必须读作瞬态 `no-step-binding`（issue #282）**：`step/end` 会先 dispose toolSet，下一个 `preStep` 才 capture 新集合；这期间 `BridgeSteps.resolve()` 若仍返回旧 step，`/tools` 会给出 `[run_code]` 却没有 `reason: no-step-binding`，`bridge.mjs` 因此跳过 `/tools/wait` 并报 `unknown tool`。`resolve()` 对「无 `toolStep` 且快照非空但 `view(agent)` 为空」的步骤返回 `undefined`，让客户端在 `/tools/wait` 上等重新绑定。锚点：`test/host/mcp-bridge-replay-lease.test.ts`（含在途 `/call` 跨接管完成的端到端用例）。
 - `/tools` 的成功响应始终包含当前 `epoch`。若 stdio 的 `tools/list` 曾观察到 `no-step-binding`，首次绑定后发送 `notifications/tools/list_changed`，即使绑定发生在 `/tools/wait` 首轮握手期间。测试：`test/host/mcp-bridge-tools-changed.test.ts`。
+- `/tools`、`/tools/version`、`/tools/wait` 和 `/call` 的等待都使用请求的原始 route。步骤绑定与结束仅唤醒同一路由和关联的 ACP 进程监听者，配置和版本变更才会唤醒全部会话。长轮询总上限为 512，每个非空 route 上限为 8。
 - 测试见 `test/host/mcp-bridge-registry-and-agent.test.ts` 与 `test/features/acp/acp-pool-idle.test.ts`。
 
 ## `--mode auto`、`--sandbox` 与斜杠命令写入边界

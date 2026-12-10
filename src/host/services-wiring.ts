@@ -13,7 +13,7 @@ import type { AgentLike, BackgroundWakeWatcher } from '../features/background/wa
 import type { TranslationSessionLike } from '../features/translation/types.ts'
 import { TranslationWorkerPool } from '../features/translation/worker.ts'
 import { createPoolQuotaHooks } from '../provider/quota-failover.ts'
-import { supportsSshIsolation } from '../runtime/agy/env.ts'
+import { isolatedHomeEnv, supportsSshIsolation } from '../runtime/agy/env.ts'
 import { ownsNativeSubagentApproval } from './acp-mcp-approval.ts'
 import { AgyAdapter } from './adapter.ts'
 import { DEFAULT_BRIDGE_READY_TIMEOUT_MS } from './bridge-ready.ts'
@@ -34,7 +34,7 @@ import {
 import type { GeminiKeyPoolManager } from './gemini-key-pool.ts'
 import { createBtwServiceForHost, runTranslationStream } from './host-aux-runners.ts'
 import { ImageService, runViaAdapter } from './image.ts'
-import { acpMcpServer, mcpServerKey, type BridgeRegistryState } from './mcp-bridge.ts'
+import { acpMcpServer, agyMcpConfigPath, mcpServerKey, type BridgeRegistryState } from './mcp-bridge.ts'
 import type { ModelCatalog } from './models.ts'
 import type { StreamJsonParser } from './parser.ts'
 import type { AccountPoolManager } from './pool.ts'
@@ -195,7 +195,8 @@ export function createAgyAdapterForHost(opts: {
     enterBridgeStep: (options) => {
       const bridge = bridgeState.bridge
       if (!bridge) return undefined
-      return enterHostStep(ctx, bridgeSteps, options, mcpServerKey(bridge.port), () => bridge.noteToolsChanged())
+      const sessionId = getConfig().mcpConfigScope === 'acp' && options.sessionId ? String(options.sessionId) : undefined
+      return enterHostStep(ctx, bridgeSteps, options, mcpServerKey(bridge.port, sessionId), route => bridge.noteToolsChanged(route))
     },
     waitForBridgeReady: async (signal) => {
       const gate = bridgeState.ready
@@ -235,18 +236,23 @@ export function createAgyAdapterForHost(opts: {
     runAcp: (attemptDeps, attemptInput, slot) => {
       const bridge = bridgeState.bridge
       const route = attemptInput.bridgeRoute
-      const servers = attemptInput.cfg.mcpConfigScope === 'acp' && bridge && route && bridgeSteps.resolve(route)
-        ? [acpMcpServer(bridge, route)] : undefined
+      const server = attemptInput.cfg.mcpConfigScope === 'acp' && bridge && route && bridgeSteps.resolve(route)
+        ? acpMcpServer(bridge, route, mcpServerKey(bridge.port, attemptInput.sessionKey)) : undefined
+      if (server) {
+        const dir = attemptInput.account?.dir
+        const cacheFiles = bridgeState.acpToolCacheFiles ??= new Set()
+        cacheFiles.add(agyMcpConfigPath('', dir ? isolatedHomeEnv(dir) : process.env))
+      }
       return runAcpAttempt(acpPool, {
         ...attemptDeps,
         onAcpModels: (models, accId) => catalog.ingestAcpModels(models, accId),
         requestApproval: (req) => requestDshApproval(ctx, req),
-        ...(servers && bridge && route ? { hostOwnsMcpApproval: (name: string) =>
+        ...(server && bridge && route ? { hostOwnsMcpApproval: (name: string) =>
           bridgeState.bridge === bridge && ownsNativeSubagentApproval(
-            getConfig(), bridgeSteps.resolve(route), attemptInput.sessionKey, mcpServerKey(bridge.port), name,
+            getConfig(), bridgeSteps.resolve(route), attemptInput.sessionKey, server.name, name,
           ),
         } : {}),
-      }, attemptInput, slot, servers)
+      }, attemptInput, slot, server ? [server] : undefined)
     },
     agyVersion: opts.version,
     resolveAgyVersion: opts.resolveVersion,

@@ -7,7 +7,8 @@
 // those entries, unwrapping them again, and dropping agy's cached descriptors
 // are all registry-file concerns — kept here so `mcp-bridge.ts` stays the
 // transport/bridge file it was.
-import { chmodSync, existsSync, readFileSync, rmSync, unlinkSync } from 'node:fs'
+import { chmodSync, existsSync, readdirSync, readFileSync, rmSync, unlinkSync } from 'node:fs'
+import { createHash } from 'node:crypto'
 import { basename, dirname, join, resolve } from 'node:path'
 import { homedir } from 'node:os'
 import { writeFileAtomicSync } from '../common/atomic-write.ts'
@@ -131,8 +132,30 @@ export function agyMcpConfigPath(override = '', env: NodeJS.ProcessEnv = process
   return join(home, '.gemini', 'config', 'mcp_config.json')
 }
 
-export function mcpServerKey(port: number): string {
-  return BRIDGE_SERVER_KEY + '-' + String(port)
+export function mcpServerKey(port: number, sessionId?: string): string {
+  const base = BRIDGE_SERVER_KEY + '-' + String(port)
+  return sessionId ? base + '-' + createHash('sha256').update(sessionId).digest('hex').slice(0, 6) : base
+}
+
+export function matchesBridgeServerKey(key: string, port: number): boolean {
+  const base = mcpServerKey(port)
+  return key === base || (key.startsWith(base + '-') && /^[a-f0-9]{4,8}$/.test(key.slice(base.length + 1)))
+}
+
+/** Remove this bridge port's descriptor caches after it stops serving tools. */
+export function pruneBridgeToolStateCaches(configFiles: readonly string[], port: number, log?: (msg: string) => void): void {
+  const roots = new Set(configFiles.map(file => resolve(dirname(file), '..', 'antigravity-cli', 'mcp')))
+  for (const root of roots) {
+    try {
+      for (const entry of readdirSync(root, { withFileTypes: true })) {
+        if (!entry.isDirectory() || !matchesBridgeServerKey(entry.name, port)) continue
+        try {
+          rmSync(join(root, entry.name), { recursive: true, force: true })
+          log?.('[mcp] dropped agy tool state for: ' + entry.name)
+        } catch { /* continue past an inaccessible cache */ }
+      }
+    } catch { /* missing or unreadable cache root */ }
+  }
 }
 
 export function mcpRegistryTargets(

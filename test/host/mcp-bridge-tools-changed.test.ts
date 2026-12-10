@@ -8,7 +8,9 @@ import { createServer } from 'node:http'
 import { resolve } from 'node:path'
 import { createInterface } from 'node:readline'
 import { test } from 'node:test'
+import { BridgeSteps } from '../../src/host/bridge-steps.ts'
 import { startMcpBridge, type ToolsServiceLike } from '../../src/host/mcp-bridge.ts'
+import { createProcessRouteAliases, ToolChangeHub } from '../../src/host/tool-change-hub.ts'
 
 const TOOLS = {
   schemas: () => [{ name: 'bash', description: 'run', parameters: { type: 'object' } }],
@@ -40,8 +42,8 @@ test('issue #257: /tools/wait parks until the tool epoch changes', async () => {
     assert.equal(changed.epoch, 1)
     assert.ok(Date.now() - startedAt < 2_000, 'a bump must answer the parked request immediately')
 
-    // A request whose epoch is already current must not be parked.
-    const immediate = await (await fetch(bridge.url + '/tools/wait?epoch=1&timeoutMs=10000', { headers: headers(bridge) })).json() as { epoch: number }
+    // A request with a stale epoch must get the current value immediately.
+    const immediate = await (await fetch(bridge.url + '/tools/wait?epoch=0&timeoutMs=10000', { headers: headers(bridge) })).json() as { epoch: number }
     assert.equal(immediate.epoch, 1)
   } finally {
     await bridge.close()
@@ -139,7 +141,8 @@ for (const includeUnboundEpoch of [true, false]) {
     assert.deepEqual((await rpc('tools/list')).tools.map((tool: { name: string }) => tool.name), ['bash'])
     assert.deepEqual((await rpc('tools/call', { name: 'bash' })).content, [{ type: 'text', text: 'bash' }])
     const bound = await fetch(bridge.url + '/tools', { headers: { ...headers(bridge), 'x-dsh-route': 'process-route' } })
-    assert.equal((await bound.json() as { epoch: number }).epoch, bridge.toolsEpoch())
+    assert.equal((await bound.json() as { epoch: number }).epoch, 1)
+    assert.equal(bridge.toolsEpoch(), 0)
   })
 }
 
@@ -151,6 +154,106 @@ test('issue #257: the tool wait route keeps the bearer check', async () => {
   } finally {
     await bridge.close()
   }
+})
+
+test('process binding and step changes wake only their routes, and global changes wake both', { timeout: 6_000 }, async t => {
+  const steps = new BridgeSteps()
+  const bridge = await startMcpBridge({ bridgeScript: '/unused', tools: () => TOOLS, allowlist: () => '',
+    resolveStep: route => steps.resolve(route) })
+  t.after(() => bridge.close())
+  const pollStarted = new Map<string, ReturnType<typeof gate>>()
+  const pollFinished = new Set<string>()
+  const originalWait = ToolChangeHub.prototype.waitForChange
+  t.mock.method(ToolChangeHub.prototype, 'waitForChange', function (this: ToolChangeHub, ...args: Parameters<typeof originalWait>) {
+    const waiting = originalWait.apply(this, args)
+    const route = args[3] ?? ''
+    pollStarted.get(route)?.open()
+    return waiting.then(epoch => { pollFinished.add(route); return epoch })
+  })
+  const get = async (path: string, route: string) => {
+    const res = await fetch(bridge.url + path, {
+      headers: { ...headers(bridge), 'x-dsh-route': route }, signal: t.signal,
+    })
+    assert.equal(res.status, 200)
+    return await res.json() as { epoch: number; reason?: string }
+  }
+  const park = (route: string, epoch: number) => {
+    const started = gate()
+    pollStarted.set(route, started)
+    const result = get('/tools/wait?epoch=' + epoch, route).then(value => value.epoch)
+    return { started: started.pending, result }
+  }
+  const createLease = (sessionId: string) => {
+    const agent = { session: { id: sessionId } }
+    const schemas = TOOLS.schemas()
+    steps.capture({ agent, signal: t.signal, toolSet: { view: () => new Map(schemas.map(schema => [schema.name, schema])) } })
+    return () => steps.enter(agent, { sessionId, tools: schemas, signal: t.signal }, undefined, bridge.noteToolsChanged)!
+  }
+  const createA = createLease('session-a')
+  const leaseA = createA()
+  const stepA = leaseA.bind('account')
+  const leaseB = createLease('session-b')()
+  bridge.bindProcessRoute('process-b', leaseB.bind('account'))
+  const bEpoch = (await get('/tools', 'process-b')).epoch
+  const a = park('process-a', (await get('/tools', 'process-a')).epoch)
+  const b = park('process-b', bEpoch)
+  await Promise.all([a.started, b.started])
+
+  bridge.bindProcessRoute('process-a', stepA)
+  const aBound = await a.result
+  assert.equal(aBound, 1)
+  assert.equal((await get('/tools', 'process-a')).epoch, aBound)
+  assert.equal((await get('/tools/version', 'process-b')).epoch, bEpoch)
+  assert.equal(pollFinished.has('process-b'), false)
+
+  const cutting = park('process-a', aBound)
+  await cutting.started
+  leaseA.close()
+  const aCut = await cutting.result
+  assert.equal((await get('/tools', 'process-a')).reason, 'no-step-binding')
+  const rebinding = park('process-a', aCut)
+  await rebinding.started
+  assert.equal(createA().bind('account'), stepA)
+  const aRebound = await rebinding.result
+  assert.equal(aRebound, aBound + 2)
+  assert.equal((await get('/tools', 'process-b')).epoch, bEpoch)
+  assert.equal(pollFinished.has('process-b'), false)
+
+  const global = park('process-a', aRebound)
+  await global.started
+  bridge.noteToolsChanged()
+  assert.deepEqual(await Promise.all([global.result, b.result]), [aRebound + 1, bEpoch + 1])
+})
+
+test('waiter limits allow more than 64 routes and reclaim an aborted route slot', async () => {
+  const hub = new ToolChangeHub()
+  const normal = new AbortController()
+  const abort = new AbortController()
+  const routes = Array.from({ length: 80 }, (_, i) => hub.waitForChange(0, 10_000, normal.signal, 'route-' + i))
+  const aborted = hub.waitForChange(0, 10_000, abort.signal, 'crowded')
+  const same = Array.from({ length: 7 }, () => hub.waitForChange(0, 10_000, normal.signal, 'crowded'))
+  assert.equal(await hub.waitForChange(0, 10_000, normal.signal, 'crowded'), 0)
+  abort.abort()
+  assert.equal(await aborted, 0)
+  const replacement = hub.waitForChange(0, 10_000, normal.signal, 'crowded')
+  hub.noteChanged()
+  assert.deepEqual(await Promise.all([...routes, ...same, replacement]), Array(88).fill(1))
+})
+
+test('a stale unbind cannot remove a replacement process alias', () => {
+  const changed: string[] = []
+  const aliases = createProcessRouteAliases(route => { changed.push(route) })
+  const unbindOld = aliases.bind('process-a', 'step-a')
+  const unbind = aliases.bind('process-a', 'step-a')
+  aliases.bind('another-a', 'step-a')
+  aliases.bind('process-b', 'step-b')
+  unbindOld()
+  assert.equal(aliases.resolve('process-a'), 'step-a')
+  assert.deepEqual(aliases.targetsFor('step-a'), ['step-a', 'process-a', 'another-a'])
+  assert.deepEqual(aliases.targetsFor('process-a'), ['process-a', 'another-a'])
+  assert.deepEqual(changed, ['process-a', 'process-a', 'another-a', 'process-b'])
+  unbind()
+  assert.equal(aliases.resolve('process-a'), 'process-a')
 })
 
 test('issue #257: closing the bridge releases every parked waiter', async () => {

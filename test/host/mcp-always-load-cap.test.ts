@@ -6,7 +6,7 @@ import { describe, it } from 'node:test'
 import { resolve } from 'node:path'
 import { resolveConfig } from '../../src/common/config.ts'
 import { BridgeSteps } from '../../src/host/bridge-steps.ts'
-import { startMcpBridge, type McpBridge } from '../../src/host/mcp-bridge.ts'
+import { acpMcpServer, mcpServerKey, startMcpBridge, type McpBridge } from '../../src/host/mcp-bridge.ts'
 import { AGY_MCP_SAFE_TOKEN_BUDGET, estimateMcpToolsTokens, estimateToolWireBytes, prepareMcpTools, type McpToolDef } from '../../src/host/mcp-schema.ts'
 import { supportsLazyMcpTools } from '../../src/host/mcp-toolbox.ts'
 import { validateConfigValue } from '../../src/transport/http/routes/config.ts'
@@ -20,9 +20,9 @@ const schema = (name: string, description = name, prose = '') => ({
 
 async function withBridgeStdio(bridge: McpBridge, route: string, run: (rpc: (
   method: string, params?: Record<string, unknown>,
-) => Promise<{ result?: { tools?: McpToolDef[]; content?: Array<{ type: string; text: string }> }; error?: { code: number } }>) => Promise<void>) {
+) => Promise<{ result?: { tools?: McpToolDef[]; content?: Array<{ type: string; text: string }> }; error?: { code: number } }>) => Promise<void>, serverKey?: string) {
   const child = spawn(process.execPath, [bridgeScript], {
-    env: { ...process.env, DSH_MCP_URL: bridge.url, DSH_MCP_TOKEN: bridge.token, DSH_MCP_ROUTE: route },
+    env: { ...process.env, DSH_MCP_URL: bridge.url, DSH_MCP_TOKEN: bridge.token, DSH_MCP_ROUTE: route, DSH_MCP_SERVER_KEY: serverKey },
     stdio: ['pipe', 'pipe', 'pipe'],
   })
   const closed = once(child, 'exit')
@@ -167,6 +167,58 @@ describe('mcpAlwaysLoadMaxBytes opt-in cap', () => {
       await bridge.close()
     }
   })
+})
+
+it('isolates discovery and parallel stdio calls across eight sessions on one bridge', { timeout: 12_000 }, async t => {
+  const steps = new BridgeSteps()
+  const bridge = await startMcpBridge({
+    bridgeScript, allowlist: () => '', resolveStep: route => steps.resolve(route),
+    tools: () => ({
+      schemas: () => [],
+      execute: async ({ calls, agent }) => {
+        const session = (agent as { session: { id: string } }).session.id
+        return { results: calls.map(call => ({ callId: call.id, result: { text: session + ':' + call.name } })) }
+      },
+    }),
+  })
+  t.after(() => bridge.close())
+  const longName = 'inspect_' + 'workspace'.repeat(10)
+  const sessions = Array.from({ length: 8 }, (_, i) => {
+    const id = 'session-' + i
+    const agent = { session: { id } }
+    const privateTool = i === 0 ? 'update_team_charter' : `member_${i}_report`
+    const schemas = [schema(longName), schema(privateTool)]
+    steps.capture({ agent, signal: t.signal, toolSet: { view: scope => scope === agent ? new Map(schemas.map(tool => [tool.name, tool])) : new Map() } })
+    const lease = steps.enter(agent, { sessionId: id, signal: t.signal, tools: schemas }, undefined, bridge.noteToolsChanged)!
+    const route = lease.bind('same-account')
+    t.after(() => { lease.close() })
+    const server = acpMcpServer(bridge, route, mcpServerKey(bridge.port, id))
+    return { id, route, privateTool, server }
+  })
+  assert.equal(new Set(sessions.map(({ server }) => server.name)).size, 8)
+  await Promise.all(sessions.map(({ id, route, privateTool, server }) => withBridgeStdio(bridge, route, async rpc => {
+    assert.ok((await rpc('initialize')).result)
+    const { tools } = (await rpc('tools/list')).result!
+    assert.equal(tools?.length, 2)
+    const [long, own] = tools!
+    assert.equal(`mcp_${server.name}_${long!.name}`.length, 64)
+    assert.equal(own?.name, privateTool)
+    assert.deepEqual((await rpc('tools/call', { name: long!.name })).result?.content, [{ type: 'text', text: `${id}:${longName}` }])
+    assert.deepEqual((await rpc('tools/call', { name: privateTool })).result?.content, [{ type: 'text', text: `${id}:${privateTool}` }])
+    const other = id === 'session-0' ? 'member_1_report' : 'update_team_charter'
+    assert.equal((await rpc('tools/call', { name: other })).error?.code, -32602)
+  }, server.name)))
+
+  const { route } = sessions[0]!
+  const base = mcpServerKey(bridge.port)
+  for (const serverKey of [undefined, base, `${base}-NOT-HEX`, `dsh-tools-${bridge.port + 1}-abcdef`]) {
+    const headers = { authorization: 'Bearer ' + bridge.token, 'x-dsh-route': route,
+      ...(serverKey === undefined ? {} : { 'x-dsh-server-key': serverKey }) }
+    const response = await fetch(bridge.url + '/tools', { headers })
+    assert.equal(response.status, 200)
+    const { tools } = await response.json() as { tools: McpToolDef[] }
+    assert.equal(`mcp_${base}_${tools[0]!.name}`.length, 64)
+  }
 })
 
 it('keeps native preload bytes stable as a large external MCP catalog changes', { timeout: 10_000 }, async t => {

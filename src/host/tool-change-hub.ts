@@ -2,48 +2,58 @@
 //
 // `bridge.mjs` advertises MCP `tools.listChanged`, but the tool set is computed
 // per DSH model step, so the client has to be told when it changes. The bridge
-// process parks a `/tools/wait` request; this hub wakes every waiter on a bump
-// and the script forwards `notifications/tools/list_changed`.
+// process parks a `/tools/wait` request on its route. A catalog change wakes
+// just that route, while config and capability changes wake all routes.
 //
 // Bounded on purpose: at most one parked response per agy process, a hard cap
 // for misbehaving clients, a timeout, and abort support so a disconnected
 // client cannot leave a response behind.
 import type { IncomingMessage, ServerResponse } from 'node:http'
 
-export const TOOL_WAITERS_MAX = 64
+export const TOOL_WAITERS_MAX = 512
+const TOOL_WAITERS_PER_ROUTE = 8
 export const TOOL_WAIT_DEFAULT_MS = 20_000
 export const TOOL_WAIT_MAX_MS = 25_000
 
 export class ToolChangeHub {
-  private epoch = 0
-  private readonly waiters = new Set<() => void>()
+  private globalEpoch = 0
+  private readonly routeEpochs = new Map<string, number>()
+  private readonly routeWaiters = new Map<string, Set<() => void>>()
+  private waiterCount = 0
 
   /** Monotonic counter; clients compare it instead of the tool payload. */
-  current(): number {
-    return this.epoch
+  current(route = ''): number {
+    return this.globalEpoch + (this.routeEpochs.get(route) ?? 0)
   }
 
-  /** Announce a potential tool-set change and release every parked waiter. */
-  noteChanged(): void {
-    this.epoch += 1
-    const waiters = [...this.waiters]
-    this.waiters.clear()
-    for (const wake of waiters) wake()
+  noteChanged(route = ''): void {
+    if (route === '') {
+      this.globalEpoch += 1
+      this.releaseAll()
+      return
+    }
+    this.routeEpochs.set(route, (this.routeEpochs.get(route) ?? 0) + 1)
+    for (const wake of this.routeWaiters.get(route) ?? []) wake()
   }
 
   /** Release every waiter without changing the epoch (bridge shutdown). */
   releaseAll(): void {
-    const waiters = [...this.waiters]
-    this.waiters.clear()
-    for (const wake of waiters) wake()
+    for (const waiters of this.routeWaiters.values()) {
+      for (const wake of waiters) wake()
+    }
   }
 
   /**
    * Resolve when the epoch differs from `wanted`, the timeout elapses, or the
    * caller aborts. Returns the epoch observed at resolution time.
    */
-  async waitForChange(wanted: number, timeoutMs: number, signal: AbortSignal): Promise<number> {
-    if (wanted !== this.epoch || this.waiters.size >= TOOL_WAITERS_MAX || signal.aborted) return this.epoch
+  async waitForChange(wanted: number, timeoutMs: number, signal: AbortSignal, route = ''): Promise<number> {
+    const current = this.current(route)
+    const existing = this.routeWaiters.get(route)
+    if (wanted !== current || this.waiterCount >= TOOL_WAITERS_MAX || signal.aborted ||
+      (route !== '' && (existing?.size ?? 0) >= TOOL_WAITERS_PER_ROUTE)) return current
+    const waiters = existing ?? new Set<() => void>()
+    this.routeWaiters.set(route, waiters)
     await new Promise<void>((resolve) => {
       let settled = false
       let timer: NodeJS.Timeout | null = null
@@ -51,16 +61,19 @@ export class ToolChangeHub {
         if (settled) return
         settled = true
         if (timer !== null) clearTimeout(timer)
-        this.waiters.delete(done)
+        waiters.delete(done)
+        this.waiterCount -= 1
+        if (waiters.size === 0) this.routeWaiters.delete(route)
         signal.removeEventListener('abort', done)
         resolve()
       }
       timer = setTimeout(done, Math.min(TOOL_WAIT_MAX_MS, Math.max(0, timeoutMs)))
       timer.unref?.()
-      this.waiters.add(done)
+      waiters.add(done)
+      this.waiterCount += 1
       signal.addEventListener('abort', done, { once: true })
     })
-    return this.epoch
+    return this.current(route)
   }
 }
 
@@ -73,8 +86,9 @@ export async function handleToolChangeRoute(
   sendJson: (res: ServerResponse, status: number, body: unknown) => void,
 ): Promise<boolean> {
   if (req.method !== 'GET' && req.method !== 'POST') return false
+  const route = String(req.headers['x-dsh-route'] ?? '')
   if (parsedUrl.pathname === '/tools/version') {
-    sendJson(res, 200, { epoch: hub.current() })
+    sendJson(res, 200, { epoch: hub.current(route) })
     return true
   }
   if (parsedUrl.pathname === '/tools/wait') {
@@ -85,7 +99,7 @@ export async function handleToolChangeRoute(
     const abort = new AbortController()
     const onClose = (): void => abort.abort()
     res.once('close', onClose)
-    const epoch = await hub.waitForChange(wanted, timeoutMs, abort.signal)
+    const epoch = await hub.waitForChange(wanted, timeoutMs, abort.signal, route)
     res.off('close', onClose)
     if (!res.writableEnded && !res.destroyed) sendJson(res, 200, { epoch })
     return true
@@ -102,13 +116,14 @@ export async function waitForToolChange(
   hub: ToolChangeHub,
   res: ServerResponse,
   timeoutMs: number,
+  route = '',
 ): Promise<void> {
-  const epoch = hub.current()
+  const epoch = hub.current(route)
   const abort = new AbortController()
   const abortOnClose = (): void => abort.abort()
   res.once('close', abortOnClose)
   try {
-    await hub.waitForChange(epoch, timeoutMs, abort.signal)
+    await hub.waitForChange(epoch, timeoutMs, abort.signal, route)
   } finally {
     res.off('close', abortOnClose)
   }
@@ -120,25 +135,32 @@ export async function waitForToolChange(
  * `/tools/wait` waiters; unbinding restores `no-step-binding` / `403` isolation
  * without broadcasting an empty-tool churn event.
  */
-export function createProcessRouteAliases(noteChanged: () => void): {
+export function createProcessRouteAliases(noteChanged: (route: string) => void): {
   bind: (processRoute: string, stepRoute: string) => () => void
   resolve: (rawRoute: string) => string
+  targetsFor: (route: string) => string[]
   clear: () => void
 } {
-  const aliases = new Map<string, string>()
+  const aliases = new Map<string, { stepRoute: string }>()
   return {
     bind(processRoute: string, stepRoute: string): () => void {
       if (!processRoute || !stepRoute) return () => {}
-      aliases.set(processRoute, stepRoute)
-      noteChanged()
-      let released = false
+      const binding = { stepRoute }
+      aliases.set(processRoute, binding)
+      noteChanged(processRoute)
       return () => {
-        if (released) return
-        released = true
-        if (aliases.get(processRoute) === stepRoute) aliases.delete(processRoute)
+        if (aliases.get(processRoute) === binding) aliases.delete(processRoute)
       }
     },
-    resolve: (rawRoute: string): string => aliases.get(rawRoute) ?? rawRoute,
+    resolve: (rawRoute: string): string => aliases.get(rawRoute)?.stepRoute ?? rawRoute,
+    targetsFor: route => {
+      const stepRoute = aliases.get(route)?.stepRoute ?? route
+      const targets = [route]
+      for (const [alias, binding] of aliases) {
+        if (alias !== route && binding.stepRoute === stepRoute) targets.push(alias)
+      }
+      return targets
+    },
     clear: (): void => { aliases.clear() },
   }
 }
