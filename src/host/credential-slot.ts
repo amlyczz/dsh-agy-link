@@ -56,7 +56,7 @@ import {
   writePrimaryCredentialAt,
   type PrimaryCredential,
 } from '../domain/credentials/docs.ts'
-import { resolvePrimaryCredentialAt } from '../domain/credentials/resolve.ts'
+import { canUseStoredPrimaryCredential, resolvePrimaryCredentialAt, type AccountPoolLike } from '../domain/credentials/resolve.ts'
 import { acquireCredentialSlotAt } from '../domain/credentials/slot.ts'
 import {
   recoverPrimarySlotAt,
@@ -109,6 +109,7 @@ export async function identifyCredential(
 // ---- public options --------------------------------------------------------
 
 export interface ResolveOptions {
+  pool?: AccountPoolLike
   baseDir?: string
   homeDir?: string
   proxyUrl?: string
@@ -274,6 +275,7 @@ export function syncPrimaryDiskToken(
  * for WSL UNC `cwd` runs, and unwraps/repairs isolated disk token files.
  */
 export async function prepareAccountTokenForSpawn(opts: {
+  pool?: AccountPoolLike
   account: ManagedAccount
   quota: { getValidAccessToken(account: ManagedAccount, minValidityMs?: number): Promise<string | null> }
   poolDir: string
@@ -287,6 +289,7 @@ export async function prepareAccountTokenForSpawn(opts: {
   const tok = await opts.quota.getValidAccessToken(opts.account, safetyMs).catch(() => null)
   if (process.platform === 'win32') {
     if (opts.account.systemHome || !opts.account.dir) {
+      if (tok === null || !canUseStoredPrimaryCredential(opts.pool)) return false
       const raw = readPrimaryCredentialAt(opts.poolDir)?.raw
       if (raw) {
         syncPrimaryDiskToken(raw, {
@@ -316,6 +319,7 @@ export function reinstallCredential(
 ): boolean {
   const io = resolveIo(options)
   if (io.platform !== 'win32') return false
+  if ((options.syncPrimaryDisk ?? label === 'primary') && !canUseStoredPrimaryCredential(options.pool)) return false
   const { baseDir, homeDir } = resolvedDirs(options)
   const ok = reinstallAccountCredentialAt(
     raw,

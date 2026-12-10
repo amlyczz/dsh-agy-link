@@ -35,7 +35,7 @@ import { credentialSlotMutex } from './mutex.ts'
 import { saveCredentialBackup } from './backup.ts'
 import type { SlotLease } from './lease.ts'
 import type { CredentialPlatform } from './platform.ts'
-import { resolvePrimaryCredentialAt, type AccountPoolLike } from './resolve.ts'
+import { canUseStoredPrimaryCredential, readPrimaryCredentialIdentitiesAt, resolvePrimaryCredentialAt, type AccountPoolLike } from './resolve.ts'
 
 // ---- same-account concurrency ----------------------------------------------
 // Same-identity runs bypass the mutex (fast path); identity switches serialize
@@ -169,6 +169,10 @@ class SlotAcquire {
     // that is already installed and to register this run's switch intent.
     const requestedFile = this.isPrimarySlot ? null : accountTokenFilePath(this.account, this.homeDir)
     this.requestedRaw = requestedFile === null ? null : readTokenFileRaw(requestedFile)
+    if (!this.isPrimarySlot && this.requestedRaw !== null) {
+      validateSecondaryCredential(this.account.alias || this.account.id,
+        readPrimaryCredentialIdentitiesAt(this.pool, this.baseDir, this.homeDir), this.requestedRaw)
+    }
     this.requestedFingerprint = this.isPrimarySlot ? null : credentialFingerprint(this.requestedRaw)
     this.switchKey = this.isPrimarySlot ? 'primary' : (this.requestedFingerprint ?? 'unknown')
 
@@ -221,6 +225,7 @@ class SlotAcquire {
    */
   private fastPathPrimary(): SlotLease | null {
     if (!this.parallel || !this.isPrimarySlot || isSlotSwitchPending() || this.signal?.aborted) return null
+    if (this.force !== true && !canUseStoredPrimaryCredential(this.pool)) return null
     const stored = readPrimaryCredentialAt(this.baseDir)
     const live = stored ? this.readSlotFresh() : null
     if (!stored || isProtectedNonConsumerCredential(live, stored.raw) || !sameCredentialGrant(live, stored.raw)) return null
@@ -236,7 +241,7 @@ class SlotAcquire {
         leavePrimaryFastRun()
         try {
           const afterRaw = this.readSlotFresh()
-          if (afterRaw && afterRaw !== stored.raw && !isProtectedNonConsumerCredential(afterRaw, stored.raw) && sameCredentialGrant(afterRaw, stored.raw) && this.slotEmailMatches(stored.email)) {
+          if (canUseStoredPrimaryCredential(this.pool) && afterRaw && afterRaw !== stored.raw && !isProtectedNonConsumerCredential(afterRaw, stored.raw) && sameCredentialGrant(afterRaw, stored.raw) && this.slotEmailMatches(stored.email)) {
             writePrimaryCredentialAt({ raw: afterRaw, email: stored.email, savedAt: Date.now() }, this.baseDir)
           }
         } catch {
@@ -252,6 +257,8 @@ class SlotAcquire {
     if (this.signal?.aborted) return null
     const state = currentInstalledIdentity()
     if (state === null || state.fingerprint !== this.requestedFingerprint) return null
+    if (readPrimaryCredentialIdentitiesAt(this.pool, this.baseDir, this.homeDir)
+      .some((raw) => sameCredentialGrant(this.requestedRaw, raw))) return null
     for (const key of pendingSwitchKeys()) {
       if (key !== this.switchKey) return null
     }
@@ -400,7 +407,7 @@ class SlotAcquire {
       const hasPoolPrimary = accounts.some((a) => a.systemHome || a.id === 'acc_primary')
       const primaryDismissed = this.pool !== undefined && accounts.length > 0 && !hasPoolPrimary
 
-      if (!primary && (this.isPrimarySlot || !primaryDismissed)) {
+      if (!primary && (this.isPrimarySlot || (!primaryDismissed && canUseStoredPrimaryCredential(this.pool)))) {
         this.done()
         throw new SlotUnavailableError(
           'Cannot verify the primary Antigravity credential, so the Windows credential slot cannot be ' +
@@ -412,7 +419,8 @@ class SlotAcquire {
       if (this.isPrimarySlot && primary) return await this.primaryLease(primary)
 
       await this.drainPrimaryFastRuns()
-      const checked = validateSecondaryCredential(this.account.alias || this.account.id, primary?.raw, accountRaw)
+      const checked = validateSecondaryCredential(this.account.alias || this.account.id,
+        readPrimaryCredentialIdentitiesAt(this.pool, this.baseDir, this.homeDir), accountRaw)
       return await this.secondaryLease(primary, checked.accountRaw, accountFile, checked.fingerprint)
     } catch (err) {
       this.done()
@@ -449,11 +457,12 @@ class SlotAcquire {
           if (isProtectedNonConsumerCredential(afterRaw, primary.raw)) {
             this.log('[agy-link] non-consumer / GCP Antigravity sign-in detected (during primary run) — preserving credential in Windows slot')
           } else if (sameCredentialGrant(afterRaw, primary.raw)) {
-            if (afterRaw && afterRaw !== primary.raw && this.slotEmailMatches(primary.email)) {
+            if (canUseStoredPrimaryCredential(this.pool) && afterRaw && afterRaw !== primary.raw && this.slotEmailMatches(primary.email)) {
               writePrimaryCredentialAt({ raw: afterRaw, email: primary.email, savedAt: Date.now() }, this.baseDir)
             }
           } else if (afterRaw) {
             const restored = restorePrimarySlotRespectingExternal({
+              pool: this.pool,
               io: this.io, primaryRaw: primary.raw, baseDir: this.baseDir,
               log: this.log, respectExternalSignIn: this.respectExternalSignIn, contextLabel: 'during primary run',
             })
@@ -548,6 +557,7 @@ class SlotAcquire {
           try {
             if (primary !== null) {
               restorePrimarySlotRespectingExternal({
+              pool: this.pool,
                 io: this.io,
                 primaryRaw: primary.raw,
                 baseDir: this.baseDir,

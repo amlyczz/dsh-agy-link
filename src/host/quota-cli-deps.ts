@@ -4,7 +4,10 @@ import { installSlotTracked, isExternalSlotSignIn } from '../domain/credentials/
 import type { CredentialPlatform } from '../domain/credentials/platform.ts'
 import { defaultSlotIo, readPrimaryCredential, syncPrimaryDiskToken } from './credential-slot.ts'
 
+import { canUseStoredPrimaryCredential, type AccountPoolLike } from '../domain/credentials/resolve.ts'
+
 export interface SyncPrimarySlotOpts {
+  pool?: AccountPoolLike
   respectExternalSignIn?: boolean
   log: (msg: string) => void
 }
@@ -19,6 +22,7 @@ export function syncPrimarySlotFromStore(
   poolDir: string,
   opts: SyncPrimarySlotOpts,
 ): boolean {
+  if (!canUseStoredPrimaryCredential(opts.pool)) return false
   const raw = readPrimaryCredential(poolDir)?.raw
   if (raw === undefined || raw === '') return false
   const diskOpts = {
@@ -63,6 +67,7 @@ export interface CliQuotaDeps {
 }
 
 export function buildCliQuotaDeps(opts: {
+  pool?: AccountPoolLike
   bin: () => string | null
   viaCli: () => boolean
   preemptAutoUpdate: () => boolean
@@ -83,6 +88,7 @@ export function buildCliQuotaDeps(opts: {
     ...base,
     syncSlot: () =>
       syncPrimarySlotFromStore(defaultSlotIo(), opts.poolDir(), {
+        ...(opts.pool === undefined ? {} : { pool: opts.pool }),
         respectExternalSignIn: opts.respectExternalSignIn?.() === true,
         log: opts.log,
       }),

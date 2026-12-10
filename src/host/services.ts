@@ -151,6 +151,7 @@ export function createHostServices(ctx: Context, entryConfig: Record<string, unk
     version,
     {
       ...buildCliQuotaDeps({
+        pool,
         bin: () => bin(),
         viaCli: () => getConfig().quotaViaCli,
         preemptAutoUpdate: () => getConfig().suppressAgyAutoUpdate,
@@ -429,7 +430,7 @@ export function createHostServices(ctx: Context, entryConfig: Record<string, unk
     onAccountUsed: (accountId) => { if (!isGeminiKeyAccountId(accountId)) quotaRefresher.trigger(accountId) },
     ensureFreshToken: (acc) => isGeminiKeyAccountId(acc.id)
       ? Promise.resolve(true)
-      : prepareAccountTokenForSpawn({ account: acc, quota, poolDir: pool.dir, log, respectExternalSignIn: getConfig().respectExternalSignIn }),
+      : prepareAccountTokenForSpawn({ pool, account: acc, quota, poolDir: pool.dir, log, respectExternalSignIn: getConfig().respectExternalSignIn }),
     refreshQuota: async () => {
       await quota.refreshAllQuotas(false).catch(() => undefined)
       await catalog.forceRefreshAndNotify().catch(() => undefined)
@@ -477,7 +478,7 @@ export function createHostServices(ctx: Context, entryConfig: Record<string, unk
         ? (readPrimaryCredential(pool.dir)?.raw ?? null)
         : readAccountCredential(join(account.dir, '.gemini', 'antigravity-cli', 'antigravity-oauth-token'), log)
       if (raw === null || raw === '') return false
-      const ok = reinstallCredential(raw, { baseDir: pool.dir, log, syncPrimaryDisk: isPrimary, respectExternalSignIn: getConfig().respectExternalSignIn }, account.alias || account.id)
+      const ok = reinstallCredential(raw, { pool, baseDir: pool.dir, log, syncPrimaryDisk: isPrimary, respectExternalSignIn: getConfig().respectExternalSignIn }, account.alias || account.id)
       if (ok) acpPool.noteSlotOverwrite()
       return ok
     },
