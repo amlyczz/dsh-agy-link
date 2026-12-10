@@ -76,10 +76,18 @@ function useConsoleToast(): {
 
 export interface SettingsSectionProps {
 	isModal?: boolean;
+	stacked?: boolean;
 	onClose?: () => void;
 }
 
-export function createSettingsSection(locale: LocaleLike): (props?: SettingsSectionProps) => unknown {
+export interface SettingsSectionOptions {
+	stacked?: boolean;
+}
+
+export function createSettingsSection(
+	locale: LocaleLike,
+	options?: SettingsSectionOptions,
+): (props?: SettingsSectionProps) => unknown {
 	return function AgySettingsSection(_props?: SettingsSectionProps): unknown {
 		const t = useAgyTranslation(locale);
 		const { status, refresh } = useAgyStatus();
@@ -139,9 +147,11 @@ export function createSettingsSection(locale: LocaleLike): (props?: SettingsSect
 				.catch(() => showToast(t('config.imageCopyFailed'), 'warn'));
 		};
 
+		const isStacked = _props?.stacked ?? options?.stacked === true;
+		const consoleClassName = isStacked ? 'agy-console agy-console-stacked' : 'agy-console';
 		const toggleExpand = (accId: string) => setExpandedModels((prev) => ({ ...prev, [accId]: !prev[accId] }));
 		if (!status) {
-			return h('div', { className: 'agy-console', style: S.container },
+			return h('div', { className: consoleClassName, style: S.container },
 				h('div', { style: { display: 'flex', alignItems: 'center', gap: '8px', padding: '16px', color: 'var(--agy-text-muted)', fontSize: '12.5px' } },
 					h(Spinner, { size: 14 }),
 					h('span', null, t('status.loading')),
@@ -155,7 +165,7 @@ export function createSettingsSection(locale: LocaleLike): (props?: SettingsSect
 		const isWarmupAllBusy = loadingAction === 'warmup:all' || (status.warmupState?.running === true && status.warmupState.scope === 'all');
 		const isRefreshAllBusy = loadingAction === 'refresh:all' || status.quotaRefreshAll === true;
 
-		return h('div', { className: 'agy-console', style: S.container },
+		return h('div', { className: consoleClassName, style: S.container },
 			_props?.isModal === true ? null : renderHeader(t, health),
 			h(Toast, { toast, onClose: clearToast, t }),
 			renderConsoleTabContent({

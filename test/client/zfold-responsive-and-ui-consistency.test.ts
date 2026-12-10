@@ -15,6 +15,7 @@ import { AddGeminiKeyForm, GeminiKeyCard } from '../../src/client/sections/Gemin
 import { AccountOverflowMenu } from '../../src/client/sections/AccountOverflowMenu.ts'
 import { ConversationsStorageRow } from '../../src/client/sections/ConversationsStorageRow.ts'
 import { Modal } from '../../src/client/ui/Modal.ts'
+import { createSettingsSection } from '../../src/client/sections/SettingsSection.ts'
 import { en } from '../../src/client/locales/en.ts'
 import { defaultPoolData, type ManagedAccount } from '../../src/common/pool-types.ts'
 import type { StatusPayload } from '../../src/client/status.ts'
@@ -43,15 +44,34 @@ function sampleAccount(overrides: Partial<ManagedAccount> = {}): ManagedAccount 
   }
 }
 
-test('RESPONSIVE_CSS enforces Z Fold cover, unfolded, desktop modal, landscape, and touch media rules', () => {
+test('RESPONSIVE_CSS enforces container-queried account grid, stacked settings opt-out, Z Fold, desktop modal, landscape, and touch rules', () => {
+  assert.match(RESPONSIVE_CSS, /\.agy-console\s*\{[^}]*container-type:\s*inline-size;[^}]*container-name:\s*agy-console;/s)
+  assert.match(RESPONSIVE_CSS, /\.agy-console\.agy-console-stacked\s*\{[^}]*container-name:\s*agy-console-stacked;/s)
   assert.match(RESPONSIVE_CSS, /\.agy-console-tabs\s*\{[\s\S]*position:\s*sticky/)
-  assert.match(RESPONSIVE_CSS, /@media\s*\(min-width:\s*720px\)[\s\S]*\.agy-account-grid[\s\S]*repeat\(2,\s*minmax\(0,\s*1fr\)\)/)
+  assert.match(RESPONSIVE_CSS, /@container\s+agy-console\s*\(min-width:\s*720px\)[\s\S]*\.agy-account-grid[\s\S]*repeat\(2,\s*minmax\(0,\s*1fr\)\)/)
+  assert.doesNotMatch(RESPONSIVE_CSS, /@media\s*\(min-width:\s*720px\)\s*\{[^}]*\.agy-account-grid/)
+  assert.match(RESPONSIVE_CSS, /@media\s*\(min-width:\s*720px\)[\s\S]*\.agy-modal-panel/)
   assert.match(RESPONSIVE_CSS, /@media\s*\(min-width:\s*960px\)[\s\S]*\.agy-modal-panel/)
   assert.match(RESPONSIVE_CSS, /@media\s*\(max-height:\s*720px\)[\s\S]*\.agy-modal-panel/)
   assert.match(RESPONSIVE_CSS, /@media\s*\(max-width:\s*520px\)/)
   assert.match(RESPONSIVE_CSS, /@media\s*\(max-width:\s*380px\)/)
   assert.match(RESPONSIVE_CSS, /@media\s*\(hover:\s*hover\)/)
   assert.match(RESPONSIVE_CSS, /\.agy-card-hover:has\(\.agy-overflow-menu\)\s*\{[^}]*z-index:\s*\d+/s)
+})
+
+test('SettingsSection applies agy-console-stacked only when stacked is requested (issue #331)', () => {
+  const fakeLocale = { bind: () => (key: string) => key }
+  const Section = createSettingsSection(fakeLocale as never)
+  const stackedHtml = renderToStaticMarkup(createElement(Section as never, { stacked: true }))
+  assert.match(stackedHtml, /class="agy-console agy-console-stacked"/)
+
+  const StackedSection = createSettingsSection(fakeLocale as never, { stacked: true })
+  const stackedDefaultHtml = renderToStaticMarkup(createElement(StackedSection as never))
+  assert.match(stackedDefaultHtml, /class="agy-console agy-console-stacked"/)
+
+  const pluginsHtml = renderToStaticMarkup(createElement(Section as never, { isModal: false }))
+  assert.match(pluginsHtml, /class="agy-console"/)
+  assert.equal(pluginsHtml.includes('agy-console-stacked'), false)
 })
 
 test('resolveConsoleHealth keeps pool and gemini_api_key health states consistent', () => {
@@ -510,8 +530,8 @@ test('modal symmetry, anti-clipping CSS, sticky tab backdrop, and aligned quota 
   assert.match(GLOBAL_CSS, /\.agy-console \*,\s*\.agy-console \*::before,\s*\.agy-console \*::after\s*\{\s*box-sizing:\s*border-box;\s*\}/)
   assert.match(RESPONSIVE_CSS, /\.agy-console-tabs-wrap\s*\{[^}]*position:\s*sticky[^}]*background:\s*var\(--agy-bg-panel\)/s)
   assert.match(RESPONSIVE_CSS, /\.agy-card-hover:has\(\.agy-overflow-menu\)\s*\{[^}]*contain:\s*style;/s)
-  assert.match(RESPONSIVE_CSS, /@media\s*\(min-width:\s*720px\)[\s\S]*width:\s*132px\s*!important/)
-  assert.match(RESPONSIVE_CSS, /@media\s*\(min-width:\s*960px\)[\s\S]*width:\s*146px\s*!important/)
+  assert.match(RESPONSIVE_CSS, /@container\s+agy-console\s*\(min-width:\s*720px\)[\s\S]*width:\s*132px\s*!important/)
+  assert.match(RESPONSIVE_CSS, /@container\s+agy-console\s*\(min-width:\s*900px\)[\s\S]*width:\s*146px\s*!important/)
   const modalHtml = renderToStaticMarkup(createElement(Modal as never, {
     heading: 'Console', closeLabel: 'Close', onClose: () => {}, children: createElement('div', null, 'body'),
   }))

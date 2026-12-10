@@ -112,6 +112,7 @@ export function apply(ctx: ClientContext): void {
 	}, 'agy-link: locale dictionaries');
 
 	const AgySettingsSection = createSettingsSection(locale as unknown as LocaleLike);
+	const AgySettingsPanel = createSettingsSection(locale as unknown as LocaleLike, { stacked: true });
 	const AgySessionStatus = createSessionStatus(locale as unknown as LocaleLike, AgySettingsSection as never);
 
 	// Register in header session toolbar
@@ -133,7 +134,9 @@ export function apply(ctx: ClientContext): void {
 		return dispose;
 	});
 
-	// Register in settings section (under Gear icon -> Antigravity)
+	// Register in settings section (under Gear icon -> Antigravity).
+	// DSH's Settings dialog renders a narrower right pane alongside its left nav,
+	// so stack account cards vertically instead of forcing a 2-column grid (issue #331).
 	ctx.slots.inject('settings.section', () => {
 		const dispose = ctx.slots.register(
 			{
@@ -143,7 +146,7 @@ export function apply(ctx: ClientContext): void {
 				label: () => locale.bind(NS)('section.label'),
 				locale: NS,
 			},
-			AgySettingsSection as (props?: unknown) => unknown,
+			AgySettingsPanel as (props?: unknown) => unknown,
 		);
 		return dispose;
 	});
