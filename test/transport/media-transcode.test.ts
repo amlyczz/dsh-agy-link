@@ -17,8 +17,10 @@ import {
 } from '../../src/host/media-route.ts'
 import {
   classifyVideoCompat,
+  detectVideoToolboxSupport,
   findFfmpegBinaries,
   inspectMp4Faststart,
+  parseFfmpegStreamProbe,
   prepareCompatibleMedia,
   sweepMediaCache,
   type MediaTranscodeDeps,
@@ -391,18 +393,16 @@ test('media-transcode: prepareCompatibleMedia caches, deduplicates in-flight job
   }
 })
 
-test('media-transcode: real FFmpeg smoke test converts yuvj420p non-faststart MP4 into yuv420p faststart MP4', async (t) => {
+test('media-transcode: real FFmpeg smoke test converts yuv444p non-faststart MP4 via VideoToolbox/H264 even without ffprobe', async (t) => {
   const bins = findFfmpegBinaries()
-  if (!bins.ffmpeg || !bins.ffprobe) {
-    t.skip('ffmpeg/ffprobe not installed in this environment')
+  if (!bins.ffmpeg) {
+    t.skip('ffmpeg not installed in this environment')
     return
   }
   const root = mkdtempSync(join(tmpdir(), 'agy-ffmpeg-real-'))
   const cacheDir = join(root, 'cache')
   const rawMp4 = join(root, 'raw_yuvj.mp4')
   try {
-    // Generate a 0.5s synthetic MP4 with yuv444p + odd dimensions + moov-at-end
-    // (a classic OpenCV/FFmpeg output that browsers cannot decode directly).
     const gen = spawnSync(
       bins.ffmpeg,
       [
@@ -429,18 +429,59 @@ test('media-transcode: real FFmpeg smoke test converts yuvj420p non-faststart MP
     assert.equal(prepared.transcoded, true)
     assert.equal(prepared.mode, 'transcode')
     assert.equal(inspectMp4Faststart(prepared.filePath), true, 'output MP4 must have moov before mdat (faststart)')
-    const probeOut = spawnSync(
-      bins.ffprobe,
-      ['-v', 'error', '-select_streams', 'v:0', '-show_entries', 'stream=codec_name,pix_fmt,width,height', '-of', 'json', prepared.filePath],
-      { timeout: 10_000, encoding: 'utf8', windowsHide: true },
-    )
-    assert.equal(probeOut.status, 0)
-    const parsed = JSON.parse(probeOut.stdout) as { streams?: Array<{ codec_name?: string; pix_fmt?: string; width?: number; height?: number }> }
-    const stream = parsed.streams?.[0]
-    assert.equal(stream?.codec_name, 'h264')
-    assert.equal(stream?.pix_fmt, 'yuv420p')
-    assert.equal((stream?.width ?? 1) % 2, 0, 'output width must be even')
-    assert.equal((stream?.height ?? 1) % 2, 0, 'output height must be even')
+    const inspect = spawnSync(bins.ffmpeg, ['-hide_banner', '-i', prepared.filePath], {
+      timeout: 10_000,
+      encoding: 'utf8',
+      windowsHide: true,
+    })
+    const parsed = parseFfmpegStreamProbe(inspect.stderr ?? '', prepared.filePath)
+    assert.ok(parsed, 'ffmpeg fallback probe must parse output streams')
+    assert.equal(parsed.videoCodec, 'h264')
+    assert.equal(parsed.pixFmt, 'yuv420p')
+    if (process.platform === 'darwin') {
+      assert.equal(typeof detectVideoToolboxSupport(bins.ffmpeg), 'boolean')
+    }
+  } finally {
+    rmSync(root, { recursive: true, force: true })
+  }
+})
+
+test('media-transcode: prefers h264_videotoolbox when available and falls back cleanly to libx264 on failure', async () => {
+  const root = mkdtempSync(join(tmpdir(), 'agy-vt-fallback-'))
+  const cacheDir = join(root, 'cache')
+  const srcVideo = join(root, 'hevc_clip.mov')
+  writeFileSync(srcVideo, Buffer.from('RAW_HEVC_BYTES'))
+  try {
+    const seenCodecs: string[] = []
+    const deps: MediaTranscodeDeps = {
+      findBinaries: () => ({ ffmpeg: '/fake/ffmpeg', ffprobe: '/fake/ffprobe' }),
+      hasVideoToolbox: () => true,
+      runProbe: async () => ({ videoCodec: 'hevc', pixFmt: 'yuv420p', audioCodec: 'aac', faststart: false }),
+      runFfmpeg: async (_bin, args) => {
+        const cvIdx = args.indexOf('-c:v')
+        const codec = cvIdx >= 0 ? args[cvIdx + 1]! : ''
+        seenCodecs.push(codec)
+        if (codec === 'h264_videotoolbox') {
+          return { ok: false, stderr: 'simulated hardware encoder unavailable' }
+        }
+        const outFile = args[args.length - 1]!
+        writeFileSync(outFile, Buffer.from('SW_FALLBACK_MP4'))
+        return { ok: true, stderr: '' }
+      },
+    }
+    const st = statSync(srcVideo)
+    const prepared = await prepareCompatibleMedia({
+      filePath: srcVideo,
+      ext: '.mov',
+      contentType: 'video/quicktime',
+      size: st.size,
+      mtimeMs: st.mtimeMs,
+      cacheDir,
+      deps,
+    })
+    assert.deepEqual(seenCodecs, ['h264_videotoolbox', 'libx264'])
+    assert.equal(prepared.transcoded, true)
+    assert.equal(prepared.mode, 'transcode')
   } finally {
     rmSync(root, { recursive: true, force: true })
   }

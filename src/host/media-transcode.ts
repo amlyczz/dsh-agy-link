@@ -21,6 +21,7 @@ import {
   statSync,
   utimesSync,
 } from 'node:fs'
+import { homedir } from 'node:os'
 import { join } from 'node:path'
 
 export type VideoCompatPlan = 'passthrough' | 'remux' | 'transcode'
@@ -36,6 +37,7 @@ export interface MediaTranscodeDeps {
   findBinaries?: () => { ffmpeg: string | null; ffprobe: string | null }
   runProbe?: (ffprobeBin: string, filePath: string) => Promise<ProbeVideoSummary | null>
   runFfmpeg?: (ffmpegBin: string, args: readonly string[], timeoutMs: number) => Promise<{ ok: boolean; stderr: string }>
+  hasVideoToolbox?: (ffmpegBin: string) => boolean
 }
 
 export interface PreparedMedia {
@@ -62,6 +64,7 @@ const DEFAULT_CACHE_TTL_MS = 7 * 24 * 3_600_000
 const probeCache = new Map<string, ProbeVideoSummary | null>()
 const inFlightJobs = new Map<string, Promise<PreparedMedia | null>>()
 let cachedBins: { ffmpeg: string | null; ffprobe: string | null } | null = null
+let cachedVideoToolbox: Map<string, boolean> = new Map()
 
 export function isTranscodableVideoExt(ext: string): boolean {
   return VIDEO_EXTS.has(ext.toLowerCase())
@@ -106,14 +109,46 @@ function findWinGetFfmpegBinary(name: 'ffmpeg.exe' | 'ffprobe.exe'): string | nu
   return existsSync(fallback) ? fallback : null
 }
 
+function findPosixFfmpegBinary(name: 'ffmpeg' | 'ffprobe'): string | null {
+  if (process.platform === 'win32') return null
+  const candidates = [
+    join(homedir(), '.local', 'bin', name),
+    join('/opt/homebrew/bin', name),
+    join('/usr/local/bin', name),
+  ]
+  for (const candidate of candidates) {
+    if (existsSync(candidate) && testExecutable(candidate)) return candidate
+  }
+  return null
+}
+
+export function detectVideoToolboxSupport(ffmpegBin: string): boolean {
+  if (process.platform !== 'darwin') return false
+  const cached = cachedVideoToolbox.get(ffmpegBin)
+  if (cached !== undefined) return cached
+  let supported = false
+  try {
+    const res = spawnSync(ffmpegBin, ['-hide_banner', '-encoders'], {
+      timeout: 3000,
+      encoding: 'utf8',
+      windowsHide: true,
+    })
+    supported = res.status === 0 && /\bh264_videotoolbox\b/.test(res.stdout ?? '')
+  } catch {
+    supported = false
+  }
+  cachedVideoToolbox.set(ffmpegBin, supported)
+  return supported
+}
+
 export function findFfmpegBinaries(): { ffmpeg: string | null; ffprobe: string | null } {
   if (cachedBins !== null) return cachedBins
   const ffmpeg = testExecutable('ffmpeg')
     ? 'ffmpeg'
-    : (process.platform === 'win32' ? findWinGetFfmpegBinary('ffmpeg.exe') : null)
+    : (process.platform === 'win32' ? findWinGetFfmpegBinary('ffmpeg.exe') : findPosixFfmpegBinary('ffmpeg'))
   const ffprobe = testExecutable('ffprobe')
     ? 'ffprobe'
-    : (process.platform === 'win32' ? findWinGetFfmpegBinary('ffprobe.exe') : null)
+    : (process.platform === 'win32' ? findWinGetFfmpegBinary('ffprobe.exe') : findPosixFfmpegBinary('ffprobe'))
   cachedBins = { ffmpeg, ffprobe }
   return cachedBins
 }
@@ -185,6 +220,53 @@ export function classifyVideoCompat(ext: string, probe: ProbeVideoSummary | null
     return 'remux'
   }
   return 'transcode'
+}
+
+export function parseFfmpegStreamProbe(stderr: string, filePath: string): ProbeVideoSummary | null {
+  const vMatch = stderr.match(/Stream #[^\n]*?:\s*Video:\s*([a-zA-Z0-9_+-]+)[^,\n]*,\s*([a-zA-Z0-9_+-]+)/)
+  if (!vMatch) return null
+  const aMatch = stderr.match(/Stream #[^\n]*?:\s*Audio:\s*([a-zA-Z0-9_+-]+)/)
+  return {
+    videoCodec: vMatch[1]!.toLowerCase(),
+    pixFmt: vMatch[2]!.toLowerCase(),
+    audioCodec: aMatch ? aMatch[1]!.toLowerCase() : '',
+    faststart: inspectMp4Faststart(filePath),
+  }
+}
+
+function defaultProbeWithFfmpeg(ffmpegBin: string, filePath: string): Promise<ProbeVideoSummary | null> {
+  return new Promise((resolve) => {
+    let stderr = ''
+    let settled = false
+    const done = (value: ProbeVideoSummary | null): void => {
+      if (settled) return
+      settled = true
+      resolve(value)
+    }
+    let child: ReturnType<typeof spawn>
+    try {
+      child = spawn(ffmpegBin, ['-hide_banner', '-i', filePath], {
+        windowsHide: true,
+        stdio: ['ignore', 'ignore', 'pipe'],
+      })
+    } catch {
+      done(null)
+      return
+    }
+    const timer = setTimeout(() => {
+      try { child.kill() } catch { /* ignore */ }
+      done(null)
+    }, 10_000)
+    timer.unref?.()
+    child.stderr?.on('data', (chunk: Buffer) => {
+      if (stderr.length < 64_000) stderr += chunk.toString('utf8')
+    })
+    child.on('error', () => { clearTimeout(timer); done(null) })
+    child.on('close', () => {
+      clearTimeout(timer)
+      done(parseFfmpegStreamProbe(stderr, filePath))
+    })
+  })
 }
 
 function defaultRunProbe(ffprobeBin: string, filePath: string): Promise<ProbeVideoSummary | null> {
@@ -298,6 +380,22 @@ export function clearMediaTranscodeCachesForTest(): void {
   probeCache.clear()
   inFlightJobs.clear()
   cachedBins = null
+  cachedVideoToolbox.clear()
+}
+
+function buildVideoTranscodeArgs(filePath: string, tmpPath: string, useVideoToolbox: boolean): string[] {
+  const codecArgs = useVideoToolbox
+    ? ['-c:v', 'h264_videotoolbox', '-q:v', '65', '-allow_sw', '1']
+    : ['-c:v', 'libx264', '-preset', 'veryfast', '-crf', '23']
+  return [
+    '-y', '-v', 'error', '-i', filePath,
+    '-map', '0:v:0', '-map', '0:a:0?',
+    ...codecArgs,
+    '-pix_fmt', 'yuv420p', '-color_range', 'tv',
+    '-vf', 'scale=trunc(iw/2)*2:trunc(ih/2)*2',
+    '-c:a', 'aac', '-b:a', '128k', '-ac', '2',
+    '-movflags', '+faststart', '-f', 'mp4', tmpPath,
+  ]
 }
 
 /**
@@ -349,8 +447,11 @@ export async function prepareCompatibleMedia(opts: {
       probe = null
     } else if (probeCache.has(probeKey)) {
       probe = probeCache.get(probeKey) ?? null
+    } else if (bins.ffprobe) {
+      probe = await (deps?.runProbe ?? defaultRunProbe)(bins.ffprobe, filePath)
+      setProbeCache(probeKey, probe)
     } else {
-      probe = bins.ffprobe ? await (deps?.runProbe ?? defaultRunProbe)(bins.ffprobe, filePath) : null
+      probe = deps?.runProbe ? await deps.runProbe(bins.ffmpeg, filePath) : await defaultProbeWithFfmpeg(bins.ffmpeg, filePath)
       setProbeCache(probeKey, probe)
     }
     const plan = classifyVideoCompat(ext, probe, forceCompat)
@@ -392,20 +493,18 @@ export async function prepareCompatibleMedia(opts: {
     job = (async (): Promise<PreparedMedia | null> => {
       mkdirSync(cacheDir, { recursive: true })
       const tmpPath = join(cacheDir, `.${hash}.${process.pid}.${Date.now()}.tmp${targetExt}`)
+      const useVt = mode === 'transcode' && (deps?.hasVideoToolbox ?? detectVideoToolboxSupport)(bins.ffmpeg!)
       const args: string[] = mode === 'image-compat'
         ? ['-y', '-v', 'error', '-i', filePath, '-frames:v', '1', tmpPath]
         : mode === 'remux'
           ? ['-y', '-v', 'error', '-i', filePath, '-map', '0:v:0', '-map', '0:a:0?', '-c', 'copy', '-movflags', '+faststart', '-f', 'mp4', tmpPath]
-          : [
-              '-y', '-v', 'error', '-i', filePath,
-              '-map', '0:v:0', '-map', '0:a:0?',
-              '-c:v', 'libx264', '-preset', 'veryfast', '-crf', '23',
-              '-pix_fmt', 'yuv420p', '-color_range', 'tv',
-              '-vf', 'scale=trunc(iw/2)*2:trunc(ih/2)*2',
-              '-c:a', 'aac', '-b:a', '128k', '-ac', '2',
-              '-movflags', '+faststart', '-f', 'mp4', tmpPath,
-            ]
-      const run = await (deps?.runFfmpeg ?? defaultRunFfmpeg)(bins.ffmpeg!, args, DEFAULT_TRANSCODE_TIMEOUT_MS)
+          : buildVideoTranscodeArgs(filePath, tmpPath, useVt)
+      const runner = deps?.runFfmpeg ?? defaultRunFfmpeg
+      let run = await runner(bins.ffmpeg!, args, DEFAULT_TRANSCODE_TIMEOUT_MS)
+      if ((!run.ok || !existsSync(tmpPath)) && useVt) {
+        try { rmSync(tmpPath, { force: true }) } catch { /* ignore */ }
+        run = await runner(bins.ffmpeg!, buildVideoTranscodeArgs(filePath, tmpPath, false), DEFAULT_TRANSCODE_TIMEOUT_MS)
+      }
       if (!run.ok || !existsSync(tmpPath)) {
         try { rmSync(tmpPath, { force: true }) } catch { /* ignore */ }
         return null
