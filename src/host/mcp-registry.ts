@@ -7,13 +7,14 @@
 // those entries, unwrapping them again, and dropping agy's cached descriptors
 // are all registry-file concerns — kept here so `mcp-bridge.ts` stays the
 // transport/bridge file it was.
-import { chmodSync, existsSync, readdirSync, readFileSync, rmSync, unlinkSync } from 'node:fs'
+import { chmodSync, existsSync, readdirSync, readFileSync, rmSync, unlinkSync, type Dirent } from 'node:fs'
 import { createHash } from 'node:crypto'
 import { basename, dirname, join, resolve } from 'node:path'
 import { homedir } from 'node:os'
 import { createServer } from 'node:net'
 import { writeFileAtomicSync } from '../common/atomic-write.ts'
 import { SANITIZE_SHIM_NAME, unwrapForeignServers, wrapForeignServers } from './mcp-sanitize.ts'
+import { logMcpDiagnostic } from './mcp-toolbox.ts'
 import type { PluginConfig } from '../common/types.ts'
 
 /** Registry key stem shared with the bridge (`dsh-tools-<port>`). */
@@ -149,29 +150,39 @@ export function matchesBridgeServerKey(key: string, port: number): boolean {
   return key === base || (key.startsWith(base + '-') && /^[a-f0-9]{4,16}$/.test(key.slice(base.length + 1)))
 }
 
-function* bridgeToolStateCaches(configFiles: readonly string[]): Generator<{ root: string; name: string; port: number }> {
+function* bridgeToolStateCaches(configFiles: readonly string[], log?: (msg: string) => void): Generator<{ root: string; name: string; port: number }> {
   const roots = new Set(configFiles.map(file => resolve(dirname(file), '..', 'antigravity-cli', 'mcp')))
   for (const root of roots) {
+    let entries: Dirent[]
     try {
-      for (const entry of readdirSync(root, { withFileTypes: true })) {
-        if (!entry.isDirectory()) continue
-        const match = /^dsh-tools-([1-9]\d{0,4})(?:-[a-f0-9]{4,16})?$/.exec(entry.name)
-        if (match && Number(match[1]) <= 65535) yield { root, name: entry.name, port: Number(match[1]) }
-      }
-    } catch { /* missing or unreadable cache root */ }
+      entries = readdirSync(root, { withFileTypes: true })
+    } catch (error) {
+      const code = (error as NodeJS.ErrnoException).code
+      if (code !== 'ENOENT') logMcpDiagnostic(log, '[mcp] could not read agy tool state (' + (code ?? 'unknown error') + ')')
+      continue
+    }
+    for (const entry of entries) {
+      if (!entry.isDirectory()) continue
+      const match = /^dsh-tools-([1-9]\d{0,4})(?:-[a-f0-9]{4,16})?$/.exec(entry.name)
+      if (match && Number(match[1]) <= 65535) yield { root, name: entry.name, port: Number(match[1]) }
+    }
   }
 }
 
 function removeBridgeToolCache(root: string, name: string, log?: (msg: string) => void): void {
   try {
     rmSync(join(root, name), { recursive: true, force: true })
-    log?.('[mcp] dropped agy tool state for: ' + name)
-  } catch { /* continue past an inaccessible cache */ }
+  } catch (error) {
+    const code = (error as NodeJS.ErrnoException).code
+    logMcpDiagnostic(log, '[mcp] could not drop agy tool state for ' + name + ' (' + (code ?? 'unknown error') + ')')
+    return
+  }
+  logMcpDiagnostic(log, '[mcp] dropped agy tool state for: ' + name)
 }
 
 /** Remove this bridge port's descriptor caches after it stops serving tools. */
 export function pruneBridgeToolStateCaches(configFiles: readonly string[], port: number, log?: (msg: string) => void): void {
-  for (const cache of bridgeToolStateCaches(configFiles)) {
+  for (const cache of bridgeToolStateCaches(configFiles, log)) {
     if (cache.port === port) removeBridgeToolCache(cache.root, cache.name, log)
   }
 }
@@ -181,7 +192,7 @@ export async function pruneStaleBridgeToolStateCaches(
   configFiles: readonly string[], currentPort: number, log?: (msg: string) => void,
 ): Promise<void> {
   const caches = new Map<number, Array<{ root: string; name: string }>>()
-  for (const cache of bridgeToolStateCaches(configFiles)) {
+  for (const cache of bridgeToolStateCaches(configFiles, log)) {
     const entries = caches.get(cache.port)
     if (entries) entries.push(cache)
     else caches.set(cache.port, [cache])

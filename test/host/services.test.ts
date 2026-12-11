@@ -1,9 +1,4 @@
-// Coverage for the composition factory `createHostServices`.
-//
-// This exercises the REAL factory (no mocking of the module) against a temp
-// DSH home/state dir so it never reads or writes the developer's ~/.dsh or
-// ~/.gemini. Nothing here starts agy: the factory only constructs objects and
-// resolves the binary by filesystem probe.
+// Exercise real host service wiring with isolated storage and without launching agy.
 import assert from 'node:assert/strict'
 import { test, type TestContext } from 'node:test'
 import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'

@@ -222,6 +222,10 @@ export function fitMcpEagerTools<T extends ToolLike>(tools: readonly T[], maxTok
   return prioritized.filter(createMcpToolBudget(maxTokens, [], MAX_EAGER_MCP_UTF8_BYTES))
 }
 
+export function logMcpDiagnostic(log: ((message: string) => void) | undefined, message: string): void {
+  try { log?.(message) } catch { /* logging must never break a turn */ }
+}
+
 /**
  * Overflow guard called after upstream schema trimming stages still leave the
  * toolbox above `maxTokens`: prune largest non-core tools first, then degrade
@@ -234,10 +238,6 @@ export function fitMcpToolboxOverflow<T extends ToolLike>(
 ): T[] {
   const metric = getMcpTokenMetric()
   const tokens = (list: readonly T[]): number => estimateMcpToolsTokens(list, metric)
-  const emit = (message: string): void => {
-    try { log?.(message) } catch { /* logging must never break a turn */ }
-  }
-
   if (tokens(tools) <= maxTokens) return [...tools]
 
   const beforeTokens = tokens(tools)
@@ -282,7 +282,7 @@ export function fitMcpToolboxOverflow<T extends ToolLike>(
 
   const finalTokens = tokens(current)
   if (finalTokens > maxTokens) {
-    emit(`[mcp] [error] budget guard exceeded <= ${maxTokens} tokens (metric=${metric}): ${finalTokens} tokens (tools=${current.length}, stage=${stage}, pruned=${pruned.length})`)
+    logMcpDiagnostic(log, `[mcp] [error] budget guard exceeded <= ${maxTokens} tokens (metric=${metric}): ${finalTokens} tokens (tools=${current.length}, stage=${stage}, pruned=${pruned.length})`)
     throw Object.assign(new Error('AGY_MCP_BUDGET_EXCEEDED'), {
       code: 'AGY_MCP_BUDGET_EXCEEDED',
       tokens: finalTokens,
@@ -293,9 +293,9 @@ export function fitMcpToolboxOverflow<T extends ToolLike>(
   }
 
   if (stage === 'enforced') {
-    emit(`[mcp] budget guard enforced <= ${maxTokens} tokens (metric=${metric}): ${beforeCount} -> ${current.length} tools (${beforeTokens} -> ${finalTokens} tokens, pruned ${pruned.length} non-core: ${pruned.slice(0, 8).join(', ')}${pruned.length > 8 ? ', …' : ''})`)
+    logMcpDiagnostic(log, `[mcp] budget guard enforced <= ${maxTokens} tokens (metric=${metric}): ${beforeCount} -> ${current.length} tools (${beforeTokens} -> ${finalTokens} tokens, pruned ${pruned.length} non-core: ${pruned.slice(0, 8).join(', ')}${pruned.length > 8 ? ', …' : ''})`)
   } else {
-    emit(`[mcp] budget guard degraded to essential ${current.length} tools / ${finalTokens} tokens`)
+    logMcpDiagnostic(log, `[mcp] budget guard degraded to essential ${current.length} tools / ${finalTokens} tokens`)
   }
   return current
 }

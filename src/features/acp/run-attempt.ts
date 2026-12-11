@@ -429,7 +429,6 @@ export async function runAcpAttempt(
   })
   if (!prep.ok) return null
   const settingsTag = prep.settingsTag
-  // Refresh/sync credentials before spawn unless already pre-refreshed for this account.
   if (account && deps.ensureFreshToken && input.tokenRefreshedFor !== account.id) {
     const fresh = await raceAbort(deps.ensureFreshToken(account), input.signal, 'aborted').catch(() => false)
     if (input.signal?.aborted) {

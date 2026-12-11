@@ -106,11 +106,7 @@ function sendJson(res: ServerResponse, status: number, body: unknown): void {
   res.end(text)
 }
 
-/**
- * Start the loopback endpoint. Resolves once listening. The tools service
- * may arrive later (optional service): pass a thunk.
- */
-export function startMcpBridge(opts: {
+interface McpBridgeOptions {
   bridgeScript: string
   tools: () => ToolsServiceLike | undefined
   allowlist: () => string
@@ -134,19 +130,96 @@ export function startMcpBridge(opts: {
   callRebindWaitMs?: number
   /** Bounded backoff delays (ms) when retrying `PTC_RUNTIME_CONFLICT` (issue #303). */
   ptcConflictRetryDelaysMs?: readonly number[]
-}): Promise<McpBridge> {
-  const toolPolicy = () => bridgeAllows(opts.scope?.() ?? 'all', opts.allowlist())
-  const canDirectAsk = () => (opts.askQuestionBridge ? opts.askQuestionBridge() : true) && opts.userQuestions?.() !== undefined
-  const resolveSessionAgent = async (req: IncomingMessage): Promise<unknown> => {
-    const sessionHeader = String(req.headers['x-dsh-session'] ?? '')
-    const resolveSession = async (id: string): Promise<unknown> =>
-      id === '' ? undefined : await Promise.resolve(opts.resolveAgent?.(id))
-    const agent = await resolveSession(sessionHeader)
-    if (agent === undefined && sessionHeader !== '' && !sessionHeader.startsWith('session-')) {
-      return await resolveSession('session-' + sessionHeader)
-    }
-    return agent
+}
+
+function canDirectAsk(opts: McpBridgeOptions): boolean {
+  return (opts.askQuestionBridge ? opts.askQuestionBridge() : true) && opts.userQuestions?.() !== undefined
+}
+
+async function resolveSessionAgent(
+  req: IncomingMessage,
+  resolveAgent: McpBridgeOptions['resolveAgent'],
+): Promise<unknown> {
+  const sessionHeader = String(req.headers['x-dsh-session'] ?? '')
+  const resolveSession = async (id: string): Promise<unknown> =>
+    id === '' ? undefined : await Promise.resolve(resolveAgent?.(id))
+  const agent = await resolveSession(sessionHeader)
+  if (agent === undefined && sessionHeader !== '' && !sessionHeader.startsWith('session-')) {
+    return await resolveSession('session-' + sessionHeader)
   }
+  return agent
+}
+
+async function respondWithTools(
+  req: IncomingMessage,
+  res: ServerResponse,
+  opts: McpBridgeOptions,
+  route: { resolveBoundStep: () => BridgeStep | undefined; rawRoute: string; toolChanges: ToolChangeHub },
+  port: number,
+): Promise<void> {
+  const { resolveBoundStep, rawRoute, toolChanges } = route
+  let step = resolveBoundStep()
+  let noStep = !!opts.resolveStep && !step
+  const svc = opts.tools()
+  if (!svc) {
+    sendJson(res, 503, { error: 'tools service unavailable' })
+    return
+  }
+  const sessionAgent = opts.resolveStep ? undefined : await resolveSessionAgent(req, opts.resolveAgent)
+  const requestedKey = req.headers['x-dsh-server-key']
+  const serverKey = typeof requestedKey === 'string' && matchesBridgeServerKey(requestedKey, port) ? requestedKey : fallbackMcpServerKey(port)
+  const listRawTools = () => {
+    const baseSchemas = step ? resolveStepSchemas(step, svc) : (noStep ? [] : svc.schemas(sessionAgent))
+    const definitions = step?.toolSet.view(step.agent)
+    const schemas = projectMcpAskSchemas(baseSchemas.map(schema => withToolMetadata(schema,
+      definitions ? definitions.get(schema.name) : svc.get?.(schema.name, sessionAgent),
+    )), canDirectAsk(opts), !noStep)
+    const allows = bridgeAllows(opts.scope?.() ?? 'all', opts.allowlist())
+    return projectBridgeTools(schemas, name => allows(name) && (name !== 'run_code' || !!step), toolNameBudget(serverKey)).map(({ name, tool }) => ({
+      name,
+      dshName: tool.name,
+      description: tool.description,
+      inputSchema: { type: 'object', ...tool.parameters },
+      ...('_meta' in tool && tool._meta ? { _meta: tool._meta } : {}),
+    }))
+  }
+  let rawTools = listRawTools()
+  let lazyMcpTools = true
+  if (rawTools.length > 0) {
+    const epoch = toolChanges.current(rawRoute)
+    lazyMcpTools = await Promise.resolve().then(() => opts.lazyMcpTools?.() ?? true).catch(() => false)
+    // A step or the allowlist can change while the version probe is pending.
+    const currentStep = resolveBoundStep()
+    if (currentStep !== step || toolChanges.current(rawRoute) !== epoch) {
+      step = currentStep
+      noStep = !!opts.resolveStep && !step
+      rawTools = listRawTools()
+    }
+  }
+  let tools
+  try {
+    const tokenBudget = lazyMcpTools ? AGY_MCP_EAGER_TOKEN_BUDGET : AGY_MCP_SAFE_TOKEN_BUDGET
+    tools = prepareMcpTools(rawTools, tokenBudget, opts.alwaysLoadMaxBytes?.() ?? 0, opts.log, lazyMcpTools)
+  } catch (err) {
+    const budget = err as { code?: string; tokens?: number; limit?: number; tools?: number }
+    if (budget?.code !== 'AGY_MCP_BUDGET_EXCEEDED') throw err
+    sendJson(res, 503, { error: budget.code, tokens: budget.tokens, limit: budget.limit, tools: budget.tools })
+    return
+  }
+  // An empty list with no step binding is a capability state, not "every
+  // tool was filtered": say so, so a client can tell the two apart
+  // (issue #257). Carry the current epoch so `bridge.mjs` can park on
+  // `/tools/wait` without racing a concurrent rebind. MCP clients ignore
+  // unknown fields.
+  sendJson(res, 200, { tools, epoch: toolChanges.current(rawRoute), ...(noStep ? { reason: 'no-step-binding' } : {}) })
+}
+
+/**
+ * Start the loopback endpoint. Resolves once listening. The tools service
+ * may arrive later (optional service): pass a thunk.
+ */
+export function startMcpBridge(opts: McpBridgeOptions): Promise<McpBridge> {
+  const toolPolicy = () => bridgeAllows(opts.scope?.() ?? 'all', opts.allowlist())
   const token = randomBytes(24).toString('hex')
   const toolChanges = new ToolChangeHub()
   const routeAliases = createProcessRouteAliases(route => toolChanges.noteChanged(route))
@@ -170,65 +243,14 @@ export function startMcpBridge(opts: {
       if (await handleToolChangeRoute(toolChanges, req, res, parsedUrl, sendJson)) return
       const rawRoute = String(req.headers['x-dsh-route'] ?? '')
       const resolveBoundStep = () => opts.resolveStep?.(routeAliases.resolve(rawRoute))
-      let step = resolveBoundStep()
-      let noStep = !!opts.resolveStep && !step
       if ((req.method === 'GET' || req.method === 'POST') && (url === '/tools' || url === '/mcp/tools')) {
-        const svc = opts.tools()
-        if (!svc) {
-          sendJson(res, 503, { error: 'tools service unavailable' })
-          return
-        }
-        const sessionAgent = opts.resolveStep ? undefined : await resolveSessionAgent(req)
-        const port = (server.address() as { port?: number } | null)?.port ?? 0
-        const requestedKey = req.headers['x-dsh-server-key']
-        const serverKey = typeof requestedKey === 'string' && matchesBridgeServerKey(requestedKey, port) ? requestedKey : fallbackMcpServerKey(port)
-        const listRawTools = () => {
-          const baseSchemas = step ? resolveStepSchemas(step, svc) : (noStep ? [] : svc.schemas(sessionAgent))
-          const definitions = step?.toolSet.view(step.agent)
-          const schemas = projectMcpAskSchemas(baseSchemas.map(schema => withToolMetadata(schema,
-            definitions ? definitions.get(schema.name) : svc.get?.(schema.name, sessionAgent),
-          )), canDirectAsk(), !noStep)
-          const allows = toolPolicy()
-          return projectBridgeTools(schemas, name => allows(name) && (name !== 'run_code' || !!step), toolNameBudget(serverKey)).map(({ name, tool }) => ({
-            name,
-            dshName: tool.name,
-            description: tool.description,
-            inputSchema: { type: 'object', ...tool.parameters },
-            ...('_meta' in tool && tool._meta ? { _meta: tool._meta } : {}),
-          }))
-        }
-        let rawTools = listRawTools()
-        let lazyMcpTools = true
-        if (rawTools.length > 0) {
-          const epoch = toolChanges.current(rawRoute)
-          lazyMcpTools = await Promise.resolve().then(() => opts.lazyMcpTools?.() ?? true).catch(() => false)
-          // A step or the allowlist can change while the version probe is pending.
-          const currentStep = resolveBoundStep()
-          if (currentStep !== step || toolChanges.current(rawRoute) !== epoch) {
-            step = currentStep
-            noStep = !!opts.resolveStep && !step
-            rawTools = listRawTools()
-          }
-        }
-        let tools
-        try {
-          const tokenBudget = lazyMcpTools ? AGY_MCP_EAGER_TOKEN_BUDGET : AGY_MCP_SAFE_TOKEN_BUDGET
-          tools = prepareMcpTools(rawTools, tokenBudget, opts.alwaysLoadMaxBytes?.() ?? 0, opts.log, lazyMcpTools)
-        } catch (err) {
-          const budget = err as { code?: string; tokens?: number; limit?: number; tools?: number }
-          if (budget?.code !== 'AGY_MCP_BUDGET_EXCEEDED') throw err
-          sendJson(res, 503, { error: budget.code, tokens: budget.tokens, limit: budget.limit, tools: budget.tools })
-          return
-        }
-        // An empty list with no step binding is a capability state, not "every
-        // tool was filtered": say so, so a client can tell the two apart
-        // (issue #257). Carry the current epoch so `bridge.mjs` can park on
-        // `/tools/wait` without racing a concurrent rebind. MCP clients ignore
-        // unknown fields.
-        sendJson(res, 200, { tools, epoch: toolChanges.current(rawRoute), ...(noStep ? { reason: 'no-step-binding' } : {}) })
-        return;
+        const addr = server.address()
+        const port = typeof addr === 'object' && addr !== null ? addr.port : 0
+        return respondWithTools(req, res, opts, { resolveBoundStep, rawRoute, toolChanges }, port)
       }
       if (req.method === 'POST' && (url === '/call' || url === '/mcp/call')) {
+        let step = resolveBoundStep()
+        let noStep = !!opts.resolveStep && !step
         const body = await readJsonBody(req, { maxBytes: opts.maxBodyBytes ?? MCP_MAX_BODY_BYTES })
         if (body.tooLarge) {
           sendJson(res, 413, { error: 'request body too large' })
@@ -263,7 +285,7 @@ export function startMcpBridge(opts: {
           sendJson(res, 400, { error: 'bad tool name' })
           return;
         }
-        const directAsk = dshName === ASK_USER_QUESTION_TOOL_NAME && canDirectAsk() ? opts.userQuestions?.() : undefined
+        const directAsk = dshName === ASK_USER_QUESTION_TOOL_NAME && canDirectAsk(opts) ? opts.userQuestions?.() : undefined
         const stepSchemas = step ? resolveStepSchemas(step, svc) : []
         if (noStep || (step && directAsk === undefined && !stepSchemas.some(tool => tool.name === dshName))) {
           sendJson(res, 403, { error: 'tool unavailable for this session step' })
@@ -300,7 +322,7 @@ export function startMcpBridge(opts: {
           // enforce `exec.agent` reject the call.
           // The spawning session's agent (see resolveSessionAgent): without it
           // a call runs anonymously and `agent_teams` tools reject it.
-          const agent = step?.agent ?? await resolveSessionAgent(req)
+          const agent = step?.agent ?? await resolveSessionAgent(req, opts.resolveAgent)
           // Every DSH tool receives `exec.signal`; tools that await inside their
           // body read it, so a call without one throws
           // `Cannot read properties of undefined (reading 'aborted')`.

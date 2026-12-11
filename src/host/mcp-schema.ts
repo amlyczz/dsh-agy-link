@@ -13,6 +13,7 @@ import {
   fitMcpEagerTools,
   fitMcpToolboxOverflow,
   isDefaultEagerMcpTool,
+  logMcpDiagnostic,
 } from './mcp-toolbox.ts'
 
 export interface McpToolDef {
@@ -453,9 +454,7 @@ export function prepareMcpTools(
 
   const selected = new Set(fitMcpEagerTools(eager, budget))
   if (selected.size === eager.length) return catalog
-  try {
-    log?.(`[mcp] eager budget <= ${budget} tokens and ${MAX_EAGER_MCP_UTF8_BYTES} UTF-8 bytes: preloading ${selected.size} of ${catalog.length} tools`)
-  } catch { /* logging must never break a turn */ }
+  logMcpDiagnostic(log, `[mcp] eager budget <= ${budget} tokens and ${MAX_EAGER_MCP_UTF8_BYTES} UTF-8 bytes: preloading ${selected.size} of ${catalog.length} tools`)
   return catalog.map(tool => tool._meta?.[AGY_ALWAYS_LOAD_KEY] === true && !selected.has(tool)
     ? deferMcpTool(tool)
     : tool)
