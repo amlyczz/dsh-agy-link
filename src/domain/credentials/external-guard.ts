@@ -3,6 +3,7 @@
 //   1. `slot == primary`         -> already holds primary, reuse
 //   2. `slot == lastInstalled`   -> leftover from our own plugin lease, safe to restore
 //   3. `slot ∉ {primary, last}`  -> external manual sign-in (refuse overwrite when respectExternalSignIn is on)
+import { canUseStoredPrimaryCredential, type AccountPoolLike } from './resolve.ts'
 import type { ManagedAccount } from '../../common/pool-types.ts'
 import {
   accountTokenFilePath,
@@ -41,6 +42,7 @@ export function installSlotTracked(
 
 /** Best-effort restore that respects non-consumer credentials and (when enabled) external consumer sign-ins. */
 export function restorePrimarySlotRespectingExternal(opts: {
+  pool?: AccountPoolLike | undefined
   io: CredentialPlatform
   primaryRaw: string
   baseDir: string
@@ -49,6 +51,7 @@ export function restorePrimarySlotRespectingExternal(opts: {
   contextLabel: string
 }): boolean {
   const { io, primaryRaw, baseDir, log, respectExternalSignIn, contextLabel } = opts
+  if (!canUseStoredPrimaryCredential(opts.pool)) return false
   const live = (io.readSlotFresh ?? io.readSlot)()
   if (isProtectedNonConsumerCredential(live, primaryRaw)) {
     log(`[agy-link] non-consumer / GCP Antigravity sign-in detected (${contextLabel}) — preserving credential in Windows slot`)
@@ -62,7 +65,7 @@ export function restorePrimarySlotRespectingExternal(opts: {
     }
     log(`[agy-link] notice: external standalone AGY sign-in detected (${contextLabel}); enable respectExternalSignIn to preserve it`)
   }
-  installSlotBestEffort(io, primaryRaw, log, 'primary')
+  if (!installSlotBestEffort(io, primaryRaw, log, 'primary')) return false
   writeLastInstalledFingerprintAt(primaryRaw, baseDir)
   return true
 }
@@ -136,7 +139,7 @@ export function assertDismissedPrimarySlotSafe(opts: {
 /** Validate an isolated secondary account's token file and ensure it does not duplicate the primary grant. */
 export function validateSecondaryCredential(
   label: string,
-  primaryRaw: string | null | undefined,
+  primaryIdentities: readonly string[],
   accountRaw: string | null,
 ): { accountRaw: string; fingerprint: string } {
   if (!accountRaw) {
@@ -150,7 +153,7 @@ export function validateSecondaryCredential(
       `Account ${label} has an unreadable credential file. Sign it in again.`,
     )
   }
-  if (primaryRaw && sameCredentialGrant(accountRaw, primaryRaw)) {
+  if (primaryIdentities.some((raw) => sameCredentialGrant(accountRaw, raw))) {
     throw new SlotUnavailableError(
       `Account ${label} holds the SAME credential as the primary account — ` +
         'its login was overwritten. Sign this account in again to restore its own token.',

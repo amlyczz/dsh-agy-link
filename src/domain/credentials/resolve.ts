@@ -4,9 +4,14 @@
 // MOVED VERBATIM from src/host/credential-slot.ts (Phase 5g). The host facade
 // supplies the already-resolved base dir, home dir and platform operations, so
 // this module has no host dependency of its own.
+import { readFileSync } from 'node:fs'
+import { isAccountCriticalAuth } from '../../common/quota-bench.ts'
+import { isAuthoritativeAuthError } from '../../common/types/failures.ts'
 import type { ManagedAccount } from '../../common/pool-types.ts'
 import {
   credentialFingerprint,
+  hashCredentialFingerprint,
+  readLastInstalledFingerprintAt,
   isNonConsumerCredential,
   parseCredentialDoc,
   readPrimaryCredentialAt,
@@ -16,10 +21,48 @@ import {
   type PrimaryCredential,
 } from './docs.ts'
 import type { CredentialPlatform } from './platform.ts'
+import { currentInstalledIdentity } from './switch-state.ts'
+
+// Preserve pre-handoff evidence when no durable primary record exists.
+const primaryFileIdentities = new Map<string, string>()
 
 /** The slice of AccountPoolManager this module needs. */
 export interface AccountPoolLike {
   getAccounts(): readonly ManagedAccount[]
+}
+
+/** Do not reuse a cached grant after the primary requires authentication. */
+export function canUseStoredPrimaryCredential(pool: AccountPoolLike | undefined): boolean {
+  const accounts = pool?.getAccounts() ?? []
+  const primary = accounts.find((a) => a.systemHome) ?? accounts.find((a) => a.id === 'acc_primary')
+  if (!primary) return accounts.length === 0
+  return !isAccountCriticalAuth(primary) && !isAuthoritativeAuthError(primary.authError ?? '') && primary.quotaUnavailable?.reason !== 'auth'
+}
+
+/** Comparison-only identity evidence; rejected grants must never be installed. */
+export function readPrimaryCredentialIdentitiesAt(
+  pool: AccountPoolLike | undefined,
+  baseDir: string,
+  homeDir: string,
+): readonly string[] {
+  const accounts = pool?.getAccounts() ?? []
+  const primary = accounts.find((a) => a.systemHome) ?? accounts.find((a) => a.id === 'acc_primary')
+  const stored = readPrimaryCredentialAt(baseDir)
+  if (stored) return [stored.raw]
+  if (!primary) return []
+  const file = accountTokenFilePath(primary, homeDir)
+  if (currentInstalledIdentity() === null) {
+    try {
+      // The shared file may still hold the last secondary after release.
+      const raw = readFileSync(file, 'utf8')
+      const hash = hashCredentialFingerprint(raw)
+      if (hash !== null && hash !== readLastInstalledFingerprintAt(baseDir)) {
+        primaryFileIdentities.set(file, raw)
+      }
+    } catch { /* Keep pre-handoff evidence without restoring or writing files. */ }
+  }
+  const original = primaryFileIdentities.get(file)
+  return original ? [original] : []
 }
 
 /** Resolved inputs for {@link resolvePrimaryCredentialAt}. */
@@ -63,6 +106,8 @@ export async function resolvePrimaryCredentialAt(
     log('[agy-link] no system-HOME primary account in pool; skipping primary credential resolution')
     return null
   }
+
+  if (force !== true && !canUseStoredPrimaryCredential(pool)) return null
 
   const stored = readPrimaryCredentialAt(baseDir)
   if (stored && force !== true) return stored

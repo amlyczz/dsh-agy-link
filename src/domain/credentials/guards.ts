@@ -31,7 +31,7 @@ import { installSlotTracked, isExternalSlotSignIn } from './external-guard.ts'
 import { acquireCrossProcessSlotLock } from './lock.ts'
 import { credentialSlotMutex } from './mutex.ts'
 import type { CredentialPlatform } from './platform.ts'
-import { resolvePrimaryCredentialAt, type AccountPoolLike } from './resolve.ts'
+import { canUseStoredPrimaryCredential, resolvePrimaryCredentialAt, type AccountPoolLike } from './resolve.ts'
 import { fastPathRunCount, isSlotSwitchPending } from './switch-state.ts'
 
 // ---- resolved inputs -------------------------------------------------------
@@ -202,7 +202,7 @@ export async function recoverPrimarySlotAt(
     } catch {
       primary = null
     }
-    if (primary === null) return { restored: false, reason: 'unverifiable' }
+    if (primary === null || (input.force !== true && !canUseStoredPrimaryCredential(pool))) return { restored: false, reason: 'unverifiable' }
     const want = (primary.email ?? '').trim().toLowerCase()
     if (want !== '' && !credentialDocEmailMatches(primary.raw, want)) {
       input.log(`[agy-link] primary slot recovery refused: stored primary claims ${primary.email} but its credential names another account`)
