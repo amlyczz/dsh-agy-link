@@ -60,23 +60,26 @@ export function brief(s: string): string {
   return flat.length > 300 ? flat.slice(0, 300) + '...' : flat
 }
 
-/** What the attempt machinery needs from the adapter (nothing more). */
-export interface AttemptDeps {
+/**
+ * `AttemptDeps` is composed of five ROLE interfaces so a reader can ask "what
+ * does this attempt need from the host" one concern at a time. The composition
+ * is purely at the type level: object literals and every `deps.<field>` access
+ * are unchanged, and `tsc` proves the split is behaviour-neutral.
+ */
+export interface AttemptConcurrencyDeps {
   /** Shared semaphore for cross-session concurrency (ADR-12). */
   acquire: (signal?: AbortSignal) => Promise<() => void>
-  pool?: AccountPoolManager
-  geminiKeys?: GeminiKeyPoolManager
+  sharesSingleEgress: () => boolean
+  /** Per-account burst spacing throttle state (adapter-owned). */
+  lastAccountSpawnTime: Map<string, number>
+  minSpawnIntervalMs: number
+  spawnLimiter?: SpawnLimiter
+}
+
+/** Adapter-private per-session run state, injected as callbacks. */
+export interface AttemptRunStateDeps {
   runs: RunRegistry
   store: SessionStore
-  log?: (msg: string) => void
-  /** Called with each run's parser so the host can keep the last stdout ring. */
-  onParser?: (parser: StreamJsonParser) => void
-  onRun?: (info: RunTelemetry) => void
-  /** Fired after an attempt settles so the host can refresh THAT account's quota. */
-  onAccountUsed?: (accountId: string, family: ModelFamily) => void
-  /** Refresh an isolated account's token before an ACP spawn (see adapter deps). */
-  ensureFreshToken?: (account: ManagedAccount) => Promise<boolean>
-  /** Adapter-private state, injected as callbacks. */
   clearInFlightPrompt: (sessionKey: string, prompt: string) => void
   registerActiveRun: (sessionKey: string, rec: RunRecording) => void
   unregisterActiveRun: (sessionKey: string, rec: RunRecording) => void
@@ -85,21 +88,35 @@ export interface AttemptDeps {
   clearNetworkStreak: (sessionKey: string) => void
   dropFailoverBudget: (sessionKey: string) => void
   clearRateLimitFailover: (sessionKey: string) => void
-  sharesSingleEgress: () => boolean
-  /** Per-account burst spacing throttle state (adapter-owned). */
-  lastAccountSpawnTime: Map<string, number>
-  minSpawnIntervalMs: number
-  spawnLimiter?: SpawnLimiter
+}
+
+/** Account / credential resolution and the identity of the `agy` binary. */
+export interface AttemptCredentialDeps {
+  pool?: AccountPoolManager
+  geminiKeys?: GeminiKeyPoolManager
+  /** Refresh an isolated account's token before an ACP spawn (see adapter deps). */
+  ensureFreshToken?: (account: ManagedAccount) => Promise<boolean>
+  /**
+   * Rewrite the Windows credential slot with the account this attempt must run
+   * as. Host-injected: the features layer may not touch host credential code.
+   * Returns false when the slot cannot be written (non-Windows, unreadable
+   * credential), which turns an identity mismatch into a hard failure.
+   */
+  reinstallCredentialSlot?: (account: ManagedAccount) => boolean
+  /** Cached `agy --version` string (enables lock-free SSH_CONNECTION isolation on Windows agy >= 1.5). */
+  agyVersion?: () => string | null
+  /** On-demand `agy --version` probe when boot probe has not settled yet. */
+  resolveAgyVersion?: () => Promise<string | null>
+}
+
+/** The persistent-ACP transport: driver, bridge routing, approvals and notices. */
+export interface AttemptAcpDeps {
   /** Optional persistent ACP attempt driver injected by host. */
   runAcp?: (deps: AttemptDeps, input: AttemptInput, slot: AttemptSlot) => Promise<RunRecording | null>
   /** Bind a persistent ACP process MCP route to the active step route for one turn. */
   bindBridgeRoute?: (processRoute: string, stepRoute: string) => () => void
   /** Feed live models advertised by ACP session open responses into ModelCatalog. */
   onAcpModels?: (models: readonly (string | RawModel)[], accountId?: string) => void
-  /** Cached `agy --version` string (enables lock-free SSH_CONNECTION isolation on Windows agy >= 1.5). */
-  agyVersion?: () => string | null
-  /** On-demand `agy --version` probe when boot probe has not settled yet. */
-  resolveAgyVersion?: () => Promise<string | null>
   /** Cross-turn background wake observer (tracks schedule timers & background tasks). */
   backgroundObserver?: BackgroundTurnObserver
   /** Optional timing overrides for ACP in-turn async continuation hold (tests). */
@@ -117,13 +134,6 @@ export interface AttemptDeps {
    * over a sentence the user already has on screen.
    */
   noteAcpReport?: (sessionKey: string, text: string, seq: number) => void
-  /**
-   * Rewrite the Windows credential slot with the account this attempt must run
-   * as. Host-injected: the features layer may not touch host credential code.
-   * Returns false when the slot cannot be written (non-Windows, unreadable
-   * credential), which turns an identity mismatch into a hard failure.
-   */
-  reinstallCredentialSlot?: (account: ManagedAccount) => boolean
   /** True for a call relayed to the live DSH executor for authorization. */
   hostOwnsMcpApproval?: (name: string) => boolean
   /** Bridge ACP permission prompts to DSH's interactive approval service. */
@@ -139,6 +149,19 @@ export interface AttemptDeps {
   /** Subscribe to newly arrived human `next-step` steer messages for a session. */
   subscribeHumanSteer?: (sessionKey: string, onSteer: () => void) => () => void
 }
+
+/** Observability: logging, run telemetry and the per-account quota follow-up. */
+export interface AttemptTelemetryDeps {
+  log?: (msg: string) => void
+  /** Called with each run's parser so the host can keep the last stdout ring. */
+  onParser?: (parser: StreamJsonParser) => void
+  onRun?: (info: RunTelemetry) => void
+  /** Fired after an attempt settles so the host can refresh THAT account's quota. */
+  onAccountUsed?: (accountId: string, family: ModelFamily) => void
+}
+
+/** What the attempt machinery needs from the adapter (nothing more). */
+export type AttemptDeps = AttemptConcurrencyDeps & AttemptRunStateDeps & AttemptCredentialDeps & AttemptAcpDeps & AttemptTelemetryDeps
 
 /** One user-visible ACP channel notice. */
 export interface AcpSessionNotice {
