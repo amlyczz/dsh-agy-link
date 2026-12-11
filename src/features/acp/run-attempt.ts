@@ -420,7 +420,6 @@ export async function runAcpAttempt(
   })
   if (input.bridgeRoute) env.DSH_MCP_ROUTE = input.bridgeRoute
   else delete env.DSH_MCP_ROUTE
-
   // Persist orchestrator seats and/or `useG1Credits` into `<home>/.gemini/antigravity-cli/settings.json` (#204).
   const prep = prepareOrchestratorSettingsForAcp({
     cfg, activeModel: input.activeModel, account,

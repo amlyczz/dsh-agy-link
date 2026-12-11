@@ -503,7 +503,7 @@ test('global ModelCatalog discovery skips disabled primaryAccountId and rejects 
   assert.match(services.catalog.get().lastError ?? '', /no enabled account available/)
 })
 
-test('ACP service wires the same session key into its prompt, descriptor, approval and cache', async t => {
+test('ACP service wires the same session key through the lease and prompt, descriptor, approval and cache', async t => {
   const root = sandbox(t)
   const sessionId = 'session-bridge-wiring'
   const nativeSid = 'native-mcp-session'
@@ -542,6 +542,7 @@ test('ACP service wires the same session key into its prompt, descriptor, approv
   const proc = new AcpProcess({ bin: 'unused', cwd: root, permissionMode: 'auto' })
   let declared: AcpStdioMcpServer[] = []
   let prompt = ''
+  let leasedSession: string | undefined
   let envCacheFile = ''
   let approval: Parameters<AcpProcess['setPermissionHandler']>[1] | undefined
   let decisions: unknown[] = []
@@ -565,6 +566,8 @@ test('ACP service wires the same session key into its prompt, descriptor, approv
   })
   proc.prompt = async ({ text, onUpdate }) => {
     prompt = text
+    const route = declared[0]?.env.find(item => item.name === 'DSH_MCP_ROUTE')?.value
+    leasedSession = route ? services.bridgeSteps.resolve(route)?.agent.session.id : undefined
     const ask = (name: string) => approval?.({
       sessionId: nativeSid, toolCall: { toolCallId: 'test-call', name },
       options: [{ kind: 'allow_once', optionId: 'once' }, { kind: 'reject_once', optionId: 'deny' }],
@@ -582,6 +585,7 @@ test('ACP service wires the same session key into its prompt, descriptor, approv
     ],
   }
   for await (const _ of services.adapter.stream(options)) { /* drive the real host adapter */ }
+  assert.equal(leasedSession, sessionId)
   assert.match(prompt, new RegExp(`MCP server ${expectedServer}\\b`))
   assert.equal(declared.length, 1)
   assert.equal(declared[0]?.name, expectedServer)

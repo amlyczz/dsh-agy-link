@@ -10,7 +10,7 @@ import { createInterface } from 'node:readline'
 import { test } from 'node:test'
 import { BridgeSteps } from '../../src/host/bridge-steps.ts'
 import { startMcpBridge, type ToolsServiceLike } from '../../src/host/mcp-bridge.ts'
-import { createProcessRouteAliases, ToolChangeHub } from '../../src/host/tool-change-hub.ts'
+import { createProcessRouteAliases, TOOL_ROUTE_EPOCHS_MAX, TOOL_WAITERS_MAX, ToolChangeHub } from '../../src/host/tool-change-hub.ts'
 
 const TOOLS = {
   schemas: () => [{ name: 'bash', description: 'run', parameters: { type: 'object' } }],
@@ -215,13 +215,14 @@ test('process binding and step changes wake only their routes, and global change
   const leaseB = createLease('session-b')()
   bridge.bindProcessRoute('process-b', leaseB.bind('account'))
   const bEpoch = (await get('/tools', 'process-b')).epoch
-  const a = park('process-a', (await get('/tools', 'process-a')).epoch)
+  const aEpoch = (await get('/tools', 'process-a')).epoch
+  const a = park('process-a', aEpoch)
   const b = park('process-b', bEpoch)
   await Promise.all([a.started, b.started])
 
   bridge.bindProcessRoute('process-a', stepA)
   const aBound = await a.result
-  assert.equal(aBound, 1)
+  assert.ok(aBound > aEpoch)
   assert.equal((await get('/tools', 'process-a')).epoch, aBound)
   assert.equal((await get('/tools/version', 'process-b')).epoch, bEpoch)
   assert.equal(pollFinished.has('process-b'), false)
@@ -230,19 +231,22 @@ test('process binding and step changes wake only their routes, and global change
   await cutting.started
   leaseA.close()
   const aCut = await cutting.result
+  assert.ok(aCut > aBound)
   assert.equal((await get('/tools', 'process-a')).reason, 'no-step-binding')
   const rebinding = park('process-a', aCut)
   await rebinding.started
   assert.equal(createA().bind('account'), stepA)
   const aRebound = await rebinding.result
-  assert.equal(aRebound, aBound + 2)
+  assert.ok(aRebound > aCut)
   assert.equal((await get('/tools', 'process-b')).epoch, bEpoch)
   assert.equal(pollFinished.has('process-b'), false)
 
   const global = park('process-a', aRebound)
   await global.started
   bridge.noteToolsChanged()
-  assert.deepEqual(await Promise.all([global.result, b.result]), [aRebound + 1, bEpoch + 1])
+  const globalEpoch = bridge.toolsEpoch()
+  assert.ok(globalEpoch > Math.max(aRebound, bEpoch))
+  assert.deepEqual(await Promise.all([global.result, b.result]), [globalEpoch, globalEpoch])
 })
 
 test('waiter limits allow more than 64 routes and reclaim an aborted route slot', async () => {
@@ -258,6 +262,43 @@ test('waiter limits allow more than 64 routes and reclaim an aborted route slot'
   const replacement = hub.waitForChange(0, 10_000, normal.signal, 'crowded')
   hub.noteChanged()
   assert.deepEqual(await Promise.all([...routes, ...same, replacement]), Array(88).fill(1))
+})
+
+test('route epoch eviction is bounded, keeps active waiters and advances stale cursors', async t => {
+  const hub = new ToolChangeHub()
+  const activeEpoch = hub.current('active')
+  const active = hub.waitForChange(activeEpoch, 10_000, t.signal, 'active')
+  hub.noteChanged('old')
+  const oldEpoch = hub.current('old')
+  hub.noteChanged('recent')
+  for (let i = 0; i < TOOL_ROUTE_EPOCHS_MAX - 3; i++) hub.noteChanged('idle-' + i)
+  const recentEpoch = hub.current('recent')
+  hub.noteChanged('overflow')
+
+  const fallback = hub.current('untracked')
+  assert.equal(hub.current('old'), fallback)
+  assert.ok(await hub.waitForChange(oldEpoch, 10_000, t.signal, 'old') > oldEpoch)
+  assert.equal(hub.current('recent'), recentEpoch)
+  assert.equal(hub.current('active'), activeEpoch)
+
+  for (let i = 0; i < TOOL_ROUTE_EPOCHS_MAX; i++) hub.noteChanged('new-' + i)
+  assert.equal(hub.current('idle-0'), hub.current('untracked'))
+  assert.equal(hub.current('active'), activeEpoch)
+  hub.noteChanged('active')
+  assert.ok(await active > activeEpoch)
+  assert.equal(hub.current(), 0)
+})
+
+test('empty-route waiters cannot exhaust capacity for a named route', async t => {
+  const hub = new ToolChangeHub()
+  const empty = Array.from({ length: TOOL_WAITERS_MAX }, () => hub.waitForChange(0, 10_000, t.signal))
+  const named = hub.waitForChange(0, 10_000, t.signal, 'named')
+  hub.noteChanged('named')
+  assert.equal(await named, 1)
+  assert.equal(await empty[8], 0)
+  hub.noteChanged()
+  assert.deepEqual(await Promise.all(empty.slice(0, 8)), Array(8).fill(hub.current()))
+  assert.deepEqual(await Promise.all(empty.slice(8)), Array(TOOL_WAITERS_MAX - 8).fill(0))
 })
 
 test('a stale unbind cannot remove a replacement process alias', () => {

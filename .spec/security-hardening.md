@@ -216,7 +216,7 @@ so they are gated more strictly than the console routes:
 - **准入工具集要按「名字快照」比较，不能按对象身份（issue #282）**：DSH 0.2.2 每个 `preStep` 都传新的 `ResolvedToolSet`，0.2.3 每步重包 `toolStep`；`capture()` 必须在 toolSet 仍打开时快照 `admittedNames`（排序）并以此比较，否则每个续接步骤都会误吊销租约。
 - **DSH 0.2.2 的 `toolSet.dispose()` 窗口必须读作瞬态 `no-step-binding`（issue #282）**：`step/end` 会先 dispose toolSet，下一个 `preStep` 才 capture 新集合；这期间 `BridgeSteps.resolve()` 若仍返回旧 step，`/tools` 会给出 `[run_code]` 却没有 `reason: no-step-binding`，`bridge.mjs` 因此跳过 `/tools/wait` 并报 `unknown tool`。`resolve()` 对「无 `toolStep` 且快照非空但 `view(agent)` 为空」的步骤返回 `undefined`，让客户端在 `/tools/wait` 上等重新绑定。锚点：`test/host/mcp-bridge-replay-lease.test.ts`（含在途 `/call` 跨接管完成的端到端用例）。
 - `/tools` 的成功响应始终包含当前 `epoch`。若 stdio 的 `tools/list` 曾观察到 `no-step-binding`，首次绑定后发送 `notifications/tools/list_changed`，即使旧的空目录响应晚于 `/tools/wait` 首次拿到绑定后的 epoch，空响应也会触发一次即时核对。测试：`test/host/mcp-bridge-tools-changed.test.ts`。
-- `/tools`、`/tools/version`、`/tools/wait` 和 `/call` 的等待都使用请求的原始 route。步骤绑定与结束仅唤醒同一路由和关联的 ACP 进程监听者，配置和版本变更才会唤醒全部会话。长轮询总上限为 512，每个非空 route 上限为 8。
+- `/tools`、`/tools/version`、`/tools/wait` 和 `/call` 的等待都使用请求的原始 route。步骤绑定与结束仅唤醒同一路由和关联的 ACP 进程监听者，配置和版本变更才会唤醒全部会话。长轮询总上限为 512，每个 route（含空路由）上限为 8。桥接保留最多 1,024 条路由 epoch，优先淘汰最久未使用且没有活跃等待者的条目。被淘汰路由的下一次请求会看到更新的 epoch，从而重新核对工具列表。
 - 测试见 `test/host/mcp-bridge-registry-and-agent.test.ts` 与 `test/features/acp/acp-pool-idle.test.ts`。
 
 ## `--mode auto`、`--sandbox` 与斜杠命令写入边界

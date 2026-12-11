@@ -12,27 +12,49 @@ import type { IncomingMessage, ServerResponse } from 'node:http'
 
 export const TOOL_WAITERS_MAX = 512
 const TOOL_WAITERS_PER_ROUTE = 8
+export const TOOL_ROUTE_EPOCHS_MAX = 2 * TOOL_WAITERS_MAX
 export const TOOL_WAIT_DEFAULT_MS = 20_000
 export const TOOL_WAIT_MAX_MS = 25_000
 
 export class ToolChangeHub {
+  private epoch = 0
   private globalEpoch = 0
+  private evictedEpoch = 0
   private readonly routeEpochs = new Map<string, number>()
   private readonly routeWaiters = new Map<string, Set<() => void>>()
   private waiterCount = 0
 
   /** Monotonic counter; clients compare it instead of the tool payload. */
   current(route = ''): number {
-    return this.globalEpoch + (this.routeEpochs.get(route) ?? 0)
+    if (route === '') return this.globalEpoch
+    const epoch = this.routeEpochs.get(route)
+    if (epoch !== undefined) {
+      this.routeEpochs.delete(route)
+      this.routeEpochs.set(route, epoch)
+    }
+    return Math.max(this.globalEpoch, epoch ?? this.evictedEpoch)
+  }
+
+  private rememberRouteEpoch(route: string, epoch: number): void {
+    this.routeEpochs.delete(route)
+    this.routeEpochs.set(route, epoch)
+    if (this.routeEpochs.size <= TOOL_ROUTE_EPOCHS_MAX) return
+    for (const idle of this.routeEpochs.keys()) {
+      if (this.routeWaiters.has(idle)) continue
+      this.routeEpochs.delete(idle)
+      // A client holding an evicted epoch must see a newer cursor and reconcile.
+      this.evictedEpoch = ++this.epoch
+      break
+    }
   }
 
   noteChanged(route = ''): void {
     if (route === '') {
-      this.globalEpoch += 1
+      this.globalEpoch = ++this.epoch
       this.releaseAll()
       return
     }
-    this.routeEpochs.set(route, (this.routeEpochs.get(route) ?? 0) + 1)
+    this.rememberRouteEpoch(route, ++this.epoch)
     for (const wake of this.routeWaiters.get(route) ?? []) wake()
   }
 
@@ -51,9 +73,10 @@ export class ToolChangeHub {
     const current = this.current(route)
     const existing = this.routeWaiters.get(route)
     if (wanted !== current || this.waiterCount >= TOOL_WAITERS_MAX || signal.aborted ||
-      (route !== '' && (existing?.size ?? 0) >= TOOL_WAITERS_PER_ROUTE)) return current
+      (existing?.size ?? 0) >= TOOL_WAITERS_PER_ROUTE) return current
     const waiters = existing ?? new Set<() => void>()
     this.routeWaiters.set(route, waiters)
+    if (route !== '' && !this.routeEpochs.has(route)) this.rememberRouteEpoch(route, current)
     await new Promise<void>((resolve) => {
       let settled = false
       let timer: NodeJS.Timeout | null = null
