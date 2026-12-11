@@ -1,16 +1,20 @@
 # Changelog
 
-## Unreleased
+## 0.6.158 (2026-12-11)
 
 ### English
 
-- **Fix(MCP): keep tools discoverable across AGY versions and DSH modes.** AGY 1.5.26+ preloads mode entry points and compact core tools by default, within a 1,500-token budget and a 5,400-byte UTF-8 cap. The remaining tools stay discoverable through AGY's native lazy loading. Older and unknown versions retain the 18,000-token toolbox ceiling.
+- **Fix(MCP): keep tools discoverable across AGY versions and DSH modes (PR #336, thanks @ZhangjiaxinGZS and @hssqz).** AGY 1.5.26+ preloads mode entry points and compact core tools by default, within a 1,500-token budget and a 5,400-byte UTF-8 cap. The remaining tools stay discoverable through AGY's native lazy loading. Older and unknown versions retain the 18,000-token toolbox ceiling.
 - **Fix(MCP): isolate tool catalogs across ACP sessions.** Per-session server keys and route-scoped change notifications keep sessions independent. The bridge bounds route history and applies the same waiter limit to routed and empty-route requests.
+- **Fix(test): normalize Windows path separators in the upstream-refusal single-home guard.** The guard compared `path.join()` output against a forward-slash allowlist, so the canonical `src/common/upstream-refusal.ts` file was reported as an offender on Windows. Relative paths are now normalized before comparison.
+- **Fix(test): retry Windows temporary-directory cleanup in the compaction resilience suite.** The fake agy child can briefly retain its working directory after the stream settles; cleanup now uses asynchronous `fs.promises.rm()` retries so pending close callbacks can run instead of blocking the event loop with `rmSync()`.
 
 ### 中文
 
-- **修复(MCP)：在不同 AGY 版本和 DSH 模式下保持工具可发现。** AGY 1.5.26 及以上版本默认预加载模式入口和精简的核心工具，遵守 1,500 token 预算和 5,400 字节的 UTF-8 上限。其余工具仍可通过 AGY 原生延迟加载发现。旧版和未知版本继续使用 18,000 token 工具集上限。
+- **修复(MCP)：在不同 AGY 版本和 DSH 模式下保持工具可发现（PR #336，感谢 @ZhangjiaxinGZS 与 @hssqz）。** AGY 1.5.26 及以上版本默认预加载模式入口和精简的核心工具，遵守 1,500 token 预算和 5,400 字节的 UTF-8 上限。其余工具仍可通过 AGY 原生延迟加载发现。旧版和未知版本继续使用 18,000 token 工具集上限。
 - **修复(MCP)：隔离不同 ACP 会话的工具目录。** 每个会话使用独立的服务器键，工具变更按路由通知。桥接限制路由历史大小，并为有路由和空路由请求设置相同的等待上限。
+- **修复(测试)：统一 upstream-refusal 单一定义守卫的 Windows 路径分隔符。** 守卫此前直接比较 `path.join()` 结果与正斜杠白名单，导致 Windows 上把规范的 `src/common/upstream-refusal.ts` 本身误报为违规；现在比较前先归一化相对路径。
+- **修复(测试)：压缩韧性测试在 Windows 上异步重试临时目录清理。** fake agy 子进程在流结束后可能短暂占用工作目录；清理改用 `fs.promises.rm()` 异步重试，让待执行的关闭回调有机会运行，不再被 `rmSync()` 同步阻塞，避免偶发 `EPERM`。
 
 ## 0.6.157 (2026-12-11)
 

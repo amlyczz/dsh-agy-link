@@ -13,7 +13,7 @@
 import { test } from 'node:test'
 import assert from 'node:assert/strict'
 import { readFileSync, readdirSync } from 'node:fs'
-import { join } from 'node:path'
+import { join, sep } from 'node:path'
 import ts from 'typescript'
 import { FIXTURES_DIR, REPO_ROOT } from '../helpers/paths.ts'
 import {
@@ -183,7 +183,7 @@ test('single home: refusal regex literals live only in common/upstream-refusal.t
         continue
       }
       if (!full.endsWith('.ts')) continue
-      const rel = full.slice(REPO_ROOT.length + 1)
+      const rel = full.slice(REPO_ROOT.length + 1).split(sep).join('/')
       if (rel === allowed) continue
       const sf = ts.createSourceFile(full, readFileSync(full, 'utf8'), ts.ScriptTarget.Latest, true)
       const visit = (node: ts.Node): void => {

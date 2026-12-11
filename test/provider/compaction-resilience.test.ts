@@ -2,6 +2,7 @@ import { describe, test } from 'node:test'
 import assert from 'node:assert/strict'
 import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
+import { rm } from 'node:fs/promises'
 import { join } from 'node:path'
 import type { GenerateOptions, Message, StreamChunk } from '@deepseek-ai/dsh-llm'
 import { defaultConfig, Err, type PluginConfig } from '../../src/common/types.ts'
@@ -353,7 +354,7 @@ describe('compaction deadlock & parent 429 loop resilience', () => {
       const argsFile = join(root, 'args.json')
       process.env.FAKE_AGY_MODE = 'parent-429-loop'
       process.env.FAKE_AGY_FAIL_MODEL = 'gemini-4-neon'
-      process.env.FAKE_AGY_LOOP_WAIT_MS = '9000'
+      process.env.FAKE_AGY_LOOP_WAIT_MS = '1000'
       process.env.FAKE_AGY_ARGS_FILE = argsFile
 
       let syncedModel = false
@@ -396,7 +397,7 @@ describe('compaction deadlock & parent 429 loop resilience', () => {
       if (prevArgs === undefined) delete process.env.FAKE_AGY_ARGS_FILE
       else process.env.FAKE_AGY_ARGS_FILE = prevArgs
       restoreEnv()
-      rmSync(root, { recursive: true, force: true })
+      await rm(root, { recursive: true, force: true, maxRetries: 100, retryDelay: 100 })
     }
   })
 
