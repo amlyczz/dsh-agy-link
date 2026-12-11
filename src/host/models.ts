@@ -109,7 +109,7 @@ export class ModelCatalog {
 
   private displaySources(): CatalogDisplaySources {
     return {
-      accountCatalogs: this.accountCatalogs.values(),
+      accountCatalogs: [...this.accountCatalogs.values()],
       current: this.current,
       fallbackDefs: this.fallbackDefs,
     }

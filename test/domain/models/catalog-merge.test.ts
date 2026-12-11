@@ -101,9 +101,23 @@ test('sanitizePersistedCatalog drops non-discovered entries and repairs trailing
   ])
 })
 
-test('upgradeCatalogPlaceholderNames returns changed=false when all entries already have real names', () => {
+test('upgradeCatalogPlaceholderNames returns changed=false when all entries already have real names and upgrades multi-entry targets', () => {
   const entries: CatalogEntry[] = [{ id: 'a', name: 'Alpha', efforts: null }]
   const res = upgradeCatalogPlaceholderNames(entries, {})
   assert.equal(res.changed, false)
   assert.equal(res.models[0]?.name, 'Alpha')
+
+  const multi = upgradeCatalogPlaceholderNames(
+    [
+      { id: 'first-miss', name: 'first-miss', efforts: null },
+      { id: 'second-hit', name: 'second-hit', efforts: ['high'] },
+    ],
+    {
+      accountCatalogs: [
+        { source: 'discovered', discoveredAt: 1, models: [{ id: 'second-hit', name: 'Second Hit', efforts: ['high'] }] },
+      ],
+    },
+  )
+  assert.equal(multi.changed, true)
+  assert.equal(multi.models[1]?.name, 'Second Hit')
 })

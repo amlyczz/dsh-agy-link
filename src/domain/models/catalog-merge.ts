@@ -17,7 +17,7 @@ import {
 
 export interface CatalogDisplaySources {
   preferred?: readonly CatalogEntry[]
-  accountCatalogs?: Iterable<Catalog>
+  accountCatalogs?: readonly Catalog[]
   current?: Catalog
   fallbackDefs?: readonly FallbackModelDef[]
 }

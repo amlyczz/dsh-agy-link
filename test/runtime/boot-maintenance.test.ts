@@ -220,11 +220,12 @@ test('the plugin source wires deferred maintenance instead of doing it inline at
   assert.equal(/pool\.sweepStaleStaging\(\)/.test(hygiene), false, 'staging sweep must not run on the load path')
   assert.equal(/ecosystem\?\.syncAll\(\)/.test(hygiene), false, 'the ecosystem mirror must not run on the load path')
   const index = readFileSync(join(process.cwd(), 'src/index.ts'), 'utf8')
+  const wiring = readFileSync(join(process.cwd(), 'src/host/plugin-wiring.ts'), 'utf8')
   assert.match(index, /scheduleBootMaintenance\(/)
   assert.match(index, /syncAllAsync\(\)/)
   // The boot probe must not fan the model discovery out over the whole pool.
-  assert.match(index, /if \(getConfig\(\)\.poolWideCatalog\)/)
-  assert.match(index, /activeRunCount\(\) > 0/)
+  assert.match(wiring, /if \(getConfig\(\)\.poolWideCatalog\)/)
+  assert.match(wiring, /activeRunCount\(\) > 0/)
 })
 
 test('runMaintenancePassAsync awaits async syncEcosystem and isolates step failures', async () => {
