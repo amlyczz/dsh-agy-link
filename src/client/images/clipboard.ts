@@ -78,6 +78,17 @@ export async function copyImageToClipboard(
   ) {
     return { ok: false, error: 'Clipboard image API unavailable' };
   }
+  // Fast path: reuse an already-decoded same-origin <img> directly via Canvas
+  // to avoid a redundant network/IPC fetch on lightbox Cmd+C.
+  if (imgEl && imgEl.complete && imgEl.naturalWidth > 0 && imgEl.naturalHeight > 0) {
+    try {
+      const fastPng = await canvasToPngBlob(imgEl, imgEl.naturalWidth, imgEl.naturalHeight);
+      await navigator.clipboard.write([new ClipboardItem({ 'image/png': fastPng })]);
+      return { ok: true };
+    } catch {
+      // Cross-origin tainted <img> or canvas failure falls through to fetch below.
+    }
+  }
   try {
     const res = await fetch(src);
     if (!res.ok) return { ok: false, error: `HTTP ${res.status}` };
