@@ -11,6 +11,7 @@ import { chmodSync, existsSync, readdirSync, readFileSync, rmSync, unlinkSync } 
 import { createHash } from 'node:crypto'
 import { basename, dirname, join, resolve } from 'node:path'
 import { homedir } from 'node:os'
+import { createServer } from 'node:net'
 import { writeFileAtomicSync } from '../common/atomic-write.ts'
 import { SANITIZE_SHIM_NAME, unwrapForeignServers, wrapForeignServers } from './mcp-sanitize.ts'
 import type { PluginConfig } from '../common/types.ts'
@@ -132,29 +133,72 @@ export function agyMcpConfigPath(override = '', env: NodeJS.ProcessEnv = process
   return join(home, '.gemini', 'config', 'mcp_config.json')
 }
 
+const SESSION_KEY_HEX_LENGTH = 12
+
+export function fallbackMcpServerKey(port: number): string {
+  return mcpServerKey(port) + '-' + '0'.repeat(SESSION_KEY_HEX_LENGTH)
+}
+
 export function mcpServerKey(port: number, sessionId?: string): string {
   const base = BRIDGE_SERVER_KEY + '-' + String(port)
-  return sessionId ? base + '-' + createHash('sha256').update(sessionId).digest('hex').slice(0, 6) : base
+  return sessionId ? base + '-' + createHash('sha256').update(sessionId).digest('hex').slice(0, SESSION_KEY_HEX_LENGTH) : base
 }
 
 export function matchesBridgeServerKey(key: string, port: number): boolean {
   const base = mcpServerKey(port)
-  return key === base || (key.startsWith(base + '-') && /^[a-f0-9]{4,8}$/.test(key.slice(base.length + 1)))
+  return key === base || (key.startsWith(base + '-') && /^[a-f0-9]{4,16}$/.test(key.slice(base.length + 1)))
 }
 
-/** Remove this bridge port's descriptor caches after it stops serving tools. */
-export function pruneBridgeToolStateCaches(configFiles: readonly string[], port: number, log?: (msg: string) => void): void {
+function* bridgeToolStateCaches(configFiles: readonly string[]): Generator<{ root: string; name: string; port: number }> {
   const roots = new Set(configFiles.map(file => resolve(dirname(file), '..', 'antigravity-cli', 'mcp')))
   for (const root of roots) {
     try {
       for (const entry of readdirSync(root, { withFileTypes: true })) {
-        if (!entry.isDirectory() || !matchesBridgeServerKey(entry.name, port)) continue
-        try {
-          rmSync(join(root, entry.name), { recursive: true, force: true })
-          log?.('[mcp] dropped agy tool state for: ' + entry.name)
-        } catch { /* continue past an inaccessible cache */ }
+        if (!entry.isDirectory()) continue
+        const match = /^dsh-tools-([1-9]\d{0,4})(?:-[a-f0-9]{4,16})?$/.exec(entry.name)
+        if (match && Number(match[1]) <= 65535) yield { root, name: entry.name, port: Number(match[1]) }
       }
     } catch { /* missing or unreadable cache root */ }
+  }
+}
+
+function removeBridgeToolCache(root: string, name: string, log?: (msg: string) => void): void {
+  try {
+    rmSync(join(root, name), { recursive: true, force: true })
+    log?.('[mcp] dropped agy tool state for: ' + name)
+  } catch { /* continue past an inaccessible cache */ }
+}
+
+/** Remove this bridge port's descriptor caches after it stops serving tools. */
+export function pruneBridgeToolStateCaches(configFiles: readonly string[], port: number, log?: (msg: string) => void): void {
+  for (const cache of bridgeToolStateCaches(configFiles)) {
+    if (cache.port === port) removeBridgeToolCache(cache.root, cache.name, log)
+  }
+}
+
+/** Reserve each old port while deleting its caches so another host cannot claim it mid-sweep. */
+export async function pruneStaleBridgeToolStateCaches(
+  configFiles: readonly string[], currentPort: number, log?: (msg: string) => void,
+): Promise<void> {
+  const caches = new Map<number, Array<{ root: string; name: string }>>()
+  for (const cache of bridgeToolStateCaches(configFiles)) {
+    const entries = caches.get(cache.port)
+    if (entries) entries.push(cache)
+    else caches.set(cache.port, [cache])
+  }
+  for (const [port, entries] of caches) {
+    if (port === currentPort) continue
+    const reservation = createServer()
+    const reserved = await new Promise<boolean>(resolve => {
+      reservation.once('error', () => resolve(false))
+      reservation.listen({ host: '127.0.0.1', port, exclusive: true }, () => resolve(true)).unref()
+    })
+    if (!reserved) continue
+    try {
+      for (const { root, name } of entries) removeBridgeToolCache(root, name, log)
+    } finally {
+      await new Promise<void>(resolve => reservation.close(() => resolve()))
+    }
   }
 }
 

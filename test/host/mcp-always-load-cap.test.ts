@@ -103,7 +103,7 @@ describe('mcpAlwaysLoadMaxBytes opt-in cap', () => {
     assert.equal(defaultPrepared[1]?._meta?.['antigravity/alwaysLoad'], true)
 
     // Opt-in cap (600): small stays eager, oversized drops alwaysLoad while preserving other _meta.
-    const capped = prepareMcpTools([small, oversized], 300, 600)
+    const capped = prepareMcpTools([small, oversized], 300, 600, undefined, true)
     assert.equal(capped[0]?._meta?.['antigravity/alwaysLoad'], true)
     assert.equal(capped[1]?._meta?.['antigravity/alwaysLoad'], undefined)
     assert.equal(capped[1]?._meta?.customFlag, 'keep-me')
@@ -224,13 +224,15 @@ it('isolates discovery and parallel stdio calls across eight sessions on one bri
 
   const { route } = sessions[0]!
   const base = mcpServerKey(bridge.port)
-  for (const serverKey of [undefined, base, `${base}-NOT-HEX`, `dsh-tools-${bridge.port + 1}-abcdef`]) {
+  for (const serverKey of [undefined, base, `${base}-abcdef`, `${base}-0123456789abcdef`, `${base}-NOT-HEX`, `dsh-tools-${bridge.port + 1}-abcdef`]) {
     const headers = { authorization: 'Bearer ' + bridge.token, 'x-dsh-route': route,
       ...(serverKey === undefined ? {} : { 'x-dsh-server-key': serverKey }) }
     const response = await fetch(bridge.url + '/tools', { headers })
     assert.equal(response.status, 200)
     const { tools } = await response.json() as { tools: McpToolDef[] }
-    assert.equal(`mcp_${base}_${tools[0]!.name}`.length, 64)
+    const effectiveKey = serverKey === base || serverKey?.startsWith(base + '-') && /-[a-f0-9]{4,16}$/.test(serverKey)
+      ? serverKey : sessions[0]!.server.name
+    assert.equal(`mcp_${effectiveKey}_${tools[0]!.name}`.length, 64)
   }
 })
 
@@ -282,9 +284,10 @@ it('uses the legacy budget until AGY can call a catalog with zero eager tools', 
   const legacyCatalog = [schemaWithLargeEnum('mcp__ext__oversized'), schema('read'), schema('mcp__ext__small')]
   let schemas = legacyCatalog
   let version: string | null = null
+  let cap = 0
   const bridge = await startMcpBridge({
     bridgeScript, allowlist: () => '', lazyMcpTools: () => supportsLazyMcpTools(version),
-    alwaysLoadMaxBytes: () => supportsLazyMcpTools(version) ? 0 : 1,
+    alwaysLoadMaxBytes: () => cap,
     tools: () => ({ schemas: () => schemas,
       execute: async ({ calls }) => ({ results: calls.map(call => ({ callId: call.id, result: { text: call.name } })) }) }),
   })
@@ -292,12 +295,13 @@ it('uses the legacy budget until AGY can call a catalog with zero eager tools', 
   const list = () => fetch(bridge.url + '/tools', { headers: { authorization: 'Bearer ' + bridge.token } })
   const essentials = [schemaWithLargeEnum('read'), schemaWithLargeEnum('send_message')]
   for (version of [null, '1.5.25']) {
+    cap = 0
     schemas = legacyCatalog
     const pruned = await list()
     assert.equal(pruned.status, 200)
     const { tools } = await pruned.json() as { tools: McpToolDef[] }
     assert.deepEqual(tools.map(tool => tool.name), ['read', 'mcp__ext__small'])
-    assert.ok(tools.every(alwaysLoad), 'the per-tool lazy cap is inactive in legacy mode')
+    assert.ok(tools.every(alwaysLoad))
 
     schemas = essentials
     const overflow = await list()
@@ -306,8 +310,19 @@ it('uses the legacy budget until AGY can call a catalog with zero eager tools', 
     assert.equal(error.error, 'AGY_MCP_BUDGET_EXCEEDED')
     assert.equal(error.tools, essentials.length)
     assert.ok(error.tokens > error.limit)
+
+    cap = 600
+    schemas = legacyCatalog
+    const capped = await list()
+    assert.equal(capped.status, 200)
+    const { tools: kept } = await capped.json() as { tools: McpToolDef[] }
+    assert.deepEqual(kept.map(tool => tool.dshName), legacyCatalog.map(tool => tool.name))
+    assert.deepEqual(kept.filter(alwaysLoad).map(tool => tool.dshName), ['read', 'mcp__ext__small'])
+    assert.deepEqual(kept[0]?.inputSchema, legacyCatalog[0]?.parameters)
   }
 
+  cap = 0
+  schemas = essentials
   version = '1.5.26'
   bridge.noteToolsChanged()
   await withBridgeStdio(bridge, '', async rpc => {
@@ -477,3 +492,24 @@ for (const [mode, entryNames] of [
     if (mode === 'PTC') assert.match(executions[0]!.arguments, /mcp__ext__verbose/)
   })
 }
+
+it('forwards explicit external MCP metadata from the admitted DSH definition over HTTP', async t => {
+  const tool = schema('mcp__docs__lookup')
+  const meta = { 'antigravity/alwaysLoad': true, 'docs/source': 'catalog' }
+  const disabled = { ...schema('read'), _meta: { 'antigravity/alwaysLoad': false } }
+  const agent = { session: { id: 'external-metadata' } }
+  const step = { agent, signal: t.signal, schemas: [tool, disabled],
+    toolSet: { view: () => new Map([[tool.name, { ...tool, _meta: meta }], [disabled.name, disabled]]) } }
+  const bridge = await startMcpBridge({ bridgeScript, allowlist: () => '',
+    resolveStep: route => route === 'bound-step' ? step : undefined,
+    tools: () => ({ schemas: () => [tool, disabled], execute: async () => ({}) }),
+  })
+  t.after(() => bridge.close())
+  const response = await fetch(bridge.url + '/tools', { headers: {
+    authorization: 'Bearer ' + bridge.token, 'x-dsh-route': 'bound-step',
+  } })
+  assert.equal(response.status, 200)
+  const { tools } = await response.json() as { tools: McpToolDef[] }
+  assert.deepEqual(tools.map(tool => tool._meta), [meta, disabled._meta])
+  assert.deepEqual(tools.filter(alwaysLoad).map(tool => tool.dshName), [tool.name])
+})

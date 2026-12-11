@@ -402,12 +402,12 @@ export async function runAcpAttempt(
   input: AttemptInput,
   slot: AttemptSlot,
   mcpServers?: readonly AcpStdioMcpServer[],
+  onSessionOpened?: (proc: AcpProcess, sid: string, env: NodeJS.ProcessEnv) => void,
 ): Promise<RunRecording | null> {
   const { cfg, account, sessionKey, workspaceRoot } = input
   if (input.signal?.aborted) {
     return settleEarlyAbort(deps, input, slot, input.binding?.conversationId ?? null, 'request aborted before ACP session opened')
   }
-
   if (account && account.dir) {
     ensureIsolatedKeychain(account.dir)
     if (!account.systemHome && !isGeminiKeyAccountId(account.id)) readAccountCredential(accountTokenFilePath(account, account.dir), deps.log)
@@ -430,7 +430,6 @@ export async function runAcpAttempt(
   })
   if (!prep.ok) return null
   const settingsTag = prep.settingsTag
-
   // Refresh/sync credentials before spawn unless already pre-refreshed for this account.
   if (account && deps.ensureFreshToken && input.tokenRefreshedFor !== account.id) {
     const fresh = await raceAbort(deps.ensureFreshToken(account), input.signal, 'aborted').catch(() => false)
@@ -483,13 +482,15 @@ export async function runAcpAttempt(
         if (resumeId && typeof pool.releaseSessionOwnership === 'function') {
           await pool.releaseSessionOwnership(resumeId, proc, input.signal)
         }
-        return proc.openSession({
+        const opened = await proc.openSession({
           cwd: sessionCwd, ...(resumeId ? { resumeId } : {}), addDirs: mergedSessionDirs, ...(mcpServers ? { mcpServers } : {}),
           model: resolveModelSlug(input.activeModel || cfg.defaultModel),
           ...(input.effort ? { effort: input.effort } : {}), mode: input.permissionMode,
           ...(input.systemPromptAppend ? { systemPromptAppend: input.systemPromptAppend } : {}),
           ...(input.signal ? { signal: input.signal } : {}),
         })
+        onSessionOpened?.(proc, opened.sessionId, env)
+        return opened
       }
       const opened = resumeId && typeof pool.withSessionClaim === 'function'
         ? await pool.withSessionClaim(resumeId, input.signal, openOwned)
@@ -499,6 +500,7 @@ export async function runAcpAttempt(
       if (opened.resumeFailed) {
         const rebuilt = await rebuildAcpSession({ deps, input, proc, previousSid: sid, workspaceRoot, ...(mcpServers ? { mcpServers } : {}) })
         sid = rebuilt.sid
+        onSessionOpened?.(proc, sid, env)
         prompt = rebuilt.prompt
       }
       const verifiedTier = opened.planTier ?? proc.observedPlanTier

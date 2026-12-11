@@ -12,6 +12,11 @@ import { join } from 'node:path'
 import type { Context } from '@deepseek-ai/cordis'
 import { defaultConfig } from '../../src/common/types.ts'
 import { sandboxEnv } from '../helpers/sandbox-env.ts'
+import type { GenerateOptions, Message } from '@deepseek-ai/dsh-llm'
+import { AcpProcess } from '../../src/features/acp/client.ts'
+import type { AcpStdioMcpServer } from '../../src/features/acp/session-ops.ts'
+import { startMcpBridge, teardownBridgeState } from '../../src/host/mcp-bridge.ts'
+import { agyMcpConfigPath, mcpServerKey } from '../../src/host/mcp-registry.ts'
 import { createHostServices } from '../../src/host/services.ts'
 
 type FakeCtx = {
@@ -496,4 +501,100 @@ test('global ModelCatalog discovery skips disabled primaryAccountId and rejects 
   services.pool.setAccountEnabled(secondary.id, false)
   await services.catalog.forceRefresh()
   assert.match(services.catalog.get().lastError ?? '', /no enabled account available/)
+})
+
+test('ACP service wires the same session key into its prompt, descriptor, approval and cache', async t => {
+  const root = sandbox(t)
+  const sessionId = 'session-bridge-wiring'
+  const nativeSid = 'native-mcp-session'
+  const agent = { session: { id: sessionId } }
+  const accountHome = join(root, 'account', '.gemini')
+  process.env.GEMINI_CLI_HOME = accountHome
+  const schemas = [{ name: 'send_message', description: 'Send message', parameters: { type: 'object' } }]
+  const reviewed: string[] = []
+  const ctx = asCtx({ get: name => {
+    if (name === 'agents') return { get: (id: string) => id === sessionId ? agent : undefined }
+    if (name === 'approval') return { request: async ({ toolName }: { toolName: string }) => { reviewed.push(toolName); return 'rejected' } }
+    return undefined
+  } })
+  const services = createHostServices(ctx, {
+    enabled: true, transport: 'acp', permissionMode: 'auto', agyBin: stubBin(root, 'agy'), workspaceRoot: root,
+    mcpBridge: true, mcpConfigScope: 'acp', mcpBridgeScope: 'host-only', mcpUseHostToolPolicy: true,
+  })
+  const controller = new AbortController()
+  const signal = controller.signal
+  services.bridgeSteps.capture({ agent, signal, toolSet: { view: () => new Map(schemas.map(tool => [tool.name, tool])) } })
+  const bridge = await startMcpBridge({
+    bridgeScript: 'bridge.mjs', allowlist: () => '', resolveStep: route => services.bridgeSteps.resolve(route),
+    tools: () => ({ schemas: () => schemas, execute: async () => ({}) }),
+  })
+  services.bridgeState.bridge = bridge
+  t.after(async () => {
+    controller.abort()
+    await teardownBridgeState(services.bridgeState)
+    services.acpPool.dispose()
+  })
+
+  const expectedServer = mcpServerKey(bridge.port, sessionId)
+  const otherServer = mcpServerKey(bridge.port, 'session-other')
+  const cacheFile = join(accountHome, 'config', 'mcp_config.json')
+  const cacheRoot = join(accountHome, 'antigravity-cli', 'mcp')
+  const proc = new AcpProcess({ bin: 'unused', cwd: root, permissionMode: 'auto' })
+  let declared: AcpStdioMcpServer[] = []
+  let prompt = ''
+  let envCacheFile = ''
+  let approval: Parameters<AcpProcess['setPermissionHandler']>[1] | undefined
+  let decisions: unknown[] = []
+  let failClose = true
+  proc.ensureInitialized = async () => ({})
+  proc.hasExited = () => false
+  proc.isAlive = () => true
+  proc.cancelSession = () => {}
+  proc.request = async (method, params) => {
+    if (method === 'session/new') declared = params.mcpServers as AcpStdioMcpServer[]
+    if (method === 'session/close' && failClose) throw new Error('transport unavailable')
+    return { sessionId: nativeSid }
+  }
+  proc.setPermissionHandler = (_sid, handler) => {
+    approval = handler
+    return () => {}
+  }
+  t.mock.method(services.acpPool, 'acquireProcess', ({ env }: Parameters<typeof services.acpPool.acquireProcess>[0]) => {
+    envCacheFile = agyMcpConfigPath('', env)
+    return proc
+  })
+  proc.prompt = async ({ text, onUpdate }) => {
+    prompt = text
+    const ask = (name: string) => approval?.({
+      sessionId: nativeSid, toolCall: { toolCallId: 'test-call', name },
+      options: [{ kind: 'allow_once', optionId: 'once' }, { kind: 'reject_once', optionId: 'deny' }],
+    })
+    decisions = [await ask(`mcp_${expectedServer}_send_message`), await ask(`mcp_${otherServer}_send_message`)]
+    onUpdate({ sessionUpdate: 'agent_message_chunk', content: { type: 'text', text: 'ACP response' } })
+    return { stopReason: 'end_turn' }
+  }
+
+  const options: GenerateOptions = {
+    provider: 'antigravity' as GenerateOptions['provider'], model: 'gemini-3-flash',
+    sessionId: sessionId as GenerateOptions['sessionId'], signal, tools: schemas, messages: [
+      { id: 'user-message' as Message['id'], role: 'user', source: { kind: 'user' },
+        content: [{ type: 'text', text: 'Send a message' }] },
+    ],
+  }
+  for await (const _ of services.adapter.stream(options)) { /* drive the real host adapter */ }
+  assert.match(prompt, new RegExp(`MCP server ${expectedServer}\\b`))
+  assert.equal(declared.length, 1)
+  assert.equal(declared[0]?.name, expectedServer)
+  assert.equal(declared[0]?.env.find(item => item.name === 'DSH_MCP_SERVER_KEY')?.value, expectedServer)
+  assert.deepEqual(decisions, [{ outcome: 'selected', optionId: 'once' }, { outcome: 'selected', optionId: 'deny' }])
+  assert.deepEqual(reviewed, [`mcp_${otherServer}_send_message`])
+  assert.equal(envCacheFile, cacheFile)
+  assert.deepEqual([...services.bridgeState.acpToolCacheFiles ?? []], [cacheFile])
+  for (const name of [expectedServer, otherServer]) mkdirSync(join(cacheRoot, name), { recursive: true })
+  assert.equal(await proc.closeSessionConfirmed(nativeSid), false)
+  assert.equal(existsSync(join(cacheRoot, expectedServer)), true)
+  failClose = false
+  assert.equal(await proc.closeSessionConfirmed(nativeSid), true)
+  assert.equal(existsSync(join(cacheRoot, expectedServer)), false)
+  assert.equal(existsSync(join(cacheRoot, otherServer)), true)
 })

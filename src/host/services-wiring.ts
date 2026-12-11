@@ -13,8 +13,9 @@ import type { AgentLike, BackgroundWakeWatcher } from '../features/background/wa
 import type { TranslationSessionLike } from '../features/translation/types.ts'
 import { TranslationWorkerPool } from '../features/translation/worker.ts'
 import { createPoolQuotaHooks } from '../provider/quota-failover.ts'
-import { isolatedHomeEnv, supportsSshIsolation } from '../runtime/agy/env.ts'
+import { supportsSshIsolation } from '../runtime/agy/env.ts'
 import { ownsNativeSubagentApproval } from './acp-mcp-approval.ts'
+import { AcpMcpSessionCaches } from './acp-mcp-session-cache.ts'
 import { AgyAdapter } from './adapter.ts'
 import { DEFAULT_BRIDGE_READY_TIMEOUT_MS } from './bridge-ready.ts'
 import { enterHostStep, type BridgeSteps } from './bridge-steps.ts'
@@ -191,6 +192,7 @@ export function createAgyAdapterForHost(opts: {
   onParser: (p: StreamJsonParser) => void
 }): AgyAdapter {
   const { ctx, getConfig, log, pool, catalog, quota, acpPool, bridgeState, askBridgeState, bridgeSteps } = opts
+  const acpMcpCaches = new AcpMcpSessionCaches()
   return new AgyAdapter({
     enterBridgeStep: (options) => {
       const bridge = bridgeState.bridge
@@ -238,11 +240,6 @@ export function createAgyAdapterForHost(opts: {
       const route = attemptInput.bridgeRoute
       const server = attemptInput.cfg.mcpConfigScope === 'acp' && bridge && route && bridgeSteps.resolve(route)
         ? acpMcpServer(bridge, route, mcpServerKey(bridge.port, attemptInput.sessionKey)) : undefined
-      if (server) {
-        const dir = attemptInput.account?.dir
-        const cacheFiles = bridgeState.acpToolCacheFiles ??= new Set()
-        cacheFiles.add(agyMcpConfigPath('', dir ? isolatedHomeEnv(dir) : process.env))
-      }
       return runAcpAttempt(acpPool, {
         ...attemptDeps,
         onAcpModels: (models, accId) => catalog.ingestAcpModels(models, accId),
@@ -252,7 +249,12 @@ export function createAgyAdapterForHost(opts: {
             getConfig(), bridgeSteps.resolve(route), attemptInput.sessionKey, server.name, name,
           ),
         } : {}),
-      }, attemptInput, slot, server ? [server] : undefined)
+      }, attemptInput, slot, server ? [server] : undefined, server ? (proc, sid, env) => {
+        const file = agyMcpConfigPath('', env)
+        const files = bridgeState.acpToolCacheFiles ??= new Set()
+        files.add(file)
+        acpMcpCaches.track(proc, sid, file, server.name)
+      } : undefined)
     },
     agyVersion: opts.version,
     resolveAgyVersion: opts.resolveVersion,

@@ -266,6 +266,18 @@ export function fitMcpToolboxOverflow<T extends ToolLike>(
   if (tokens(current) > maxTokens) {
     current = tools.filter(t => isEssentialMcpTool(t) || CORE_MCP_TOOL_PREFIXES.some(p => toolKey(t).startsWith(p)))
     stage = 'degraded'
+    if (tokens(current) > maxTokens) {
+      // Keep the mode's entry points together. A lone Deferred entry cannot
+      // both discover and run tools, and PTC cannot run at all without run_code.
+      const entries = current.filter(tool => eagerPriority(tool) === 2)
+      if (entries.length > 0 && tokens(entries) <= maxTokens) {
+        const fits = createMcpToolBudget(maxTokens, entries)
+        const remaining = current.filter(tool => eagerPriority(tool) !== 2)
+          .sort((a, b) => eagerPriority(b) - eagerPriority(a))
+        const kept = new Set([...entries, ...remaining.filter(fits)])
+        current = current.filter(tool => kept.has(tool))
+      }
+    }
   }
 
   const finalTokens = tokens(current)

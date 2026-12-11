@@ -226,9 +226,8 @@ export interface PluginConfig {
   /** Let the DSH executor authorize its own session-scoped subagent tools. */
   mcpUseHostToolPolicy: boolean
   /**
-   * Opt-in per-tool wire-byte cap for `antigravity/alwaysLoad` (0 = disabled, default).
-   * When > 0, bridged tools whose serialized definition exceeds this cap omit
-   * `antigravity/alwaysLoad` so agy keeps them lazy instead of dropping them.
+   * Opt-in per-tool wire-byte cap for all AGY versions (0 = disabled).
+   * Exceeding the cap removes `antigravity/alwaysLoad` and preserves the descriptor.
    */
   mcpAlwaysLoadMaxBytes: number
   /** Maximum requests allowed per minute across all sessions (0 = disabled). */

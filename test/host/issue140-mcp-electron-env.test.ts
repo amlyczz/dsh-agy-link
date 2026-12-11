@@ -19,6 +19,7 @@ test('issue #140: an Electron host runs the bridge as Node instead of opening a 
   assert.equal(entry.env.DSH_MCP_URL, bridge.url)
   assert.equal(entry.env.DSH_MCP_TOKEN, bridge.token)
   assert.ok(entry.env.DSH_MCP_PID)
+  assert.equal(entry.env.DSH_MCP_SERVER_KEY, 'dsh-tools-1234')
 })
 
 test('issue #140: a plain Node host gets no Electron-specific variable', () => {

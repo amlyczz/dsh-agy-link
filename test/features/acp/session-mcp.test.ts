@@ -1,13 +1,16 @@
 import assert from 'node:assert/strict'
+import { EventEmitter, once } from 'node:events'
+import { createServer } from 'node:net'
 import { existsSync, mkdirSync, mkdtempSync, rmSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { test } from 'node:test'
 import { defaultConfig } from '../../../src/common/types.ts'
 import { AcpProcess } from '../../../src/features/acp/client.ts'
+import { AcpMcpSessionCaches } from '../../../src/host/acp-mcp-session-cache.ts'
 import { ownsNativeSubagentApproval } from '../../../src/host/acp-mcp-approval.ts'
 import { acpMcpServer, registerBridgeMcpConfig, startMcpBridge, teardownBridgeState, type BridgeRegistryState } from '../../../src/host/mcp-bridge.ts'
-import { mcpRegistryTargets, mcpServerKey } from '../../../src/host/mcp-registry.ts'
+import { mcpRegistryTargets, mcpServerKey, pruneStaleBridgeToolStateCaches } from '../../../src/host/mcp-registry.ts'
 
 const server = {
   name: 'dsh-tools-test',
@@ -56,8 +59,8 @@ test('ACP registrations and approvals use a stable key scoped to the DSH session
   const sessionB = 'session-b'
   const keyA = mcpServerKey(bridge.port, sessionA)
   const keyB = mcpServerKey(bridge.port, sessionB)
-  assert.match(keyA, new RegExp(`^${base}-[a-f0-9]{6}$`))
-  assert.match(keyB, new RegExp(`^${base}-[a-f0-9]{6}$`))
+  assert.match(keyA, new RegExp(`^${base}-[a-f0-9]{12}$`))
+  assert.match(keyB, new RegExp(`^${base}-[a-f0-9]{12}$`))
   assert.equal(mcpServerKey(bridge.port, sessionA), keyA)
   assert.notEqual(keyA, keyB)
   const a = acpMcpServer(bridge, 'route-a', keyA)
@@ -102,4 +105,50 @@ test('bridge teardown prunes descriptor caches for its port in registry and ACP 
     for (const name of remove) assert.equal(existsSync(join(home, 'antigravity-cli', 'mcp', name)), false, name)
     for (const name of keep) assert.equal(existsSync(join(home, 'antigravity-cli', 'mcp', name)), true, name)
   }
+})
+
+test('startup only removes old bridge caches on ports it can reserve', async t => {
+  const dir = mkdtempSync(join(tmpdir(), 'agy-stale-mcp-'))
+  t.after(() => rmSync(dir, { recursive: true, force: true }))
+  const home = join(dir, '.gemini')
+  const file = join(home, 'config', 'mcp_config.json')
+  const root = join(home, 'antigravity-cli', 'mcp')
+  const listen = async () => {
+    const server = createServer().listen(0, '127.0.0.1')
+    await once(server, 'listening')
+    return { port: (server.address() as { port: number }).port, server }
+  }
+  const live = await listen()
+  t.after(() => new Promise<void>(done => live.server.close(() => done())))
+  const current = await listen()
+  t.after(() => new Promise<void>(done => current.server.close(() => done())))
+  const stale = await listen()
+  await new Promise<void>(done => stale.server.close(() => done()))
+  const remove = [mcpServerKey(stale.port), mcpServerKey(stale.port, 'stale'), `dsh-tools-${stale.port}-abcdef`]
+  const keep = [mcpServerKey(live.port, 'active'), mcpServerKey(current.port, 'current'),
+    `dsh-tools-${stale.port}-invalid`, 'mcp__third_party', 'dsh-tools-65536']
+  for (const name of [...remove, ...keep]) mkdirSync(join(root, name), { recursive: true })
+  await pruneStaleBridgeToolStateCaches([file], current.port)
+  for (const name of remove) assert.equal(existsSync(join(root, name)), false, name)
+  for (const name of keep) assert.equal(existsSync(join(root, name)), true, name)
+})
+
+test('ACP cache survives while another native session shares its key and cleans up on exit', t => {
+  const dir = mkdtempSync(join(tmpdir(), 'agy-owned-mcp-'))
+  t.after(() => rmSync(dir, { recursive: true, force: true }))
+  const file = join(dir, 'config', 'mcp_config.json')
+  const server = mcpServerKey(40336, 'dsh-session')
+  const cache = join(dir, 'antigravity-cli', 'mcp', server)
+  mkdirSync(cache, { recursive: true })
+  const tracker = new AcpMcpSessionCaches()
+  const previous = new EventEmitter()
+  const replacement = new EventEmitter()
+  tracker.track(previous, 'old-native', file, server)
+  tracker.track(replacement, 'new-native', file, server)
+  tracker.track(replacement, 'new-native', file, server)
+  previous.emit('session-closed', 'old-native')
+  previous.emit('exit')
+  assert.equal(existsSync(cache), true)
+  replacement.emit('exit')
+  assert.equal(existsSync(cache), false)
 })

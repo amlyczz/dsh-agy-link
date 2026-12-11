@@ -173,6 +173,18 @@ describe('MCP eager toolbox budget', () => {
     assert.throws(() => fitMcpToolboxOverflow(tools, 1), { code: 'AGY_MCP_BUDGET_EXCEEDED' })
   })
 
+  test('legacy overflow preserves mode entry points when essentials cannot fit together', () => {
+    const [read, search, execute, run, send, schedule] = [
+      tool('read', 800), tool('tool_search', 20), tool('defer_execute_tool', 20),
+      tool('run_code', 20), tool('send_message', 20), tool('schedule_x', 20),
+    ]
+    const deferred = [read, send, search, execute]
+    assert.deepEqual(fitMcpToolboxOverflow(deferred, estimateMcpToolsTokens([search, execute])), [search, execute])
+    assert.throws(() => fitMcpToolboxOverflow(deferred, estimateMcpToolsTokens([search])), { code: 'AGY_MCP_BUDGET_EXCEEDED' })
+    const ptc = [schedule, read, send, run]
+    assert.deepEqual(fitMcpToolboxOverflow(ptc, estimateMcpToolsTokens([send, run])), [send, run])
+  })
+
   test('legacy and eager budgets stay orthogonal and below AGY ceilings', () => {
     assert.ok(DEFAULT_MCP_TOKEN_BUDGET < 20_000)
     assert.ok(DEFAULT_EAGER_MCP_TOKEN_BUDGET <= 1_500)

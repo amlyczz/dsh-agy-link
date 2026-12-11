@@ -18,10 +18,10 @@ import { basename, dirname, join } from 'node:path'
 import { randomBytes, randomUUID, timingSafeEqual } from 'node:crypto'
 import { readJsonBody } from './read-json-body.ts'
 import { AGY_MCP_EAGER_TOKEN_BUDGET, AGY_MCP_SAFE_TOKEN_BUDGET, prepareMcpTools } from './mcp-schema.ts'
-import { resolveStepSchemas } from './mcp-ptc.ts'
+import { resolveStepSchemas, type PtcStepSchemas } from './mcp-ptc.ts'
 import { executeBridgeToolCall } from './mcp-bridge-dispatch.ts'
-import { agyConfigHome, agyMcpConfigPath, applySchemaDoctor, BRIDGE_SERVER_KEY, invalidateToolStateCaches, makeRegistryRestore, matchesBridgeServerKey, mcpRegistryTargets, mcpServerKey, pruneBridgeToolStateCaches, sanitizeShimPath, syncStandaloneSchemaDoctor, writePrivateMcpFile } from './mcp-registry.ts'
-export { agyConfigHome, agyMcpConfigPath, mcpRegistryTargets, mcpServerKey } from './mcp-registry.ts'
+import { agyConfigHome, agyMcpConfigPath, applySchemaDoctor, BRIDGE_SERVER_KEY, fallbackMcpServerKey, invalidateToolStateCaches, makeRegistryRestore, matchesBridgeServerKey, mcpRegistryTargets, mcpServerKey, pruneBridgeToolStateCaches, sanitizeShimPath, syncStandaloneSchemaDoctor, writePrivateMcpFile } from './mcp-registry.ts'
+export { agyConfigHome, agyMcpConfigPath, mcpRegistryTargets, mcpServerKey, pruneStaleBridgeToolStateCaches } from './mcp-registry.ts'
 import { pruneBridgeEntries, pruneDeadBridgeEntries } from './mcp-registry-prune.ts'
 import { createProcessRouteAliases, handleToolChangeRoute, ToolChangeHub, waitForToolChange } from './tool-change-hub.ts'
 import {
@@ -37,13 +37,22 @@ import { homedir } from 'node:os'
 
 const MCP_SERVER_KEY = BRIDGE_SERVER_KEY
 
+function withToolMetadata(schema: PtcStepSchemas[number], definition: unknown): PtcStepSchemas[number] {
+  // DSH normally omits bridge-only metadata from its model-facing schemas.
+  if (definition === null || typeof definition !== 'object' || !('_meta' in definition)) return schema
+  const meta = definition._meta
+  if (meta === null || typeof meta !== 'object' || Array.isArray(meta)) return schema
+  return { ...schema, _meta: { ...meta, ...schema._meta } }
+}
+
 /** Minimal structural view of the DSH tool registry we need. */
 export interface ToolsServiceLike {
   /**
    * `scope` is a DSH Agent. Passing it matters for PTC detection: a native
    * scope has no `run_code` tool, while a PTC scope exposes it.
    */
-  schemas(scope?: unknown, toolSet?: StepToolSet): Array<{ name: string; description: string; parameters: Record<string, unknown> }>
+  schemas(scope?: unknown, toolSet?: StepToolSet): PtcStepSchemas
+  get?(name: string, scope?: unknown): unknown
   /**
    * DSH 0.2.2+ settles a whole *batch* (`{ calls, signal, agent }`); 0.2.1 took
    * a single call (`{ callId, name, arguments, ... }`). The bridge sends a
@@ -172,16 +181,20 @@ export function startMcpBridge(opts: {
         const sessionAgent = opts.resolveStep ? undefined : await resolveSessionAgent(req)
         const port = (server.address() as { port?: number } | null)?.port ?? 0
         const requestedKey = req.headers['x-dsh-server-key']
-        const serverKey = typeof requestedKey === 'string' && matchesBridgeServerKey(requestedKey, port) ? requestedKey : mcpServerKey(port)
+        const serverKey = typeof requestedKey === 'string' && matchesBridgeServerKey(requestedKey, port) ? requestedKey : fallbackMcpServerKey(port)
         const listRawTools = () => {
           const baseSchemas = step ? resolveStepSchemas(step, svc) : (noStep ? [] : svc.schemas(sessionAgent))
-          const schemas = projectMcpAskSchemas(baseSchemas, canDirectAsk(), !noStep)
+          const definitions = step?.toolSet.view(step.agent)
+          const schemas = projectMcpAskSchemas(baseSchemas.map(schema => withToolMetadata(schema,
+            definitions ? definitions.get(schema.name) : svc.get?.(schema.name, sessionAgent),
+          )), canDirectAsk(), !noStep)
           const allows = toolPolicy()
           return projectBridgeTools(schemas, name => allows(name) && (name !== 'run_code' || !!step), toolNameBudget(serverKey)).map(({ name, tool }) => ({
             name,
             dshName: tool.name,
             description: tool.description,
             inputSchema: { type: 'object', ...tool.parameters },
+            ...('_meta' in tool && tool._meta ? { _meta: tool._meta } : {}),
           }))
         }
         let rawTools = listRawTools()
@@ -397,6 +410,7 @@ export function mcpServerEntry(
       DSH_MCP_URL: bridge.url,
       DSH_MCP_TOKEN: bridge.token,
       DSH_MCP_PID: String(process.pid),
+      DSH_MCP_SERVER_KEY: mcpServerKey(bridge.port),
       ...(isElectron ? { ELECTRON_RUN_AS_NODE: '1' } : {}),
     },
   }

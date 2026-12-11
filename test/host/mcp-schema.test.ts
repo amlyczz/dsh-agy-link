@@ -186,7 +186,7 @@ describe('Slice 4: Reverse MCP Bridge 4x hardening', () => {
       _meta: { customFlag: 'keep-me' },
     }
     const logger = () => { throw new Error('logger down') }
-    assert.deepEqual(prepareMcpTools([tool], 20, 0, logger), [tool])
+    assert.deepEqual(prepareMcpTools([tool], 20, 0, logger, true), [tool])
   })
 
   it('defaults preload by original DSH name and honors explicit metadata and the byte cap', () => {
@@ -200,11 +200,11 @@ describe('Slice 4: Reverse MCP Bridge 4x hardening', () => {
     const lazyNative = { ...external, name: 'projected_search_local', dshName: 'tool_search',
       _meta: { 'antigravity/alwaysLoad': false } }
     const eagerNative = { ...external, name: 'mcp__projected__local', dshName: 'grep' }
-    const prepared = prepareMcpTools([external, eagerExternal, lazyNative, eagerNative])
+    const prepared = prepareMcpTools([external, eagerExternal, lazyNative, eagerNative], undefined, 0, undefined, true)
     assert.deepEqual(prepared, [external, eagerExternal, lazyNative, {
       ...eagerNative, _meta: { ...AGY_ALWAYS_LOAD_META, ...eagerNative._meta },
     }])
-    const [capped] = prepareMcpTools([eagerExternal], AGY_MCP_SAFE_TOKEN_BUDGET, estimateToolWireBytes(eagerExternal) - 1)
+    const [capped] = prepareMcpTools([eagerExternal], AGY_MCP_SAFE_TOKEN_BUDGET, estimateToolWireBytes(eagerExternal) - 1, undefined, true)
     assert.deepEqual(capped, { ...eagerExternal, _meta: external._meta })
   })
 
@@ -219,7 +219,7 @@ describe('Slice 4: Reverse MCP Bridge 4x hardening', () => {
       inputSchema: { type: 'object', properties: { payload: { type: 'string' } } },
       _meta: { ...AGY_ALWAYS_LOAD_META, tag: i },
     }))
-    const prepared = prepareMcpTools([...optedIn, modeEntry])
+    const prepared = prepareMcpTools([...optedIn, modeEntry], undefined, 0, undefined, true)
     const eager = prepared.filter(t => t._meta?.['antigravity/alwaysLoad'] === true)
     const deferred = prepared.filter(t => t._meta?.['antigravity/alwaysLoad'] !== true)
     assert.equal(prepared.length, 41)
@@ -246,7 +246,7 @@ describe('Slice 4: Reverse MCP Bridge 4x hardening', () => {
     assert.ok(Buffer.byteLength(serialized, 'utf8') > 5_580, 'fixture starts above the observed AGY threshold')
 
     for (const budget of [AGY_MCP_EAGER_TOKEN_BUDGET, AGY_MCP_SAFE_TOKEN_BUDGET]) {
-      const prepared = prepareMcpTools(raw, budget)
+      const prepared = prepareMcpTools(raw, budget, 0, undefined, true)
       const eager = prepared.filter(tool => tool._meta?.['antigravity/alwaysLoad'] === true)
       assert.ok(eager.length > 0 && eager.length < raw.length)
       assert.ok(estimateMcpToolsTokens(eager) <= budget)
@@ -255,7 +255,7 @@ describe('Slice 4: Reverse MCP Bridge 4x hardening', () => {
       assert.deepEqual(prepared, raw.map((tool, i) => eager.some(e => e.name === tool.name)
         ? tool : { ...tool, _meta: { tag: i } }))
     }
-    assert.deepEqual(prepareMcpTools(raw, AGY_MCP_SAFE_TOKEN_BUDGET, 0, undefined, false), raw)
+    assert.deepEqual(prepareMcpTools(raw), raw)
   })
 
   it('legacy AGY preserves parameter keys and object values while stripping only schema prose', () => {

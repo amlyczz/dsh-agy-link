@@ -241,32 +241,29 @@ function publicTools(tools) {
   return tools.map(({ _dshName, ...t }) => t)
 }
 
+async function reconcileTools(epoch, announceChange) {
+  const snapshot = await fetchTools(toolWatch.signal)
+  if (toolWatch.signal.aborted || (snapshot.epoch !== undefined && snapshot.epoch < toolsEpoch)) return
+  toolsEpoch = Math.max(toolsEpoch, snapshot.epoch ?? epoch)
+  if (snapshot.reason === 'no-step-binding' || (sawUnboundTools && snapshot.tools.length === 0)) return
+  const nextKey = JSON.stringify(publicTools(snapshot.tools))
+  const changed = sawUnboundTools
+    || (announceChange && (ROUTE === '' || nextKey !== lastToolsKey))
+  sawUnboundTools = false
+  lastToolsKey = nextKey
+  if (changed) send({ jsonrpc: '2.0', method: 'notifications/tools/list_changed' })
+}
+
 async function watchTools() {
   while (!toolWatch.signal.aborted) {
     try {
-      const watchedEpoch = toolsEpoch
-      const res = await post('/tools/wait?epoch=' + watchedEpoch, {}, toolWatch.signal)
+      const res = await post('/tools/wait?epoch=' + toolsEpoch, {}, toolWatch.signal)
       if (toolWatch.signal.aborted) break
       if (res.status === 200 && res.body && typeof res.body.epoch === 'number') {
         const next = res.body.epoch
-        if (toolsEpoch === -1 && !sawUnboundTools) {
-          toolsEpoch = next
-          continue
-        }
-        // A concurrent empty tools/list can observe an unbound step during the
-        // initial long-poll handshake, even if that poll returns the same epoch.
-        if (next !== toolsEpoch || (watchedEpoch === -1 && sawUnboundTools)) {
-          const snapshot = await fetchTools(toolWatch.signal)
-          if (toolWatch.signal.aborted) break
-          toolsEpoch = snapshot.epoch ?? next
-          if (snapshot.reason === 'no-step-binding') continue
-          const nextKey = JSON.stringify(publicTools(snapshot.tools))
-          const wasUnbound = sawUnboundTools
-          sawUnboundTools = false
-          if (!wasUnbound && ROUTE !== '' && lastToolsKey !== null && nextKey === lastToolsKey) continue
-          lastToolsKey = nextKey
-          send({ jsonrpc: '2.0', method: 'notifications/tools/list_changed' })
-        }
+        const changed = toolsEpoch !== -1 && next > toolsEpoch
+        if (changed || sawUnboundTools || lastToolsKey === null) await reconcileTools(next, changed)
+        else toolsEpoch = Math.max(toolsEpoch, next)
         continue
       }
     } catch {
@@ -297,6 +294,9 @@ async function handle(id, method, params) {
     if (toolsEpoch === -1 && res.epoch !== undefined) toolsEpoch = res.epoch
     if (!sawUnboundTools) lastToolsKey = JSON.stringify(pub)
     send({ jsonrpc: '2.0', id, result: { tools: pub } })
+    // The watcher may have observed the bind before this empty reply arrived.
+    // Recheck without waiting for another epoch or the long poll to time out.
+    if (sawUnboundTools) void reconcileTools(toolsEpoch, false).catch(() => {})
     return;
   }
   if (method === 'tools/call') {

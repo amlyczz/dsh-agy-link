@@ -69,8 +69,8 @@ test('issue #257: /tools includes diagnostic reason when no step binding matches
   }
 })
 
-for (const includeUnboundEpoch of [true, false]) {
-  test(`stdio announces the first binding while initial watch is pending (unbound epoch: ${includeUnboundEpoch})`, { timeout: 6_000 }, async t => {
+for (const scenario of ['early-empty', 'no-empty-epoch', 'delayed-empty'] as const) {
+  test(`stdio announces the first binding (${scenario})`, { timeout: 6_000 }, async t => {
     const bridgeScript = resolve('src/host/bridge.mjs')
     const schemas = TOOLS.schemas()
     const step = { agent: { session: { id: 'stdio' } }, signal: t.signal, schemas,
@@ -82,15 +82,20 @@ for (const includeUnboundEpoch of [true, false]) {
       resolveStep: route => route === 'step-route' ? step : undefined })
     const pollStarted = gate()
     const releasePoll = gate()
+    const emptyCaptured = gate()
+    const releaseEmpty = gate()
+    const nextPoll = gate()
     let firstPoll = true
     const proxy = createServer((req, res) => {
       const aborter = new AbortController()
       res.on('close', () => aborter.abort())
       void (async () => {
-        if (req.url?.startsWith('/tools/wait') && firstPoll) {
-          firstPoll = false
-          pollStarted.open()
-          await releasePoll.pending
+        if (req.url?.startsWith('/tools/wait')) {
+          if (firstPoll) {
+            firstPoll = false
+            pollStarted.open()
+            await releasePoll.pending
+          } else if (req.url === '/tools/wait?epoch=1') nextPoll.open()
         }
         const chunks = []
         for await (const chunk of req) chunks.push(chunk)
@@ -99,13 +104,20 @@ for (const includeUnboundEpoch of [true, false]) {
           body: Buffer.concat(chunks), signal: aborter.signal,
         })
         const body = await upstream.json() as { reason?: string; epoch?: number }
-        if (body.reason === 'no-step-binding' && !includeUnboundEpoch) delete body.epoch
+        if (body.reason === 'no-step-binding') {
+          if (scenario === 'no-empty-epoch') delete body.epoch
+          if (scenario === 'delayed-empty') {
+            emptyCaptured.open()
+            await releaseEmpty.pending
+          }
+        }
         res.writeHead(upstream.status, { 'content-type': 'application/json' }).end(JSON.stringify(body))
       })().catch(() => res.destroy())
     })
     proxy.listen(0, '127.0.0.1')
     t.after(async () => {
       releasePoll.open()
+      releaseEmpty.open()
       await new Promise<void>(done => { proxy.close(() => done()); proxy.closeAllConnections() })
       await bridge.close()
     })
@@ -133,10 +145,18 @@ for (const includeUnboundEpoch of [true, false]) {
     }
     await rpc('initialize')
     await pollStarted.pending
-    assert.deepEqual((await rpc('tools/list')).tools, [])
-    const unbind = bridge.bindProcessRoute('process-route', 'step-route')
-    t.after(unbind)
+    const empty = rpc('tools/list')
+    if (scenario === 'delayed-empty') await emptyCaptured.pending
+    else assert.deepEqual((await empty).tools, [])
+    t.after(bridge.bindProcessRoute('process-route', 'step-route'))
     releasePoll.open()
+    if (scenario === 'delayed-empty') {
+      // Agy receives the old no-step response only after the watcher sees epoch 1
+      // and starts a long poll for changes beyond it. No further bind is coming.
+      await nextPoll.pending
+      releaseEmpty.open()
+      assert.deepEqual((await empty).tools, [])
+    }
     assert.deepEqual(await receive(), { jsonrpc: '2.0', method: 'notifications/tools/list_changed' })
     assert.deepEqual((await rpc('tools/list')).tools.map((tool: { name: string }) => tool.name), ['bash'])
     assert.deepEqual((await rpc('tools/call', { name: 'bash' })).content, [{ type: 'text', text: 'bash' }])

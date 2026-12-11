@@ -555,7 +555,8 @@ export class AcpProcess extends EventEmitter {
     this.closing.markClosing(sessionId, (sid) => this.openSessions.has(sid))
     this.clearSessionState(sessionId)
     if (!this.isAlive()) return
-    await this.request('session/close', { sessionId }, 10_000).catch(() => undefined)
+    await this.request('session/close', { sessionId }, 10_000).then(() => this.emit('session-closed', sessionId),
+      err => { if (err instanceof AcpRpcError && err.code === -32002) this.emit('session-closed', sessionId) })
   }
 
   /** Fail-closed close for ownership handoff: waits for active prompt settle and confirms `session/close`. */
@@ -563,13 +564,13 @@ export class AcpProcess extends EventEmitter {
     this.closing.markClosing(sessionId, (sid) => this.openSessions.has(sid))
     return confirmSessionClose({
       isAlive: () => this.isAlive(),
-      hasExited: () => this.exited,
+      hasExited: () => this.hasExited(),
       waitForExit: (ms, sig) => this.waitForExit(ms, sig),
       hasPendingPromptFor: (sid) => this.hasPendingPromptFor(sid),
       cancelSession: (sid) => this.cancelSession(sid),
       waitPromptSettled: (sid, ms, sig) => waitPromptSettledOnEmitter(this, sid, ms, sig),
       requestClose: async (sid, ms, sig) => { await this.request('session/close', { sessionId: sid }, ms, sig) },
-      clearSessionState: (sid) => this.clearSessionState(sid),
+      clearSessionState: (sid) => { this.clearSessionState(sid); this.emit('session-closed', sid) },
     }, sessionId, timeoutMs, signal)
   }
 

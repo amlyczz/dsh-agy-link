@@ -426,7 +426,7 @@ export function prepareMcpTools(
   maxTokens?: number,
   alwaysLoadMaxBytes = 0,
   log?: (message: string) => void,
-  lazyMcpTools = true,
+  lazyMcpTools = false,
 ): McpToolDef[] {
   const budget = maxTokens ?? (lazyMcpTools ? AGY_MCP_EAGER_TOKEN_BUDGET : AGY_MCP_SAFE_TOKEN_BUDGET)
   const cap = Number.isFinite(alwaysLoadMaxBytes) && alwaysLoadMaxBytes > 0 ? Math.floor(alwaysLoadMaxBytes) : 0
@@ -436,13 +436,21 @@ export function prepareMcpTools(
       // Gemini rejects the whole request if an array is missing `items`.
       inputSchema: enforceArrayItems(sanitizeMcpSchema(rawTool.inputSchema)),
     }
-    if (!lazyMcpTools) return { ...tool, _meta: { ...rawTool._meta, ...AGY_ALWAYS_LOAD_META } }
-    if (isDefaultEagerMcpTool(tool)) tool._meta = { ...AGY_ALWAYS_LOAD_META, ...rawTool._meta }
+    if (!lazyMcpTools || isDefaultEagerMcpTool(tool)) tool._meta = { ...AGY_ALWAYS_LOAD_META, ...rawTool._meta }
     return cap > 0 && tool._meta?.[AGY_ALWAYS_LOAD_KEY] === true && estimateToolWireBytes(tool) > cap ? deferMcpTool(tool) : tool
   })
-  if (!lazyMcpTools) return fitMcpToolboxOverflow(compressMcpTools(catalog, budget), budget, log)
-
   const eager = catalog.filter(tool => tool._meta?.[AGY_ALWAYS_LOAD_KEY] === true)
+  if (!lazyMcpTools) {
+    if (eager.length === 0) return catalog
+    const fitted = new Map(fitMcpToolboxOverflow(compressMcpTools(eager, budget), budget, log)
+      .map(tool => [tool.name, tool]))
+    return catalog.flatMap(tool => {
+      if (tool._meta?.[AGY_ALWAYS_LOAD_KEY] !== true) return [tool]
+      const kept = fitted.get(tool.name)
+      return kept ? [kept] : []
+    })
+  }
+
   const selected = new Set(fitMcpEagerTools(eager, budget))
   if (selected.size === eager.length) return catalog
   try {

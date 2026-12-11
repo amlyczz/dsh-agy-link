@@ -16,9 +16,11 @@ import { agyCommandDefinition, buildAgyCommandDeps } from './commands.ts'
 import type { GoalServiceLike } from './commands/shared.ts'
 import { defineAgyImageTool } from './image-tool.ts'
 import {
+  agyMcpConfigPath,
   createBridgeReadyGate,
   mcpRegistryTargets,
   pruneBridgeRegistryTargets,
+  pruneStaleBridgeToolStateCaches,
   registerBridgeMcpConfig,
   sanitizeShimPath,
   startMcpBridge,
@@ -367,6 +369,8 @@ export function mountMcpBridgeController(
         }
         bridgeState.bridge = bridge
         const uniqueTargets = registryTargets(current)
+        const cacheTargets = [...uniqueTargets, agyMcpConfigPath(), ...accountDirs().map(dir => agyMcpConfigPath('', isolatedHomeEnv(dir)))]
+        void pruneStaleBridgeToolStateCaches(cacheTargets, bridge.port, log).catch(() => {})
         for (const file of uniqueTargets) registerBridgeMcpConfig(bridgeState, file, current.mcpSchemaDoctor)
         log('mcp bridge ready at ' + bridge.url + ' (registries: ' + uniqueTargets.join(', ') + ')' + (toolsSvc ? '' : ' (tools service not yet available)'))
       } catch (e) {
