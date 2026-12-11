@@ -59,7 +59,7 @@ test('settlement selects the strongest banner and applies native account-health 
     assert.deepEqual(calls.splice(0), [])
   }
   for (const evidence of ['invalid_grant', 'token_revoked', 'invalid_client']) {
-    const banner = '⚠ agent executor error: ' + evidence + '; connection reset'
+    const banner = '⚠ agent executor error: ' + evidence
     assert.equal(settle(quota, banner)?.kind, 'auth')
     assert.match(calls[0]?.[1] ?? '', new RegExp(evidence))
     assert.deepEqual(calls.splice(0).map(([method]) => method), ['quarantine', 'advance'])
@@ -90,7 +90,11 @@ test('one-shot Gemini keys quarantine a confirmed terminal auth banner, but keep
   })
   assert.equal(settle('⚠ upstream error: connection reset', true)?.kind, 'transient-retry')
   assert.notEqual(geminiKeys.getKey(first.id)?.authInvalid, true)
-  assert.equal(settle('⚠ agent executor error: HTTP error 401; connection reset', true)?.kind, 'retry')
+  assert.equal(settle('⚠ agent executor error: HTTP error 401; connection reset', true)?.kind, 'transient-retry')
+  assert.notEqual(geminiKeys.getKey(first.id)?.authInvalid, true)
+  assert.equal(settle('⚠ agent executor error: invalid_grant', true)?.kind, 'done')
+  assert.notEqual(geminiKeys.getKey(first.id)?.authInvalid, true)
+  assert.equal(settle('⚠ agent executor error: HTTP error 401', true)?.kind, 'retry')
   assert.equal(geminiKeys.getKey(first.id)?.authInvalid, true)
   assert.equal(geminiKeys.selectKey()?.id, second.id)
   assert.equal(settle('⚠ agent executor error: unauthorized', false)?.kind, 'done')

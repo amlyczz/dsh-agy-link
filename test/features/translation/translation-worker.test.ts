@@ -459,8 +459,12 @@ test('TranslationWorkerPool settles streamed banners instead of returning them a
   const validation = '⚠ agent executor error: VALIDATION_REQUIRED: ' + url
   let body = '⚠ broken pipe is an example phrase.'
   let error: string | undefined
+  let stderr = 'MCP plugin auth failed: token revoked; invalid_grant\nstatus 429'
   const h = makeHarness((_turn, _line, child) => {
-    queueMicrotask(() => child.emitResult(body, error === undefined ? {} : { ok: false, error }))
+    queueMicrotask(() => {
+      child.stderr.write(stderr)
+      child.emitResult(body, error === undefined ? {} : { ok: false, error })
+    })
   })
   const workers = new TranslationWorkerPool({
     cfg: defaultConfig, bin: () => '/usr/local/bin/agy', pool, log: () => {},
@@ -471,7 +475,15 @@ test('TranslationWorkerPool settles streamed banners instead of returning them a
     rmSync(dir, { recursive: true, force: true })
   })
   const run = () => workers.tryTranslate({ prompt: 'hello', model: 'gemini-3.8-flash', effort: '', maxTokens: 64, timeoutMs: 2_000 })
+  body = 'The guide says verify your account before continuing.'
   assert.equal((await run())?.text, body)
+  assert.equal(pool.getAccount(account.id)?.authRequired, undefined)
+  body = ''
+  error = '⚠ agent executor error: HTTP 401; proxyconnect: HTTP 407 Proxy Authentication Required'
+  assert.equal((await run())?.code, Err.NETWORK)
+  assert.equal(pool.getActiveAccountId('google'), account.id)
+  assert.equal(pool.getAccount(account.id)?.authRequired, undefined)
+  error = undefined
   body = '⚠ agent executor error: invalid request; broken pipe'
   assert.equal((await run())?.code, Err.AGY_ERROR)
   assert.equal(pool.getActiveAccountId('google'), account.id)
@@ -481,6 +493,7 @@ test('TranslationWorkerPool settles streamed banners instead of returning them a
   assert.ok(pool.getAccount(account.id)?.authError?.includes(url))
   assert.equal(pool.getAccount(account.id)?.cooldowns.google, undefined)
   error = undefined
+  stderr = 'MCP plugin authentication failed: invalid_client; token revoked'
   assert.equal((await run())?.code, Err.RATE_LIMIT)
   assert.ok(pool.getAccount(next.id)?.cooldowns.google)
 })

@@ -1,4 +1,4 @@
-import { isAuthoritativeAuthError, looksLikeNetworkError } from './failures.ts'
+import { looksLikeNetworkError, looksLikeOAuthCredentialError, looksLikeProxyAuthFailure, stripMcpAuthLines } from './failures.ts'
 
 // Text sniffing shared by the runner tail, parser output and the result
 // envelope: auth banners, eligibility refusals, rate-limit / capacity signals
@@ -16,12 +16,8 @@ import { isTosRefusalText, isValidationRequiredText } from '../upstream-refusal.
 // user's Google account as signed out.
 export function looksLikeAuthFailure(text: string): boolean {
   if (!text) return false
-  const nonMcpLines = text
-    .split(/\r?\n/)
-    .filter((line) => !/\bmcp\b.*(?:authentication (?:required|failed)|not signed in|please sign in)/i.test(line))
-    .join('\n')
   return /authentication required|authentication failed|please sign in|not signed in|timed out waiting for authentication/i.test(
-    nonMcpLines,
+    stripMcpAuthLines(text),
   )
 }
 
@@ -40,7 +36,7 @@ export function looksLikeTosViolation(text?: string): boolean {
  * Same phrase set as the pool flag (`isValidationRequiredAuthError`), by design.
  */
 export function looksLikeValidationRequired(text?: string): boolean {
-  return isValidationRequiredText(text)
+  return text !== undefined && isValidationRequiredText(stripMcpAuthLines(text))
 }
 
 /**
@@ -143,8 +139,8 @@ export function isModelScopedQuotaFailure(text?: string): boolean {
  */
 export function looksLikeHardRateLimit(text?: string): boolean {
   if (!text) return false
-  if (looksLikeAiCreditsLow(text) || hasHttpStatus(text, 429)) return true
-  return /RESOURCE_EXHAUSTED|\bQUOTA_EXHAUSTED\b|too many requests|individual quota reached|quota (?:exceeded|reached|exhausted|limit)|rate[ -]?limit(?:ed)? (?:exceeded|reached|hit)?|exceeded (?:your |the )?quota|has been exhausted|exhausted your (?:quota|capacity)|out of quota|check quota|insufficient quota|usage limit reached/i.test(
+  if (looksLikeAiCreditsLow(text)) return true
+  return /RESOURCE_EXHAUSTED|\bQUOTA_EXHAUSTED\b|"?code"?\s*[:=]\s*429\b|"?status"?\s*[:=]\s*429\b|HTTP(?:\/[\d.]+)?[ :]?429\b|too many requests|individual quota reached|quota (?:exceeded|reached|exhausted|limit)|rate[ -]?limit(?:ed)? (?:exceeded|reached|hit)?|exceeded (?:your |the )?quota|has been exhausted|exhausted your (?:quota|capacity)|out of quota|check quota|insufficient quota|usage limit reached/i.test(
     text,
   )
 }
@@ -332,13 +328,40 @@ function executorHasStatus(text: string, code: number): boolean {
 
 function isDiagnosticTransport(text: string): boolean {
   const detail = text.replace(DIAGNOSTIC_PREFIX, '')
-  const head = TRANSPORT_HEAD.exec(detail) ?? RPC_STATUS.exec(detail)
+  const head = TRANSPORT_HEAD.exec(detail) ?? RPC_STATUS.exec(detail) ??
+    /^(?:Proxy Authentication Required|407 Proxy Authentication Required|(?:HTTP(?: error)?|code|status)\s*[:=]?\s*407)\b/i.exec(detail)
   if (head && DIAGNOSTIC_SUFFIX.test(detail.slice(head[0].length).trimStart())) return true
   const http = [...detail.matchAll(HTTP_STATUS)][0]
   const status = http?.index === 0 ? http[0] : /^50[0234]\b/.exec(detail)?.[0]
   if (!status || !/50[0234]$/.test(status)) return false
   const reason = detail.slice(status.length).trimStart().replace(/^(?:internal server error|bad gateway|service unavailable|gateway time-?out)\b[ \t]*/i, '')
   return DIAGNOSTIC_SUFFIX.test(reason)
+}
+
+function executorAuthDetail(detail: string): boolean {
+  return looksLikeOAuthCredentialError(detail) || executorHasStatus(detail, 401) ||
+    EXECUTOR_AUTH.test(detail) || looksLikeInvalidGeminiApiKey(detail) || looksLikeAuthFailure(detail)
+}
+
+export function isAuthEgressFailure(text: string): boolean {
+  const evidence = stripMcpAuthLines(text)
+  if (looksLikeProxyAuthFailure(evidence)) return true
+  if (!looksLikeNetworkError(evidence)) return false
+  return evidence.split(/\r?\n/).some(line => {
+    const body = line.trim().replace(WARNING_PREFIX, '')
+    return EXECUTOR_ERROR.test(body) && executorAuthDetail(body.replace(EXECUTOR_ERROR, ''))
+  })
+}
+
+/** Positive key evidence, applied only after a failed Gemini API-key attempt. */
+export function isGeminiKeyAuthFailure(text: string): boolean {
+  const evidence = stripMcpAuthLines(text)
+  if (looksLikeNetworkError(evidence) || looksLikeOAuthCredentialError(evidence)) return false
+  return evidence.split(/\r?\n/).some(line => {
+    const body = line.trim().replace(WARNING_PREFIX, '')
+    return looksLikeInvalidGeminiApiKey(body) ||
+      (EXECUTOR_ERROR.test(body) && executorHasStatus(body.replace(EXECUTOR_ERROR, ''), 401))
+  })
 }
 
 const TERMINAL_BANNER_RANK = { policy: 3, auth: 2, quota: 1 } as const
@@ -354,8 +377,8 @@ export function classifyAgyTerminalBanner(text: string): keyof typeof TERMINAL_B
   // Outside the executor wrapper, require the account status at the head.
   const policy = executor ? body : body.split(/[:;\s]/, 1)[0]
   if (looksLikeTosViolation(policy) || looksLikeValidationRequired(policy)) return 'policy'
-  if (executor && (isAuthoritativeAuthError(detail) || executorHasStatus(detail, 401) || EXECUTOR_AUTH.test(detail) || looksLikeInvalidGeminiApiKey(detail) ||
-    (looksLikeAuthFailure(detail) && !looksLikeNetworkError(detail)))) return 'auth'
+  const authDetail = stripMcpAuthLines(trimmed).replace(WARNING_PREFIX, '').replace(EXECUTOR_ERROR, '')
+  if (executor && executorAuthDetail(authDetail) && !looksLikeNetworkError(authDetail)) return 'auth'
   if (looksLikeHardRateLimit(body) || (executor && executorHasStatus(detail, 429))) return 'quota'
   return undefined
 }
@@ -454,12 +477,16 @@ export function extractAgyFailureBanner(text?: string): string | undefined {
 
 /** An exact server RPC status, distinct from caller cancellation. */
 export function isServerRpcAborted(error?: string): boolean {
-  return error?.trim() === 'ABORTED'
+  const detail = error?.trim().replace(DIAGNOSTIC_PREFIX, '') ?? ''
+  if (detail === 'ABORTED') return true
+  const status = RPC_STATUS.exec(detail)
+  return status !== null && /^ABORTED$/i.test(status[0].replace(/^code\s*=\s*/i, '')) &&
+    (/^code\s*=/i.test(detail) || detail !== error?.trim() || /^ABORTED[ \t]*\(code[ \t]+10\)/i.test(detail)) &&
+    DIAGNOSTIC_SUFFIX.test(detail.slice(status[0].length).trimStart())
 }
 
-/** The result error is protocol evidence, so its bare RPC status needs no warning glyph. */
 export function extractAgyResultErrorBanner(error?: string): string | undefined {
-  return isServerRpcAborted(error) ? '⚠ ABORTED' : extractAgyFailureBanner(error)
+  return error && isServerRpcAborted(error) ? '⚠ ' + error.trim() : extractAgyFailureBanner(error)
 }
 
 /** Retain a complete banner or its diagnostic continuation across event snapshots. */

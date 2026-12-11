@@ -3,6 +3,23 @@
 // account is meaningful.
 import { isTosRefusalText, isValidationRequiredText } from '../upstream-refusal.ts'
 
+/** MCP diagnostics describe third-party credentials, never the active Google account. */
+export function stripMcpAuthLines(text: string): string {
+  return text.split(/\r?\n/).filter(line => !/\bmcp\b|\bmcp[_-](?:server|client|tool)\b/i.test(line)).join('\n')
+}
+
+export function findAccountAuthLine(text: string, matches: (line: string) => boolean): string | undefined {
+  return stripMcpAuthLines(text).split(/\r?\n/).map(line => line.trim()).find(matches)?.slice(0, 1024)
+}
+
+export function looksLikeOAuthCredentialError(text: string): boolean {
+  return /\b(?:invalid_grant|invalid_client|unauthorized_client|token_revoked|account_disabled|user_disabled)\b|token has been expired or revoked/i.test(stripMcpAuthLines(text))
+}
+
+export function looksLikeProxyAuthFailure(text: string): boolean {
+  return /\bproxyconnect\b|\b(?:proxy|gateway)(?:\s+server)?[ :]+(?:authentication required|authorization required|unauthorized)|\b(?:HTTP(?:\/[\d.]+)?(?:\s+error)?|code|status)\s*[:=]?\s*407\b|(?:^|\n)[ \t]*(?:⚠\uFE0F?\s*)?407\b/i.test(stripMcpAuthLines(text))
+}
+
 /**
  * Authoritative OAuth/token states that genuinely prove a login is dead.
  * A bare 400 (captive portal, proxy error page) or a body without an OAuth
@@ -15,9 +32,8 @@ import { isTosRefusalText, isValidationRequiredText } from '../upstream-refusal.
  * wording the pool flag does not.
  */
 export function isAuthoritativeAuthError(message: string): boolean {
-  return /\b(?:invalid_grant|invalid_client|unauthorized_client|token_revoked|account_disabled|user_disabled|revoked)\b|token has been expired or revoked/i.test(
-    message,
-  ) || isTosRefusalText(message) || isValidationRequiredText(message)
+  const text = stripMcpAuthLines(message)
+  return looksLikeOAuthCredentialError(text) || /\brevoked\b/i.test(text) || isTosRefusalText(text) || isValidationRequiredText(text)
 }
 
 /**
@@ -38,7 +54,7 @@ export function isAuthoritativeAuthError(message: string): boolean {
  * account rotation on shared-egress pools and blocking `shouldMarkAuthRequired`.
  */
 export function looksLikeNetworkError(message: string): boolean {
-  return /(?:dial|read|write) tcp|fetch failed|econn(?:refused|reset|aborted)|enotfound|ehostunreach|enetunreach|etimedout|eai_again|socket hang up|getaddrinfo|bad gateway|gateway time-?out|\b50[24]\b|\b52[0-4]\b|service unavailable|unexpected eof|\beof\b|tls handshake timeout|tls:\s*(?:handshake failure|bad record mac|alert)|http\/?2(?::\s*client connection lost|\s+stream error\b)|stream error:|remote error:\s*tls|\b(?:GOAWAY|REFUSED_STREAM)\b|broken pipe|\bepipe\b|connection timed out|socks connect|i\/o timeout|network (?:error|is unreachable)|there was a network issue|network issue connecting|no route to host|no such host|connection (?:refused|reset)|context deadline exceeded|temporary failure in name resolution|proxyconnect|token validation failed|validate (?:the )?token/i.test(
+  return looksLikeProxyAuthFailure(message) || /(?:dial|read|write) tcp|fetch failed|econn(?:refused|reset|aborted)|enotfound|ehostunreach|enetunreach|etimedout|eai_again|socket hang up|getaddrinfo|bad gateway|gateway time-?out|\b50[24]\b|\b52[0-4]\b|service unavailable|unexpected eof|\beof\b|tls handshake timeout|tls:\s*(?:handshake failure|bad record mac|alert)|http\/?2(?::\s*client connection lost|\s+stream error\b)|stream error:|remote error:\s*tls|\b(?:GOAWAY|REFUSED_STREAM)\b|broken pipe|\bepipe\b|connection timed out|socks connect|i\/o timeout|network (?:error|is unreachable)|there was a network issue|network issue connecting|no route to host|no such host|connection (?:refused|reset)|context deadline exceeded|temporary failure in name resolution|proxyconnect|token validation failed|validate (?:the )?token/i.test(
     message,
   )
 }

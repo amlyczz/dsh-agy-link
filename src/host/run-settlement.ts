@@ -7,6 +7,9 @@ import {
   extractAgyFailureBanner,
   extractAgyResultErrorBanner,
   extractQuotaErrorModel,
+  findAccountAuthLine,
+  isAuthEgressFailure,
+  isGeminiKeyAuthFailure,
   isAuthoritativeAuthError,
   isDeterministicRequestBanner,
   isHardQuotaResultError,
@@ -24,7 +27,7 @@ import {
   looksLikeValidationRequired,
   parseResetDurationMs,
   selectAgyFailureBanner,
-  shouldMarkAuthRequired,
+  stripMcpAuthLines,
   looksLikeInvalidGeminiApiKey,
   looksLikePrepaidBalanceEmpty,
   type PluginConfig,
@@ -61,7 +64,7 @@ export type RunFailure =
   | { kind: 'quota'; error: string }
   | { kind: 'model_unsupported'; error: string }
   | { kind: 'eligibility'; error: string }
-  | { kind: 'auth'; error: string; confirmedDetail?: string }
+  | { kind: 'auth'; error: string }
   | { kind: 'transient'; error: string }
   | { kind: 'non_consumable'; error: string }
 
@@ -87,27 +90,36 @@ export function settleRunFailure(
     extractAgyFailureBanner(facts.rawErr),
   ])
   const terminal = trailingBanner ? classifyAgyTerminalBanner(trailingBanner) : undefined
-  const rawErr = [...new Set([facts.rawErr, resultError, trailingBanner])].filter(Boolean).join(' ')
+  const rawErr = [...new Set([facts.rawErr, resultError, trailingBanner])].filter(Boolean).join('\n')
   const tos = looksLikeTosViolation(rawErr) || looksLikeTosViolation(resultText)
-  const validation = looksLikeValidationRequired(rawErr) || looksLikeValidationRequired(resultText)
-  if (tos || validation) {
-    const matches = tos ? looksLikeTosViolation : looksLikeValidationRequired
-    const refusalText = [...new Set([rawErr, resultText].filter(matches))].join(' ')
+  if (tos) {
+    const refusalText = [...new Set([rawErr, resultText].filter(looksLikeTosViolation))].join(' ')
     if (account) pool?.markAuthRequired(account.id, refusalText)
-    return { kind: tos ? 'tos' : 'validation_required', error: refusalText }
+    return { kind: 'tos', error: refusalText }
+  }
+  const nonConsumable = isNonConsumableResultError(resultOk !== false, resultError, resultText) || trailingBanner !== undefined
+  if (resultOk !== false && text !== '' && !nonConsumable) return null
+  if (isAuthEgressFailure(rawErr)) return { kind: 'transient', error: rawErr }
+
+  const authText = stripMcpAuthLines([rawErr, resultOk === false ? resultText : ''].filter(Boolean).join('\n'))
+  const validationLine = findAccountAuthLine(authText, looksLikeValidationRequired)
+  if (validationLine) {
+    if (account) pool?.markAuthRequired(account.id, validationLine)
+    return { kind: 'validation_required', error: authText }
   }
   if (terminal === 'policy') return { kind: 'non_consumable', error: trailingBanner! }
-  const authoritativeAuth = isAuthoritativeAuthError(rawErr)
+  const authFailure = !looksLikeInvalidGeminiApiKey(authText) &&
+    (terminal === 'auth' || facts.sawAuthFailure === true || looksLikeAuthFailure(authText))
   const settleAuth = (): RunFailure => {
-    if (pool && account && (authoritativeAuth || terminal === 'auth' || shouldMarkAuthRequired('AUTH', rawErr))) {
-      if (authoritativeAuth) pool.markAuthRequired(account.id, rawErr)
-      else pool.noteAuthFailure(account.id, rawErr)
+    if (pool && account && !looksLikeNetworkError(authText)) {
+      const authoritativeLine = findAccountAuthLine(authText, isAuthoritativeAuthError)
+      if (authoritativeLine) pool.markAuthRequired(account.id, authoritativeLine)
+      else pool.noteAuthFailure(account.id, authText)
       if (routeTier === 'pool_free') pool.advanceAccount(account.id, family, model)
     }
-    const confirmedDetail = terminal === 'auth' ? trailingBanner : authoritativeAuth ? rawErr : undefined
-    return { kind: 'auth', error: NOT_SIGNED_IN_ERROR, ...(confirmedDetail ? { confirmedDetail } : {}) }
+    return { kind: 'auth', error: NOT_SIGNED_IN_ERROR }
   }
-  if (terminal === 'auth' || authoritativeAuth) return settleAuth()
+  if (terminal === 'auth' && authFailure) return settleAuth()
   if (terminal === undefined && trailingBanner && isDeterministicRequestBanner(trailingBanner)) {
     return { kind: 'non_consumable', error: trailingBanner }
   }
@@ -153,13 +165,12 @@ export function settleRunFailure(
     }
   }
 
-  const nonConsumable = isNonConsumableResultError(resultOk !== false, resultError, resultText) || trailingBanner !== undefined
-  if (nonConsumable || text === '') {
+  if (nonConsumable || text === '' || resultOk === false) {
     if (looksLikeEligibilityFailure(rawErr)) {
       if (pool && account && routeTier === 'pool_free') pool.advanceAccount(account.id, family, model)
       return { kind: 'eligibility', error: rawErr }
     }
-    if (looksLikeAuthFailure(rawErr) || facts.sawAuthFailure === true) return settleAuth()
+    if (authFailure) return settleAuth()
     if (
       isTransportFailure({
         rawErrText: rawErr,
@@ -246,15 +257,13 @@ export function settleOneShotAttemptFailure(opts: {
   if (routeTier === 'gemini_api_key') {
     const f = settleRunFailure(undefined, undefined, family, model, facts)
     if (f?.kind === 'effort') return { kind: 'effort-refused', refusedModel: f.refusedModel, durationMs }
-    const confirmedAuth = f?.kind === 'auth' ? f.confirmedDetail : undefined
-    const keyAuthBad = confirmedAuth !== undefined ||
-      (f?.kind !== 'tos' && f?.kind !== 'validation_required' && f?.kind !== 'non_consumable' &&
-        !looksLikeNetworkError(rawErr) && (
-          f?.kind === 'auth' || looksLikeInvalidGeminiApiKey(rawErr) || sawAuthFailure ||
-          (resultOk === false && looksLikeInvalidGeminiApiKey(resultText))
-        ))
+    const keyEvidence = [rawErr, resultError, resultOk === false ? resultText : ''].filter(Boolean).join('\n')
+    const keyAuthBad = (f !== null || resultOk === false || text === '') &&
+      f?.kind !== 'tos' && f?.kind !== 'validation_required' && f?.kind !== 'transient' &&
+      (f?.kind !== 'non_consumable' || (classifyAgyTerminalBanner(f.error) !== 'policy' &&
+        !isDeterministicRequestBanner(f.error) && isGeminiKeyAuthFailure(f.error))) && isGeminiKeyAuthFailure(keyEvidence)
     if (keyAuthBad) {
-      const msg = confirmedAuth ?? (rawErr || 'Gemini API Key is invalid or expired')
+      const msg = findAccountAuthLine(keyEvidence, isGeminiKeyAuthFailure) ?? 'Gemini API Key is invalid or expired'
       if (geminiKeys && account) geminiKeys.markAuthInvalid(account.id, msg)
       return canRetry
         ? { kind: 'retry', error: msg, durationMs }

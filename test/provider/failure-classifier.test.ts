@@ -3,7 +3,7 @@ import assert from 'node:assert/strict'
 import { RunRecording } from '../../src/host/recording.ts'
 import { finalizeAttempt, type FinalizeInput } from '../../src/provider/finalize.ts'
 import { classifyFailure, type FailureContext } from '../../src/provider/failure.ts'
-import { defaultConfig, Err } from '../../src/common/types.ts'
+import { defaultConfig, Err, looksLikeNetworkError } from '../../src/common/types.ts'
 
 function c(over: Partial<FailureContext> = {}, outcome: Partial<FailureContext['outcome']> = {}, stats: Partial<FailureContext['parser']['stats']> = {}): FailureContext {
   return {
@@ -139,10 +139,10 @@ test('provider classification and finalization honor the winning banner without 
   const cases = [
     ['⚠ agent executor error: fatal schema violation; upstream 502 Bad Gateway', Err.AGY_ERROR, [], undefined],
     ['⚠ agent executor error: invalid request; connection reset or broken pipe (503)', Err.AGY_ERROR, [], undefined],
-    ['⚠ agent executor error: RESOURCE_EXHAUSTED; token_revoked; upstream broken pipe', Err.AUTH, ['quarantine', 'advance'], undefined],
-    ['⚠ agent executor error: invalid_grant; proxyconnect failed', Err.AUTH, ['quarantine', 'advance'], undefined],
-    ['⚠ agent executor error: invalid_client; upstream connection reset', Err.AUTH, ['quarantine', 'advance'], undefined],
-    ['⚠ agent executor error: HTTP error 401; upstream 502', Err.AUTH, ['strike', 'advance'], undefined],
+    ['⚠ agent executor error: RESOURCE_EXHAUSTED; token_revoked', Err.AUTH, ['quarantine', 'advance'], undefined],
+    ['⚠ agent executor error: invalid_grant; proxyconnect failed', Err.NETWORK, [], undefined],
+    ['⚠ agent executor error: invalid_client', Err.AUTH, ['quarantine', 'advance'], undefined],
+    ['⚠ agent executor error: HTTP error 401', Err.AUTH, ['strike', 'advance'], undefined],
     ['⚠ agent executor error: HTTP error 429', Err.RATE_LIMIT, ['cooldown'], undefined],
     ['⚠ agent executor error: invalid license; invalid_grant; quota exhausted', Err.AGY_ERROR, [], undefined],
     ['⚠ agent executor error: invalid request; VALIDATION_REQUIRED; broken pipe ' + verification, Err.AGY_ERROR, ['quarantine'], verification],
@@ -150,7 +150,7 @@ test('provider classification and finalization honor the winning banner without 
   ] as const
   for (const [banner, code, methods, actionUrl] of cases) {
     const rawErrText = 'unrelated result quota: RESOURCE_EXHAUSTED; ' + banner
-    const failure = classifyFailure(c({ consumable: false, transportFailure: true, isRateLimit: true, rawErrText, failureBanner: banner }, { code: 1 }))
+    const failure = classifyFailure(c({ consumable: false, transportFailure: looksLikeNetworkError(banner), isRateLimit: true, rawErrText, failureBanner: banner }, { code: 1 }))
     assert.equal(failure?.code, code, banner)
     if (actionUrl) {
       assert.match(failure!.message, actionUrl === verification ? /^Google Antigravity account requires verification \(VALIDATION_REQUIRED\)/ : /^Google Antigravity account suspended \(TOS_VIOLATION\)/)

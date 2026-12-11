@@ -8,6 +8,7 @@ import {
   Err,
   classifyAgyTerminalBanner,
   extractAgyFailureBanner,
+  isAuthEgressFailure,
   isDeterministicRequestBanner,
   extractQuotaErrorModel,
   isTransientBurstRateLimit,
@@ -49,7 +50,7 @@ function isTerminalImageFailure(text?: string): boolean {
 }
 
 function isHardQuotaErrorText(text: string | undefined): text is string {
-  if (!text || isTerminalImageFailure(text) || isTransientBurstRateLimit(text)) return false
+  if (!text || isAuthEgressFailure(text) || isTerminalImageFailure(text) || isTransientBurstRateLimit(text)) return false
   const terminal = classifyAgyTerminalBanner(extractAgyFailureBanner(text) ?? '')
   return terminal === 'quota' || (terminal === undefined && looksLikeHardRateLimit(text))
 }
@@ -58,7 +59,7 @@ function detectHardQuotaError(res: ImageAgentResult, replyError?: string): strin
   if (!res.ok) {
     const err = res.error ?? ''
     const terminal = classifyAgyTerminalBanner(extractAgyFailureBanner(err) ?? '')
-    if (res.code === Err.AUTH || terminal === 'auth') return null
+    if (res.code === Err.AUTH || terminal === 'auth' || isAuthEgressFailure(err)) return null
     if (res.code === Err.RATE_LIMIT || res.code === Err.QUOTA || terminal === 'quota' || isHardQuotaErrorText(err)) {
       return isTransientBurstRateLimit(err) ? null : (err || 'Antigravity quota exhausted')
     }

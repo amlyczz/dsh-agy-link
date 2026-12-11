@@ -2,6 +2,8 @@ import type { ManagedAccount, ModelFamily } from '../../common/pool-types.ts'
 import {
   Err,
   classifyAgyTerminalBanner,
+  findAccountAuthLine,
+  isAuthEgressFailure,
   isAuthoritativeAuthError,
   isDeterministicRequestBanner,
   isTransientUpstreamBanner,
@@ -11,12 +13,13 @@ import {
   looksLikeAuthVerificationJitter,
   looksLikeEligibilityFailure,
   looksLikeHardRateLimit,
+  looksLikeInvalidGeminiApiKey,
   isModelScopedQuotaFailure,
   looksLikeNetworkError,
   looksLikeRateLimit,
   looksLikeValidationRequired,
   parseResetDurationMs,
-  shouldMarkAuthRequired,
+  stripMcpAuthLines,
 } from '../../common/types.ts'
 import { parseModelNotRecognized } from '../../provider/effort-policy.ts'
 import type { TranslationRunnerResult } from './types.ts'
@@ -39,22 +42,32 @@ export function settleTranslationWorkerFailure(
   const accountPatch = account ? { accountId: account.id } : {}
   const terminal = banner ? classifyAgyTerminalBanner(banner) : undefined
   const evidence = banner && !errText.includes(banner) ? [banner, errText].filter(Boolean).join('\n') : errText
-  if (looksLikeTosViolation(evidence) || looksLikeValidationRequired(evidence)) {
+  if (looksLikeTosViolation(evidence)) {
     if (account) pool?.markAuthRequired(account.id, evidence)
     return { ok: false, text: '', code: Err.AGY_ERROR, error: evidence, ...accountPatch, durationMs }
+  }
+  if (isAuthEgressFailure(evidence)) return { ok: false, text: '', code: Err.NETWORK, error: evidence, ...accountPatch, durationMs }
+  const authText = stripMcpAuthLines(evidence)
+  const validationLine = findAccountAuthLine(authText, looksLikeValidationRequired)
+  if (validationLine) {
+    if (account) pool?.markAuthRequired(account.id, validationLine)
+    return { ok: false, text: '', code: Err.AGY_ERROR, error: authText, ...accountPatch, durationMs }
   }
   if (terminal === 'policy' || (terminal === undefined && banner && isDeterministicRequestBanner(banner))) {
     return { ok: false, text: '', code: Err.AGY_ERROR, error: banner!, ...accountPatch, durationMs }
   }
-  const authoritative = isAuthoritativeAuthError(evidence)
-  if (terminal === 'auth' || authoritative) {
+  const authFailure = !looksLikeInvalidGeminiApiKey(authText) &&
+    (terminal === 'auth' || sawAuthFailure || looksLikeAuthFailure(authText))
+  const settleAuth = (): TranslationRunnerResult => {
     if (account && pool) {
-      if (authoritative) pool.markAuthRequired(account.id, evidence)
-      else pool.noteAuthFailure(account.id, banner!)
+      const authoritativeLine = findAccountAuthLine(authText, isAuthoritativeAuthError)
+      if (authoritativeLine) pool.markAuthRequired(account.id, authoritativeLine)
+      else pool.noteAuthFailure(account.id, authText)
       if (pool.getActiveAccountId(family) === account.id) pool.advanceAccount(account.id, family, resolvedModel)
     }
-    return { ok: false, text: '', code: Err.AUTH, error: banner ?? evidence, ...accountPatch, durationMs }
+    return { ok: false, text: '', code: Err.AUTH, error: banner ?? authText, ...accountPatch, durationMs }
   }
+  if (terminal === 'auth' && authFailure) return settleAuth()
   if ((terminal === 'quota' || looksLikeHardRateLimit(errText)) && !isTransientBurstRateLimit(evidence)) {
     if (account && pool) {
       const resetMs = parseResetDurationMs(evidence)
@@ -83,15 +96,7 @@ export function settleTranslationWorkerFailure(
     }
     return { ok: false, text: '', code: Err.ELIGIBILITY, error: errText, ...accountPatch, durationMs }
   }
-  if (sawAuthFailure || looksLikeAuthFailure(errText)) {
-    if (account && pool && shouldMarkAuthRequired(Err.AUTH, errText)) {
-      pool.noteAuthFailure(account.id, errText)
-      if (pool.getActiveAccountId(family) === account.id) {
-        pool.advanceAccount(account.id, family, resolvedModel)
-      }
-    }
-    return { ok: false, text: '', code: Err.AUTH, error: errText, ...accountPatch, durationMs }
-  }
+  if (authFailure) return settleAuth()
   return {
     ok: false,
     text: '',

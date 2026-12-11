@@ -24,6 +24,9 @@ import type { Message } from '@deepseek-ai/dsh-llm'
 import {
   Err,
   extractQuotaErrorModel,
+  findAccountAuthLine,
+  isAuthEgressFailure,
+  isGeminiKeyAuthFailure,
   isAgyFailureBanner,
   isAuthoritativeAuthError,
   isThirdPartyQuotaError,
@@ -36,7 +39,6 @@ import {
   looksLikeValidationRequired,
   isModelScopedQuotaFailure,
   parseResetDurationMs,
-  shouldMarkAuthRequired,
   type RawUsage,
 } from '../common/types.ts'
 import { effectiveFamilyQuota, isGeminiKeyAccountId, type ManagedAccount, type ModelFamily, type RouteTier } from '../common/pool-types.ts'
@@ -235,12 +237,11 @@ function rotateGeminiKeyOnFailure(input: FinalizeInput, failure: AttemptFailure)
   const qf = input.quotaFailover
   const resetMs = parseResetDurationMs(input.rawErrText) ?? parseResetDurationMs(failure.message)
   const serverResetTime = qf?.resetTime ?? (resetMs && resetMs > 0 ? new Date(Date.now() + resetMs).toISOString() : undefined)
-  const invalidKey =
-    failure.code === Err.AUTH ||
-    looksLikeInvalidGeminiApiKey(input.rawErrText) ||
-    looksLikeInvalidGeminiApiKey(failure.message)
-  if (invalidKey) {
-    geminiKeys.markAuthInvalid(account.id, failure.message)
+  const keyEvidence = [failure.message, input.rawErrText].filter(Boolean).join('\n')
+  if (failure.code === Err.AUTH) {
+    if (isGeminiKeyAuthFailure(keyEvidence)) {
+      geminiKeys.markAuthInvalid(account.id, findAccountAuthLine(keyEvidence, isGeminiKeyAuthFailure) ?? failure.message)
+    }
     return
   }
   const transientBurst = !qf && isTransientBurstRateLimit(input.rawErrText)
@@ -303,11 +304,17 @@ function rotateCreditsOnFailure(input: FinalizeInput, failure: AttemptFailure): 
 function rotateOnFailure(input: FinalizeInput, failure: AttemptFailure): void {
   const { account, pool, family, outcome } = input
   if (outcome.aborted) return
+  if (failure.code === Err.NETWORK && isAuthEgressFailure([failure.message, input.rawErrText, input.runLogText].join('\n'))) return
   // The final classified failure owns account health. Losing banner evidence
   // must not trigger a second pool mutation through the quota/transport paths.
   if (failure.code === Err.AGY_ERROR) {
-    if (looksLikeTosViolation(failure.message) || looksLikeValidationRequired(failure.message)) {
+    if (looksLikeTosViolation(failure.message)) {
       if (account) pool?.markAuthRequired(account.id, failure.message)
+      return
+    }
+    const validationLine = findAccountAuthLine(failure.message, looksLikeValidationRequired)
+    if (validationLine) {
+      if (account) pool?.markAuthRequired(account.id, validationLine)
       return
     }
     if (isAgyFailureBanner(failure.message)) return
@@ -319,11 +326,10 @@ function rotateOnFailure(input: FinalizeInput, failure: AttemptFailure): void {
   if (failure.code === Err.AUTH) {
     if (account && pool) {
       const { rawErrText, runLogText } = input
-      if (isAuthoritativeAuthError(rawErrText + ' ' + runLogText)) {
-        pool.markAuthRequired(account.id, isAuthoritativeAuthError(rawErrText) ? rawErrText : failure.message)
-      } else {
-        pool.noteAuthFailure(account.id, failure.message)
-      }
+      if (looksLikeInvalidGeminiApiKey(rawErrText) || isAuthEgressFailure(rawErrText)) return
+      const authoritativeLine = findAccountAuthLine([rawErrText, runLogText].join('\n'), isAuthoritativeAuthError)
+      if (authoritativeLine) pool.markAuthRequired(account.id, authoritativeLine)
+      else pool.noteAuthFailure(account.id, failure.message)
       if (input.routeTier === 'pool_credits') {
         pool.recordCreditsFailure(account.id, failure.message, { advanceOnly: true, family, useG1CreditsGlobal: input.useG1CreditsGlobal ?? true })
       } else {
@@ -363,7 +369,7 @@ function rotateOnFailure(input: FinalizeInput, failure: AttemptFailure): void {
     typeof cachedFrac === 'number' &&
     cachedFrac > 0.5 &&
     !/individual quota reached|exhausted your capacity|ai credits/i.test(input.rawErrText)
-  if (account && !transientBurst && !likelyPromptWafBare429 && (looksLikeHardRateLimit(input.rawErrText) || Boolean(qf))) {
+  if (account && !transientBurst && !likelyPromptWafBare429 && (looksLikeHardRateLimit(input.rawErrText) || failure.code === Err.RATE_LIMIT || Boolean(qf))) {
     if (modelScoped) {
       // Model-scoped 429 (e.g. image model): pause ONLY that model without
       // advancing the family's sticky pointer.
@@ -405,9 +411,6 @@ function rotateOnFailure(input: FinalizeInput, failure: AttemptFailure): void {
   // native conversation binding by advancing only across separate egress.
   if (account && failure.code === Err.NETWORK && !input.sharesSingleEgress()) {
     pool?.advanceAccount(account.id, family)
-  }
-  if (account && shouldMarkAuthRequired(failure.code, failure.message)) {
-    pool?.markAuthRequired(account.id, failure.message)
   }
 }
 

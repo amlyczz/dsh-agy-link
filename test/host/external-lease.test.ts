@@ -417,3 +417,24 @@ test('concurrent leases of one account share a single token read/refresh (no rac
   assert.equal(reads, 1)
   assert.equal(inFlight.size, 0, 'the slot is freed once settled')
 })
+
+test('external lease isolates proxy auth and honors quota despite third-party OAuth stderr', async (t) => {
+  const s = setup(t)
+  const mark = t.mock.method(s.pool, 'markAuthRequired')
+  const note = t.mock.method(s.pool, 'noteAuthFailure')
+  const advance = t.mock.method(s.pool, 'advanceAccount')
+  const quota = t.mock.method(s.pool, 'recordFailure')
+  const settle = async (error: string) => {
+    const g = await grant(s, { holder: 'test', accountId: s.second.id })
+    return s.registry.release(g.leaseId, { ok: false, error })
+  }
+  assert.deepEqual(await settle('HTTP 407 Proxy Authentication Required'), { ok: true, outcome: 'other' })
+  assert.deepEqual([mark, note, advance, quota].map(fn => fn.mock.callCount()), [0, 0, 0, 0])
+  assert.deepEqual(await settle('status 429\nMCP a: authentication failed: invalid_grant'), { ok: true, outcome: 'other' })
+  assert.deepEqual([mark, note, advance, quota].map(fn => fn.mock.callCount()), [0, 0, 0, 0])
+  assert.deepEqual(await settle('RESOURCE_EXHAUSTED\nMCP a: authentication failed: invalid_grant'), { ok: true, outcome: 'quota' })
+  assert.deepEqual([mark, note, quota].map(fn => fn.mock.callCount()), [0, 0, 1])
+  const validation = 'VALIDATION_REQUIRED: verify your account at https://accounts.google.com/signin'
+  assert.deepEqual(await settle(['MCP plugin token revoked', validation, 'unrelated reply text'].join('\n')), { ok: true, outcome: 'auth' })
+  assert.equal(s.pool.getAccount(s.second.id)?.authError, validation)
+})

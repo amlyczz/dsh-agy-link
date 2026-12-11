@@ -225,13 +225,14 @@ async function runAcpPrompt(opts: {
     flushTranscriptUsage()
     let liveQf = quotaCtrl.failoverState()
     if (liveQf !== null) throw new Error(liveQf.rawErrorText)
-    const isCancelled = () => recorder.rec.isAbortRequested || result.stopReason === 'cancelled' || result.stopReason === 'canceled'
+    const isCancelled = () => recorder.rec.isAbortRequested || input.signal?.aborted === true
     if (
       holdTracker &&
       !quotaCancelled &&
       !isCancelled() &&
       !input.signal?.aborted &&
       result._agyScheduleRelease !== true &&
+      result.stopReason !== 'cancelled' && result.stopReason !== 'canceled' &&
       result.stopReason !== 'error' &&
       result.stopReason !== 'refusal' &&
       result.error === undefined &&
@@ -321,10 +322,10 @@ async function runAcpPrompt(opts: {
     failedBanner ??= danglingBanner ?? undefined
     const resolvedInTurn = holdTracker?.getResolvedWork()
     if (!quotaCancelled && isCancelled()) {
-      return buildAcpPromptOutcome({ kind: 'aborted', code: Err.AGY_ERROR, message: 'ACP prompt cancelled' }, startedAt, roundStderr(), quotaCtrl.cooledFamilies(), { ...(resolvedInTurn ? { resolvedInTurn } : {}), ...(releaseHoldPin ? { releaseHoldPin } : {}) })
+      return buildAcpPromptOutcome({ kind: 'aborted', code: 'ABORTED', message: 'ACP prompt cancelled' }, startedAt, roundStderr(), quotaCtrl.cooledFamilies(), { ...(resolvedInTurn ? { resolvedInTurn } : {}), ...(releaseHoldPin ? { releaseHoldPin } : {}) })
     }
     if (danglingBanner !== null) throw new Error(danglingBanner)
-    if (resEv.kind === 'result' && !resEv.ok && (resEv.response === '' || isNonConsumableResultError(resEv.ok, resEv.error, resEv.response))) {
+    if (resEv.kind === 'result' && !resEv.ok && (result.stopReason === 'cancelled' || result.stopReason === 'canceled' || resEv.response === '' || isNonConsumableResultError(resEv.ok, resEv.error, resEv.response))) {
       throw new Error(resEv.error ?? 'ACP prompt returned error without response')
     }
     const finalResEv = applyThinkingOnlyNoReplyFallback(recorder.rec, resEv, {

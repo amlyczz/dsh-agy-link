@@ -14,7 +14,6 @@ import type { ModelFamily } from '../../common/pool-types.ts'
 import {
   Err,
   classifyAgyTerminalBanner,
-  isServerRpcAborted,
   isTransportFailure,
   looksLikeAuthFailure,
   looksLikeAuthVerificationJitter,
@@ -88,27 +87,22 @@ function joinUniqueErrParts(parts: readonly (string | undefined)[]): string {
     out.push(text)
     accLower = accLower ? `${accLower} ${lower}` : lower
   }
-  return out.join(' ')
+  return out.join('\n')
 }
 
-function textTermination(message: string): AcpPromptError['termination'] | undefined {
+function reportedTimeout(message: string): 'idle-timeout' | 'turn-cap' | undefined {
   const text = message.trim()
-  if (isServerRpcAborted(text)) return undefined
-  if (/^(?:ACP )?(?:(?:session\/)?prompt|request) (?:was )?timed out\b/i.test(text)) {
-    return /\(maxTurn\)$/i.test(text) ? 'turn-cap' : 'idle-timeout'
-  }
-  if (/^(?:aborted|cancell?ed)(?: by (?:the )?(?:user|caller))?[.!]?$/.test(text) ||
-    /^(?:(?:ACP )?(?:(?:session\/)?prompt|request)|context) (?:was )?(?:aborted|cancell?ed)\b/i.test(text)) return 'aborted'
-  return undefined
+  if (!/^(?:ACP )?(?:(?:session\/)?prompt|request) (?:was )?timed out\b/i.test(text)) return undefined
+  return /\(maxTurn\)$/i.test(text) ? 'turn-cap' : 'idle-timeout'
 }
 
-/** Check the result before any same-session recovery can use a trailing banner. */
+/** Server timeout wording can be recognized here. Cancellation requires local evidence. */
 export function checkedAcpPromptResult(...args: Parameters<typeof acpPromptResultToAgyEvent>) {
   const result = acpPromptResultToAgyEvent(...args)
-  if (result.kind !== 'result') return result
-  const stop = args[1].stopReason
-  const termination = stop === 'cancelled' || stop === 'canceled' ? 'aborted' : textTermination(result.error ?? '')
-  if (termination !== undefined) throw new AcpPromptError(termination, result.error ?? 'ACP prompt cancelled')
+  if (result.kind === 'result' && result.error) {
+    const termination = reportedTimeout(result.error)
+    if (termination) throw new AcpPromptError(termination, result.error)
+  }
   return result
 }
 
@@ -119,7 +113,7 @@ export function buildPromptFailure(opts: PromptFailureInput): AcpPromptOutcome {
   const rawErrText = joinUniqueErrParts([msg, errText, opts.failureBanner, liveQf?.rawErrorText])
   // Quota-controlled cancellation must settle the quota failover. Otherwise
   // caller cancellation and prompt timeouts take precedence over banner text.
-  const termination = opts.err instanceof AcpPromptError ? opts.err.termination : textTermination(msg)
+  const termination = opts.err instanceof AcpPromptError ? opts.err.termination : reportedTimeout(msg)
   const quotaStopped = opts.quotaCancelled || liveQf !== null
   const aborted = !quotaStopped && (Boolean(input.signal?.aborted) || rec.isAbortRequested || termination === 'aborted')
   const timedOut = !quotaStopped && !aborted && termination === 'idle-timeout'
@@ -144,6 +138,7 @@ export function buildPromptFailure(opts: PromptFailureInput): AcpPromptOutcome {
   const transport = isTransportFailure(evidence)
   const failure = classifyFailure({
     cfg,
+    ...(input.routeTier === undefined ? {} : { routeTier: input.routeTier }),
     outcome,
     parser: new StreamJsonParser(),
     sawAuthFailure: looksLikeAuthFailure(rawErrText),

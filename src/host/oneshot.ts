@@ -268,7 +268,7 @@ async function runSingleOneShotAttempt(opts: {
       resultOk === false ? resultText : '',
     ]
       .filter((s): s is string => typeof s === 'string' && s.trim() !== '')
-      .join(' ')
+      .join('\n')
       .trim()
 
     const failure = settleOneShotAttemptFailure({

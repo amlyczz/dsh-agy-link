@@ -51,7 +51,7 @@ test('ACP sends nested executor quota, auth and policy failures to settlement wi
   for (const [detail, code] of [
     ['RESOURCE_EXHAUSTED (code 429): upstream Service Unavailable', Err.RATE_LIMIT],
     ['code 429', Err.RATE_LIMIT],
-    ['HTTP 401 Unauthorized: invalid_grant; proxyconnect failed', Err.AUTH],
+    ['HTTP 401 Unauthorized: invalid_grant', Err.AUTH],
     ['invalid license: upstream 502 Bad Gateway', Err.AGY_ERROR],
     ['fatal schema violation', Err.AGY_ERROR],
   ] as const) {

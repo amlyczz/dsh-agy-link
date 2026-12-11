@@ -11,11 +11,13 @@ import {
   extractAgyFailureBanner,
   extractAgyResultErrorBanner,
   HEADLESS_PERMISSION_ERROR_HINT,
-  isAuthoritativeAuthError,
+  isAuthEgressFailure,
+  isGeminiKeyAuthFailure,
   isDeterministicRequestBanner,
   isTransientBurstRateLimit,
   isTransientUpstreamBanner,
   looksLikeAiCreditsLow,
+  looksLikeAuthFailure,
   looksLikeContextWindowExceeded,
   looksLikeEligibilityFailure,
   looksLikeHardRateLimit,
@@ -25,7 +27,9 @@ import {
   looksLikeTosViolation,
   looksLikeValidationRequired,
   selectAgyFailureBanner,
+  stripMcpAuthLines,
 } from '../common/types.ts'
+import type { RouteTier } from '../common/routing-types.ts'
 import type { PluginConfig } from '../common/types.ts'
 
 function brief(s: string): string {
@@ -42,6 +46,7 @@ export interface AttemptFailure {
 
 export interface FailureContext {
   cfg: PluginConfig
+  routeTier?: RouteTier
   outcome: {
     aborted: boolean
     capped: boolean
@@ -96,7 +101,7 @@ function classifyPolicy(c: FailureContext, policyBanner: string | undefined): At
       ),
     }
   }
-  if (looksLikeValidationRequired(raw) || looksLikeValidationRequired(resultErr)) {
+  if (!isAuthEgressFailure(raw) && (looksLikeValidationRequired(raw) || looksLikeValidationRequired(resultErr))) {
     return {
       kind: 'error',
       code: Err.AGY_ERROR,
@@ -114,23 +119,30 @@ function classifyPolicyOrQuota(c: FailureContext, banner: string | undefined): A
   const terminal = banner ? classifyAgyTerminalBanner(banner) : undefined
   const policy = classifyPolicy(c, terminal === 'policy' ? banner : undefined)
   if (policy) return policy
-  if (terminal === 'auth' || (!c.transportFailure && isAuthoritativeAuthError(c.rawErrText))) {
-    return { kind: 'error', code: Err.AUTH, message: brief(banner ?? c.rawErrText) }
-  }
   if (terminal === undefined && banner && isDeterministicRequestBanner(banner)) {
     return { kind: 'error', code: Err.AGY_ERROR, message: banner }
   }
+  if (isAuthEgressFailure([banner, c.rawErrText, c.parser.stats.lastResultError].filter(Boolean).join('\n'))) {
+    return { kind: 'error', code: Err.NETWORK, message: detailText(c, brief(c.rawErrText)) }
+  }
+  const authText = stripMcpAuthLines([banner, c.rawErrText, c.parser.stats.lastResultError].filter(Boolean).join('\n'))
+  const keyRoute = c.routeTier === 'gemini_api_key'
+  const keyFailure = keyRoute && isGeminiKeyAuthFailure(authText)
+  const googleAuth = !keyRoute && !looksLikeInvalidGeminiApiKey(authText) &&
+    (terminal === 'auth' || c.sawAuthFailure || looksLikeAuthFailure(authText))
+  if (keyFailure || (terminal === 'auth' && googleAuth && !c.transportFailure)) {
+    return { kind: 'error', code: Err.AUTH, message: brief(banner ?? authText) }
+  }
   if (terminal === 'quota' && !isTransientBurstRateLimit(banner))
     return { kind: 'error', code: Err.RATE_LIMIT, message: 'Google Antigravity quota / rate limit reached: ' + brief(banner!) }
-  if (c.sawAuthFailure) {
+  if (googleAuth) {
     return c.transportFailure
       ? {
           kind: 'error',
           code: Err.NETWORK,
           message: 'agy could not validate its Google login over the network (transport failure'
-            + (c.keyringJitter ? '; its own log shows keyring auth timing out on the network, not a sign-out' : '')
-            + ', not a sign-out) — retrying on another account. '
-            + (c.rawErrText !== '' ? brief(c.rawErrText) : ''),
+            + (c.keyringJitter ? '; its own log shows keyring auth timing out on the network, not a sign-out' : '') + ')'
+            + (c.rawErrText !== '' ? ': ' + brief(c.rawErrText) : ''),
         }
       : { kind: 'error', code: Err.AUTH, message: 'agy is not signed in — run /agy auth (or run agy once in a terminal) to login' }
   }
@@ -150,14 +162,6 @@ function classifyPolicyOrQuota(c: FailureContext, banner: string | undefined): A
     }
   }
   const resultErr = c.parser.stats.lastResultError ?? ''
-  if (!c.transportFailure && (looksLikeInvalidGeminiApiKey(c.rawErrText) || looksLikeInvalidGeminiApiKey(resultErr))) {
-    const detail = detailText(c, brief(c.rawErrText))
-    return {
-      kind: 'error',
-      code: Err.AUTH,
-      message: 'Gemini API Key is invalid or expired' + (detail !== '' ? ': ' + detail : ''),
-    }
-  }
   if (looksLikeContextWindowExceeded(c.rawErrText) || looksLikeContextWindowExceeded(resultErr)) {
     return {
       kind: 'error',

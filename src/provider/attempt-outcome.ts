@@ -300,6 +300,7 @@ function trailingAgyFailureBanner(rec: RunRecording): string | null {
 /** Evidence + failure for one settled run (pure classification inputs). */
 function classifyRun(input: {
   cfg: PluginConfig
+  routeTier: AttemptInput['routeTier']
   outcome: Awaited<RunningProcess['outcome']>
   parser: StreamJsonParser
   rec: RunRecording
@@ -307,7 +308,7 @@ function classifyRun(input: {
   runLogsBefore: AgyLogSnapshot
   quotaFailover: LiveQuotaFailoverState | null
 }): { failure: AttemptFailure | null; rawErrText: string; runLogText: string; silentTimeout: boolean } {
-  const { cfg, outcome, parser, rec, runLogHome, runLogsBefore, quotaFailover } = input
+  const { cfg, routeTier, outcome, parser, rec, runLogHome, runLogsBefore, quotaFailover } = input
   // A result envelope the mapper will finish on: ok, or an error that still
   // carries a usable response (excluding terminal TOS_VIOLATION and hard quota
   // refusals, which must enter classifyFailure to cool down & rotate).
@@ -348,7 +349,7 @@ function classifyRun(input: {
     logQuotaHint,
   ]
     .filter(Boolean)
-    .join(' ')
+    .join('\n')
   const isRateLimit = liveQuota || looksLikeRateLimit(rawErrText)
   const keyringJitter = looksLikeAuthVerificationJitter(runLogText)
   const transportFailure = isTransportFailure({
@@ -362,6 +363,7 @@ function classifyRun(input: {
   const effOutcome = liveQuota ? { ...outcome, capped: false, timedOut: false, idleGraceTerminated: false } : outcome
   const failure = classifyFailure({
     cfg,
+    ...(routeTier === undefined ? {} : { routeTier }),
     outcome: effOutcome,
     parser,
     sawAuthFailure: liveQuota ? false : sawAuthFailure(parser, outcome),
@@ -437,6 +439,7 @@ export async function handleAttemptOutcome(
   }
   const { failure, rawErrText, runLogText, silentTimeout } = classifyRun({
     cfg,
+    routeTier: input.routeTier,
     outcome,
     parser,
     rec,
