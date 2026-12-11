@@ -1,4 +1,5 @@
-// File-inlining and JSON-schema temp-file helpers used by the one-shot runner.
+// File-inlining, safe cwd resolution, and JSON-schema temp-file helpers used by the one-shot runner.
+import { existsSync } from 'node:fs'
 import { mkdtemp, readFile, realpath, rm, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { isAbsolute, join, relative, resolve } from 'node:path'
@@ -86,4 +87,22 @@ export async function schemaArgs(schema: unknown): Promise<{ args: string[]; cle
   const file = join(dir, 'schema.json')
   await writeFile(file, text, 'utf8')
   return { args: ['--json-schema', file], cleanup: () => rm(dir, { recursive: true, force: true }) }
+}
+
+/**
+ * Resolve a safe spawn cwd: preserve exact existing paths (including trailing
+ * spaces), fall back to trimmed existing paths, and return undefined when no
+ * candidate exists on disk so Node spawn does not throw a misleading ENOENT.
+ */
+export function resolveExistingSpawnCwd(
+  cwd: string | undefined,
+  fallbackWorkspaceRoot: string | undefined,
+): string | undefined {
+  for (const raw of [cwd, fallbackWorkspaceRoot]) {
+    if (typeof raw !== 'string' || raw.trim() === '') continue
+    if (existsSync(raw)) return raw
+    const trimmed = raw.trim()
+    if (trimmed !== raw && existsSync(trimmed)) return trimmed
+  }
+  return undefined
 }

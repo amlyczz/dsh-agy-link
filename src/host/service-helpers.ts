@@ -415,9 +415,8 @@ export function resolveBtwContextSnapshot(opts: {
   sessionId: string
 }): BtwContextSnapshot {
   const session = opts.sessions()?.get(opts.sessionId) as SessionLike | undefined
-  const cwd = typeof session?.header?.cwd === 'string' && session.header.cwd.trim() !== ''
-    ? session.header.cwd.trim()
-    : (opts.cfg().workspaceRoot.trim() || process.cwd())
+  const keepCwd = (v: unknown) => (typeof v === 'string' && v.trim() !== '' ? (existsSync(v) ? v : v.trim()) : '')
+  const cwd = keepCwd(session?.header?.cwd) || keepCwd(opts.cfg().workspaceRoot) || process.cwd()
   const transcriptPath = resolveMainTranscriptPath({
     sessionId: opts.sessionId,
     activeRun: opts.activeRun,
