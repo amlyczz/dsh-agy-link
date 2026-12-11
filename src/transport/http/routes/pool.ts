@@ -6,6 +6,7 @@ import { maskPoolProxyCredentials, maskProxyUrl, validateProxyUrl } from '../../
 import { normalizeModelFamily } from '../../../common/quota-bench.ts'
 import { runRoute, sendJson, readBody, methodOf, type RawRes, type RouteRegistrar } from '../respond.ts'
 import { QUOTA_REFRESH_DEDUP_MS } from '../../../common/timeouts.ts'
+import { IN_FLIGHT_ALL, InFlightRegistry, SingleFlight } from '../../../common/in-flight.ts'
 import { detectSystemProxy } from '../../../host/wincred.ts'
 import { isolatedHomeEnv, openAccountTerminal } from '../../../host/runner.ts'
 import { agyMcpConfigPath, registerBridgeMcpConfig } from '../../../host/mcp-bridge.ts'
@@ -277,31 +278,25 @@ function handlePoolMode(services: HostServices, req: unknown, res: unknown): voi
 }
 
 /**
- * In-flight quota refreshes, keyed by account id ('' = all). A manual refresh
- * runs `agy /usage` (20s cap) plus several REST calls; waiting for all of that
- * before answering is what made the console's "同步中" spin. Rapid clicks must
- * not stack duplicate pipelines either.
+ * In-flight manual jobs. A manual refresh runs `agy /usage` (20s cap) plus
+ * several REST calls; waiting for all of that before answering is what made
+ * the console's "同步中" spin. Rapid clicks must not stack duplicate pipelines
+ * either. The bookkeeping lives in `common/in-flight.ts` (owned by the real
+ * work, identity-guarded removal, a hard cap so a wedged dependency cannot
+ * block forever); what stays here is only the route-level wiring — which key
+ * and which cap.
  */
-const quotaRefreshInFlight = new Map<string, Promise<void>>();
-let catalogWarmInFlight: Promise<void> | null = null;
-const warmupInFlight = new Map<string, Promise<void>>();
 const WARMUP_DEDUP_MS = 180_000;
+const quotaRefreshInFlight = new InFlightRegistry(QUOTA_REFRESH_DEDUP_MS);
+const catalogWarmInFlight = new SingleFlight();
+const warmupInFlight = new InFlightRegistry(WARMUP_DEDUP_MS);
 
 function triggerCatalogWarm(services: HostServices): void {
-  if (catalogWarmInFlight !== null) return
   const { pool, catalog } = services
   if (typeof catalog.warmAccounts !== 'function') return
-  const job = catalog.warmAccounts(pool.getAccounts()).catch(() => undefined).finally(() => {
-    if (catalogWarmInFlight === job) catalogWarmInFlight = null
-  })
-  catalogWarmInFlight = job
-}
-
-function isQuotaRefreshBusy(key: string): boolean {
-  if (quotaRefreshInFlight.has(key)) return true
-  if (key === '__all__' && quotaRefreshInFlight.size > 0) return true
-  if (key !== '__all__' && quotaRefreshInFlight.has('__all__')) return true
-  return false
+  // Own slot, separate from the quota-refresh entry: a full-pool `agy models`
+  // sweep must never hold the quota dedupe lock.
+  catalogWarmInFlight.start(() => catalog.warmAccounts(pool.getAccounts()))
 }
 
 function handlePoolRefreshQuota(services: HostServices, req: unknown, res: unknown): void {
@@ -313,16 +308,10 @@ function handlePoolRefreshQuota(services: HostServices, req: unknown, res: unkno
         }
         const body = await readBody(req)
         const id = typeof body.id === 'string' ? body.id : ''
-        const key = id || '__all__'
-        const alreadyRunning = isQuotaRefreshBusy(key)
+        const key = id || IN_FLIGHT_ALL;
+        const alreadyRunning = quotaRefreshInFlight.isBusy(key);
         if (!alreadyRunning) {
-          // The dedupe entry is owned by the REAL work, not by a short race:
-          // a 30s race used to drop the entry while `agy /usage` was still
-          // running, so the next click started a second overlapping pipeline.
-          // A generous hard cap keeps a genuinely wedged dependency from
-          // blocking future syncs forever without opening the overlap window
-          // during any realistic refresh.
-          const work = (async () => {
+          quotaRefreshInFlight.run(key, async () => {
             if (id) {
               const acc = pool.getAccount(id)
               if (acc) await quota.refreshAccountQuota(acc, true)
@@ -339,17 +328,7 @@ function handlePoolRefreshQuota(services: HostServices, req: unknown, res: unkno
               await catalog.forceRefresh().catch(() => undefined)
               triggerCatalogWarm(services)
             }
-          })().catch(() => undefined)
-          let releaseTimer: ReturnType<typeof setTimeout> | undefined
-          const entry: Promise<void> = work.finally(() => {
-            if (releaseTimer !== undefined) clearTimeout(releaseTimer)
-            if (quotaRefreshInFlight.get(key) === entry) quotaRefreshInFlight.delete(key)
-          })
-          quotaRefreshInFlight.set(key, entry)
-          releaseTimer = setTimeout(() => {
-            if (quotaRefreshInFlight.get(key) === entry) quotaRefreshInFlight.delete(key)
-          }, QUOTA_REFRESH_DEDUP_MS)
-          releaseTimer.unref?.()
+          });
         }
         // Answer IMMEDIATELY. The console polls /status every 3s, so the new
         // quota numbers appear on their own — no HTTP request needs to stay
@@ -359,10 +338,7 @@ function handlePoolRefreshQuota(services: HostServices, req: unknown, res: unkno
 }
 
 function isWarmupBusy(key: string, warmup: HostServices['warmup']): boolean {
-  if (warmupInFlight.has(key)) return true
-  if (key === '__all__' && warmupInFlight.size > 0) return true
-  if (key !== '__all__' && warmupInFlight.has('__all__')) return true
-  return typeof warmup?.isRunning === 'function' && warmup.isRunning()
+  return warmupInFlight.isBusy(key) || (typeof warmup?.isRunning === 'function' && warmup.isRunning())
 }
 
 function launchWarmupJob(
@@ -371,7 +347,7 @@ function launchWarmupJob(
 ): void {
   const { pool, quota, warmup } = services
   const { key, id, force, model, ignoreFailureBackoff } = opts
-  const work = (async () => {
+  warmupInFlight.run(key, async () => {
     if (id) {
       const acc = pool.getAccount(id)
       if (!acc) return
@@ -401,18 +377,7 @@ function launchWarmupJob(
         }
       }
     }
-  })().catch(() => undefined)
-
-  let releaseTimer: ReturnType<typeof setTimeout> | undefined
-  const entry: Promise<void> = work.finally(() => {
-    if (releaseTimer !== undefined) clearTimeout(releaseTimer)
-    if (warmupInFlight.get(key) === entry) warmupInFlight.delete(key)
   })
-  warmupInFlight.set(key, entry)
-  releaseTimer = setTimeout(() => {
-    if (warmupInFlight.get(key) === entry) warmupInFlight.delete(key)
-  }, WARMUP_DEDUP_MS)
-  releaseTimer.unref?.()
 }
 
 function handlePoolWarmup(services: HostServices, req: unknown, res: unknown): void {
@@ -446,7 +411,7 @@ function handlePoolWarmup(services: HostServices, req: unknown, res: unknown): v
           sendJson(res as RawRes, 404, { error: 'Account not found' })
           return
         }
-        const key = id || '__all__'
+        const key = id || IN_FLIGHT_ALL;
         const alreadyRunning = isWarmupBusy(key, warmup)
         if (!alreadyRunning) {
           launchWarmupJob(services, { key, id, force, model, ignoreFailureBackoff })

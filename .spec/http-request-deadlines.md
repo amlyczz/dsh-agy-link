@@ -26,16 +26,18 @@
 - **`/plugins/agy-link/status` 条件缓存与后台节流**：
   - 服务端生成弱 `ETag`；当请求携带匹配的 `If-None-Match` 时返回 `304 Not Modified`（零响应体开销），未携带时正常返回 `200 application/json; charset=utf-8`。
   - 客户端 `status.ts` 采用单飞请求合并与递增序号防旧包倒灌，页面隐藏（`document.hidden`）时暂停高频轮询，切回前台或收到 `llm/models-updated` / `llm/adapters-updated` 时立即触发同步。
-- **`/pool/refresh-quota`（非阻塞立即确认 + 按账号去重 + 真实进度 + 目录解耦）**：立即返回 `{ ok: true, pending: true, alreadyRunning, pool }`，后台通过 `quotaRefreshInFlight` 去重执行并在数据或模型变化时广播选择器更新，控制台 3s 轮询自动带出最新额度；后续 `triggerCatalogWarm()` 以后台方式异步触发 `catalog.warmAccounts()`，不再阻塞 `quotaRefreshInFlight` 的锁释放。
+- **`/pool/refresh-quota`（非阻塞立即确认 + 按账号去重 + 真实进度 + 目录解耦）**：立即返回 `{ ok: true, pending: true, alreadyRunning, pool }`，后台通过 `quotaRefreshInFlight`（`InFlightRegistry` 实例，见下）去重执行并在数据或模型变化时广播选择器更新，控制台 3s 轮询自动带出最新额度；后续 `triggerCatalogWarm()` 以后台方式异步触发 `catalog.warmAccounts()`，不再阻塞 `quotaRefreshInFlight` 的锁释放。
   - `alreadyRunning: true` 表示**同 key 刷新仍在途**，本次点击不会新建管线；客户端据此提示「正在刷新中」而不是谎报「已开始刷新」（旧行为让用户在去重窗口内反复点击却毫无反馈）。
   - 刷新中的账号 id 由 `/status.quotaRefreshing`（`QuotaService.refreshingAccounts()`）透出，账号卡据此渲染真实的「同步中」；不再由客户端点击状态推导（关闭弹窗重开不丢态）。
 - **`/lease/acquire`（有界等槽）**：等槽时长由注册表内部的 `waitMs` 截止时间约束（默认 `dispatchTimeoutMinutes × 60000`，上限 1 小时，到点 `504 slot_timeout`）；路由兜底 deadline 为 `longRouteTimeout(1h)`。若兜底先应答，之后才拿到的租约立即释放，不留孤儿槽持有者。
 - **`/pool/warmup`（非阻塞后台作业 + 去重 + 宿主态进度）与 `/translate`（长任务 deadline）**：
   - `/translate` 宿主路由使用 `longRouteTimeout(cfg.translateTimeoutMs)`。
-  - `/pool/warmup` 立即返回 `{ ok: true, pending: true, alreadyRunning, warmupState, pool }`，宿主通过 `warmupInFlight` 去重执行（`WARMUP_DEDUP_MS = 180_000`），成功唤醒的账号立即单号刷新配额；`/status.warmupState` 实时透出 `running`、`totalAccounts`、`completedAccounts`、`currentAccountId`、`currentAlias`、`lastRun` 等快照，使客户端关闭/重开管理弹窗仍可持续展示预热转圈与上次摘要，并彻底消除 `useBusyAction` 25s 提前报错与长 CLI 预热阻塞。
+  - `/pool/warmup` 立即返回 `{ ok: true, pending: true, alreadyRunning, warmupState, pool }`，宿主通过 `warmupInFlight`（同为 `InFlightRegistry`，`WARMUP_DEDUP_MS = 180_000`）去重执行，成功唤醒的账号立即单号刷新配额；`/status.warmupState` 实时透出 `running`、`totalAccounts`、`completedAccounts`、`currentAccountId`、`currentAlias`、`lastRun` 等快照，使客户端关闭/重开管理弹窗仍可持续展示预热转圈与上次摘要，并彻底消除 `useBusyAction` 25s 提前报错与长 CLI 预热阻塞。
+- **在途去重原语（`src/common/in-flight.ts`）**：`InFlightRegistry`（按键，`IN_FLIGHT_ALL` 表示全池扫描，与任意单账号键双向互斥）与 `SingleFlight`（单槽，`catalogWarmInFlight` 使用）取代了路由文件里三份手写的模块级簿记。语义原样保留且由测试钉死：条目归**真实工作**所有（结算时删除），并在 `dedupMs` 后强制过期，避免卡死的依赖永久挡住后续点击；删除带身份校验，旧任务迟到结算绝不会误删顶替它的新条目；任务 reject 不会外抛（路由早已应答，结果经号池状态透出）。路由层只保留接线（用哪个键、哪个上限）；实例仍是路由文件内的模块级单例，因为去重必须跨 HTTP 请求存活。
 
 ## 3. 测试锚点
 
 - `test/transport/route-guard.test.ts`：`runRoute` 异常 → 500、挂起 → 504、单次响应写头保护、常量顺序与 `timedSignal` 触发。
 - `test/transport/http-contract-*.test.ts`：`refresh-quota` 秒回、连点去重与 `catalog.warmAccounts` 非阻塞解耦；`/pool/warmup` 异步秒回、`warmupInFlight` 去重与 `/status.warmupState` 透出；长耗时 `/translate` 正常返回 200。
+- `test/common/in-flight.test.ts`：在途去重原语的互斥方向、条目归属、超时释放与「迟到结算不误删新条目」身份校验。
 - `test/client/client-api.test.ts`：所有客户端请求均带 `AbortSignal`。
