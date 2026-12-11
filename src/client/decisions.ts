@@ -1,6 +1,22 @@
+import {
+  ASKLIST_CSS,
+  CONVERSATION_MARKDOWN_SELECTOR,
+  NON_CONVERSATION_ANCESTOR_SELECTOR,
+  belongsToMarkdownContainer,
+  clearAskListTimers,
+  enhanceBracketedAskLists,
+  needsAskListRefresh,
+} from './decisions-asklist.ts';
+import {
+  cancelPendingComposerSubmits,
+  insertTextIntoChatComposer,
+  type InsertComposerOptions,
+} from './decisions-composer.ts';
 import { observeBodyMutations } from './dom-observer.ts';
 import { translateOr } from './i18n-bridge.ts';
 import { isInteractionLocked, onScrollSettle } from './scroll-guard.ts';
+
+export { insertTextIntoChatComposer, type InsertComposerOptions };
 
 // Interactive User Decision & Choice Quick-Actions for dsh-agy-link.
 //
@@ -80,7 +96,7 @@ const DECISION_CSS = `
   text-overflow: ellipsis;
   white-space: nowrap;
 }
-`;
+` + ASKLIST_CSS;
 
 function injectStyles(): void {
   if (typeof document === 'undefined') return;
@@ -94,45 +110,9 @@ function injectStyles(): void {
   }
 }
 
-/**
- * Insert text directly into DSH's chat composer
- */
-export function insertTextIntoChatComposer(text: string): boolean {
-  if (typeof document === 'undefined' || !text) return false;
-  const inputEl =
-    document.querySelector<HTMLElement>('[data-composer-input]') ??
-    document.querySelector<HTMLElement>('[role="textbox"][contenteditable="true"]') ??
-    document.querySelector<HTMLTextAreaElement>('textarea');
-
-  if (!inputEl) return false;
-  inputEl.focus();
-
-  if (inputEl instanceof HTMLTextAreaElement || inputEl instanceof HTMLInputElement) {
-    const start = inputEl.selectionStart ?? inputEl.value.length;
-    const end = inputEl.selectionEnd ?? inputEl.value.length;
-    inputEl.setRangeText(text, start, end, 'end');
-    inputEl.dispatchEvent(new Event('input', { bubbles: true }));
-    inputEl.dispatchEvent(new Event('change', { bubbles: true }));
-    return true;
-  }
-
-  // Lexical / ContentEditable
-  try {
-    const ok = document.execCommand('insertText', false, text);
-    if (ok) return true;
-  } catch {
-    // ignore
-  }
-
-  // Fallback direct text update
-  const existing = inputEl.textContent?.trim() ?? '';
-  inputEl.textContent = existing ? `${existing} ${text}` : text;
-  inputEl.dispatchEvent(new InputEvent('input', { bubbles: true, inputType: 'insertText', data: text }));
-  return true;
-}
-
 /** Check if text header suggests an actionable decision or choice prompt */
-const DECISION_HEADER_REGEX = /(?:请(?:您)?(?:拍板|指示|决定|选择|决策)|decision|next\s+step|choose|拍板|选择方案)/i;
+const DECISION_HEADER_REGEX = /(?:请(?:您)?(?:拍板|指示|决定|选择|决策|定夺|确认)|下一步(?:怎么走|安排|计划|行动|可选|建议)?|接下来(?:怎么走|怎么做|安排|可选)|怎么走|怎么选|选哪种|选哪条|可选方案|候选方案|选择方案|待确认|拍板|decision|next\s+step|choose)/i;
+const PROMPT_PARA_DECISION_RE = /(?:想怎么|选哪|请选择|哪种方案|请.{0,8}(?:确认|拍板|定夺|指示)|直接告诉我|打算怎么|选一种|选一个|先从哪一步|挑一个|怎么处理|怎么走).*[:：?？]?\s*$/;
 
 interface ExtractedOption {
   num?: string;
@@ -140,37 +120,100 @@ interface ExtractedOption {
   fullText: string;
 }
 
-/** Extract numbered options or choice items from a decision list */
+const activeChipTimers = new Set<ReturnType<typeof setTimeout>>();
+
+function clearChipTimers(): void {
+  for (const timer of activeChipTimers) {
+    clearTimeout(timer);
+  }
+  activeChipTimers.clear();
+}
+
+/** Extract direct numbered options or choice items from a decision list, ignoring nested sub-lists */
 function extractOptionsFromList(container: HTMLElement): ExtractedOption[] {
   const options: ExtractedOption[] = [];
-  const listItems = container.querySelectorAll('li');
+  const directChildren = Array.from(container.children ?? []).filter((el): el is HTMLElement => el.tagName === 'LI');
+  const listItems: HTMLElement[] =
+    directChildren.length > 0
+      ? directChildren
+      : Array.from(container.querySelectorAll<HTMLElement>('li'));
 
-  if (listItems.length > 0) {
-    for (let i = 0; i < listItems.length; i++) {
-      const li = listItems[i];
-      if (!li) continue;
-      const text = (li.textContent ?? '').trim();
-      if (!text) continue;
-
-      // Extract title: up to first colon, dash, or 60 chars
-      const m = text.match(/^([0-9]+[、.．:]\s*)?(.*?)(?:[：:—\-·]|\n|$)/);
-      const num = m?.[1]?.trim() ?? `${i + 1}.`;
-      let title = m?.[2]?.trim() || text.slice(0, 50);
-      if (title.length > 40) title = title.slice(0, 40) + '…';
-
-      options.push({
-        num,
-        title,
-        fullText: text,
-      });
+  for (let i = 0; i < listItems.length; i++) {
+    const li = listItems[i];
+    if (!li) continue;
+    let rawText = li.textContent ?? '';
+    if (typeof li.cloneNode === 'function') {
+      const clone = li.cloneNode(true) as HTMLElement;
+      if (typeof clone.querySelectorAll === 'function') {
+        clone.querySelectorAll('ul, ol').forEach((sub) => sub.remove());
+      }
+      rawText = clone.textContent ?? '';
     }
+    const text = rawText.trim();
+    if (!text) continue;
+
+    // Extract title: avoid splitting on timestamps (e.g. 09:44) or in-word hyphens (e.g. Wi-Fi)
+    const m = text.match(/^([0-9]+[、.．:]\s*)?(.*?)(?:[：—·]|:(?!\d)|\s-\s|\n|$)/);
+    const num = m?.[1]?.trim() ?? `${i + 1}.`;
+    let title = m?.[2]?.trim() || text.slice(0, 50);
+    if (title.length > 40) title = title.slice(0, 40) + '…';
+
+    options.push({
+      num,
+      title,
+      fullText: text,
+    });
   }
 
   return options;
 }
 
+function isFullDom(): boolean {
+  return typeof document !== 'undefined' && (document as { nodeType?: number }).nodeType === 9;
+}
+
+function isConversationMarkdownContainer(el: HTMLElement): boolean {
+  if (typeof el.closest === 'function' && el.closest(NON_CONVERSATION_ANCESTOR_SELECTOR) !== null) {
+    return false;
+  }
+  return true;
+}
+
+function collectConversationContainersFromMutations(mutations: readonly MutationRecord[]): HTMLElement[] {
+  const found = new Set<HTMLElement>();
+  const considerNode = (node: Node | null | undefined): void => {
+    if (!node) return;
+    const el: Element | null =
+      node.nodeType === 1
+        ? (node as Element)
+        : (node.parentElement ?? null);
+    if (!el) return;
+    if (typeof el.closest === 'function') {
+      const enclosing = el.closest(CONVERSATION_MARKDOWN_SELECTOR) as HTMLElement | null;
+      if (enclosing && isConversationMarkdownContainer(enclosing)) {
+        found.add(enclosing);
+      }
+    }
+    if (typeof el.querySelectorAll === 'function') {
+      for (const desc of Array.from(el.querySelectorAll<HTMLElement>(CONVERSATION_MARKDOWN_SELECTOR))) {
+        if (isConversationMarkdownContainer(desc)) found.add(desc);
+      }
+    }
+  };
+
+  for (const record of mutations) {
+    considerNode(record.target);
+    if (record.addedNodes) {
+      for (const added of Array.from(record.addedNodes)) {
+        considerNode(added);
+      }
+    }
+  }
+  return Array.from(found);
+}
+
 /**
- * Scan DOM for decision prompts and mount interactive choice chips.
+ * Scan conversation Markdown containers for decision prompts and `[1][2][3]` ask-lists.
  *
  * IDEMPOTENCE (incident 2026-10-23 — "scroll back and forth = insane flashing"):
  * DSH renders these containers inside a TanStack-Virtual list with dynamic
@@ -180,49 +223,77 @@ function extractOptionsFromList(container: HTMLElement): ExtractedOption[] {
  * (dropping the per-HEADING guard) and this scanner injected the toolbar
  * again — growth on every scroll pass, i.e. a flashing flywheel.
  *
- * Two independent guards now make injection strictly once-per-container:
- *   1. `data-agy-decisions-scanned` on the container, written on EVERY pass
- *      (it used to be read here but never assigned anywhere in the codebase),
- *   2. "a toolbar already exists in this container" — survives React
- *      rebuilding the heading nodes during a virtualizer remount.
+ * Scope is strictly restricted to conversation Markdown containers
+ * (`div[class*="_markdown_"], [data-markdown-variant]`) outside settings/dialogs/nav.
  */
-export function scanAndEnhanceDecisions(): void {
+export function scanAndEnhanceDecisions(
+  targets?: Iterable<HTMLElement>,
+  opts?: { forceAskCheck?: boolean },
+): void {
   if (typeof document === 'undefined') return;
   if (isInteractionLocked()) return;
 
-  const markdownContainers = document.querySelectorAll<HTMLElement>(
-    'div[class*="_markdown_"], [data-markdown-variant]',
-  );
+  const markdownContainers = targets
+    ? Array.from(targets).filter((c) => c && c.isConnected !== false && isConversationMarkdownContainer(c))
+    : Array.from(document.querySelectorAll<HTMLElement>(CONVERSATION_MARKDOWN_SELECTOR)).filter(
+        isConversationMarkdownContainer,
+      );
+
   for (let i = 0; i < markdownContainers.length; i++) {
     const container = markdownContainers[i];
     if (!container) continue;
 
-    // A previous pass (or the host's own snapshot) already injected a toolbar
-    // into this container. Mark and skip: never inject a duplicate.
-    if (container.querySelector('.agy-decision-container')) {
-      container.dataset.agyDecisionsScanned = 'true';
-      continue;
-    }
-
-    // Track text length fingerprint so streaming messages are re-checked as new
-    // sections arrive, while idle containers short-circuit in O(1).
+    // Track text length fingerprint so idle non-asklist containers short-circuit in O(1),
+    // while active ask-list containers still re-check when React replaces nodes at identical length.
     const fp = String((container.textContent ?? '').length);
-    if (container.dataset.agyDecisionsScanned === 'true' && container.dataset.agyDecisionsFp === fp) {
+    const askNeedsRefresh =
+      isFullDom() && (opts?.forceAskCheck === true || needsAskListRefresh(container));
+    if (!askNeedsRefresh && container.dataset.agyDecisionsScanned === 'true' && container.dataset.agyDecisionsFp === fp) {
       continue;
     }
 
     // Mark BEFORE mutating so a self-triggered re-scan short-circuits above.
     container.dataset.agyDecisionsFp = fp;
 
-    // Check headings (h2, h3, h4, or strong paragraphs)
-    const headings = container.querySelectorAll<HTMLElement>('h2, h3, h4, p > strong');
-    let attachedAny = false;
+    // Enhance Markdown `[1][2][3]` interactive ask-lists owned by this container first.
+    const askMutated = enhanceBracketedAskLists(container);
+
+    // A previous pass (or virtualizer snapshot) already injected a chip toolbar into this
+    // container: never duplicate on virtualizer remount.
+    const existingDecisionBox = container.querySelector('.agy-decision-container');
+    if (
+      existingDecisionBox &&
+      belongsToMarkdownContainer(existingDecisionBox as HTMLElement, container) &&
+      container.dataset.agyDecisionsScanned !== 'true'
+    ) {
+      container.dataset.agyDecisionsScanned = 'true';
+      if (askMutated) container.dataset.agyDecisionsFp = String((container.textContent ?? '').length);
+      continue;
+    }
+
+    // Check headings (h2, h3, h4, p > strong; plus natural prompt paragraphs in full DOM)
+    const headingSelector = isFullDom() ? 'h2, h3, h4, p > strong, p' : 'h2, h3, h4, p > strong';
+    const headings = container.querySelectorAll<HTMLElement>(headingSelector);
+    let attachedAny = askMutated;
     for (let j = 0; j < headings.length; j++) {
       const heading = headings[j];
-      if (!heading || heading.dataset.agyDecisionAttached === 'true') continue;
+      if (!heading) continue;
+      if (!belongsToMarkdownContainer(heading, container)) continue;
+      if (
+        typeof heading.closest === 'function' &&
+        heading.closest(`pre, code, .agy-decision-container, .agy-asklist, ${NON_CONVERSATION_ANCESTOR_SELECTOR}`)
+      ) {
+        continue;
+      }
 
       const headingText = (heading.textContent ?? '').trim();
-      if (!DECISION_HEADER_REGEX.test(headingText)) continue;
+      if (!headingText) continue;
+      const isPlainPara = heading.tagName === 'P';
+      if (isPlainPara) {
+        if (!PROMPT_PARA_DECISION_RE.test(headingText)) continue;
+      } else if (!DECISION_HEADER_REGEX.test(headingText)) {
+        continue;
+      }
 
       // For `p > strong`, the following list is a sibling of `<p>`, not `<strong>`.
       const blockAnchor = heading.tagName === 'STRONG' && heading.parentElement?.tagName === 'P'
@@ -231,20 +302,39 @@ export function scanAndEnhanceDecisions(): void {
       let sibling = blockAnchor.nextElementSibling;
       let targetList: HTMLElement | null = null;
       while (sibling) {
-        if (sibling.tagName === 'OL' || sibling.tagName === 'UL') {
+        if (sibling.tagName === 'OL' || (!isPlainPara && sibling.tagName === 'UL')) {
           targetList = sibling as HTMLElement;
           break;
         }
-        if (/^H[1-4]$/.test(sibling.tagName)) break; // hit another heading
+        if (isPlainPara || /^H[1-4]$/.test(sibling.tagName)) break; // hit another heading
         sibling = sibling.nextElementSibling;
       }
 
-      if (!targetList) continue;
+      if (!targetList || targetList.dataset?.agyAsklistEnhanced === 'true') continue;
+      if (!belongsToMarkdownContainer(targetList, container)) continue;
+      if (
+        typeof targetList.closest === 'function' &&
+        targetList.closest(`pre, code, ${NON_CONVERSATION_ANCESTOR_SELECTOR}`)
+      ) {
+        continue;
+      }
 
       const options = extractOptionsFromList(targetList);
-      if (options.length === 0) continue;
+      if (options.length === 0 || (isPlainPara && (options.length < 2 || options.length > 6))) continue;
+
+      const nextSib = targetList.nextElementSibling as HTMLElement | null;
+      const hasCardAfter = Boolean(nextSib && nextSib.className?.includes('agy-decision-container'));
+      const prevCount = Number(targetList.dataset?.agyDecisionCount || '0');
+      if (hasCardAfter && (prevCount === options.length || prevCount === 0)) {
+        heading.dataset.agyDecisionAttached = 'true';
+        continue;
+      }
+      if (hasCardAfter && nextSib && typeof nextSib.remove === 'function') {
+        nextSib.remove();
+      }
 
       heading.dataset.agyDecisionAttached = 'true';
+      if (targetList.dataset) targetList.dataset.agyDecisionCount = String(options.length);
       attachedAny = true;
 
       // Build decision chip toolbar
@@ -285,7 +375,11 @@ export function scanAndEnhanceDecisions(): void {
           insertTextIntoChatComposer(insertPayload);
 
           chip.classList.add('selected');
-          setTimeout(() => chip.classList.remove('selected'), 1200);
+          const timer = setTimeout(() => {
+            activeChipTimers.delete(timer);
+            if (chip.isConnected) chip.classList.remove('selected');
+          }, 1200);
+          activeChipTimers.add(timer);
         };
 
         chips.appendChild(chip);
@@ -304,6 +398,8 @@ export function scanAndEnhanceDecisions(): void {
 let decisionChipsDispose: (() => void) | null = null;
 let decisionScanTimer: ReturnType<typeof setTimeout> | null = null;
 let unbindDecisionSettle: (() => void) | null = null;
+const pendingContainers = new Set<HTMLElement>();
+let pendingFullScan = false;
 
 function scheduleDecisionScan(delayMs = 100): void {
   if (isInteractionLocked()) return;
@@ -311,8 +407,24 @@ function scheduleDecisionScan(delayMs = 100): void {
   decisionScanTimer = setTimeout(() => {
     decisionScanTimer = null;
     if (isInteractionLocked()) return;
-    scanAndEnhanceDecisions();
+    if (pendingFullScan) {
+      pendingFullScan = false;
+      pendingContainers.clear();
+      scanAndEnhanceDecisions();
+      return;
+    }
+    if (pendingContainers.size === 0) return;
+    const batch = Array.from(pendingContainers);
+    pendingContainers.clear();
+    scanAndEnhanceDecisions(batch, { forceAskCheck: true });
   }, delayMs);
+}
+
+function handleBodyMutations(mutations: readonly MutationRecord[]): void {
+  const affected = collectConversationContainersFromMutations(mutations);
+  if (affected.length === 0) return;
+  for (const c of affected) pendingContainers.add(c);
+  scheduleDecisionScan(100);
 }
 
 /** Chip copy: localized through the shared bridge (issue #153). */
@@ -320,7 +432,7 @@ const COPY = {
   quickFill: () => translateOr('decision.quickFill', '💬 Click an option to fill it in:'),
   insertTooltip: (text: string) => translateOr('decision.insertTooltip', 'Insert: {text}', { text }),
   insertPayload: (choice: string) => translateOr('decision.insertPayload', 'I choose {choice}', { choice }),
-}
+};
 
 export function installDecisionChips(): () => void {
   if (typeof window === 'undefined' || typeof document === 'undefined') return () => {};
@@ -330,11 +442,12 @@ export function installDecisionChips(): () => void {
   injectStyles();
 
   const unbindBody = observeBodyMutations(
-    () => scheduleDecisionScan(100),
+    (mutations) => handleBodyMutations(mutations),
     () => scanAndEnhanceDecisions(),
   );
 
   unbindDecisionSettle = onScrollSettle(() => {
+    pendingFullScan = true;
     scheduleDecisionScan(200);
   });
 
@@ -348,6 +461,11 @@ export function installDecisionChips(): () => void {
       clearTimeout(decisionScanTimer);
       decisionScanTimer = null;
     }
+    pendingContainers.clear();
+    pendingFullScan = false;
+    clearChipTimers();
+    clearAskListTimers();
+    cancelPendingComposerSubmits();
     if (decisionChipsDispose === dispose) decisionChipsDispose = null;
   };
   decisionChipsDispose = dispose;

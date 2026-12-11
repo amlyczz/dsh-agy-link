@@ -1,6 +1,10 @@
 // Interactive ask_question card body.
 
-import { insertTextIntoChatComposer } from '../decisions.ts';
+import {
+	hasComposerDraft,
+	insertTextIntoChatComposer,
+	isComposerSubmitInFlight,
+} from '../decisions-composer.ts';
 import { cls } from './format.ts';
 import { hx, react } from './runtime.ts';
 import type { MirrorCardModel } from './types.ts';
@@ -40,17 +44,117 @@ function initialSelectionsFromOutput(
 	return seeded;
 }
 
-export function QuestionCardBody({ model }: { model: MirrorCardModel }): unknown {
-	const h = hx;
+const MAX_SELECTION_CACHE_ENTRIES = 32;
+const questionSelectionCache = new Map<string, Record<number, Set<string>>>();
+
+function cloneSelectionMap(src?: Record<number, Set<string>>): Record<number, Set<string>> {
+	const out: Record<number, Set<string>> = {};
+	if (!src) return out;
+	for (const [k, v] of Object.entries(src)) {
+		out[Number(k)] = new Set(v);
+	}
+	return out;
+}
+
+function hasAnySelection(map?: Record<number, Set<string>>): boolean {
+	if (!map) return false;
+	return Object.values(map).some((s) => s.size > 0);
+}
+
+function getCachedSelection(key: string): Record<number, Set<string>> | undefined {
+	const existing = questionSelectionCache.get(key);
+	if (!existing) return undefined;
+	// Refresh recency for bounded LRU eviction.
+	questionSelectionCache.delete(key);
+	questionSelectionCache.set(key, existing);
+	return existing;
+}
+
+function setCachedSelection(key: string, value: Record<number, Set<string>>): void {
+	if (questionSelectionCache.has(key)) {
+		questionSelectionCache.delete(key);
+	}
+	questionSelectionCache.set(key, cloneSelectionMap(value));
+	while (questionSelectionCache.size > MAX_SELECTION_CACHE_ENTRIES) {
+		const oldestKey = questionSelectionCache.keys().next().value;
+		if (oldestKey === undefined) break;
+		questionSelectionCache.delete(oldestKey);
+	}
+}
+
+/** Test & lifecycle helper: clear cached question-card selections. */
+export function clearQuestionSelectionCache(): void {
+	questionSelectionCache.clear();
+}
+
+/** Test seam: current number of cached question-card entries. */
+export function questionSelectionCacheSizeForTest(): number {
+	return questionSelectionCache.size;
+}
+
+function buildFallbackCacheKey(model: MirrorCardModel): string {
 	const questions = model.questions ?? [];
-	const [selectedMap, setSelectedMap] = react().useState<Record<number, Set<string>>>(
-		initialSelectionsFromOutput(questions, model.output),
-	);
-	const [inserted, setInserted] = react().useState(false);
+	const parts = questions.map((q) => {
+		const qText = q?.question ?? '';
+		const opts = (q?.options ?? []).join('\u001f');
+		const multi = q?.is_multi_select === true ? '1' : '0';
+		return `${qText}\u001e${multi}\u001e${opts}`;
+	});
+	return `q:${model.title ?? ''}:${parts.join('\u001d')}`;
+}
+
+export function QuestionCardBody({ model, cardKey }: { model: MirrorCardModel; cardKey?: string }): unknown {
+	const h = hx;
+	const R = react();
+	const questions = model.questions ?? [];
+	const cacheKey = cardKey || buildFallbackCacheKey(model);
+
+	const readInitialSelection = (): Record<number, Set<string>> => {
+		const authoritative = initialSelectionsFromOutput(questions, model.output);
+		if (hasAnySelection(authoritative)) return authoritative;
+		if ((model.output ?? '').trim() !== '') return {};
+		const cached = getCachedSelection(cacheKey);
+		return cached && hasAnySelection(cached) ? cloneSelectionMap(cached) : {};
+	};
+
+	const [selectedMap, setSelectedMap] = R.useState<Record<number, Set<string>>>(readInitialSelection());
+	const [inserted, setInserted] = R.useState(false);
+	const [submitted, setSubmitted] = R.useState(false);
+	const [submitting, setSubmitting] = R.useState(false);
+	const [life] = R.useState<{
+		mounted: boolean;
+		submitting: boolean;
+		timers: Set<ReturnType<typeof setTimeout>>;
+	}>({ mounted: true, submitting: false, timers: new Set() });
+
+	R.useEffect?.(() => {
+		life.mounted = true;
+		return () => {
+			life.mounted = false;
+			for (const t of life.timers) clearTimeout(t);
+			life.timers.clear();
+		};
+	}, [life]);
+
+	// Authoritative model.output always supersedes any cached local draft selection.
+	R.useEffect?.(() => {
+		const rawOutput = (model.output ?? '').trim();
+		if (rawOutput === '') return;
+		questionSelectionCache.delete(cacheKey);
+		setSelectedMap(initialSelectionsFromOutput(questions, model.output));
+	}, [model.output, cacheKey]);
+
+	const scheduleReset = (setter: (v: boolean) => void, delayMs: number): void => {
+		const t = setTimeout(() => {
+			life.timers.delete(t);
+			if (life.mounted) setter(false);
+		}, delayMs);
+		life.timers.add(t);
+	};
 
 	const toggleOption = (qIdx: number, opt: string, isMulti?: boolean) => {
 		setSelectedMap((prev) => {
-			const next = { ...prev };
+			const next = cloneSelectionMap(prev);
 			const current = new Set(next[qIdx] ?? []);
 			if (isMulti) {
 				if (current.has(opt)) current.delete(opt);
@@ -60,23 +164,63 @@ export function QuestionCardBody({ model }: { model: MirrorCardModel }): unknown
 				current.add(opt);
 			}
 			next[qIdx] = current;
+			if ((model.output ?? '').trim() === '') {
+				setCachedSelection(cacheKey, next);
+			}
 			return next;
 		});
 	};
 
-	const onInsert = () => {
+	const buildAnswerPayload = (): string => {
 		const parts: string[] = [];
 		for (let i = 0; i < questions.length; i++) {
 			const sel = Array.from(selectedMap[i] ?? []);
 			if (sel.length > 0) {
-				parts.push(sel.join('; '));
+				parts.push(questions.length > 1 ? `${i + 1}. ${sel.join('; ')}` : sel.join('; '));
 			}
 		}
-		if (parts.length > 0) {
-			const text = parts.join('\n');
-			insertTextIntoChatComposer(text);
+		return parts.join('\n');
+	};
+
+	const onInsert = (autoSubmit: boolean) => {
+		const payload = buildAnswerPayload();
+		if (!payload) return;
+
+		if (autoSubmit) {
+			if (life.submitting || isComposerSubmitInFlight()) return;
+			// Preserve an existing composer draft instead of silently overwriting it.
+			if (hasComposerDraft()) {
+				if (insertTextIntoChatComposer(payload, { replace: false, autoSubmit: false })) {
+					setInserted(true);
+					scheduleReset(setInserted, 1500);
+				}
+				return;
+			}
+			life.submitting = true;
+			setSubmitting(true);
+			const scheduled = insertTextIntoChatComposer(payload, {
+				replace: true,
+				autoSubmit: true,
+				onSubmitResult: (sent) => {
+					life.submitting = false;
+					if (!life.mounted) return;
+					setSubmitting(false);
+					if (sent) {
+						setSubmitted(true);
+						scheduleReset(setSubmitted, 1800);
+					}
+				},
+			});
+			if (!scheduled) {
+				life.submitting = false;
+				setSubmitting(false);
+			}
+			return;
+		}
+
+		if (insertTextIntoChatComposer(payload, { replace: false, autoSubmit: false })) {
 			setInserted(true);
-			setTimeout(() => setInserted(false), 1500);
+			scheduleReset(setInserted, 1500);
 		}
 	};
 
@@ -93,8 +237,11 @@ export function QuestionCardBody({ model }: { model: MirrorCardModel }): unknown
 			return h('button', {
 				key: 'opt-' + oIdx,
 				type: 'button',
+				role: isMulti ? 'checkbox' : 'radio',
+				'aria-checked': isChecked ? 'true' : 'false',
 				className: cls('agy-tv-q-opt', isChecked && 'selected'),
-				onClick: (e: { stopPropagation: () => void }) => {
+				onClick: (e: { preventDefault?: () => void; stopPropagation: () => void }) => {
+					e.preventDefault?.();
 					e.stopPropagation();
 					toggleOption(i, opt, isMulti);
 				},
@@ -110,25 +257,47 @@ export function QuestionCardBody({ model }: { model: MirrorCardModel }): unknown
 		));
 	}
 
-	const hasSelection = Object.values(selectedMap).some((s) => s.size > 0);
+	const hasSelection = hasAnySelection(selectedMap);
 
-	return h('div', { className: 'agy-tv-question-wrap' },
+	return h('div', {
+		className: 'agy-tv-question-wrap',
+		onClick: (e: { stopPropagation: () => void }) => e.stopPropagation(),
+	},
 		...qNodes,
 		h('div', { className: 'agy-tv-q-footer' },
-			h('button', {
-				type: 'button',
-				className: cls('agy-tv-q-insert-btn', hasSelection && 'active'),
-				disabled: !hasSelection,
-				onClick: (e: { stopPropagation: () => void }) => {
-					e.stopPropagation();
-					onInsert();
+			h('div', { style: { display: 'flex', gap: '8px', flexWrap: 'wrap' } },
+				h('button', {
+					type: 'button',
+					className: cls('agy-tv-q-submit-btn', 'agy-tv-q-action-btn', hasSelection && 'active'),
+					disabled: !hasSelection || submitting,
+					onClick: (e: { preventDefault?: () => void; stopPropagation: () => void }) => {
+						e.preventDefault?.();
+						e.stopPropagation();
+						onInsert(true);
+					},
 				},
-			},
-				inserted
-					? translateOr('question.inserted', '✓ Inserted into the chat')
-					: translateOr('question.insert', '💬 Insert into the chat')
+					submitted
+						? translateOr('question.submitted', '✓ Submitted')
+						: translateOr('question.submit', '✓ Submit answer')
+				),
+				h('button', {
+					type: 'button',
+					className: cls('agy-tv-q-insert-btn', hasSelection && 'active'),
+					disabled: !hasSelection || submitting,
+					onClick: (e: { preventDefault?: () => void; stopPropagation: () => void }) => {
+						e.preventDefault?.();
+						e.stopPropagation();
+						onInsert(false);
+					},
+				},
+					inserted
+						? translateOr('question.inserted', '✓ Inserted into the chat')
+						: translateOr('question.insert', '💬 Insert into the chat')
+				),
 			),
-			model.output ? h('div', { className: 'agy-tv-q-answered' }, translateOr('question.recorded', 'Recorded: {value}', { value: String(model.output) })) : null
+			model.output
+				? h('div', { className: 'agy-tv-q-answered', role: 'status', 'aria-live': 'polite' }, translateOr('question.recorded', 'Recorded: {value}', { value: String(model.output) }))
+				: null
 		)
 	);
 }
