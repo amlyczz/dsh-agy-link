@@ -7,7 +7,7 @@ import { resolve } from 'node:path'
 import { resolveConfig } from '../../src/common/config.ts'
 import { BridgeSteps } from '../../src/host/bridge-steps.ts'
 import { acpMcpServer, mcpServerKey, startMcpBridge, type McpBridge } from '../../src/host/mcp-bridge.ts'
-import { AGY_MCP_SAFE_TOKEN_BUDGET, estimateMcpToolsTokens, estimateToolWireBytes, prepareMcpTools, type McpToolDef } from '../../src/host/mcp-schema.ts'
+import { AGY_MCP_EAGER_TOKEN_BUDGET, estimateMcpToolsTokens, estimateToolWireBytes, prepareMcpTools, type McpToolDef } from '../../src/host/mcp-schema.ts'
 import { createLazyMcpCapability, supportsLazyMcpTools } from '../../src/host/mcp-toolbox.ts'
 import { validateConfigValue } from '../../src/transport/http/routes/config.ts'
 
@@ -75,10 +75,10 @@ describe('mcpAlwaysLoadMaxBytes opt-in cap', () => {
     assert.notEqual(validateConfigValue('mcpAlwaysLoadMaxBytes', '600'), null)
   })
 
-  it('keeps DSH tools eager when the per-tool cap is off and defers oversized tools when it is on', () => {
+  it('keeps opted-in and frequently used tools eager when the per-tool cap is off and defers oversized tools when it is on', () => {
     const small: McpToolDef = {
-      name: 'custom_small',
-      dshName: 'custom_small',
+      name: 'grep',
+      dshName: 'grep',
       description: 'Read working directory',
       inputSchema: { type: 'object', properties: {} },
     }
@@ -109,7 +109,7 @@ describe('mcpAlwaysLoadMaxBytes opt-in cap', () => {
     assert.equal(capped[1]?._meta?.customFlag, 'keep-me')
   })
 
-  it('lists and calls all admitted tools through stdio when the eager budget is exceeded', async () => {
+  it('lists the complete large catalog and calls deferred tools through stdio', async () => {
     let cap = 0
     const steps = new BridgeSteps()
     const agent = { session: { id: 'cap-e2e' } }
@@ -121,6 +121,9 @@ describe('mcpAlwaysLoadMaxBytes opt-in cap', () => {
       { name: 'read', description: 'Read file', parameters: { type: 'object', properties: { path: { type: 'string' } } } },
       { name: 'run_code', description: 'Execute TS ' + 'y'.repeat(1600), parameters: { type: 'object', properties: { code: { type: 'string' } } } },
       { name: 'bash', description: 'Run a shell command', parameters: { type: 'object', properties: {} } },
+      { name: 'write', description: 'Write a file', parameters: {
+        type: 'object', properties: { path: { type: 'string', description: 'Workspace path' } }, required: ['path'],
+      } },
       { name: 'send_message', description: 'Send a message', parameters: { type: 'object', properties: {} } },
       ...Array.from({ length: 233 }, (_, i) => ({
         name: 'plugin_tool_' + i,
@@ -154,13 +157,13 @@ describe('mcpAlwaysLoadMaxBytes opt-in cap', () => {
         const uncapped = (await rpc('tools/list')).result?.tools ?? []
         assert.deepEqual(uncapped.map(t => t.name), schemas.map(t => t.name))
         const eager = uncapped.filter(alwaysLoad)
-        assert.deepEqual(eager.slice(0, 4).map(t => t.name), ['read', 'run_code', 'bash', 'send_message'])
-        assert.ok(eager.some(t => t.name.startsWith('plugin_tool_')))
-        assert.ok(estimateMcpToolsTokens(eager) <= AGY_MCP_SAFE_TOKEN_BUDGET)
-        const brief = uncapped.at(-1)!
+        assert.deepEqual(eager.map(t => t.name), ['read', 'run_code', 'send_message'])
+        assert.deepEqual(uncapped.map(t => t.inputSchema), schemas.map(s => s.parameters))
+        assert.ok(estimateMcpToolsTokens(eager) <= AGY_MCP_EAGER_TOKEN_BUDGET)
+        const brief = uncapped.find(t => t.name === 'update_team_brief')!
         assert.equal(brief.description, 'Update the team brief')
         assert.deepEqual(brief.inputSchema, schemas.at(-1)!.parameters)
-        for (const [name, args] of [['send_message', { message: 'hello' }], ['update_team_brief', { brief: 'done' }]]) {
+        for (const [name, args] of [['bash', {}], ['write', { path: 'note.txt' }], ['send_message', { message: 'hello' }], ['update_team_brief', { brief: 'done' }]]) {
           const response = await rpc('tools/call', { name, arguments: args })
           assert.deepEqual(response.result?.content, [{ type: 'text', text: name }])
         }
@@ -251,8 +254,8 @@ it('keeps native preload bytes stable as a large external MCP catalog changes', 
     const baseline = await list()
     assert.deepEqual(baseline.map(tool => tool.name), native.map(tool => tool.name))
     assert.deepEqual(baseline.map(tool => tool.inputSchema), native.map(tool => tool.parameters))
-    assert.ok(baseline.every(alwaysLoad))
-    const preloadBytes = Buffer.from(JSON.stringify(baseline))
+    assert.deepEqual(baseline.filter(alwaysLoad).map(t => t.name), ['send_message', 'tool_search'])
+    const preloadBytes = Buffer.from(JSON.stringify(baseline.filter(alwaysLoad)))
 
     schemas = [native[0]!, ...external.slice(0, 75), ...native.slice(1), ...external.slice(75)]
     const mixed = await list()
@@ -361,7 +364,7 @@ it('cold start skips unbound routes and shares the version probe across first to
     assert.equal(response.status, 200)
     const { tools, epoch } = await response.json() as { tools: McpToolDef[]; epoch: number }
     assert.deepEqual(tools.map(tool => tool.dshName), (i === 0 ? replacement : expected).map(tool => tool.name))
-    assert.deepEqual(tools.filter(alwaysLoad).map(tool => tool.dshName), i === 0 ? ['send_message', 'new_step_tool'] : ['send_message'])
+    assert.deepEqual(tools.filter(alwaysLoad).map(tool => tool.dshName), ['send_message'])
     assert.equal(epoch, i === 0 ? 1 : 0)
     assert.deepEqual(tools[150]!.inputSchema, expected[150]!.parameters)
   }
@@ -423,17 +426,14 @@ for (const [mode, entryNames] of [
   ['PTC', ['run_code', 'send_message']],
   ['Deferred', ['tool_search', 'defer_execute_tool', 'send_message']],
 ] as const) {
-  it(`${mode} compacts and backfills native eager tools without changing external schemas`, async t => {
+  it(`${mode} keeps full native and external schemas across toolset changes`, async t => {
     const entries = entryNames.map(name => schema(name))
     const verbose = '详细说明。'.repeat(6_000)
-    const pluginCompact = schema('update_team_charter', 'Update charter', verbose)
-    const pluginOriginal = schema('team_schedule_create', 's'.repeat(7_000), 'Plan mode')
+    const write = schema('write', 'Write a file', verbose)
+    const grep = schema('grep', 'Search the workspace', verbose)
     const external = schema('mcp__ext__verbose', 'External tool', verbose)
-    const large = schema('plugin_large', 'L'.repeat(51_000), 'Keep this argument description')
-    const fill = schema('plugin_fill', 'f'.repeat(30_000), 'Fill mode')
-    const tail = schema('plugin_tail', 'T'.repeat(24_000), 'Full tail schema')
-    const small = schema('plugin_small')
-    let schemas = [external, pluginCompact, ...entries]
+    const common = [external, write, ...entries]
+    let schemas = common
     const executions: Array<{ name: string; arguments: string }> = []
     const agent = { session: { id: 'mode-test' } }
     const signal = new AbortController().signal
@@ -458,22 +458,16 @@ for (const [mode, entryNames] of [
       assert.equal(res.status, 200)
       const { tools } = await res.json() as { tools: McpToolDef[] }
       assert.deepEqual(tools.map(tool => tool.dshName), schemas.map(tool => tool.name))
-      assert.ok(estimateMcpToolsTokens(tools.filter(alwaysLoad)) <= AGY_MCP_SAFE_TOKEN_BUDGET)
+      assert.deepEqual(tools.map(tool => tool.inputSchema), schemas.map(tool => tool.parameters))
+      assert.deepEqual(tools.map(tool => tool.description), schemas.map(tool => tool.description))
+      assert.ok(estimateMcpToolsTokens(tools.filter(alwaysLoad)) <= AGY_MCP_EAGER_TOKEN_BUDGET)
       return tools
     }
-    const light = await list()
-    assert.deepEqual(light.filter(alwaysLoad).map(tool => tool.dshName), [pluginCompact.name, ...entryNames])
-    assert.deepEqual(light[0]!.inputSchema, external.parameters)
-    assert.deepEqual(light[1]!.inputSchema, { type: 'object', properties: { mode: { type: 'string', enum: ['fast', 'slow'] } }, required: ['mode'] })
+    assert.deepEqual((await list()).filter(alwaysLoad).map(t => t.dshName), [...entryNames])
 
-    schemas = [external, pluginCompact, pluginOriginal, large, fill, tail, small, ...entries]
-    const pressured = await list()
-    assert.deepEqual(pressured.filter(alwaysLoad).map(tool => tool.dshName),
-      [pluginCompact.name, pluginOriginal.name, fill.name, small.name, ...entryNames])
-    assert.deepEqual(pressured[0]!.inputSchema, external.parameters)
-    assert.deepEqual(pressured[1]!.inputSchema, light[1]!.inputSchema, 'compact schema fits when the original does not')
-    assert.deepEqual(pressured[2]!.inputSchema, pluginOriginal.parameters, 'keep full schema for tools that fit')
-    assert.deepEqual(pressured[5]!.inputSchema, tail.parameters, 'deferred native tools retain their full schemas')
+    // An oversized default-eager tool defers intact; the later smaller entries still fit.
+    schemas = [grep, ...common]
+    assert.deepEqual((await list()).filter(alwaysLoad).map(t => t.dshName), [...entryNames])
     const call = await fetch(bridge.url + '/call', {
       method: 'POST', headers, body: JSON.stringify({ dshName: external.name, arguments: { mode: 'fast' } }),
     })

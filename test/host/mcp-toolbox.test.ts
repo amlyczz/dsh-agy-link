@@ -1,6 +1,7 @@
 import assert from 'node:assert/strict'
 import { describe, test } from 'node:test'
 import {
+  DEFAULT_EAGER_MCP_TOKEN_BUDGET,
   DEFAULT_MCP_TOKEN_BUDGET,
   LAZY_MCP_PROBE_TIMEOUT_MS,
   MIN_LAZY_MCP_AGY_VERSION,
@@ -11,7 +12,7 @@ import {
   fitMcpToolboxOverflow,
   isCoreMcpTool,
   isEssentialMcpTool,
-  isExternalMcpTool,
+  isDefaultEagerMcpTool,
   supportsLazyMcpTools,
 } from '../../src/host/mcp-toolbox.ts'
 
@@ -147,10 +148,21 @@ describe('MCP eager toolbox budget', () => {
     }
   })
 
-  test('identifies external MCP tools by the original namespace after name projection', () => {
-    assert.equal(isExternalMcpTool({ ...tool('compressed', 1), dshName: 'mcp__search__find' }), true)
-    assert.equal(isExternalMcpTool({ ...tool('mcp__projected__find', 1), dshName: 'local_find' }), false)
-    assert.equal(isExternalMcpTool(tool('mcp_search', 1)), false)
+  test('mode entry points are selected before generic essentials under tight eager budget', () => {
+    const tools = [tool('web_search', 130), tool('read', 130), tool('run_code', 130)]
+    const budget = estimateMcpToolsTokens([tools[2]!])
+    const eager = fitMcpEagerTools(tools, budget)
+    assert.deepEqual(eager.map(t => t.name), ['run_code'])
+    assert.ok(estimateMcpToolsTokens(eager) <= budget)
+  })
+
+  test('default preload uses exact original DSH names across tool name projection', () => {
+    for (const name of ['run_code', 'tool_search', 'defer_execute_tool', 'read', 'grep', 'send_message']) {
+      assert.equal(isDefaultEagerMcpTool({ ...tool('projected', 1), dshName: name }), true)
+    }
+    for (const name of ['write', 'bash', 'edit', 'mcp__search__read', 'tool_search_plugin']) {
+      assert.equal(isDefaultEagerMcpTool({ ...tool('read', 1), dshName: name }), false)
+    }
   })
 
   test('legacy overflow removes the largest non-core tool before dropping to essentials', () => {
@@ -161,7 +173,9 @@ describe('MCP eager toolbox budget', () => {
     assert.throws(() => fitMcpToolboxOverflow(tools, 1), { code: 'AGY_MCP_BUDGET_EXCEEDED' })
   })
 
-  test('the default budget stays below the agy 20k hard ceiling', () => {
+  test('legacy and eager budgets stay orthogonal and below AGY ceilings', () => {
     assert.ok(DEFAULT_MCP_TOKEN_BUDGET < 20_000)
+    assert.ok(DEFAULT_EAGER_MCP_TOKEN_BUDGET <= 1_500)
+    assert.ok(DEFAULT_EAGER_MCP_TOKEN_BUDGET < DEFAULT_MCP_TOKEN_BUDGET)
   })
 })
