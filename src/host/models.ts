@@ -8,19 +8,23 @@ import { accountHasArgon, isArgonModel } from '../common/pool-types.ts'
 import { isAccountCriticalAuth } from '../common/quota-bench.ts'
 import { staggerJitterMs } from '../domain/quota/identity.ts'
 import type { AccountPoolManager } from './pool.ts'
-import { normalizeEfforts } from '../common/reasoning.ts'
 import {
   buildFallbackCatalog,
   foldEfforts,
   isPlaceholderModelName,
   isUnauthenticatedModelsFallback,
   parseModelsOutput,
-  sameCatalogEntry,
-  sanitizeCatalogEntries,
   type Catalog,
   type CatalogEntry,
   type RawModel,
 } from '../domain/models/parse.ts'
+import {
+  mergeAcpCatalogEntries,
+  mergeDiscoveredCatalog,
+  sanitizePersistedCatalog,
+  upgradeCatalogPlaceholderNames,
+  type CatalogDisplaySources,
+} from '../domain/models/catalog-merge.ts'
 
 export { accountHasArgon, isArgonModel }
 export {
@@ -90,67 +94,24 @@ export class ModelCatalog {
     this.hydrateFromDisk()
   }
 
-  private resolveDisplayName(id: string, candidate: string, preferred?: readonly CatalogEntry[]): string {
-    const trimmed = typeof candidate === 'string' ? candidate.trim() : ''
-    if (!isPlaceholderModelName(id, trimmed)) return trimmed
-    const search = (entries: readonly CatalogEntry[] | undefined): string | null => {
-      if (!entries) return null
-      for (const e of entries) {
-        if (e.id === id && !isPlaceholderModelName(id, e.name)) return e.name.trim()
-      }
-      return null
-    }
-    const fromPreferred = search(preferred)
-    if (fromPreferred) return fromPreferred
-    for (const cat of this.accountCatalogs.values()) {
-      if (cat.source !== 'discovered') continue
-      const found = search(cat.models)
-      if (found) return found
-    }
-    if (this.current.source === 'discovered') {
-      const fromCurrent = search(this.current.models)
-      if (fromCurrent) return fromCurrent
-    }
-    for (const def of this.fallbackDefs) {
-      if (def.id === id && !isPlaceholderModelName(id, def.name)) return def.name.trim()
-    }
-    return id
+  private setCurrentCatalog(next: Catalog): void {
+    this.current = next
   }
 
-  private upgradePlaceholderNames(
-    target: readonly CatalogEntry[],
-    sources?: readonly CatalogEntry[],
-  ): { models: CatalogEntry[]; changed: boolean } {
-    let changed = false
-    const models = target.map((entry) => {
-      if (!isPlaceholderModelName(entry.id, entry.name)) return entry
-      const next = this.resolveDisplayName(entry.id, entry.name, sources)
-      if (next === entry.name) return entry
-      changed = true
-      return { ...entry, name: next }
-    })
-    return { models, changed }
+  private setCatalogError(accountId: string | undefined, msg: string): void {
+    if (accountId) {
+      const cat = this.accountCatalogs.get(accountId)
+      if (cat) cat.lastError = msg
+    } else {
+      this.setCurrentCatalog({ ...this.current, lastError: msg })
+    }
   }
 
-  private sanitizePersisted(cat: Catalog | undefined): { catalog: Catalog; repaired: boolean } | null {
-    if (!cat || cat.source !== 'discovered' || !Array.isArray(cat.models)) return null
-    const rawEntries = sanitizeCatalogEntries(cat.models).entries
-    if (rawEntries.length === 0) return null
-    const entries: CatalogEntry[] = rawEntries.map((e) => ({
-      id: e.id,
-      name: e.name,
-      efforts: e.efforts.length === 0 ? null : e.efforts,
-    }))
-    const repaired =
-      rawEntries.length !== cat.models.length ||
-      entries.some((e, i) => cat.models[i]?.name !== e.name || cat.models[i]?.id !== e.id)
+  private displaySources(): CatalogDisplaySources {
     return {
-      catalog: {
-        source: 'discovered',
-        models: entries,
-        discoveredAt: typeof cat.discoveredAt === 'number' && Number.isFinite(cat.discoveredAt) ? cat.discoveredAt : 0,
-      },
-      repaired,
+      accountCatalogs: this.accountCatalogs.values(),
+      current: this.current,
+      fallbackDefs: this.fallbackDefs,
     }
   }
 
@@ -164,14 +125,14 @@ export class ModelCatalog {
       if (liveVer && parsed.agyVersion && parsed.agyVersion !== liveVer) return
       this.persistedAgyVersion = parsed.agyVersion ?? null
       let repaired = false
-      const cur = this.sanitizePersisted(parsed.current)
+      const cur = sanitizePersistedCatalog(parsed.current)
       if (cur) {
-        this.current = cur.catalog
+        this.setCurrentCatalog(cur.catalog)
         if (cur.repaired) repaired = true
       }
       if (parsed.accounts && typeof parsed.accounts === 'object') {
         for (const [accId, rawCat] of Object.entries(parsed.accounts)) {
-          const valid = this.sanitizePersisted(rawCat)
+          const valid = sanitizePersistedCatalog(rawCat)
           if (valid) {
             this.accountCatalogs.set(accId, valid.catalog)
             if (valid.repaired) repaired = true
@@ -179,14 +140,14 @@ export class ModelCatalog {
         }
       }
       if (this.current.source === 'discovered') {
-        const upgraded = this.upgradePlaceholderNames(this.current.models)
+        const upgraded = upgradeCatalogPlaceholderNames(this.current.models, this.displaySources())
         if (upgraded.changed) {
-          this.current = { ...this.current, models: upgraded.models }
+          this.setCurrentCatalog({ ...this.current, models: upgraded.models })
           repaired = true
         }
       }
       for (const [accId, cat] of this.accountCatalogs.entries()) {
-        const upgraded = this.upgradePlaceholderNames(cat.models)
+        const upgraded = upgradeCatalogPlaceholderNames(cat.models, this.displaySources())
         if (upgraded.changed) {
           this.accountCatalogs.set(accId, { ...cat, models: upgraded.models })
           repaired = true
@@ -229,11 +190,11 @@ export class ModelCatalog {
     if (!liveVersion) return
     if (this.persistedAgyVersion && this.persistedAgyVersion !== liveVersion) {
       this.accountCatalogs.clear()
-      this.current = {
+      this.setCurrentCatalog({
         source: 'fallback',
         models: buildFallbackCatalog(this.fallbackDefs),
         discoveredAt: 0,
-      }
+      })
       this.persistedAgyVersion = liveVersion
       this.persistToDisk()
       return
@@ -369,57 +330,26 @@ export class ModelCatalog {
     const folded = foldEfforts(raw)
     if (folded.length === 0) return
     const target = accountId ? this.accountCatalogs.get(accountId) : this.current
-    const existing = target?.source === 'discovered' ? target.models : []
-    const byId = new Map(existing.map((e) => [e.id, e]))
-    let changed = false
-    const nextModels = [...existing]
-    for (const entry of folded) {
-      const resolvedName = this.resolveDisplayName(entry.id, entry.name, existing)
-      const prev = byId.get(entry.id)
-      if (!prev) {
-        const added: CatalogEntry = { ...entry, name: resolvedName }
-        byId.set(entry.id, added)
-        nextModels.push(added)
-        changed = true
-      } else {
-        const nextName = isPlaceholderModelName(prev.id, prev.name) && !isPlaceholderModelName(entry.id, resolvedName)
-          ? resolvedName
-          : prev.name
-        const union = entry.efforts && entry.efforts.length > 0
-          ? normalizeEfforts([...(prev.efforts ?? []), ...entry.efforts])
-          : prev.efforts
-        const effortsChanged = Boolean(
-          entry.efforts && entry.efforts.length > 0 && union && (!prev.efforts || union.length > prev.efforts.length),
-        )
-        if (nextName !== prev.name || effortsChanged) {
-          const idx = nextModels.findIndex((m) => m.id === entry.id)
-          const merged: CatalogEntry = { ...prev, name: nextName, efforts: effortsChanged ? union : prev.efforts }
-          byId.set(entry.id, merged)
-          if (idx >= 0) nextModels[idx] = merged
-          changed = true
-        }
-      }
-    }
+    const sources = this.displaySources()
+    const merged = mergeAcpCatalogEntries({ target, folded, sources, now: Date.now() })
     let currentUpgraded = false
     if (accountId && this.current.source === 'discovered') {
-      const upgraded = this.upgradePlaceholderNames(this.current.models, nextModels)
+      const upgraded = upgradeCatalogPlaceholderNames(this.current.models, {
+        ...sources,
+        preferred: merged.nextCatalog?.models,
+      })
       if (upgraded.changed) {
-        this.current = { ...this.current, models: upgraded.models }
+        this.setCurrentCatalog({ ...this.current, models: upgraded.models })
         currentUpgraded = true
       }
     }
-    if (!changed && !currentUpgraded) return
-    if (changed) {
-      const hasUnresolvedPlaceholder = nextModels.some((m) => isPlaceholderModelName(m.id, m.name))
-      const discoveredAt = target?.source === 'discovered' && target.discoveredAt > 0
-        ? target.discoveredAt
-        : (hasUnresolvedPlaceholder ? 0 : Date.now())
-      const nextCat: Catalog = { source: 'discovered', models: nextModels, discoveredAt }
+    if (!merged.changed && !currentUpgraded) return
+    if (merged.nextCatalog) {
       if (accountId) {
-        this.accountCatalogs.set(accountId, nextCat)
-        if (this.current.source !== 'discovered') this.current = nextCat
+        this.accountCatalogs.set(accountId, merged.nextCatalog)
+        if (this.current.source !== 'discovered') this.setCurrentCatalog(merged.nextCatalog)
       } else {
-        this.current = nextCat
+        this.setCurrentCatalog(merged.nextCatalog)
       }
     }
     this.persistToDisk()
@@ -504,64 +434,42 @@ export class ModelCatalog {
       try {
         const { stdout, stderr, accountId: probedAccountId } = await this.discover(ac.signal, accountId)
         if (isUnauthenticatedModelsFallback(stdout, stderr)) {
-          const msg = 'agy models returned unauthenticated fallback output'
-          if (accountId) {
-            const cat = this.accountCatalogs.get(accountId)
-            if (cat) cat.lastError = msg
-          } else {
-            this.current = { ...this.current, lastError: msg }
-          }
+          this.setCatalogError(accountId, 'agy models returned unauthenticated fallback output')
           return
         }
         const raw = parseModelsOutput(stdout)
         if (raw.length > 0) {
           const newModels = foldEfforts(raw)
-          const newCatalog: Catalog = { source: 'discovered', models: newModels, discoveredAt: Date.now() }
           const prev = accountId ? (this.accountCatalogs.get(accountId) ?? { source: 'fallback' as const, models: [], discoveredAt: 0 }) : this.current
-          let changed =
-            prev.source !== 'discovered' ||
-            prev.models.length !== newModels.length ||
-            prev.models.some((m, i) => !sameCatalogEntry(m, newModels[i]))
+          const merged = mergeDiscoveredCatalog({
+            accountId,
+            prev,
+            current: this.current,
+            newModels,
+            sources: this.displaySources(),
+            now: Date.now(),
+          })
           if (accountId) {
-            this.accountCatalogs.set(accountId, newCatalog)
-            if (this.current.source !== 'discovered') {
-              this.current = newCatalog
-            } else {
-              const upgraded = this.upgradePlaceholderNames(this.current.models, newModels)
-              if (upgraded.changed) {
-                this.current = { ...this.current, models: upgraded.models }
-                changed = true
-              }
-            }
-          } else {
-            this.current = newCatalog
-            if (probedAccountId) {
-              this.accountCatalogs.set(probedAccountId, newCatalog)
-            }
+            this.accountCatalogs.set(accountId, merged.newCatalog)
+          } else if (probedAccountId) {
+            this.accountCatalogs.set(probedAccountId, merged.newCatalog)
+          }
+          if (merged.nextCurrent) {
+            this.setCurrentCatalog(merged.nextCurrent)
           }
           this.persistToDisk()
-          if (changed && announce) {
+          if (merged.changed && announce) {
             this.onUpdate?.()
           }
           return
         }
-        if (accountId) {
-          const cat = this.accountCatalogs.get(accountId)
-          if (cat) cat.lastError = 'agy models returned no entries'
-        } else {
-          this.current = { ...this.current, lastError: 'agy models returned no entries' }
-        }
+        this.setCatalogError(accountId, 'agy models returned no entries')
       } finally {
         clearTimeout(timer)
       }
     } catch (err) {
       const errMsg = err instanceof Error ? err.message : String(err)
-      if (accountId) {
-        const cat = this.accountCatalogs.get(accountId)
-        if (cat) cat.lastError = errMsg
-      } else {
-        this.current = { ...this.current, lastError: errMsg }
-      }
+      this.setCatalogError(accountId, errMsg)
     }
   }
 }
