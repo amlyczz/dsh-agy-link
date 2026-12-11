@@ -103,6 +103,8 @@ export const es: AgyDictionary = {
   'quota.unavailable.validation_required': 'Google requiere verificar la cuenta en la web (VALIDATION_REQUIRED)',
   'quota.unavailable.tos_violation': 'cuenta deshabilitada por Google (TOS_VIOLATION)',
   'quota.verifyNow': 'Verificar ahora',
+  'quota.copyVerifyLink': 'Copiar enlace',
+  'quota.verifyLinkCopied': 'Copiado',
   'quota.unavailable.auth': 'la credencial de acceso ya no es válida (401)',
   'quota.unavailable.unreachable': 'no se puede alcanzar los servicios de cuota',
   'quota.unavailable.partial': 'solo llegaron datos por modelo; las cifras de 5 h/semana están desactualizadas',

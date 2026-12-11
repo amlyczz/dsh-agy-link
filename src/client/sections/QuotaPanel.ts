@@ -3,11 +3,12 @@
 // so the settings section and the Plugins-page dashboard render IDENTICAL
 // quota visuals from one implementation.
 
+import { bindVerificationAccountHint } from '../../common/action-url.ts';
 import { effectiveFamilyCooldown, modelFamilyOf, type ManagedAccount, type ModelFamily } from '../../common/pool-types.ts';
 import { isFamilyCooling, isFamilyInCooldown } from '../../common/quota-bench.ts';
 import { computeQuotaPacing } from '../../common/quota-pacing.ts';
 import type { AgyLocaleKey } from '../locales.ts';
-import { h } from '../react.ts';
+import { h, useState } from '../react.ts';
 import { brandIcon, FAMILY_BRAND, uiIcon } from '../icons.ts';
 import { S } from '../styles.ts';
 import { Button } from '../ui/Button.ts';
@@ -484,6 +485,39 @@ function formatSnapshotStamp(ms: number): string {
  * second account is stuck". The numbers stay honest; the freshness does not
  * get to hide.
  */
+function CopyVerifyLinkButton(props: {
+	t: (key: AgyLocaleKey, vars?: Record<string, string | number>) => string;
+	url: string;
+	toneText: string;
+}): unknown {
+	const { t, url, toneText } = props;
+	const [copied, setCopied] = useState(false);
+	const copy = () => {
+		const clip = (globalThis as { navigator?: { clipboard?: { writeText(text: string): Promise<void> } } }).navigator?.clipboard;
+		if (!clip) return;
+		void clip.writeText(url).then(() => {
+			setCopied(true);
+			setTimeout(() => setCopied(false), 1800);
+		}).catch(() => undefined);
+	};
+	return h('button', {
+		type: 'button',
+		onClick: copy,
+		title: t('quota.copyVerifyLink'),
+		style: {
+			background: 'transparent',
+			border: `1px solid ${toneText}`,
+			borderRadius: '4px',
+			color: toneText,
+			cursor: 'pointer',
+			fontSize: '10px',
+			fontWeight: 600,
+			lineHeight: 1.2,
+			padding: '1px 5px',
+		},
+	}, copied ? t('quota.verifyLinkCopied') : t('quota.copyVerifyLink'));
+}
+
 export function renderQuotaUnavailableNote(
 	t: (key: AgyLocaleKey, vars?: Record<string, string | number>) => string,
 	acc: ManagedAccount,
@@ -512,7 +546,8 @@ export function renderQuotaUnavailableNote(
 	const toneText = isCritical ? 'var(--agy-quota-low-text)' : 'var(--agy-quota-med-text)';
 	const toneBg = isCritical ? 'var(--agy-quota-low-bg)' : 'var(--agy-quota-med-bg)';
 	const toneBorder = isCritical ? 'var(--agy-quota-low-border)' : 'var(--agy-quota-med-border)';
-	const actionUrl = typeof state.actionUrl === 'string' && state.actionUrl.startsWith('https://') ? state.actionUrl : undefined;
+	const rawActionUrl = typeof state.actionUrl === 'string' && state.actionUrl.startsWith('https://') ? state.actionUrl : undefined;
+	const actionUrl = rawActionUrl ? bindVerificationAccountHint(rawActionUrl, acc.email) : undefined;
 	return h('div', {
 		key: 'agy-quota-unavailable',
 		style: {
@@ -539,6 +574,9 @@ export function renderQuotaUnavailableNote(
 				rel: 'noopener noreferrer',
 				style: { color: toneText, textDecoration: 'underline', fontWeight: 700 },
 			}, t('quota.verifyNow'))
+			: null,
+		actionUrl
+			? h(CopyVerifyLinkButton, { t, url: actionUrl, toneText })
 			: null,
 		oldest > 0
 			? h('span', { style: { fontWeight: 500, opacity: 0.85 } }, t('quota.unavailableSince', { time: formatSnapshotStamp(oldest) }))

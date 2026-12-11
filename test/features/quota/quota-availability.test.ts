@@ -20,6 +20,7 @@ import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { AccountPoolManager } from '../../../src/host/pool.ts'
 import { QuotaService } from '../../../src/host/quota.ts'
+import { refreshAccountQuotaPipeline } from '../../../src/features/quota/refresh.ts'
 import { AGY_ENDPOINTS } from '../../../src/host/oauth.ts'
 import { shouldPollAccount } from '../../../src/common/pool-types.ts'
 import { QUOTA_ENDPOINT_DOWN_MS, QUOTA_FREE_TIER_RETRY_MS, QUOTA_LICENSE_RETRY_MS, QUOTA_SUMMARY_REFUSED_RETRY_MS } from '../../../src/common/timeouts.ts'
@@ -476,6 +477,59 @@ test('refreshAllQuotas(true) keeps bounded parallelism on win32 without global s
     assert.ok(peak <= 2, `win32 sweep concurrency must stay bounded to 2, saw peak=${peak}`)
   } finally {
     if (origDesc) Object.defineProperty(process, 'platform', origDesc)
+    rmSync(dir, { recursive: true, force: true })
+  }
+})
+
+test('CLI-first authoritative /usage success lifts VALIDATION_REQUIRED while leaving TOS_VIOLATION sticky', async () => {
+  const dir = mkdtempSync(join(tmpdir(), 'agy-quota-cli-val-'))
+  try {
+    const pool = new AccountPoolManager(dir)
+    pool.setAccountEnabled('acc_primary', false)
+    const valAcc = pool.createAccountSlot('val-cli')
+    pool.clearAuthRequired(valAcc.id, true)
+    pool.noteQuotaUnavailable(valAcc.id, {
+      reason: 'validation_required',
+      since: Date.now() - 60_000,
+      retryAfter: Date.now() + 60_000,
+      actionUrl: 'https://accounts.google.com/v3/signin/continue?plt=cli',
+    })
+    pool.markAuthRequired(valAcc.id, 'VALIDATION_REQUIRED (https://accounts.google.com/v3/signin/continue?plt=cli)')
+
+    const tosAcc = pool.createAccountSlot('tos-cli')
+    pool.clearAuthRequired(tosAcc.id, true)
+    pool.markAuthRequired(tosAcc.id, 'TOS_VIOLATION (https://forms.gle/tos)')
+
+    const runCli = async (acc: (typeof valAcc)) => refreshAccountQuotaPipeline({
+      pool,
+      shouldUseCli: () => true,
+      readCliUsageFamilies: async () => ({
+        google: { remainingFraction: 1, resetTime: '2026-12-12T00:00:00Z', updatedAt: Date.now() },
+      }),
+      lastCliUsageGroups: () => [{ displayName: 'Gemini Models', buckets: [{ bucketId: 'g-5h', window: '5h', remainingFraction: 1, resetTime: '2026-12-12T00:00:00Z' }] }],
+      lastCliUsageAuthoritative: () => true,
+      getValidAccessToken: async () => null,
+      proxyFor: () => undefined,
+      fetchUserInfo: async () => null,
+      fetchQuotaSummary: async () => null,
+      fetchAvailableModels: async () => null,
+      fetchUserQuota: async () => null,
+      getTokenFilePath: () => join(acc.dir, 'token'),
+      detectEmailFromLogs: () => undefined,
+      readPrimaryCredential: () => null,
+      writePrimaryCredential: () => true,
+      credentialFingerprint: () => null,
+    }, acc, true)
+
+    await runCli(pool.getAccount(valAcc.id)!)
+    const healed = pool.getAccount(valAcc.id)!
+    assert.equal(healed.authRequired, undefined, 'authoritative CLI /usage must lift VALIDATION_REQUIRED')
+    assert.equal(healed.quotaUnavailable, undefined)
+
+    await runCli(pool.getAccount(tosAcc.id)!)
+    const stillBanned = pool.getAccount(tosAcc.id)!
+    assert.equal(stillBanned.authRequired, true, 'CLI /usage must never lift sticky TOS_VIOLATION')
+  } finally {
     rmSync(dir, { recursive: true, force: true })
   }
 })

@@ -5,6 +5,7 @@
 // Rendering lives here; async actions come in as handlers from useAccounts so
 // busy scoping and host-derived progress survive modal close/reopen.
 
+import { resolveAccountVerificationUrl } from '../../common/action-url.ts';
 import { accountHasFamilyAccess, buildAccountModelRows, type AccountModelDisplayItem } from '../../common/account-models.ts';
 import { resolveUnifiedCredentialOrder } from '../../common/credential-order.ts';
 import { accountHasArgon, argonSharesGoogleGroup, type AccountPlanTier, type AccountPoolData, type ManagedAccount } from '../../common/pool-types.ts';
@@ -334,15 +335,6 @@ interface CardHeaderCtx {
 	setEditingAliasId: (id: string | null) => void;
 }
 
-function extractActionUrl(text?: string): string | undefined {
-	if (!text) return undefined;
-	// Match full https URL (including dots in hostname/query) and strip only trailing sentence punctuation.
-	const m = text.match(/https:\/\/[^\s)\]>"']+/);
-	if (!m) return undefined;
-	const url = m[0].replace(/[.,;]+$/, '');
-	return url.length > 'https://'.length ? url : undefined;
-}
-
 function renderPlanTierBadge(t: Translator, tier: AccountPlanTier | undefined): unknown {
 	if (!tier || tier === 'unknown') return null;
 	const palette: Record<Exclude<AccountPlanTier, 'unknown'>, { bg: string; text: string; border: string }> = {
@@ -391,9 +383,7 @@ function renderStatusBadges(t: Translator, acc: ManagedAccount, ctx: CardHeaderC
 	const authTitle = authState === 'review'
 		? `${acc.authError || authLabel} · ${t('status.authReviewHint')}`
 		: (acc.authError || authLabel);
-	const actionUrl = isAuthRequired
-		? (extractActionUrl(acc.authError) ?? (typeof acc.quotaUnavailable?.actionUrl === 'string' && acc.quotaUnavailable.actionUrl.startsWith('https://') ? acc.quotaUnavailable.actionUrl : undefined))
-		: undefined;
+	const actionUrl = isAuthRequired ? resolveAccountVerificationUrl(acc) : undefined;
 	return [
 		renderPlanTierBadge(t, planTier),
 		acc.email ? h('span', {

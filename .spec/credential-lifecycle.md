@@ -48,7 +48,7 @@
 | 状态原因 | 判定特征 | 自动恢复语义 | UI 呈现 |
 | --- | --- | --- | --- |
 | `tos`（终态封禁） | `TOS_VIOLATION` / `violation of Terms of Service`（含 `appeal_url`） | **粘性隔离（#114）**：`clearAuthRequired(id, false)`、`needsAuthReverify()` 与配额自愈均不清除；仅用户显式重新授权/导入（`force = true`）可解除 | 红标「已封禁 (ToS)」+ 可点击 `appeal_url` |
-| `validation`（临时人机/手机验证） | `VALIDATION_REQUIRED` / `Verify your account`（含 `validation_url`） | 允许后台重验与验证完成后恢复；配额成功**不**清标（token 仍有效，issue #114 同理） | 红标「需安全验证」+ 可点击 `validation_url`，不误导重走 OAuth |
+| `validation`（临时人机/手机验证） | `VALIDATION_REQUIRED` / `Verify your account`（含 `validation_url`） | 仅权威配额恢复（`retrieveUserQuotaSummary` 成功或 `agy -p /usage` 权威成功）可解除；`healAuthFlagsFromQuota()` 零网络缓存不自动清标（token 仍有效，issue #114 同理） | 红标「需安全验证」+ 可点击/复制的 `validation_url`（优先最新 `quotaUnavailable.actionUrl`、自动将空 `authuser` 绑定至 `acc.email`），不误导重走 OAuth |
 | `relogin`（凭据过期/撤销） | 权威 `invalid_grant` / `revoked` / `unauthorized_client`，或连续 2 次非权威确认后升级 | 任意有效请求/配额成功即自动 `clearAuthRequired(id, false)`；快速复核窗口 2m（见下） | 红标「需重新登录」 |
 | `review`（待复核，非权威标记） | `authRequired` 且 `authError` 不含权威 OAuth 码、不是 TOS/验证（典型：agy 裸 "not signed in" 横幅、身份无法证明） | 后台快速复核（2m→30m 退避）或任何更新的配额快照即可清除 | **黄标**「认证复核中」，tooltip 说明无需重新登录；账号仍暂时不参与轮换 |
 

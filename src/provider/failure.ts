@@ -3,6 +3,7 @@
 // Single place that turns process outcome + parser evidence + transport signals
 // into a stable code/message; keeping it pure makes every branch testable
 // without spawning agy.
+import { extractHttpsActionUrlFromText } from '../common/action-url.ts'
 import {
   Err,
   ELIGIBILITY_ERROR_HINT,
@@ -65,6 +66,12 @@ function detailText(c: FailureContext, fallback = ''): string {
   return c.parser.stats.lastResultError ?? (c.outcome.stderrTail !== '' ? brief(c.outcome.stderrTail) : fallback)
 }
 
+function withPreservedActionUrl(message: string, rawErrText: string, resultErr: string): string {
+  const actionUrl = extractHttpsActionUrlFromText(rawErrText) ?? extractHttpsActionUrlFromText(resultErr)
+  if (!actionUrl || message.includes(actionUrl)) return message
+  return `${message} (${actionUrl})`
+}
+
 function classifyPolicyOrQuota(c: FailureContext): AttemptFailure | null {
   if (c.sawAuthFailure) {
     return c.transportFailure
@@ -109,14 +116,6 @@ function classifyPolicyOrQuota(c: FailureContext): AttemptFailure | null {
       message: 'Google Antigravity context window exceeded: ' + detailText(c, 'Prompt exceeds context window limit'),
     }
   }
-  if (!c.transportFailure && (looksLikeEligibilityFailure(c.rawErrText) || looksLikeEligibilityFailure(resultErr))) {
-    const detail = detailText(c)
-    return {
-      kind: 'error',
-      code: Err.ELIGIBILITY,
-      message: ELIGIBILITY_ERROR_HINT + (detail !== '' ? ' (' + detail + ')' : ''),
-    }
-  }
   if (!c.transportFailure && (looksLikePrepaidBalanceEmpty(c.rawErrText) || looksLikePrepaidBalanceEmpty(resultErr))) {
     return {
       kind: 'error',
@@ -124,6 +123,9 @@ function classifyPolicyOrQuota(c: FailureContext): AttemptFailure | null {
       message: 'Google AI prepaid / credit balance exhausted: ' + detailText(c, brief(c.rawErrText)),
     }
   }
+  // Check TOS_VIOLATION and VALIDATION_REQUIRED BEFORE generic region eligibility:
+  // agy's VALIDATION_REQUIRED banner uses "Eligibility check failed: Your current
+  // account is not eligible for Antigravity. Verify your account to continue."
   if (!c.transportFailure && (looksLikeTosViolation(c.rawErrText) || looksLikeTosViolation(resultErr))) {
     // Terminal Google suspension (TOS_VIOLATION): non-rotatable AGY_ERROR stops
     // DSH immediately (preventing an IP-correlated ban sweep across sibling
@@ -131,14 +133,30 @@ function classifyPolicyOrQuota(c: FailureContext): AttemptFailure | null {
     return {
       kind: 'error',
       code: Err.AGY_ERROR,
-      message: 'Google Antigravity account suspended (TOS_VIOLATION): ' + detailText(c, brief(c.rawErrText)),
+      message: withPreservedActionUrl(
+        'Google Antigravity account suspended (TOS_VIOLATION): ' + detailText(c, brief(c.rawErrText)),
+        c.rawErrText,
+        resultErr,
+      ),
     }
   }
   if (!c.transportFailure && (looksLikeValidationRequired(c.rawErrText) || looksLikeValidationRequired(resultErr))) {
     return {
       kind: 'error',
       code: Err.AGY_ERROR,
-      message: 'Google Antigravity account requires verification (VALIDATION_REQUIRED): ' + detailText(c, brief(c.rawErrText)),
+      message: withPreservedActionUrl(
+        'Google Antigravity account requires verification (VALIDATION_REQUIRED): ' + detailText(c, brief(c.rawErrText)),
+        c.rawErrText,
+        resultErr,
+      ),
+    }
+  }
+  if (!c.transportFailure && (looksLikeEligibilityFailure(c.rawErrText) || looksLikeEligibilityFailure(resultErr))) {
+    const detail = detailText(c)
+    return {
+      kind: 'error',
+      code: Err.ELIGIBILITY,
+      message: ELIGIBILITY_ERROR_HINT + (detail !== '' ? ' (' + detail + ')' : ''),
     }
   }
   if (looksLikeHeadlessPermissionDenial(c.rawErrText) || looksLikeHeadlessPermissionDenial(resultErr)) {

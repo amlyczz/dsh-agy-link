@@ -2,6 +2,7 @@
 // models calls plus the OAuth userinfo lookup. URLs, headers, bodies and the
 // 401/403/network fallbacks match the previous QuotaService bodies.
 import { randomUUID } from 'node:crypto'
+import { extractHttpsActionUrlFromText } from '../../common/action-url.ts'
 import { looksLikeTosViolation, looksLikeValidationRequired } from '../../common/types.ts'
 import { agyUserAgent } from '../../domain/quota/identity.ts'
 import type {
@@ -89,42 +90,11 @@ function networkFailureCode(error: unknown): string | undefined {
   return typeof cause?.code === 'string' ? cause.code : undefined
 }
 
-function extractHttpsActionUrl(bodyText: string): string | undefined {
-  try {
-    const parsed = JSON.parse(bodyText) as { error?: { details?: Array<Record<string, unknown>> } }
-    const details = parsed?.error?.details
-    if (Array.isArray(details)) {
-      for (const d of details) {
-        const meta = d?.metadata as Record<string, unknown> | undefined
-        const direct = meta?.validation_url ?? meta?.appeal_url ?? d?.url
-        if (typeof direct === 'string' && direct.startsWith('https://')) return direct
-        const links = d?.links
-        if (Array.isArray(links)) {
-          for (const l of links) {
-            const u = (l as Record<string, unknown> | undefined)?.url
-            if (typeof u === 'string' && u.startsWith('https://')) return u
-          }
-        }
-      }
-    }
-  } catch {
-    // fall through to regex scan
-  }
-  const m = bodyText.match(/https:\/\/accounts\.google\.com\/[^\s"'<>]+|https:\/\/support\.google\.com\/[^\s"'<>]+/)
-  return m ? m[0] : undefined
-}
-
-/**
- * Classify a refusal. Structured `VALIDATION_REQUIRED` and `TOS_VIOLATION`
- * share `403 PERMISSION_DENIED` with free-tier refusals, so they MUST be
- * checked first — otherwise a Pro/Ultra account needing Google verification is
- * mislabeled as a free-tier account.
- */
 export function classifySummaryRefusal(status: number, bodyText = ''): QuotaSummaryFailure {
   const detail = apiErrorStatus(bodyText)
   if (status === 401) return { kind: 'auth', status, ...(detail === undefined ? {} : { detail }) }
   if (status === 403 && looksLikeTosViolation(bodyText)) {
-    const actionUrl = extractHttpsActionUrl(bodyText)
+    const actionUrl = extractHttpsActionUrlFromText(bodyText)
     return {
       kind: 'tos_violation',
       status,
@@ -133,7 +103,7 @@ export function classifySummaryRefusal(status: number, bodyText = ''): QuotaSumm
     }
   }
   if (status === 403 && looksLikeValidationRequired(bodyText)) {
-    const actionUrl = extractHttpsActionUrl(bodyText)
+    const actionUrl = extractHttpsActionUrlFromText(bodyText)
     return {
       kind: 'validation_required',
       status,

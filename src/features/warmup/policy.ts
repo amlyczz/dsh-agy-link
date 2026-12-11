@@ -2,6 +2,7 @@
 // constants and the pure "which weekly windows are due" planner.
 // Zero direct HTTP endpoints or spoofed headers — probes run exclusively via
 // the official `agy` CLI binary.
+import { extractHttpsActionUrlFromText } from '../../common/action-url.ts'
 import { argonSharesGoogleGroup, modelFamilyOf, modelMatches, type FamilyQuotaInfo, type ManagedAccount, type ModelFamily } from '../../common/pool-types.ts'
 import type { WarmupWindowMode } from '../../common/types.ts'
 import { isFamilyCooling } from '../../common/quota-bench.ts'
@@ -445,10 +446,13 @@ export interface WarmupErrorInfo {
  */
 export function describeWarmupError(status: number, body: string): WarmupErrorInfo {
   const detail = body.trim().slice(0, 2000)
+  const parsedActionUrl = extractHttpsActionUrlFromText(body)
   const appealUrl =
     /"appeal_url"\s*:\s*"([^"]+)"/.exec(body)?.[1] ??
-    /(https:\/\/forms\.gle\/[A-Za-z0-9_-]+)/.exec(body)?.[1]
+    /(https:\/\/forms\.gle\/[A-Za-z0-9_-]+)/.exec(body)?.[1] ??
+    (parsedActionUrl?.startsWith('https://forms.gle/') ? parsedActionUrl : undefined)
   const validationUrl =
+    (parsedActionUrl && !parsedActionUrl.startsWith('https://forms.gle/') && !parsedActionUrl.startsWith('https://support.google.com/') ? parsedActionUrl : undefined) ??
     /"validation_url"\s*:\s*"([^"]+)"/.exec(body)?.[1] ??
     /(https:\/\/accounts\.google\.com\/[^\s"')]+)/.exec(body)?.[1]
   const terminal =

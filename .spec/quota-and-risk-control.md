@@ -120,6 +120,7 @@ Google Cloud Code PA 使用 Proto3 JSON 序列化：当配额耗尽（`remaining
    - `orderByExpiry()` 对处于 `QUOTA_WINDOW_MATCH_TOLERANCE_MS`（5 分钟）内的同周期重置时间视为同一批次，在同批次内优先选择**零异常计数（`authStrikes=0` 且无连续失败）且配额时间盈余比（`remainingFraction - timeRemainingFraction`）更高**的账号，避免被秒级重置时间戳抖动误导去消耗濒临见底的账号。
 2. **`TOS_VIOLATION` 终态识别与防级联传染熔断**：
    - 同时在 CLI 输出流（如 `[warning] This service has been disabled in this account for violation of Terms of Service`）与 HTTP 错误体中识别 `TOS_VIOLATION`（提取 `appeal_url`）和 `VALIDATION_REQUIRED`（提取 `validation_url`）。
+   - 提取与展示契约（`src/common/action-url.ts`）：优先提取 `validation_url` / `appeal_url` 与 `accounts.google.com` / `forms.gle` 链接，不误取 `support.google.com` 帮助链接；`provider/failure.ts` 不因 300 字符摘要截断 `validation_url` / `appeal_url`；每次配额刷新拿到新的挑战链接（`plt`）时同步刷新 `account.authError`（而 `AccountsPanel` 亦优先采用最新 `quotaUnavailable.actionUrl`）；渲染指向 `accounts.google.com` 且存在 `acc.email` 时，自动将空 `authuser` 参数绑定为 `acc.email` 并提供一键复制链接按钮。
    - 一旦某轮请求命中 `TOS_VIOLATION`，立即将该账号标记为终态隔离，且**本轮立即终止自动跨号重放（不消耗 failover 预算去连坐池内其余健康账号）**，向用户明确提示封禁原因与申诉链接。
 3. **同模型族严格单一活跃账号锁死（防同出口多号并发与乒乓切号）**：
    - 账号池仅保留顺序耗尽模式（`mode: 'sequential'`），永久移除违反防封原则的 `round-robin` 调度模式；`PoolStore.load()` 与 `/pool/mode` 将历史残留值统一折叠为 `sequential`。

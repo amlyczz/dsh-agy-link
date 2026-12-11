@@ -4,6 +4,7 @@
 // family rows come from the pure parsers in src/domain/quota/parse.ts.
 import { existsSync, readFileSync } from 'node:fs'
 import { homedir } from 'node:os'
+import { extractHttpsActionUrlFromText } from '../../common/action-url.ts'
 import type {
   AccountPlanTier,
   AccountPlanTierSource,
@@ -271,8 +272,9 @@ export async function refreshAccountQuotaPipeline(
     const cliFamilies = await deps.readCliUsageFamilies(account)
     if (cliFamilies !== null && Object.keys(cliFamilies).length > 0) {
       if (!reconcileAccountEmail(deps, account, email)) return null
+      const cliAuthOk = deps.lastCliUsageAuthoritative?.() !== false
       if (account.authRequired) {
-        deps.pool.clearAuthRequired(account.id)
+        deps.pool.clearAuthRequired(account.id, cliAuthOk && isValidationRequiredAuthError(account.authError))
       }
       if (cliFamilies.argon) {
         deps.pool.noteDedicatedGroup(account.id, 'argon')
@@ -462,7 +464,12 @@ export async function refreshAccountQuotaPipeline(
       })
       const needsTos = reason === 'tos_violation' && !isTerminalAuthError(account.authError)
       const needsValidation = reason === 'validation_required' && !isValidationRequiredAuthError(account.authError)
-      if (needsTos || needsValidation) {
+      const existingUrl = extractHttpsActionUrlFromText(account.authError)
+      const refreshActionUrl =
+        (reason === 'validation_required' || reason === 'tos_violation')
+        && typeof failure?.actionUrl === 'string'
+        && existingUrl !== failure.actionUrl
+      if (needsTos || needsValidation || refreshActionUrl) {
         const tag = reason === 'tos_violation' ? 'TOS_VIOLATION' : 'VALIDATION_REQUIRED'
         const suffix = failure?.actionUrl ? ` (${failure.actionUrl})` : ''
         deps.pool.markAuthRequired(account.id, `${tag}${suffix}`)

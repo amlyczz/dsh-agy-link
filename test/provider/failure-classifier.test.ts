@@ -115,3 +115,18 @@ test('exit-0 agy failure banners classify as NETWORK, OVERLOADED, PROCESS_EXIT (
   assert.equal(license.code, Err.AGY_ERROR)
   assert.match(license.message, /#3501/)
 })
+
+test('VALIDATION_REQUIRED preserves full validation_url even when stderr preamble exceeds 300 chars', () => {
+  const fullUrl = 'https://accounts.google.com/v3/signin/continue?plt=AKgnsbtVEATK8I4HV-XyYN3svwoCk9j6-9D-XYoWQ3sGi5gIEfm4t3FIDZPYIRXsmcC-rKpNDTMbwMq2TVrmvHMdsfZTj89g9r5mH3MfvYfhiPsuAalIa1O570z0ecyoN59P0CxZ0rWE&continue=https://developers.google.com/gemini-code-assist/auth/auth_success_gemini&sarp=1&scc=1&flowName=GlifWebSignIn&authuser'
+  const rawErr = [
+    'Eligibility check failed: Your current account is not eligible for Antigravity. Verify your account to continue.',
+    '',
+    'Alternatively, try signing in with another personal Google account.',
+    '',
+    'Please verify your account in your browser to continue:',
+    fullUrl,
+  ].join('\n')
+  const f = classifyFailure(c({ consumable: false, rawErrText: rawErr }, { code: 1, stderrTail: rawErr }))!
+  assert.equal(f.code, Err.AGY_ERROR)
+  assert.ok(f.message.includes(fullUrl), `full validation_url must survive 300-char brief truncation: ${f.message}`)
+})

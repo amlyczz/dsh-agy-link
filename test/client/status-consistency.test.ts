@@ -295,7 +295,7 @@ test('renderQuotaUnavailableNote uses the oldest frozen family timestamp instead
   assert.equal(note.includes('14:05'), false)
 })
 
-test('VALIDATION_REQUIRED summary refusal marks authRequired consistently and heals on verification', async () => {
+test('VALIDATION_REQUIRED summary refusal marks authRequired, refreshes stale plt URL, and heals on verification', async () => {
   const dir = mkdtempSync(join(tmpdir(), 'agy-status-val-'))
   try {
     const pool = new AccountPoolManager(dir)
@@ -310,7 +310,7 @@ test('VALIDATION_REQUIRED summary refusal marks authRequired consistently and he
       'utf8',
     )
 
-    let verified = false
+    let phase: 'first' | 'second' | 'verified' = 'first'
     class VerifyQuotaService extends QuotaService {
       constructor() {
         super(pool, () => '', () => '1.5.12', { bin: () => null, viaCli: () => false })
@@ -319,12 +319,21 @@ test('VALIDATION_REQUIRED summary refusal marks authRequired consistently and he
         return { email: 'verify@example.com' }
       }
       protected override async fetchSummaryEndpoint(): Promise<Response> {
-        if (!verified) {
+        if (phase === 'first') {
           return new Response(JSON.stringify({
             error: {
               code: 403,
               status: 'PERMISSION_DENIED',
               details: [{ reason: 'VALIDATION_REQUIRED', metadata: { validation_url: 'https://accounts.google.com/v3/signin/continue?plt=xyz' } }],
+            },
+          }), { status: 403 })
+        }
+        if (phase === 'second') {
+          return new Response(JSON.stringify({
+            error: {
+              code: 403,
+              status: 'PERMISSION_DENIED',
+              details: [{ reason: 'VALIDATION_REQUIRED', metadata: { validation_url: 'https://accounts.google.com/v3/signin/continue?plt=fresh999' } }],
             },
           }), { status: 403 })
         }
@@ -347,7 +356,13 @@ test('VALIDATION_REQUIRED summary refusal marks authRequired consistently and he
     assert.ok(blocked.authError?.includes('https://accounts.google.com/v3/signin/continue?plt=xyz'))
     assert.equal(pool.isAccountEligible(blocked, 'google'), false)
 
-    verified = true
+    phase = 'second'
+    await qs.refreshAccountQuota(pool.getAccount(acc.id)!, true)
+    const refreshed = pool.getAccount(acc.id)!
+    assert.ok(refreshed.authError?.includes('plt=fresh999'), 'sync must refresh authError with newest plt verification URL')
+    assert.equal(refreshed.quotaUnavailable?.actionUrl, 'https://accounts.google.com/v3/signin/continue?plt=fresh999')
+
+    phase = 'verified'
     await qs.refreshAccountQuota(pool.getAccount(acc.id)!, true)
     const healed = pool.getAccount(acc.id)!
     assert.equal(healed.authRequired, undefined, 'successful summary after verification clears authRequired')
@@ -358,10 +373,11 @@ test('VALIDATION_REQUIRED summary refusal marks authRequired consistently and he
   }
 })
 
-test('AccountsPanel preserves full https verification URL in validation badge href instead of truncating at first dot', () => {
+test('AccountsPanel prefers fresh quotaUnavailable.actionUrl over stale authError and binds empty authuser to acc.email', () => {
   const t = ((k: string) => k) as never
   const now = Date.now()
-  const fullUrl = 'https://accounts.google.com/v3/signin/continue?plt=abc123&continue=https://developers.google.com/gemini-code-assist/auth/auth_success_gemini&sarp=1&scc=1&flowName=GlifWebSignIn&authuser'
+  const staleUrl = 'https://accounts.google.com/v3/signin/continue?plt=stale000'
+  const freshUrl = 'https://accounts.google.com/v3/signin/continue?plt=abc123&continue=https://developers.google.com/gemini-code-assist/auth/auth_success_gemini&sarp=1&scc=1&flowName=GlifWebSignIn&authuser'
   const valAcc = {
     id: 'acc_val',
     alias: 'g98',
@@ -372,12 +388,12 @@ test('AccountsPanel preserves full https verification URL in validation badge hr
     cooldowns: {},
     quotas: {},
     authRequired: true,
-    authError: `VALIDATION_REQUIRED (${fullUrl})`,
+    authError: `VALIDATION_REQUIRED (${staleUrl})`,
     quotaUnavailable: {
       reason: 'validation_required',
       since: now,
       retryAfter: now + 60_000,
-      actionUrl: fullUrl,
+      actionUrl: freshUrl,
     },
   }
 
@@ -401,6 +417,13 @@ test('AccountsPanel preserves full https verification URL in validation badge hr
     handlers: noopHandlers,
   }))
 
-  assert.ok(tree.includes(fullUrl), 'badge anchor href must preserve the full accounts.google.com verification URL')
+  assert.ok(tree.includes('"href":"https://accounts.google.com/v3/signin/continue?plt=abc123'), 'badge anchor href must prefer fresh quotaUnavailable.actionUrl over stale authError URL')
+  assert.equal(tree.includes('"href":"https://accounts.google.com/v3/signin/continue?plt=stale000'), false, 'badge anchor href must not keep stale authError URL when quotaUnavailable.actionUrl is newer')
+  assert.ok(tree.includes('authuser=g98%40example.com'), 'badge and verify link must bind empty authuser to acc.email')
   assert.equal(tree.includes('"href":"https://accounts"'), false, 'must never truncate verification URL at the first dot')
+
+  const noteHtml = renderToStaticMarkup(renderQuotaUnavailableNote(t, valAcc as never))
+  assert.ok(noteHtml.includes('href="https://accounts.google.com/v3/signin/continue?plt=abc123'))
+  assert.ok(noteHtml.includes('authuser=g98%40example.com'))
+  assert.ok(noteHtml.includes('quota.copyVerifyLink'))
 })

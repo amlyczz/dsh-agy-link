@@ -103,6 +103,8 @@ export const zh = {
   'quota.unavailable.validation_required': 'Google 要求网页验证账号（VALIDATION_REQUIRED）',
   'quota.unavailable.tos_violation': '账号已被 Google 停用（TOS_VIOLATION）',
   'quota.verifyNow': '前往验证',
+  'quota.copyVerifyLink': '复制链接',
+  'quota.verifyLinkCopied': '已复制',
   'quota.unavailable.auth': '登录凭据已失效（401）',
   'quota.unavailable.unreachable': '配额接口不可达',
   'quota.unavailable.partial': '只取到模型级数据，5 小时/周额度未更新',

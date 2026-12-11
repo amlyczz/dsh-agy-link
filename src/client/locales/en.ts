@@ -103,6 +103,8 @@ export const en: AgyDictionary = {
   'quota.unavailable.validation_required': 'Google requires web account verification (VALIDATION_REQUIRED)',
   'quota.unavailable.tos_violation': 'account disabled by Google (TOS_VIOLATION)',
   'quota.verifyNow': 'Verify now',
+  'quota.copyVerifyLink': 'Copy link',
+  'quota.verifyLinkCopied': 'Copied',
   'quota.unavailable.auth': 'the login credential is no longer valid (401)',
   'quota.unavailable.unreachable': 'the quota endpoints are unreachable',
   'quota.unavailable.partial': 'only per-model data arrived; 5-hour/weekly figures are stale',
