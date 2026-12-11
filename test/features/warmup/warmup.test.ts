@@ -44,6 +44,10 @@ test('issue #112: TOS_VIOLATION (JSON or CLI warning text) is terminal and prese
 
   assert.equal(describeWarmupError(403, 'rate limited').terminal, false)
   assert.equal(describeWarmupError(401, 'invalid_grant').terminal, false)
+  assert.equal(
+    describeWarmupError(403, '[warning] This service has been disabled in this account because the billing account is suspended. Top up prepaid credits to continue.').terminal,
+    false,
+  )
 })
 
 test('anti-ban invariant: warmup source contains ZERO direct HTTP inference / loadCodeAssist / anthropic-beta headers', () => {

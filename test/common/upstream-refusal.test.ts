@@ -124,14 +124,9 @@ test('characterization: a billing suspension banner is NOT a TOS ban for the tex
   assert.deepEqual(classifySummaryRefusal(403, text), { kind: 'http', status: 403 })
 })
 
-test('known divergence (documented, not endorsed): warmup still treats the billing banner as terminal', () => {
-  // `describeWarmupError` keeps its own loose "service has been disabled"
-  // phrase without the billing exclusion, so it answers `terminal: true` where
-  // every text predicate answers "not TOS". This pin exists so the gap is
-  // visible and cannot close (or widen) silently; resolving it is a behaviour
-  // change that belongs in its own commit with a warmup regression test.
+test('unified: warmup excludes billing suspensions just like looksLikeTosViolation', () => {
   const text = fixture('cli-billing-disabled.txt')
-  assert.equal(describeWarmupError(403, text).terminal, true)
+  assert.equal(describeWarmupError(403, text).terminal, false)
 })
 
 test('the shared patterns keep their documented shapes', () => {
