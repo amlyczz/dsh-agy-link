@@ -8,6 +8,7 @@
 import {
   DEFAULT_EAGER_MCP_TOKEN_BUDGET as AGY_MCP_EAGER_TOKEN_BUDGET,
   DEFAULT_MCP_TOKEN_BUDGET as AGY_MCP_SAFE_TOKEN_BUDGET,
+  MAX_EAGER_MCP_UTF8_BYTES,
   estimateMcpToolsTokens,
   fitMcpEagerTools,
   fitMcpToolboxOverflow,
@@ -445,7 +446,7 @@ export function prepareMcpTools(
   const selected = new Set(fitMcpEagerTools(eager, budget))
   if (selected.size === eager.length) return catalog
   try {
-    log?.(`[mcp] eager budget <= ${budget} tokens: preloading ${selected.size} of ${catalog.length} tools`)
+    log?.(`[mcp] eager budget <= ${budget} tokens and ${MAX_EAGER_MCP_UTF8_BYTES} UTF-8 bytes: preloading ${selected.size} of ${catalog.length} tools`)
   } catch { /* logging must never break a turn */ }
   return catalog.map(tool => tool._meta?.[AGY_ALWAYS_LOAD_KEY] === true && !selected.has(tool)
     ? deferMcpTool(tool)

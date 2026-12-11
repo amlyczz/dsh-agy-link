@@ -232,6 +232,32 @@ describe('Slice 4: Reverse MCP Bridge 4x hardening', () => {
     }
   })
 
+  it('keeps explicitly eager Chinese tools under the UTF-8 ceiling and demotes overflow losslessly', () => {
+    const raw = Array.from({ length: 4 }, (_, i): McpToolDef => ({
+      name: `zh_eager_${i}`, dshName: `mcp__notes__zh_eager_${i}`,
+      description: '检索中文资料并返回匹配内容。'.repeat(44),
+      inputSchema: { type: 'object', properties: { query: { type: 'string',
+        description: '请输入中文检索关键词。'.repeat(15), enum: ['摘要', '全文'],
+      } }, required: ['query'] },
+      _meta: { ...AGY_ALWAYS_LOAD_META, tag: i },
+    }))
+    const serialized = JSON.stringify(raw)
+    assert.ok(serialized.length < 5_500, 'UTF-16 code units would incorrectly admit all tools')
+    assert.ok(Buffer.byteLength(serialized, 'utf8') > 5_580, 'fixture starts above the observed AGY threshold')
+
+    for (const budget of [AGY_MCP_EAGER_TOKEN_BUDGET, AGY_MCP_SAFE_TOKEN_BUDGET]) {
+      const prepared = prepareMcpTools(raw, budget)
+      const eager = prepared.filter(tool => tool._meta?.['antigravity/alwaysLoad'] === true)
+      assert.ok(eager.length > 0 && eager.length < raw.length)
+      assert.ok(estimateMcpToolsTokens(eager) <= budget)
+      assert.ok(Buffer.byteLength(JSON.stringify(eager), 'utf8') < 5_500)
+
+      assert.deepEqual(prepared, raw.map((tool, i) => eager.some(e => e.name === tool.name)
+        ? tool : { ...tool, _meta: { tag: i } }))
+    }
+    assert.deepEqual(prepareMcpTools(raw, AGY_MCP_SAFE_TOKEN_BUDGET, 0, undefined, false), raw)
+  })
+
   it('legacy AGY preserves parameter keys and object values while stripping only schema prose', () => {
     const value = { title: 'value title', description: 'value description' }
     const tool: McpToolDef = {

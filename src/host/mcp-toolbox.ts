@@ -58,6 +58,9 @@ export const DEFAULT_MCP_TOKEN_BUDGET = 18_000
  */
 export const DEFAULT_EAGER_MCP_TOKEN_BUDGET = 1_500
 
+/** Hard fallback for larger token budgets, below AGY 1.5.28's observed 5,580-byte limit. */
+export const MAX_EAGER_MCP_UTF8_BYTES = 5_400
+
 /** Resolve the token-estimator metric from `DSH_AGY_MCP_TOKEN_METRIC`. */
 function getMcpTokenMetric(): McpTokenMetric {
   const raw = String(process.env.DSH_AGY_MCP_TOKEN_METRIC ?? 'compact').trim().toLowerCase()
@@ -194,7 +197,11 @@ function eagerPriority(tool: ToolLike): number {
 }
 
 /** Track exactly the serialized array size without re-encoding prior tools. */
-export function createMcpToolBudget(maxTokens: number, selected: readonly ToolLike[] = []): (tool: ToolLike) => boolean {
+export function createMcpToolBudget(
+  maxTokens: number,
+  selected: readonly ToolLike[] = [],
+  maxUtf8Bytes = Infinity,
+): (tool: ToolLike) => boolean {
   // With these JSON values, indentation only adds bytes, so blend also uses indent2.
   const indent = getMcpTokenMetric() === 'compact' ? undefined : 2
   let bytes = Buffer.byteLength(JSON.stringify(selected, null, indent))
@@ -203,7 +210,7 @@ export function createMcpToolBudget(maxTokens: number, selected: readonly ToolLi
     // replaces a newline between elements; compact arrays need an extra byte.
     const next = bytes + Buffer.byteLength(JSON.stringify([tool], null, indent)) - 2
       + (indent === undefined && bytes > 2 ? 1 : 0)
-    if (Math.ceil(next / 3) > maxTokens) return false
+    if (next > maxUtf8Bytes || Math.ceil(next / 3) > maxTokens) return false
     bytes = next
     return true
   }
@@ -212,7 +219,7 @@ export function createMcpToolBudget(maxTokens: number, selected: readonly ToolLi
 /** Select complete eager declarations within budget, mode entries and essentials first. */
 export function fitMcpEagerTools<T extends ToolLike>(tools: readonly T[], maxTokens: number): T[] {
   const prioritized = [...tools].sort((a, b) => eagerPriority(b) - eagerPriority(a))
-  return prioritized.filter(createMcpToolBudget(maxTokens))
+  return prioritized.filter(createMcpToolBudget(maxTokens, [], MAX_EAGER_MCP_UTF8_BYTES))
 }
 
 /**

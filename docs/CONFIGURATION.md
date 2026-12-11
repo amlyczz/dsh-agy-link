@@ -103,7 +103,7 @@ Resolution order (highest first): `DSH_AGY_*` environment variable → runtime o
 
 Scope selection takes effect when the bridge is enabled. It applies to discovery, direct calls and the inner tools available to PTC. With an explicit allowlist, include both `run_code` and the inner tools you need. For bridged tools that share an AGY built-in name, the prompt names the session's MCP server and requires that route.
 
-On AGY 1.5.26 or later the bridge advertises every admitted DSH tool with its full sanitized schema. By default it requests eager loading only for mode entry points and compact core tools (`run_code`, `tool_search`, `defer_execute_tool`, `read`, `grep`, `send_message`), bounded by a 1,500-token eager preload budget (plus any optional per-tool byte cap). All other tools and any eager overflow stay lazy with their full sanitized schemas intact for AGY's native `call_mcp_tool` flow.
+On AGY 1.5.26 or later the bridge advertises every admitted DSH tool with its full sanitized schema. By default it requests eager loading only for mode entry points and compact core tools (`run_code`, `tool_search`, `defer_execute_tool`, `read`, `grep`, `send_message`), bounded by a 1,500-token eager preload budget, a 5,400 UTF-8 byte ceiling for the eager set, and any optional per-tool byte cap. All other tools and any eager overflow stay lazy with their full sanitized schemas intact for AGY's native `call_mcp_tool` flow.
 
 Older or unknown AGY versions use the legacy 18,000-token overflow guard, which compresses and prunes the toolbox and returns `503 AGY_MCP_BUDGET_EXCEEDED` when the essential set still exceeds the budget.
 
