@@ -1,0 +1,314 @@
+// Cohesive streamAttempt phases extracted from AgyAdapter (adapter.ts):
+// continuation span resume, TAT rate-limit spacing, session steer/debounce
+// ownership, and AttemptDeps/AttemptInput assembly. Every function stays <= 120 lines.
+import { LlmError, type Message, type StreamChunk } from '@deepseek-ai/dsh-llm'
+import type { AgyGenerateOptions, BridgeLease } from '../common/protocol.ts'
+import type { ManagedAccount, ModelFamily, RouteTier } from '../common/pool-types.ts'
+import { Err, type PluginConfig } from '../common/types.ts'
+import type { AgyAdapterDeps } from '../provider/adapter-contract.ts'
+import { resolveAttemptOverrides, waitForRunSettle, type AttemptDeps, type AttemptInput } from '../provider/attempt.ts'
+import type { CallContext } from '../provider/call-context.ts'
+import type { FailoverBudget } from '../provider/failover-budget.ts'
+import type { StatusNoticeBlock } from '../provider/notices.ts'
+import type { PromptPlan } from '../provider/prompt.ts'
+import { promptBudgetBytes } from '../provider/prompt-budget.ts'
+import { INTERRUPTION_NOTICE, hasNewHumanTask, promptIdentity, withInterruptionNotice } from '../provider/prompt-identity.ts'
+import { isRevivableFailure } from '../provider/retry-policy.ts'
+import { driveSpan as driveSpanImpl } from '../provider/span.ts'
+import type { SpawnLimiter } from '../provider/spawn-limiter.ts'
+import { plannedWatermarks } from '../provider/system-budget.ts'
+import type { SessionBinding } from '../common/session-binding.ts'
+import type { ActiveRunTracker } from './active-runs.ts'
+import type { GoalContext } from './dsh-goal.ts'
+import type { BridgeToolSupport } from './host-tools.ts'
+
+export interface ActiveSessionPromptEntry {
+  prompt: string
+  startedAt: number
+  inFlight: boolean
+}
+
+export async function* tryResumeContinuation(opts: {
+  deps: AgyAdapterDeps
+  continuation: { runId: string; eventIndex: number }
+  mirrorTools: boolean
+  hasToolSupport: boolean
+  isCodeMode: boolean
+  goalContext: GoalContext | null
+  bridgeTools: BridgeToolSupport
+  signal: AbortSignal | undefined
+  sessionKey: string
+  lease: BridgeLease | undefined
+  claimFailover: (sessionKey: string, code: string | undefined) => boolean
+  sharesSingleEgress: () => boolean
+  warnOnce: (key: string, msg: string) => void
+}): AsyncGenerator<StreamChunk, boolean, void> {
+  const rec = opts.deps.runs.get(opts.continuation.runId)
+  const deadFailure = rec !== undefined && rec.isSettled ? rec.failureInfo : null
+  const mirrorLive = opts.mirrorTools && opts.hasToolSupport && (opts.deps.isMirrorToolAvailable?.(opts.sessionKey) ?? true)
+  const deadNoResult = rec !== undefined && rec.isSettled && deadFailure === null
+    && !rec.hasFinishableEventFrom(opts.continuation.eventIndex + 1, mirrorLive)
+  const deadRevivable = deadFailure !== null && isRevivableFailure(deadFailure.code)
+  if (rec !== undefined && !deadNoResult && !deadRevivable && !(deadFailure !== null && opts.claimFailover(opts.sessionKey, deadFailure.code))) {
+    opts.lease?.resume()
+    yield* driveSpanImpl(
+      opts.deps,
+      rec,
+      opts.continuation.eventIndex + 1,
+      opts.mirrorTools && opts.hasToolSupport,
+      opts.isCodeMode,
+      opts.goalContext,
+      opts.bridgeTools,
+      opts.signal,
+      undefined,
+      false,
+      opts.sessionKey,
+    )
+    if (!rec.isSettled && !rec.isAbortRequested && !opts.signal?.aborted) opts.lease?.hold?.(rec.whenSettled())
+    return true
+  }
+  if (rec !== undefined) {
+    opts.deps.runs.forget(opts.continuation.runId)
+    opts.warnOnce(
+      'dead-continuation:' + opts.continuation.runId,
+      deadNoResult
+        ? 'agy run ' + opts.continuation.runId + ' settled without a consumable result — retrying this step instead of replaying it'
+        : 'agy run ' + opts.continuation.runId + ' settled in ' + (deadFailure?.code ?? '') + ' — retrying this step instead of replaying it'
+          + (deadRevivable ? ' with a fresh process' : (deadFailure?.code === Err.NETWORK && opts.sharesSingleEgress() ? ' on the same account (shared egress)' : ' on another account')),
+    )
+  } else {
+    opts.warnOnce(
+      'stale-continuation:' + opts.continuation.runId,
+      'agy run ' + opts.continuation.runId + ' is no longer available in memory (server restarted?) — falling back to fresh turn prompt assembly',
+    )
+  }
+  return false
+}
+
+export async function reserveRateLimitSpacing(
+  spawnLimiter: SpawnLimiter,
+  rateLimitPerMinute: number,
+  signal: AbortSignal | undefined,
+): Promise<void> {
+  if (rateLimitPerMinute <= 0) return
+  const { delayMs, slotAt } = spawnLimiter.reserveRateLimitSlot(rateLimitPerMinute)
+  if (delayMs <= 0) return
+  await new Promise<void>((resolve, reject) => {
+    const timer = setTimeout(() => {
+      signal?.removeEventListener('abort', onAbort)
+      resolve()
+    }, delayMs)
+    const onAbort = () => {
+      clearTimeout(timer)
+      spawnLimiter.cancelRateLimitSlot(slotAt)
+      reject(new LlmError('aborted during rate-limit spacing', Err.AGY_ERROR))
+    }
+    signal?.addEventListener('abort', onAbort, { once: true })
+  })
+}
+
+export async function* acquireSessionOwnership(opts: {
+  deps: AgyAdapterDeps
+  activeSessionPrompts: Map<string, ActiveSessionPromptEntry>
+  activeRuns: ActiveRunTracker
+  noticeBlock: StatusNoticeBlock
+  cfg: PluginConfig
+  messages: readonly Message[]
+  account: ManagedAccount | undefined
+  plan: PromptPlan
+  prompt: string
+  binding: SessionBinding | undefined
+  sessionKey: string
+  isAux: boolean
+  mirrorTools: boolean
+  hasToolSupport: boolean
+  isCodeMode: boolean
+  goalContext: GoalContext | null
+  bridgeTools: BridgeToolSupport
+  signal: AbortSignal | undefined
+  lease: BridgeLease | undefined
+  warnOnce: (key: string, msg: string) => void
+}): AsyncGenerator<StreamChunk, { handled: true } | { handled: false; prompt: string; binding: SessionBinding | undefined }, void> {
+  let prompt = opts.prompt
+  let binding = opts.binding
+  const now = Date.now()
+  if (opts.activeSessionPrompts.size > 100) {
+    for (const [k, v] of opts.activeSessionPrompts) {
+      if (now - v.startedAt >= 30_000) opts.activeSessionPrompts.delete(k)
+    }
+  }
+  const prevPrompt = opts.activeSessionPrompts.get(opts.sessionKey)
+  const liveRun = opts.activeRuns.get(opts.sessionKey)
+  const runLive = liveRun !== undefined && !liveRun.isSettled && !liveRun.isAbortRequested
+  const identity = promptIdentity(prompt)
+  const lifecycleHop = !hasNewHumanTask(opts.messages)
+  const samePrompt = prevPrompt !== undefined && (prevPrompt.prompt === identity || lifecycleHop)
+  if (runLive && samePrompt) {
+    const rescueFrom = liveRun.lastCutIndex !== null ? liveRun.lastCutIndex + 1 : null
+    if (rescueFrom !== null) {
+      opts.deps.log?.(
+        (lifecycleHop ? 'lifecycle-continuation rescue: no new human turn for live agy run ' : 'duplicate-debounce rescue: identical prompt for a live agy run ')
+          + liveRun.runId + ' — re-driving from event ' + rescueFrom + ' instead of throwing BUSY',
+      )
+      opts.activeSessionPrompts.set(opts.sessionKey, { prompt: identity, startedAt: now, inFlight: true })
+      opts.lease?.resume()
+      yield* opts.noticeBlock.close()
+      yield* driveSpanImpl(opts.deps, liveRun, rescueFrom, opts.mirrorTools && opts.hasToolSupport, opts.isCodeMode, opts.goalContext, opts.bridgeTools, opts.signal, undefined, false, opts.sessionKey, opts.noticeBlock.nextBlockIndex)
+      if (!liveRun.isSettled && !liveRun.isAbortRequested && !opts.signal?.aborted) opts.lease?.hold?.(liveRun.whenSettled())
+      return { handled: true }
+    }
+    throw new LlmError(
+      lifecycleHop
+        ? 'Duplicate request ignored: a harness continuation arrived while the same request is still running for this session.'
+        : 'Duplicate request ignored: an identical request is already running for this session.',
+      Err.BUSY,
+    )
+  }
+  if (
+    samePrompt &&
+    prevPrompt !== undefined &&
+    prevPrompt.inFlight &&
+    liveRun === undefined &&
+    now - prevPrompt.startedAt < 2_000
+  ) {
+    throw new LlmError(
+      'Duplicate request ignored: an identical request is already running for this session.',
+      Err.BUSY,
+    )
+  }
+  if (runLive && !samePrompt) {
+    if (liveRun.hasResult) {
+      const exited = await waitForRunSettle(liveRun, 1_500)
+      if (!exited) opts.deps.log?.('previous agy run did not exit within 1.5s after producing its result — preempting it')
+    }
+    const wasConsumable = liveRun.hasConsumableResult
+    if (!liveRun.isSettled) {
+      const liveCid = (liveRun.accountHome ?? '') === (opts.account?.dir ?? '') ? liveRun.conversationId : null
+      if (!wasConsumable) {
+        if (liveCid !== null && binding === undefined && !opts.isAux && opts.plan.sessionAccountKey !== '') {
+          binding = {
+            conversationId: liveCid,
+            lastMessageCount: Math.max(0, opts.plan.lastAssistantIdx + 1),
+            updatedAt: Date.now(),
+            model: opts.plan.currentModel,
+            interrupted: true,
+          }
+        } else if (binding !== undefined) {
+          binding.interrupted = true
+        }
+      }
+      liveRun.markAbortRequested()
+      liveRun.requestAbort?.()
+      const exited = await waitForRunSettle(liveRun, 3_500)
+      if (!exited) {
+        opts.warnOnce(
+          'settle-timeout:' + opts.sessionKey,
+          'the preempted agy run did not exit within 3.5s — starting the replacement anyway; its late write-back is ignored because the newer run owns the session',
+        )
+      }
+      if (!wasConsumable && !prompt.includes(INTERRUPTION_NOTICE)) {
+        prompt = withInterruptionNotice(prompt, promptBudgetBytes(opts.cfg))
+      }
+    }
+  }
+  if (liveRun !== undefined && !liveRun.isSettled && liveRun.isAbortRequested) await waitForRunSettle(liveRun, 1_500)
+  opts.activeSessionPrompts.set(opts.sessionKey, { prompt: identity, startedAt: now, inFlight: true })
+  return { handled: false, prompt, binding }
+}
+
+export function buildAttemptDispatch(opts: {
+  deps: AgyAdapterDeps
+  activeRuns: ActiveRunTracker
+  failover: FailoverBudget
+  spawnLimiter: SpawnLimiter
+  lastAccountSpawnTime: Map<string, number>
+  minSpawnIntervalMs: number
+  sharesSingleEgress: () => boolean
+  clearInFlightPrompt: (sessionKey: string, prompt: string) => void
+  options: AgyGenerateOptions
+  cfg: PluginConfig
+  ctx: CallContext
+  agyPermissionMode: PluginConfig['permissionMode']
+  account: ManagedAccount | undefined
+  model: string
+  activeModel: string
+  effort: string | undefined
+  family: ModelFamily
+  routeTier?: RouteTier
+  prompt: string
+  binding: SessionBinding | undefined
+  plan: PromptPlan
+  planPrompt: (fresh: boolean) => Promise<PromptPlan>
+  lease: BridgeLease | undefined
+}): { attemptDeps: AttemptDeps; attemptInput: AttemptInput } {
+  const { deps, options, cfg, ctx } = opts
+  const attemptDeps: AttemptDeps = {
+    acquire: (signal?: AbortSignal) => deps.acquire(signal),
+    pool: deps.pool, runs: deps.runs, store: deps.store, log: deps.log,
+    onParser: deps.onParser, onRun: deps.onRun,
+    ...(deps.geminiKeys === undefined ? {} : { geminiKeys: deps.geminiKeys }),
+    ...(deps.onAccountUsed === undefined ? {} : { onAccountUsed: deps.onAccountUsed }),
+    ...(deps.ensureFreshToken === undefined ? {} : { ensureFreshToken: deps.ensureFreshToken }),
+    clearInFlightPrompt: opts.clearInFlightPrompt,
+    ...opts.activeRuns.attemptHooks(),
+    noteNetworkFailure: (key: string) => opts.failover.noteNetworkFailure(key),
+    clearNetworkStreak: (key: string) => opts.failover.clearNetworkStreak(key),
+    dropFailoverBudget: (key: string) => opts.failover.dropBudget(key),
+    clearRateLimitFailover: (key: string) => opts.failover.clearRateLimit(key),
+    sharesSingleEgress: opts.sharesSingleEgress,
+    lastAccountSpawnTime: opts.lastAccountSpawnTime,
+    minSpawnIntervalMs: opts.minSpawnIntervalMs,
+    spawnLimiter: opts.spawnLimiter,
+    ...(deps.runAcp === undefined ? {} : { runAcp: deps.runAcp }),
+    ...(deps.bindBridgeRoute === undefined ? {} : { bindBridgeRoute: deps.bindBridgeRoute }),
+    ...(deps.agyVersion === undefined ? {} : { agyVersion: deps.agyVersion }),
+    ...(deps.resolveAgyVersion === undefined ? {} : { resolveAgyVersion: deps.resolveAgyVersion }),
+    ...(deps.backgroundObserver === undefined ? {} : { backgroundObserver: deps.backgroundObserver }),
+    ...(deps.appendAcpNotice === undefined ? {} : { appendAcpNotice: deps.appendAcpNotice }),
+    ...(deps.noteAcpReport === undefined ? {} : { noteAcpReport: deps.noteAcpReport }),
+    ...(deps.reinstallCredentialSlot === undefined ? {} : { reinstallCredentialSlot: deps.reinstallCredentialSlot }),
+    ...(deps.hasPendingHumanSteer === undefined ? {} : { hasPendingHumanSteer: deps.hasPendingHumanSteer }),
+    ...(deps.subscribeHumanSteer === undefined ? {} : { subscribeHumanSteer: deps.subscribeHumanSteer }),
+  }
+  const attemptInput: AttemptInput = {
+    bridgeRoute: opts.lease?.bind(JSON.stringify([
+      opts.account?.id,
+      ctx.permissionMode,
+      options.agyTransport ?? cfg.transport,
+      options.agySandbox ?? cfg.sandbox,
+      options.agyAgent ?? cfg.agent,
+      cfg.mcpBridgeScope,
+      cfg.mcpToolAllowlist,
+    ])),
+    askBridge: !ctx.isAux && cfg.askQuestionBridge ? (deps.getAskBridge?.() ?? null) : null,
+    cfg,
+    bin: ctx.bin,
+    permissionMode: opts.agyPermissionMode,
+    sessionKey: ctx.sessionKey,
+    workspaceRoot: ctx.workspaceRoot,
+    isAux: ctx.isAux,
+    isBackgroundAux: ctx.isCompaction || ctx.isTitle || ctx.isReview || ctx.isCustomAux,
+    account: opts.account,
+    prompt: opts.prompt,
+    model: opts.model,
+    activeModel: opts.activeModel,
+    effort: opts.effort,
+    addDirs: opts.plan.addDirs,
+    persistBinding: opts.plan.persistBinding,
+    binding: opts.binding,
+    messages: options.messages,
+    newlySentImageIds: opts.plan.newlySentImageIds,
+    systemWatermarks: plannedWatermarks(opts.plan),
+    freshPromptPlan: cfg.forwardSystemPrompt ? () => opts.planPrompt(true) : undefined,
+    ...(opts.plan.stagedImages.length > 0 ? { stagedImages: opts.plan.stagedImages } : {}),
+    sessionAccountKey: opts.plan.sessionAccountKey,
+    family: opts.family,
+    ...(opts.routeTier === undefined ? {} : { routeTier: opts.routeTier }),
+    signal: options.signal,
+    agyOnEvent: options.agyOnEvent,
+    ...(options.agyQuotaModel === undefined ? {} : { quotaModel: options.agyQuotaModel }),
+    ...(options.agyAvoidAccountIds === undefined ? {} : { avoidAccountIds: options.agyAvoidAccountIds }),
+    ...resolveAttemptOverrides(options, cfg),
+  }
+  return { attemptDeps, attemptInput }
+}

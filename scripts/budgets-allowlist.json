@@ -25,9 +25,7 @@
     "src/features/btw/service.ts:BtwService.runEntry": 133,
     "src/features/image/adapter-runner.ts:runViaAdapter": 149,
     "src/features/image/service.ts:ImageService.runAttempts": 148,
-    "src/features/quota/refresh.ts:refreshAccountQuotaPipeline": 364,
     "src/features/quota/token.ts:persistRefreshedToken": 127,
-    "src/host/adapter.ts:AgyAdapter.streamAttempt": 357,
     "src/host/agy-acp-tier.ts:readAgyAcpPlanTier": 127,
     "src/host/commands/config.ts:handleConfig": 261,
     "src/host/commands/pool.ts:handlePool": 154,
@@ -39,8 +37,6 @@
     "src/host/oneshot.ts:runAgyOnce": 275,
     "src/host/oneshot.ts:runSingleOneShotAttempt": 215,
     "src/host/pool-auth.ts:PoolAuthFlow.finishWithCode": 151,
-    "src/host/services.ts:createHostServices": 492,
-    "src/index.ts:apply": 550,
     "src/provider/mapper/event-mapper.ts:EventMapper.map": 280
   },
   "names": [
@@ -66,7 +62,7 @@
     "test/features/background/background-followup-wakeup.test.ts": 1057,
     "test/features/image/slash-bridge-and-image-tool.test.ts": 610,
     "test/features/quota/quota-failover-alignment.test.ts": 814,
-    "test/features/warmup/warmup.test.ts": 642,
+    "test/features/warmup/warmup.test.ts": 618,
     "test/host/credential-slot.test.ts": 1466,
     "test/host/desktop-paygo-slot-guard.test.ts": 619,
     "test/host/host-branches.test.ts": 1487,
