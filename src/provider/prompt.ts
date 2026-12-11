@@ -1,4 +1,4 @@
-import { bridgeAllows, projectBridgeTools } from '../common/bridge-tools.ts'
+import { bridgeAllows, projectBridgeTools, toolNameBudget } from '../common/bridge-tools.ts'
 import { NATIVE_SUBAGENTS_DISABLED_NOTICE } from '../common/subagent-policy.ts'
 import { lastHistoryIndex } from './history-boundary.ts'
 // Prompt assembly (ADR-7): turn DSH messages into the single agy prompt for
@@ -74,7 +74,7 @@ const AGY_BUILTIN_TOOLS = new Set([
 ])
 
 function bridgeRouting(server: string, tools: NonNullable<AgyGenerateOptions['tools']>, cfg: PluginConfig): string {
-  const exposed = projectBridgeTools(tools, bridgeAllows(cfg.mcpBridgeScope, cfg.mcpToolAllowlist))
+  const exposed = projectBridgeTools(tools, bridgeAllows(cfg.mcpBridgeScope, cfg.mcpToolAllowlist), toolNameBudget(server))
   if (!exposed.length) return ''
   const colliding = exposed.filter(({ tool, name }) => AGY_BUILTIN_TOOLS.has(tool.name) || AGY_BUILTIN_TOOLS.has(name))
   let hint = `For this DSH session, use the tools exposed on MCP server ${server}. Use its advertised tool names and schemas for the current step. If a DSH tool is unavailable or its permission is denied, report it. Do not retry a denied call or route it through another tool. Do not read MCP configuration files to discover tools.`

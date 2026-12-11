@@ -11,7 +11,7 @@
 //     allowlist isolation, and image attachments.
 import { extractMcpContentBlocks } from './mcp-schema.ts'
 
-export type PtcStepSchemas = Array<{ name: string; description: string; parameters: Record<string, unknown> }>
+export type PtcStepSchemas = Array<{ name: string; description: string; parameters: Record<string, unknown>; _meta?: Record<string, unknown> }>
 
 export interface PtcStepToolSet {
   view(scope?: unknown): ReadonlyMap<string, unknown>

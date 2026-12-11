@@ -68,7 +68,7 @@ type SessionLike = {
   header?: { cwd?: string }
 }
 
-function createCoreHostHelpers(ctx: Context, entryConfig: Record<string, unknown>) {
+function createCoreHostHelpers(ctx: Context, entryConfig: Record<string, unknown>, onVersionChanged: () => void) {
   const tag = '[dsh-agy-link] '
   const log = (msg: string, level: 'info' | 'warn' = 'info') => {
     const logger = (ctx as unknown as { logger?: Partial<Record<'info' | 'warn', (m: string) => void>> }).logger
@@ -98,6 +98,7 @@ function createCoreHostHelpers(ctx: Context, entryConfig: Record<string, unknown
     get dormantReason(): string | null { return state.dormantReason },
     set dormantReason(v: string | null) { state.dormantReason = v },
   }
+  // Boot, MCP and lease acquisition share one probe. Later callers can retry a failed probe.
   let versionProbe: Promise<string | null> | null = null
   const resolveVersion = (): Promise<string | null> => {
     if (state.versionCache !== null) return Promise.resolve(state.versionCache)
@@ -106,10 +107,11 @@ function createCoreHostHelpers(ctx: Context, entryConfig: Record<string, unknown
     versionProbe ??= probeProcess(b, ['--version'], 10_000, undefined, undefined, getConfig().suppressAgyAutoUpdate)
       .then((v) => {
         const parsed = parseVersion(v.stdout)
+        const previous = state.versionCache
         state.versionCache = parsed
         if (parsed) {
-          status.version = parsed
           setRuntimeAgyVersion(parsed)
+          if (previous !== parsed) onVersionChanged()
         }
         return parsed
       })
@@ -210,7 +212,9 @@ function wirePoolAndAccountRuntime(opts: {
 }
 
 export function createHostServices(ctx: Context, entryConfig: Record<string, unknown> = {}) {
-  const { log, state, getConfig, notifyPicker, bin, version, status, resolveVersion } = createCoreHostHelpers(ctx, entryConfig)
+  const { log, state, getConfig, notifyPicker, bin, version, status, resolveVersion } = createCoreHostHelpers(ctx, entryConfig, () => {
+    core.bridgeState.bridge?.noteToolsChanged()
+  })
   const core = wirePoolAndAccountRuntime({ ctx, getConfig, bin, version, log, notifyPicker })
   const { store, routingBus, pool, geminiKeys, quota, catalog, sessionsSvc, appendRecordTo, appendPluginRecordTo, appendAcpNotice, bridgeState, askBridgeState, ecosystem, acpPool, poolAuth, isArchived } = core
 

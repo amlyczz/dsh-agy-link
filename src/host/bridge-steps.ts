@@ -159,7 +159,7 @@ export class BridgeSteps {
     agent: object | undefined,
     options: Pick<GenerateOptions, 'tools' | 'signal'> & { sessionId?: string; purpose?: string },
     runInInitiator?: <T>(fn: () => T) => T,
-    onChange?: () => void,
+    onChange?: (route?: string) => void,
   ) {
     const assembly = agent && this.assemblies.get(agent)
     if (!agent || !assembly || assembly.signal.aborted || !options.signal ||
@@ -207,7 +207,7 @@ export class BridgeSteps {
       if (opts?.keepStepAlive !== true) stop.abort()
       if (wasActive && token !== undefined) this.revoke(token)
       releaseHandoff()
-      if (wasActive) onChange?.()
+      if (wasActive) onChange?.(token)
     }
     const onTurnAbort = () => release()
     const entry: LeaseEntry = { stop, signal: assembly.signal, held: false, release }
@@ -254,7 +254,7 @@ export class BridgeSteps {
         prevActive.stop.abort()
       }
       releaseHandoff(true)
-      onChange?.()
+      onChange?.(token)
       return token
     }
     return { bind, hold, close, drain: () => drainPtcQueue(agent, 3_000), resume: () => {
@@ -345,7 +345,7 @@ export function enterHostStep(
   steps: BridgeSteps,
   options: Parameters<BridgeSteps['enter']>[1],
   serverName = '',
-  onChange?: () => void,
+  onChange?: (route?: string) => void,
 ) {
   if (!options.sessionId) return
   const agents = ctx.get('agents') as AgentsWithInitiator | undefined

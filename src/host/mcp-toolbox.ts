@@ -1,12 +1,41 @@
-// Overflow budget fitting for the reverse MCP toolbox.
-//
-// `agy` enforces a 20,000-token toolbox ceiling (`ceil(utf8Bytes / 3)`) by
-// dropping the largest tools once the serialized toolbox is over budget.
-// Upstream `prepareMcpTools` already applies Stage 1 (`stripTitles`), Stage 1b
-// (`stripNestedDescriptions`), and Stage 2 (`trimDescriptions`). When even
-// Stage 2 remains above `maxTokens`, this module prunes the largest non-core
-// tools first, then degrades to the essential core set, and finally throws
-// `AGY_MCP_BUDGET_EXCEEDED` instead of letting `agy` drop core host tools.
+/**
+ * [INPUT]: Sanitized reverse MCP tool definitions and the AGY token budget.
+ * [OUTPUT]: Bounded AGY capability detection, tool classification, and catalogs.
+ * [POS]: Preload policy for the reverse bridge. See .spec/security-hardening.md.
+ * [PROTOCOL]: 变更时更新此头部，然后检查 CLAUDE.md
+ */
+
+import { semverAtLeast } from '../domain/quota/identity.ts'
+
+export const MIN_LAZY_MCP_AGY_VERSION = '1.5.26'
+export const LAZY_MCP_PROBE_TIMEOUT_MS = 2_000
+
+export function supportsLazyMcpTools(version: string | null | undefined): boolean {
+  return semverAtLeast(version, MIN_LAZY_MCP_AGY_VERSION)
+}
+
+export function createLazyMcpCapability(opts: {
+  version: () => string | null | undefined
+  resolveVersion: () => Promise<string | null | undefined> | string | null | undefined
+  timeoutMs?: number
+}): () => boolean | Promise<boolean> {
+  let probe: Promise<boolean> | undefined
+  return () => {
+    const known = opts.version()
+    if (known) return supportsLazyMcpTools(known)
+    if (probe) return probe
+
+    let timer: ReturnType<typeof setTimeout> | undefined
+    const timeout = new Promise<null>(resolve => {
+      timer = setTimeout(() => resolve(null), opts.timeoutMs ?? LAZY_MCP_PROBE_TIMEOUT_MS)
+      timer.unref?.()
+    })
+    probe = Promise.race([Promise.resolve().then(() => opts.resolveVersion()).catch(() => null), timeout])
+      .then(probed => supportsLazyMcpTools(probed ?? opts.version()))
+      .finally(() => clearTimeout(timer))
+    return probe
+  }
+}
 
 export interface ToolLike {
   name: string
@@ -18,8 +47,19 @@ export interface ToolLike {
 
 export type McpTokenMetric = 'compact' | 'indent2' | 'blend'
 
-/** Safely under `agy`'s 20,000-token hard ceiling. */
+/** Safely under `agy`'s 20,000-token legacy total-toolbox ceiling (< 1.5.26). */
 export const DEFAULT_MCP_TOKEN_BUDGET = 18_000
+
+/**
+ * Safe eager-preload budget for AGY 1.5.26+ (`antigravity/alwaysLoad: true`).
+ * AGY withholds eager tools once its own eager cap (~5.6 KB observed on 1.5.28)
+ * is exceeded without demoting them to `Lazy:`, so staying <= 1,500 tokens
+ * (~4.5 KB) keeps eager tools visible and lets overflow tools fall back cleanly.
+ */
+export const DEFAULT_EAGER_MCP_TOKEN_BUDGET = 1_500
+
+/** Hard fallback for larger token budgets, below AGY 1.5.28's observed 5,580-byte limit. */
+export const MAX_EAGER_MCP_UTF8_BYTES = 5_400
 
 /** Resolve the token-estimator metric from `DSH_AGY_MCP_TOKEN_METRIC`. */
 function getMcpTokenMetric(): McpTokenMetric {
@@ -59,6 +99,7 @@ const CORE_MCP_TOOL_NAMES = new Set([
   'edit',
   'glob',
   'grep',
+  'bash',
   'pwsh',
   'read_image',
   'skill',
@@ -82,6 +123,8 @@ const CORE_MCP_TOOL_PREFIXES = ['sws_', 'team_task_', 'subagent', 'grill_', 'job
 
 const ESSENTIAL_MCP_TOOL_NAMES = new Set([
   'run_code',
+  'tool_search',
+  'defer_execute_tool',
   'sws_team_dispatch',
   'sws_subagent',
   'sws_selfcheck',
@@ -100,6 +143,7 @@ const ESSENTIAL_MCP_TOOL_NAMES = new Set([
   'read',
   'write',
   'edit',
+  'bash',
   'pwsh',
   'grep',
   'glob',
@@ -128,10 +172,58 @@ export function isCoreMcpTool(tool: ToolLike): boolean {
   return CORE_MCP_TOOL_NAMES.has(key) || CORE_MCP_TOOL_PREFIXES.some(p => key.startsWith(p))
 }
 
-/** Essential = the last set kept before hard-failing; every core family qualifies. */
 export function isEssentialMcpTool(tool: ToolLike): boolean {
+  const name = toolKey(tool)
+  return ESSENTIAL_MCP_TOOL_NAMES.has(name) || name.startsWith('team_task_')
+}
+
+const MODE_ENTRY_MCP_TOOL_NAMES = new Set(['run_code', 'tool_search', 'defer_execute_tool'])
+
+const DEFAULT_EAGER_MCP_TOOL_NAMES = new Set([
+  ...MODE_ENTRY_MCP_TOOL_NAMES,
+  'read',
+  'grep',
+  'send_message',
+])
+
+export function isDefaultEagerMcpTool(tool: ToolLike): boolean {
+  return DEFAULT_EAGER_MCP_TOOL_NAMES.has(toolKey(tool))
+}
+
+function eagerPriority(tool: ToolLike): number {
   const key = toolKey(tool)
-  return ESSENTIAL_MCP_TOOL_NAMES.has(key) || CORE_MCP_TOOL_PREFIXES.some(p => key.startsWith(p))
+  if (MODE_ENTRY_MCP_TOOL_NAMES.has(key)) return 2
+  return isEssentialMcpTool(tool) ? 1 : 0
+}
+
+/** Track exactly the serialized array size without re-encoding prior tools. */
+export function createMcpToolBudget(
+  maxTokens: number,
+  selected: readonly ToolLike[] = [],
+  maxUtf8Bytes = Infinity,
+): (tool: ToolLike) => boolean {
+  // With these JSON values, indentation only adds bytes, so blend also uses indent2.
+  const indent = getMcpTokenMetric() === 'compact' ? undefined : 2
+  let bytes = Buffer.byteLength(JSON.stringify(selected, null, indent))
+  return tool => {
+    // A single-tool array includes two brackets. For indent2 the comma
+    // replaces a newline between elements; compact arrays need an extra byte.
+    const next = bytes + Buffer.byteLength(JSON.stringify([tool], null, indent)) - 2
+      + (indent === undefined && bytes > 2 ? 1 : 0)
+    if (next > maxUtf8Bytes || Math.ceil(next / 3) > maxTokens) return false
+    bytes = next
+    return true
+  }
+}
+
+/** Select complete eager declarations within budget, mode entries and essentials first. */
+export function fitMcpEagerTools<T extends ToolLike>(tools: readonly T[], maxTokens: number): T[] {
+  const prioritized = [...tools].sort((a, b) => eagerPriority(b) - eagerPriority(a))
+  return prioritized.filter(createMcpToolBudget(maxTokens, [], MAX_EAGER_MCP_UTF8_BYTES))
+}
+
+export function logMcpDiagnostic(log: ((message: string) => void) | undefined, message: string): void {
+  try { log?.(message) } catch { /* logging must never break a turn */ }
 }
 
 /**
@@ -146,10 +238,6 @@ export function fitMcpToolboxOverflow<T extends ToolLike>(
 ): T[] {
   const metric = getMcpTokenMetric()
   const tokens = (list: readonly T[]): number => estimateMcpToolsTokens(list, metric)
-  const emit = (message: string): void => {
-    try { log?.(message) } catch { /* logging must never break a turn */ }
-  }
-
   if (tokens(tools) <= maxTokens) return [...tools]
 
   const beforeTokens = tokens(tools)
@@ -176,13 +264,25 @@ export function fitMcpToolboxOverflow<T extends ToolLike>(
 
   let stage: 'enforced' | 'degraded' = 'enforced'
   if (tokens(current) > maxTokens) {
-    current = tools.filter(t => isEssentialMcpTool(t))
+    current = tools.filter(t => isEssentialMcpTool(t) || CORE_MCP_TOOL_PREFIXES.some(p => toolKey(t).startsWith(p)))
     stage = 'degraded'
+    if (tokens(current) > maxTokens) {
+      // Keep the mode's entry points together. A lone Deferred entry cannot
+      // both discover and run tools, and PTC cannot run at all without run_code.
+      const entries = current.filter(tool => eagerPriority(tool) === 2)
+      if (entries.length > 0 && tokens(entries) <= maxTokens) {
+        const fits = createMcpToolBudget(maxTokens, entries)
+        const remaining = current.filter(tool => eagerPriority(tool) !== 2)
+          .sort((a, b) => eagerPriority(b) - eagerPriority(a))
+        const kept = new Set([...entries, ...remaining.filter(fits)])
+        current = current.filter(tool => kept.has(tool))
+      }
+    }
   }
 
   const finalTokens = tokens(current)
   if (finalTokens > maxTokens) {
-    emit(`[mcp] [error] budget guard exceeded <= ${maxTokens} tokens (metric=${metric}): ${finalTokens} tokens (tools=${current.length}, stage=${stage}, pruned=${pruned.length})`)
+    logMcpDiagnostic(log, `[mcp] [error] budget guard exceeded <= ${maxTokens} tokens (metric=${metric}): ${finalTokens} tokens (tools=${current.length}, stage=${stage}, pruned=${pruned.length})`)
     throw Object.assign(new Error('AGY_MCP_BUDGET_EXCEEDED'), {
       code: 'AGY_MCP_BUDGET_EXCEEDED',
       tokens: finalTokens,
@@ -193,9 +293,9 @@ export function fitMcpToolboxOverflow<T extends ToolLike>(
   }
 
   if (stage === 'enforced') {
-    emit(`[mcp] budget guard enforced <= ${maxTokens} tokens (metric=${metric}): ${beforeCount} -> ${current.length} tools (${beforeTokens} -> ${finalTokens} tokens, pruned ${pruned.length} non-core: ${pruned.slice(0, 8).join(', ')}${pruned.length > 8 ? ', …' : ''})`)
+    logMcpDiagnostic(log, `[mcp] budget guard enforced <= ${maxTokens} tokens (metric=${metric}): ${beforeCount} -> ${current.length} tools (${beforeTokens} -> ${finalTokens} tokens, pruned ${pruned.length} non-core: ${pruned.slice(0, 8).join(', ')}${pruned.length > 8 ? ', …' : ''})`)
   } else {
-    emit(`[mcp] budget guard degraded to essential ${current.length} tools / ${finalTokens} tokens`)
+    logMcpDiagnostic(log, `[mcp] budget guard degraded to essential ${current.length} tools / ${finalTokens} tokens`)
   }
   return current
 }

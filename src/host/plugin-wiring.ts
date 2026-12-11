@@ -16,9 +16,11 @@ import { agyCommandDefinition, buildAgyCommandDeps } from './commands.ts'
 import type { GoalServiceLike } from './commands/shared.ts'
 import { defineAgyImageTool } from './image-tool.ts'
 import {
+  agyMcpConfigPath,
   createBridgeReadyGate,
   mcpRegistryTargets,
   pruneBridgeRegistryTargets,
+  pruneStaleBridgeToolStateCaches,
   registerBridgeMcpConfig,
   sanitizeShimPath,
   startMcpBridge,
@@ -26,6 +28,7 @@ import {
   teardownBridgeState,
   type ToolsServiceLike,
 } from './mcp-bridge.ts'
+import { createLazyMcpCapability } from './mcp-toolbox.ts'
 import { sweepDir } from './media.ts'
 import { sweepMediaCache } from './media-transcode.ts'
 import { defineAgyMirrorTool, MIRROR_TOOL_NAME } from './mirror-tool.ts'
@@ -354,6 +357,7 @@ export function mountMcpBridgeController(
           allowlist: () => getConfig().mcpToolAllowlist,
           scope: () => getConfig().mcpBridgeScope,
           alwaysLoadMaxBytes: () => getConfig().mcpAlwaysLoadMaxBytes,
+          lazyMcpTools: createLazyMcpCapability({ version: () => services.status.version, resolveVersion: services.resolveVersion }),
           resolveStep: (token) => services.bridgeSteps.resolve(token),
           ...mcpBridgeUserQuestionsOpts(ctx, { getConfig, resolveAgent: resolveSessionAgent, activeRun: (id) => adapter.activeRun(id) }),
           log,
@@ -365,6 +369,8 @@ export function mountMcpBridgeController(
         }
         bridgeState.bridge = bridge
         const uniqueTargets = registryTargets(current)
+        const cacheTargets = [...uniqueTargets, agyMcpConfigPath(), ...accountDirs().map(dir => agyMcpConfigPath('', isolatedHomeEnv(dir)))]
+        void pruneStaleBridgeToolStateCaches(cacheTargets, bridge.port, log).catch(() => {})
         for (const file of uniqueTargets) registerBridgeMcpConfig(bridgeState, file, current.mcpSchemaDoctor)
         log('mcp bridge ready at ' + bridge.url + ' (registries: ' + uniqueTargets.join(', ') + ')' + (toolsSvc ? '' : ' (tools service not yet available)'))
       } catch (e) {

@@ -1,17 +1,19 @@
-// Reverse MCP Bridge schema hardening for Google Antigravity (`agy`).
-//
-// `agy` validates MCP tool schemas with Go RE2, enforces a strict 20,000-token
-// toolbox ceiling (`ceil(utf8Bytes / 3)`, dropping the largest tools when over
-// budget), and hides large tools behind lazy-loading unless marked with
-// `_meta: { "antigravity/alwaysLoad": true }`.
-//
-// This pure module hardens DSH tool definitions so `agy`'s "building toolbox"
-// stage never crashes and no tool is silently dropped or hidden.
+/**
+ * [INPUT]: DSH tool schemas, AGY capabilities, and preload limits.
+ * [OUTPUT]: Full sanitized schemas with bounded eager hints on lazy-capable AGY; a bounded toolbox on legacy AGY.
+ * [POS]: Schema preparation for the reverse bridge. See .spec/security-hardening.md.
+ * [PROTOCOL]: 变更时更新此头部，然后检查 CLAUDE.md
+ */
 
 import {
+  DEFAULT_EAGER_MCP_TOKEN_BUDGET as AGY_MCP_EAGER_TOKEN_BUDGET,
   DEFAULT_MCP_TOKEN_BUDGET as AGY_MCP_SAFE_TOKEN_BUDGET,
+  MAX_EAGER_MCP_UTF8_BYTES,
   estimateMcpToolsTokens,
+  fitMcpEagerTools,
   fitMcpToolboxOverflow,
+  isDefaultEagerMcpTool,
+  logMcpDiagnostic,
 } from './mcp-toolbox.ts'
 
 export interface McpToolDef {
@@ -22,8 +24,10 @@ export interface McpToolDef {
   _meta?: Record<string, unknown>
 }
 
+const AGY_ALWAYS_LOAD_KEY = 'antigravity/alwaysLoad'
+
 export const AGY_ALWAYS_LOAD_META: Readonly<Record<string, boolean>> = {
-  'antigravity/alwaysLoad': true,
+  [AGY_ALWAYS_LOAD_KEY]: true,
 }
 
 const RE2_UNSUPPORTED_RE = /\(\?[=!<]|(^|[^\\])(?:\\\\)*\\[1-9]/
@@ -300,24 +304,39 @@ export function sanitizeMcpSchema(raw: Record<string, unknown>): Record<string, 
 
 // Token-budget estimation lives in mcp-toolbox.ts (metric-aware) and is
 // re-exported below so existing importers keep working.
-export { DEFAULT_MCP_TOKEN_BUDGET as AGY_MCP_SAFE_TOKEN_BUDGET, estimateMcpToolsTokens } from './mcp-toolbox.ts'
+export {
+  DEFAULT_EAGER_MCP_TOKEN_BUDGET as AGY_MCP_EAGER_TOKEN_BUDGET,
+  DEFAULT_MCP_TOKEN_BUDGET as AGY_MCP_SAFE_TOKEN_BUDGET,
+  estimateMcpToolsTokens,
+} from './mcp-toolbox.ts'
 
-function stripTitles(node: unknown): unknown {
-  if (!isPlainObj(node)) return node
+const SCHEMA_CHILD_KEYS = new Set([
+  'items', 'additionalItems', 'additionalProperties', 'propertyNames', 'contains', 'not',
+  'if', 'then', 'else', 'unevaluatedItems', 'unevaluatedProperties',
+])
+const SCHEMA_LIST_KEYS = new Set(['allOf', 'anyOf', 'oneOf', 'prefixItems', 'items'])
+
+function stripSchemaProse(node: unknown, nestedDescriptions: boolean, depth: number): unknown {
+  if (!isPlainObj(node) || depth > 40) return node
   const out: Record<string, unknown> = {}
+  const stripChild = (child: unknown) => stripSchemaProse(child, nestedDescriptions, depth + 1)
   for (const [k, v] of Object.entries(node)) {
-    if (k === 'title') continue
-    if (k === 'properties' && isPlainObj(v)) {
-      const nextProps: Record<string, unknown> = {}
-      for (const [pk, pv] of Object.entries(v)) nextProps[pk] = stripTitles(pv)
-      out[k] = nextProps
-    } else if (isPlainObj(v)) {
-      out[k] = stripTitles(v)
+    if ((k === 'title' && !nestedDescriptions) || (nestedDescriptions && depth > 0 && (k === 'description' || k === 'title'))) continue
+    if ((SCHEMA_MAP_KEYS.has(k) || k === 'dependencies') && isPlainObj(v)) {
+      out[k] = Object.fromEntries(Object.entries(v).map(([name, schema]) => [name, stripChild(schema)]))
+    } else if (SCHEMA_LIST_KEYS.has(k) && Array.isArray(v)) {
+      out[k] = v.map(stripChild)
+    } else if (SCHEMA_CHILD_KEYS.has(k)) {
+      out[k] = stripChild(v)
     } else {
       out[k] = v
     }
   }
   return out
+}
+
+function stripTitles(node: unknown): unknown {
+  return stripSchemaProse(node, false, 0)
 }
 
 function trimDescriptions(node: unknown, maxLen: number): unknown {
@@ -352,21 +371,7 @@ function trimDescriptions(node: unknown, maxLen: number): unknown {
  * description to a stub — and it costs no tool (nothing is ever dropped).
  */
 export function stripNestedDescriptions(node: unknown, depth = 0): unknown {
-  if (!isPlainObj(node)) return node;
-  const out: Record<string, unknown> = {};
-  for (const [k, v] of Object.entries(node)) {
-    if (depth > 0 && (k === 'description' || k === 'title')) continue;
-    if (k === 'properties' && isPlainObj(v)) {
-      const nextProps: Record<string, unknown> = {};
-      for (const [pk, pv] of Object.entries(v)) nextProps[pk] = stripNestedDescriptions(pv, depth + 1);
-      out[k] = nextProps;
-    } else if (isPlainObj(v)) {
-      out[k] = stripNestedDescriptions(v, depth + 1);
-    } else {
-      out[k] = v;
-    }
-  }
-  return out;
+  return stripSchemaProse(node, true, depth)
 }
 
 /** Serialized UTF-8 byte length of one tool's name, description and schema as agy caches it. */
@@ -381,67 +386,78 @@ export function estimateToolWireBytes(tool: McpToolDef): number {
   )
 }
 
-function applyAlwaysLoadPolicy(tools: readonly McpToolDef[], alwaysLoadMaxBytes: number): McpToolDef[] {
-  const cap = Number.isFinite(alwaysLoadMaxBytes) && alwaysLoadMaxBytes > 0 ? Math.floor(alwaysLoadMaxBytes) : 0
-  return tools.map((t) => {
-    if (cap === 0 || estimateToolWireBytes(t) <= cap) {
-      return { ...t, _meta: { ...AGY_ALWAYS_LOAD_META, ...(t._meta ?? {}) } }
-    }
-    const { ['antigravity/alwaysLoad']: _dropped, ...restMeta } = t._meta ?? {}
-    const { _meta: _prevMeta, ...restTool } = t
-    return Object.keys(restMeta).length > 0 ? { ...restTool, _meta: restMeta } : restTool
-  })
+function deferMcpTool(tool: McpToolDef): McpToolDef {
+  const { _meta, ...restTool } = tool
+  const { [AGY_ALWAYS_LOAD_KEY]: _alwaysLoad, ...restMeta } = _meta ?? {}
+  return Object.keys(restMeta).length > 0 ? { ...restTool, _meta: restMeta } : restTool
 }
 
-/**
- * Sanitize every tool's schema, attach `_meta: { 'antigravity/alwaysLoad': true }`
- * (optionally omitting it for tools above `alwaysLoadMaxBytes` when > 0), and
- * progressively trim verbose descriptions if the serialized toolbox exceeds
- * `maxTokens` (default 18,000, safely under agy's 20,000 hard drop ceiling).
- */
-export function prepareMcpTools(
-  rawTools: readonly McpToolDef[],
-  maxTokens = AGY_MCP_SAFE_TOKEN_BUDGET,
-  alwaysLoadMaxBytes = 0,
-  log?: (message: string) => void,
-): McpToolDef[] {
-  let tools: McpToolDef[] = rawTools.map((t) => ({
-    ...t,
-    // `enforceArrayItems` is a post-condition, not a nicety: agy forwards these
-    // schemas to Google verbatim, and one array without `items` fails the whole
-    // turn with INVALID_ARGUMENT (see findArraysMissingItems).
-    inputSchema: enforceArrayItems(sanitizeMcpSchema(t.inputSchema)),
-    _meta: { ...AGY_ALWAYS_LOAD_META, ...(t._meta ?? {}) },
-  }))
-
-  if (estimateMcpToolsTokens(tools) <= maxTokens) return applyAlwaysLoadPolicy(tools, alwaysLoadMaxBytes)
+function lightenMcpTools(tools: McpToolDef[], maxTokens: number): McpToolDef[] {
+  if (estimateMcpToolsTokens(tools) <= maxTokens) return tools
 
   // Stage 1: strip `title` fields across schemas
   tools = tools.map((t) => ({ ...t, inputSchema: stripTitles(t.inputSchema) as Record<string, unknown> }))
-  if (estimateMcpToolsTokens(tools) <= maxTokens) return applyAlwaysLoadPolicy(tools, alwaysLoadMaxBytes)
+  if (estimateMcpToolsTokens(tools) <= maxTokens) return tools
 
   // Stage 1b: drop nested property prose, keep the tool + top-level descriptions
   // (issue #215). Recovers much more than stubbing every description, and the
   // parameters keep their names, types, enums and `required`.
-  tools = tools.map((t) => ({ ...t, inputSchema: stripNestedDescriptions(t.inputSchema) as Record<string, unknown> }))
-  if (estimateMcpToolsTokens(tools) <= maxTokens) return applyAlwaysLoadPolicy(tools, alwaysLoadMaxBytes)
+  return tools.map((t) => ({ ...t, inputSchema: stripNestedDescriptions(t.inputSchema) as Record<string, unknown> }))
+}
 
+function compressMcpTools(tools: McpToolDef[], maxTokens: number): McpToolDef[] {
+  tools = lightenMcpTools(tools, maxTokens)
   // Stage 2: progressive description trimming (never drops any tool!)
   const caps = [320, 180, 100, 60, 32]
   for (const cap of caps) {
+    if (estimateMcpToolsTokens(tools) <= maxTokens) return tools
     tools = tools.map((t) => ({
       ...t,
       description: t.description.length > cap ? t.description.slice(0, cap - 1).trimEnd() + '…' : t.description,
       inputSchema: trimDescriptions(t.inputSchema, cap) as Record<string, unknown>,
     }))
-    if (estimateMcpToolsTokens(tools) <= maxTokens) return applyAlwaysLoadPolicy(tools, alwaysLoadMaxBytes)
   }
 
-  // Final guard: Stage 1b/2 cannot shrink tool NAMES, and tool names alone can
-  // exceed the budget on a large catalogue. Keep every essential/core tool,
-  // stub the rest, and report AGY_MCP_BUDGET_EXCEEDED instead of letting agy
-  // silently drop tools at its own 20k ceiling.
-  return applyAlwaysLoadPolicy(fitMcpToolboxOverflow(tools, maxTokens, log), alwaysLoadMaxBytes)
+  return tools
+}
+
+/** Budget eager declarations for modern AGY and the full toolbox for older AGY. */
+export function prepareMcpTools(
+  rawTools: readonly McpToolDef[],
+  maxTokens?: number,
+  alwaysLoadMaxBytes = 0,
+  log?: (message: string) => void,
+  lazyMcpTools = false,
+): McpToolDef[] {
+  const budget = maxTokens ?? (lazyMcpTools ? AGY_MCP_EAGER_TOKEN_BUDGET : AGY_MCP_SAFE_TOKEN_BUDGET)
+  const cap = Number.isFinite(alwaysLoadMaxBytes) && alwaysLoadMaxBytes > 0 ? Math.floor(alwaysLoadMaxBytes) : 0
+  const catalog = rawTools.map((rawTool) => {
+    const tool = {
+      ...rawTool,
+      // Gemini rejects the whole request if an array is missing `items`.
+      inputSchema: enforceArrayItems(sanitizeMcpSchema(rawTool.inputSchema)),
+    }
+    if (!lazyMcpTools || isDefaultEagerMcpTool(tool)) tool._meta = { ...AGY_ALWAYS_LOAD_META, ...rawTool._meta }
+    return cap > 0 && tool._meta?.[AGY_ALWAYS_LOAD_KEY] === true && estimateToolWireBytes(tool) > cap ? deferMcpTool(tool) : tool
+  })
+  const eager = catalog.filter(tool => tool._meta?.[AGY_ALWAYS_LOAD_KEY] === true)
+  if (!lazyMcpTools) {
+    if (eager.length === 0) return catalog
+    const fitted = new Map(fitMcpToolboxOverflow(compressMcpTools(eager, budget), budget, log)
+      .map(tool => [tool.name, tool]))
+    return catalog.flatMap(tool => {
+      if (tool._meta?.[AGY_ALWAYS_LOAD_KEY] !== true) return [tool]
+      const kept = fitted.get(tool.name)
+      return kept ? [kept] : []
+    })
+  }
+
+  const selected = new Set(fitMcpEagerTools(eager, budget))
+  if (selected.size === eager.length) return catalog
+  logMcpDiagnostic(log, `[mcp] eager budget <= ${budget} tokens and ${MAX_EAGER_MCP_UTF8_BYTES} UTF-8 bytes: preloading ${selected.size} of ${catalog.length} tools`)
+  return catalog.map(tool => tool._meta?.[AGY_ALWAYS_LOAD_KEY] === true && !selected.has(tool)
+    ? deferMcpTool(tool)
+    : tool)
 }
 
 /** Extract MCP-compatible content blocks (text + image) when a tool returns image blocks. */

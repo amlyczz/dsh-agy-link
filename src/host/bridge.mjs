@@ -10,7 +10,7 @@ import { createInterface } from 'node:readline'
 // the legacy text fallback in the host's /call envelope.
 const MAX_RESPONSE_BYTES = 32 * 1024 * 1024
 
-function httpPostJson({ baseUrl, token, session, route, path, body, timeoutMs, signal }) {
+function httpPostJson({ baseUrl, token, session, route, serverKey = '', path, body, timeoutMs, signal }) {
   return new Promise((resolve, reject) => {
     if (baseUrl === '' || token === '') {
       reject(new Error('bridge not configured (missing URL/TOKEN)'))
@@ -29,6 +29,7 @@ function httpPostJson({ baseUrl, token, session, route, path, body, timeoutMs, s
         Authorization: 'Bearer ' + token,
         ...(session === '' ? {} : { 'X-DSH-Session': session }),
         ...(route === '' ? {} : { 'X-DSH-Route': route }),
+        ...(serverKey === '' ? {} : { 'X-DSH-Server-Key': serverKey }),
       },
       ...(timeoutMs > 0 ? { timeout: timeoutMs } : {}),
       ...(signal ? { signal } : {}),
@@ -147,6 +148,7 @@ const URL_BASE = process.env.DSH_MCP_URL || ''
 const TOKEN = process.env.DSH_MCP_TOKEN || ''
 const SESSION = process.env.DSH_MCP_SESSION || ''
 const ROUTE = process.env.DSH_MCP_ROUTE || ''
+const SERVER_KEY = process.env.DSH_MCP_SERVER_KEY || ''
 const PROTOCOL = '2024-11-05'
 const STEP_WAIT_MS = (() => {
   const raw = Number(process.env.DSH_MCP_STEP_WAIT_MS)
@@ -157,7 +159,7 @@ function post(path, body, signal, timeoutMs = 600000) {
   if (URL_BASE === '' || TOKEN === '') {
     return Promise.reject(new Error('bridge not configured (missing DSH_MCP_URL/DSH_MCP_TOKEN)'))
   }
-  return httpPostJson({ baseUrl: URL_BASE, token: TOKEN, session: SESSION, route: ROUTE, path, body, timeoutMs, signal })
+  return httpPostJson({ baseUrl: URL_BASE, token: TOKEN, session: SESSION, route: ROUTE, serverKey: SERVER_KEY, path, body, timeoutMs, signal })
 }
 
 function formatHttpError(res) {
@@ -233,9 +235,23 @@ let toolsEpoch = -1
 let watchingTools = false
 const toolWatch = new AbortController()
 let lastToolsKey = null
+let sawUnboundTools = false
 
 function publicTools(tools) {
   return tools.map(({ _dshName, ...t }) => t)
+}
+
+async function reconcileTools(epoch, announceChange) {
+  const snapshot = await fetchTools(toolWatch.signal)
+  if (toolWatch.signal.aborted || (snapshot.epoch !== undefined && snapshot.epoch < toolsEpoch)) return
+  toolsEpoch = Math.max(toolsEpoch, snapshot.epoch ?? epoch)
+  if (snapshot.reason === 'no-step-binding' || (sawUnboundTools && snapshot.tools.length === 0)) return
+  const nextKey = JSON.stringify(publicTools(snapshot.tools))
+  const changed = sawUnboundTools
+    || (announceChange && (ROUTE === '' || nextKey !== lastToolsKey))
+  sawUnboundTools = false
+  lastToolsKey = nextKey
+  if (changed) send({ jsonrpc: '2.0', method: 'notifications/tools/list_changed' })
 }
 
 async function watchTools() {
@@ -245,20 +261,9 @@ async function watchTools() {
       if (toolWatch.signal.aborted) break
       if (res.status === 200 && res.body && typeof res.body.epoch === 'number') {
         const next = res.body.epoch
-        if (toolsEpoch === -1) {
-          toolsEpoch = next
-          continue
-        }
-        if (next !== toolsEpoch) {
-          const snapshot = await fetchTools(toolWatch.signal)
-          if (toolWatch.signal.aborted) break
-          toolsEpoch = next
-          if (snapshot.reason === 'no-step-binding') continue
-          const nextKey = JSON.stringify(publicTools(snapshot.tools))
-          if (ROUTE !== '' && lastToolsKey !== null && nextKey === lastToolsKey) continue
-          lastToolsKey = nextKey
-          send({ jsonrpc: '2.0', method: 'notifications/tools/list_changed' })
-        }
+        const changed = toolsEpoch !== -1 && next > toolsEpoch
+        if (changed || sawUnboundTools || lastToolsKey === null) await reconcileTools(next, changed)
+        else toolsEpoch = Math.max(toolsEpoch, next)
         continue
       }
     } catch {
@@ -285,8 +290,13 @@ async function handle(id, method, params) {
   if (method === 'tools/list') {
     const res = await fetchTools()
     const pub = publicTools(res.tools)
-    if (res.reason !== 'no-step-binding') lastToolsKey = JSON.stringify(pub)
+    sawUnboundTools = res.reason === 'no-step-binding'
+    if (toolsEpoch === -1 && res.epoch !== undefined) toolsEpoch = res.epoch
+    if (!sawUnboundTools) lastToolsKey = JSON.stringify(pub)
     send({ jsonrpc: '2.0', id, result: { tools: pub } })
+    // The watcher may have observed the bind before this empty reply arrived.
+    // Recheck without waiting for another epoch or the long poll to time out.
+    if (sawUnboundTools) void reconcileTools(toolsEpoch, false).catch(() => {})
     return;
   }
   if (method === 'tools/call') {

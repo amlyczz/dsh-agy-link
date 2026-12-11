@@ -541,6 +541,9 @@ test('unwrapMcpTool unwraps alwaysLoad bridge names (single underscore, issue #2
   assert.equal(todo.server, 'dsh-tools-53591', 'server stays identifiable')
   assert.deepEqual(todo.input, { todos: [] })
 
+  const sessionTodo = unwrapMcpTool('mcp_dsh-tools-53591-8fa1bc_todo_write', { todos: [] })
+  assert.deepEqual(sessionTodo, { tool: 'todo_write', input: { todos: [] }, server: 'dsh-tools-53591-8fa1bc', isMcp: true })
+
   const progress = unwrapMcpTool('mcp_dsh-tools-53591_progress_update', { pct: 10 })
   assert.equal(progress.tool, 'progress_update')
   assert.equal(progress.isMcp, true)
