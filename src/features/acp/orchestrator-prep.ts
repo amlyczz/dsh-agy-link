@@ -8,7 +8,7 @@ import { existsSync, readFileSync } from 'node:fs'
 import type { PluginConfig } from '../../common/types.ts'
 import { isGeminiKeyAccountId, type RouteTier } from '../../common/routing-types.ts'
 import { buildOrchestratorSettingsObject, isOrchestratorModel } from '../../common/orchestrator.ts'
-import { resolveModelSlug } from '../../host/models.ts'
+import { resolveModelSlug } from '../../domain/models/parse.ts'
 import { agySettingsFilePath, syncAccountSettingsFileAt } from '../../runtime/agy/settings-sync.ts'
 import { accountHome, readGeminiKeyFingerprint, resolveProxy, type AccountEnvRef } from '../../runtime/net/account-env.ts'
 

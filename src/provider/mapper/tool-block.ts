@@ -6,8 +6,11 @@
 // (run, eventIndex) cursor for continuation detection.
 import type { StreamChunk } from '@deepseek-ai/dsh-llm'
 import type { RawUsage } from '../../common/types.ts'
-import { mirrorCallId } from '../../host/recording.ts'
-import { buildMirrorRunCode, MIRROR_TOOL_NAME, WRAPPER_TOOL_NAME, toolStepBrief, unwrapMcpTool } from '../../host/mirror-tool.ts'
+import { mirrorCallId } from '../../common/mirror-call-id.ts'
+import { unwrapMcpTool } from '../mirror/args.ts'
+import { toolStepBrief } from '../mirror/brief.ts'
+import { MIRROR_TOOL_NAME, WRAPPER_TOOL_NAME } from '../mirror/names.ts'
+import { buildMirrorRunCode } from '../mirror/runcode.ts'
 import { rememberToolCallId, toToolCallId, type ToolCallState } from './tool-calls.ts'
 import { usageFromRaw } from './usage.ts'
 

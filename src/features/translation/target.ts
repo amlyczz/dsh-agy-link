@@ -1,6 +1,6 @@
 // Model/effort resolution for translations (advisory catalog + fallback chain).
 import type { PluginConfig } from '../../common/types.ts'
-import { defaultEffortFor, findEntry, resolveModelSlug, type Catalog } from '../../host/models.ts'
+import { defaultEffortFor, findEntry, resolveModelSlug, type Catalog } from '../../domain/models/parse.ts'
 import { PREFERRED_GEMINI_HYDROGEN } from '../../common/model-lineup.ts'
 import type { TranslateTarget } from './types.ts'
 

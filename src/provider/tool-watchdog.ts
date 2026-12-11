@@ -4,7 +4,7 @@
 // (#124). Extracted from attempt.ts so that file stays a coherent recorder.
 import { parsePrintTimeoutMinutes } from '../common/config.ts'
 import type { AgyEvent, PluginConfig } from '../common/types.ts'
-import type { RunningProcess } from '../host/runner.ts'
+import type { RunningProcess } from '../runtime/agy/process.ts'
 
 export interface ToolWatchdog {
   printTimeoutMinutes: number

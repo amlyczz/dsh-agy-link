@@ -3,7 +3,7 @@
 // history text, applies 8:2 middle elision to tool results, and reserves the
 // first real user anchor + closing footer inside AGY_PROMPT_SAFE_BYTES.
 import type { Message } from '@deepseek-ai/dsh-llm'
-import { stripNulBytes } from '../host/runner.ts'
+import { stripNulBytes } from '../runtime/agy/process.ts'
 import {
   AGY_PROMPT_SAFE_BYTES,
   defuseQuotedSlashCommands,

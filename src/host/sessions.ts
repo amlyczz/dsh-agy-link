@@ -52,8 +52,8 @@ export interface SessionBinding {
   cwd?: string
 }
 
-/** Keep the binding file small; the oldest ids are dropped first. */
-export const SENT_IMAGE_IDS_MAX = 64
+import { SENT_IMAGE_IDS_MAX } from '../common/media-types.ts'
+export { SENT_IMAGE_IDS_MAX }
 
 export class SessionStore {
   private data: Record<string, SessionBinding> = {};

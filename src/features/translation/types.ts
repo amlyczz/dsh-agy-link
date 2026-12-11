@@ -2,7 +2,7 @@
 // and result types, and the injected service dependencies. Type-only module
 // besides the record-type constant and the two size bounds.
 import { PROVIDER_ID, type PluginConfig } from '../../common/types.ts'
-import type { Catalog } from '../../host/models.ts'
+import type { Catalog } from '../../domain/models/parse.ts'
 
 /** Durable record type written to the session log (grammar: `plugin:` + lowercase segments). */
 export const TRANSLATION_RECORD_TYPE = 'plugin:agy-link/translation'

@@ -21,6 +21,8 @@ import { execFile } from 'node:child_process'
 import { writeFileAtomicSync } from '../common/atomic-write.ts'
 import { agyFetch } from './net.ts'
 import { agyUserAgent } from '../domain/quota/identity.ts'
+import { AGY_ENDPOINTS, formatLocalIso, OAUTH_USERINFO_URL } from '../common/oauth-constants.ts'
+export { AGY_ENDPOINTS, formatLocalIso, OAUTH_USERINFO_URL }
 
 /**
  * Public Google consumer-OAuth credentials shipped inside the Antigravity
@@ -56,18 +58,11 @@ export const AGY_SCOPES: readonly string[] = [
 
 export const OAUTH_AUTHORIZE_URL = 'https://accounts.google.com/o/oauth2/v2/auth'
 export const OAUTH_TOKEN_URL = 'https://oauth2.googleapis.com/token'
-export const OAUTH_USERINFO_URL = 'https://www.googleapis.com/oauth2/v1/userinfo'
 
 /** Fixed loopback callback registered for the Antigravity client (like opencode). */
 export const OAUTH_CALLBACK_PORT = 51121
 export const OAUTH_CALLBACK_PATH = '/oauth-callback'
 export const OAUTH_REDIRECT_URI = `http://localhost:${OAUTH_CALLBACK_PORT}${OAUTH_CALLBACK_PATH}`
-
-/** Runtime consumer endpoint fallback order (Daily primary, Daily Sandbox disaster recovery). */
-export const AGY_ENDPOINTS: readonly string[] = [
-  'https://daily-cloudcode-pa.googleapis.com',
-  'https://daily-cloudcode-pa.sandbox.googleapis.com',
-]
 
 let runtimeAgyVersion: string | null = null
 
@@ -262,20 +257,6 @@ export function writeAgyTokenFile(homeDir: string, tokens: TokenSet): string {
     // Windows: mode bits unsupported — best effort
   }
   return file
-}
-
-/** ISO-8601 with local timezone offset, matching agy's writer. */
-export function formatLocalIso(ms: number): string {
-  const d = new Date(ms)
-  const pad = (n: number, w = 2): string => String(n).padStart(w, '0')
-  const offMin = -d.getTimezoneOffset()
-  const sign = offMin >= 0 ? '+' : '-'
-  const abs = Math.abs(offMin)
-  return (
-    `${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(d.getDate())}T` +
-    `${pad(d.getHours())}:${pad(d.getMinutes())}:${pad(d.getSeconds())}.${pad(d.getMilliseconds(), 3)}` +
-    `${sign}${pad(Math.floor(abs / 60))}:${pad(abs % 60)}`
-  )
 }
 
 export interface CallbackResult {

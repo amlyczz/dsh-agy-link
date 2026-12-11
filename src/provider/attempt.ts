@@ -27,21 +27,21 @@ import { conversationsDirFor, diffConversations, snapshotConversations, type Dir
 import type { RunRecording } from '../host/recording.ts'
 import type { RunRegistry } from '../host/run-registry.ts'
 import { StreamJsonParser } from '../host/parser.ts'
-import type { RunningProcess } from '../host/runner.ts'
+import { ensureIsolatedKeychain } from '../runtime/agy/keychain.ts'
 import {
   buildStreamInputLine,
-  ensureIsolatedKeychain,
   shouldUsePromptStdin,
   startAgyProcess,
   stripNulBytes,
-} from '../host/runner.ts'
+  type RunningProcess,
+} from '../runtime/agy/process.ts'
 import { agyHomeDirFor, snapshotAgyLogs, type AgyLogSnapshot } from '../host/agy-log.ts'
 import { createAttemptSlot, type AttemptSlot } from './attempt-slot.ts'
 export { createAttemptSlot, type AttemptSlot } from './attempt-slot.ts'
 import { buildAgyEnv, pickProxy } from '../runtime/net/account-env.ts'
 import { markRequestDone } from '../runtime/agy/reaper.ts'
 import type { SpawnLimiter } from './spawn-limiter.ts'
-import { resolveModelSlug, type RawModel } from '../host/models.ts'
+import { resolveModelSlug, type RawModel } from '../domain/models/parse.ts'
 import { resolveEffectiveAgySettings } from './attempt-settings.ts'
 export { orchestratorSettingsCoveredByAcp, resolveEffectiveAgySettings } from './attempt-settings.ts'
 import { warnWatermarkDrop, type RunTelemetry } from './finalize.ts'

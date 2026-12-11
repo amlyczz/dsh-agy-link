@@ -16,7 +16,7 @@ import type { ModelFamily } from '../common/pool-types.ts'
 import type { RunRecording } from '../host/recording.ts'
 import type { RunRegistry } from '../host/run-registry.ts'
 import type { StreamJsonParser } from '../host/parser.ts'
-import type { ImageRefLike } from '../host/media.ts'
+import type { ImageRefLike } from '../common/media-types.ts'
 import type { AcpSessionNotice, AttemptDeps, AttemptInput, AttemptSlot } from './attempt.ts'
 
 export interface AgyAdapterDeps {

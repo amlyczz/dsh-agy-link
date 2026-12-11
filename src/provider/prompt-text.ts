@@ -4,8 +4,8 @@ import type { Message } from '@deepseek-ai/dsh-llm'
 import { AGY_LINK_NOTICE_KIND } from '../common/agy-link-source.ts'
 import { PROVIDER_ID } from '../common/types.ts'
 import { isMirrorToolNotFoundText, MIRROR_TOOL_RELOAD_NOTICE } from '../common/mirror-error.ts'
-import { stripNulBytes } from '../host/runner.ts'
-import { mediaKindFor, type ImageRefLike, type MediaRefLike } from '../host/media.ts'
+import { stripNulBytes } from '../runtime/agy/process.ts'
+import { mediaKindFor, type ImageRefLike, type MediaRefLike } from '../common/media-types.ts'
 export type { MediaRefLike }
 export type ForeignSource = { source?: { kind?: string; provider?: string; callId?: string; replayState?: unknown } }
 

@@ -1,8 +1,8 @@
 {
   "_comment": "Ceilings for target layer directions the code base still violates. Counts may only go DOWN: a new runtime import in one of these directions fails `npm run lint:arch` unless an existing one is removed in the same change. `runtime` = a real import; `typeOnly` = `import type` (compile-time coupling only). When `lint:arch` reports slack, lower the number here so the gain is locked.",
   "edges": {
-    "src/provider -> src/host": { "runtime": 36, "typeOnly": 43 },
-    "src/features -> src/host": { "runtime": 20, "typeOnly": 12 },
+    "src/provider -> src/host": { "runtime": 19, "typeOnly": 38 },
+    "src/features -> src/host": { "runtime": 14, "typeOnly": 9 },
     "src/provider -> src/features": { "runtime": 4, "typeOnly": 1 }
   }
 }

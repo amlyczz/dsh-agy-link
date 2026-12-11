@@ -10,8 +10,8 @@ import {
 } from '../../common/types.ts'
 import { logSize, readLogSlice } from '../../host/agy-log.ts'
 import type { RunRecording } from '../../host/recording.ts'
-import { ensureIsolatedKeychain } from '../../host/runner.ts'
-import { resolveModelSlug } from '../../host/models.ts'
+import { ensureIsolatedKeychain } from '../../runtime/agy/keychain.ts'
+import { resolveModelSlug } from '../../domain/models/parse.ts'
 import { readAccountCredential } from '../../domain/credentials/backup.ts'
 import { accountTokenFilePath } from '../../domain/credentials/docs.ts'
 

@@ -17,7 +17,7 @@ import {
 } from '../../common/types.ts'
 import type { AgyEvent } from '../../common/types.ts'
 import type { RunRecording } from '../../host/recording.ts'
-import type { RunOutcome } from '../../host/runner.ts'
+import type { RunOutcome } from '../../runtime/agy/process.ts'
 import { createAttemptRecorder, type AttemptDeps, type AttemptInput, type AttemptSlot } from '../../provider/attempt.ts'
 import type { AttemptFailure } from '../../provider/failure.ts'
 import { finalizeAttempt } from '../../provider/finalize.ts'

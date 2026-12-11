@@ -8,7 +8,8 @@
 import type { Message } from '@deepseek-ai/dsh-llm'
 import { stateDir } from '../common/config.ts'
 import type { PluginConfig } from '../common/types.ts'
-import { defaultMediaDir, stageMedia, type ImageRefLike, type MediaRefLike } from '../host/media.ts'
+import type { ImageRefLike, MediaRefLike } from '../common/media-types.ts'
+import { defaultMediaDir, stageMedia } from '../host/media.ts'
 import type { SessionBinding } from '../host/sessions.ts'
 import { collectMediaRefs, collectUnsentMediaRefs, isToolResultMessage } from './prompt-text.ts'
 

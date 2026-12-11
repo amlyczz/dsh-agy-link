@@ -11,8 +11,9 @@ import type {
   QuotaSummaryResponse,
   UserQuotaResponse,
 } from '../../domain/quota/parse.ts'
+import { AGY_ENDPOINTS, OAUTH_USERINFO_URL } from '../../common/oauth-constants.ts'
 import { agyFetch } from '../../host/net.ts'
-import { AGY_ENDPOINTS, fetchUserInfo as fetchOAuthUserInfo, OAUTH_USERINFO_URL } from '../../host/oauth.ts'
+import { fetchUserInfo as fetchOAuthUserInfo } from '../../host/oauth.ts'
 import {
   endpointHealthKey,
   orderEndpointsByHealth,

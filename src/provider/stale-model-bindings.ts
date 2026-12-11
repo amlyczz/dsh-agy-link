@@ -4,7 +4,7 @@
 // Split out of prompt.ts, which sits at the 600-line budget: this is a rule
 // about the binding store with no prompt assembly in it.
 import { modelFamilyOf, sharedArgonPeerFamily, type ManagedAccount } from '../common/pool-types.ts'
-import { resolveModelSlug } from '../host/models.ts'
+import { resolveModelSlug } from '../domain/models/parse.ts'
 import type { SessionStore } from '../host/sessions.ts'
 
 /**

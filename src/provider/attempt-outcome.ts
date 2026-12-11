@@ -29,7 +29,7 @@ import { readAgyRunLogText, type AgyLogSnapshot } from '../host/agy-log.ts'
 import { IDLE_GRACE_NO_REPLY_NOTICE, recoverFinalReply } from './idle-grace-reply.ts'
 import type { RunRecording } from '../host/recording.ts'
 import type { StreamJsonParser } from '../host/parser.ts'
-import type { RunningProcess } from '../host/runner.ts'
+import type { RunningProcess } from '../runtime/agy/process.ts'
 import { markRequestDone } from '../runtime/agy/reaper.ts'
 import {
   AbortedWaitError,

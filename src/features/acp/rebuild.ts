@@ -6,7 +6,7 @@ import { lastHistoryIndex } from '../../provider/history-boundary.ts'
 // session is created with the same ADR-7 history digest the first-turn path
 // uses, and the conversation is told why the context looks new. Split out of
 // run-attempt.ts to keep that file inside the module size budget.
-import { resolveModelSlug } from '../../host/models.ts'
+import { resolveModelSlug } from '../../domain/models/parse.ts'
 import type { AttemptDeps, AttemptInput } from '../../provider/attempt.ts'
 import { deliverContext } from '../../provider/context-delivery.ts'
 import { buildDigest, utf8Bytes, wrapLiveRequest } from '../../provider/prompt-text.ts'

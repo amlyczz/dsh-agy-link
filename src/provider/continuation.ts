@@ -3,7 +3,7 @@
 // Moved verbatim out of src/host/adapter.ts. `detectContinuation` is re-exported
 // from the adapter because tests and the host import it from there.
 import type { Message } from '@deepseek-ai/dsh-llm'
-import { parseMirrorCallId } from '../host/recording.ts'
+import { parseMirrorCallId } from '../common/mirror-call-id.ts'
 import { isSyntheticHarnessMessage, isToolResultMessage, type ForeignSource, type UnknownBlock } from './prompt-text.ts'
 
 /**

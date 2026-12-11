@@ -19,7 +19,7 @@ import { isGeminiKeyAccountId, modelFamilyOf, sharedArgonPeerFamily, type Manage
 import { isGeminiApiKeyCompatibleModel, type AuthMode } from '../common/routing-types.ts'
 import type { AccountPoolManager } from '../host/pool.ts'
 import type { GeminiKeyPoolManager } from '../host/gemini-key-pool.ts'
-import { unwrapMcpTool } from '../host/mirror-tool.ts'
+import { unwrapMcpTool } from './mirror/args.ts'
 import type { SubagentQuotaExhaustedInfo } from '../features/subagent/tracker.ts'
 
 export interface LiveQuotaFailoverState {

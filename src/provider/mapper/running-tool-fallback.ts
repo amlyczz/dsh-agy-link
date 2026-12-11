@@ -3,7 +3,7 @@
 // Kept out of event-mapper.ts: it is a pure function of (tool name, args) with
 // no mapper state, and event-mapper sat at the 600-line budget where every new
 // behaviour meant deleting a comment to fit.
-import { unwrapMcpTool } from '../../host/mirror-tool.ts'
+import { unwrapMcpTool } from '../mirror/args.ts'
 
 export function formatRunningToolFallback(toolName: string, rawArgs: unknown): string {
   const unwrapped = unwrapMcpTool(toolName, rawArgs)
