@@ -1,18 +1,17 @@
 /**
  * [INPUT]: DSH tool schemas, AGY capabilities, and preload limits.
- * [OUTPUT]: Gemini-compatible schemas and a version-appropriate MCP catalog.
+ * [OUTPUT]: Full sanitized schemas with bounded eager hints on lazy-capable AGY; a bounded toolbox on legacy AGY.
  * [POS]: Schema preparation for the reverse bridge. See .spec/security-hardening.md.
  * [PROTOCOL]: 变更时更新此头部，然后检查 CLAUDE.md
  */
 
 import {
+  DEFAULT_EAGER_MCP_TOKEN_BUDGET as AGY_MCP_EAGER_TOKEN_BUDGET,
   DEFAULT_MCP_TOKEN_BUDGET as AGY_MCP_SAFE_TOKEN_BUDGET,
-  createMcpToolBudget,
   estimateMcpToolsTokens,
   fitMcpEagerTools,
   fitMcpToolboxOverflow,
-  isEssentialMcpTool,
-  isExternalMcpTool,
+  isDefaultEagerMcpTool,
 } from './mcp-toolbox.ts'
 
 export interface McpToolDef {
@@ -303,7 +302,11 @@ export function sanitizeMcpSchema(raw: Record<string, unknown>): Record<string, 
 
 // Token-budget estimation lives in mcp-toolbox.ts (metric-aware) and is
 // re-exported below so existing importers keep working.
-export { DEFAULT_MCP_TOKEN_BUDGET as AGY_MCP_SAFE_TOKEN_BUDGET, estimateMcpToolsTokens } from './mcp-toolbox.ts'
+export {
+  DEFAULT_EAGER_MCP_TOKEN_BUDGET as AGY_MCP_EAGER_TOKEN_BUDGET,
+  DEFAULT_MCP_TOKEN_BUDGET as AGY_MCP_SAFE_TOKEN_BUDGET,
+  estimateMcpToolsTokens,
+} from './mcp-toolbox.ts'
 
 const SCHEMA_CHILD_KEYS = new Set([
   'items', 'additionalItems', 'additionalProperties', 'propertyNames', 'contains', 'not',
@@ -419,11 +422,12 @@ function compressMcpTools(tools: McpToolDef[], maxTokens: number): McpToolDef[] 
 /** Budget eager declarations for modern AGY and the full toolbox for older AGY. */
 export function prepareMcpTools(
   rawTools: readonly McpToolDef[],
-  maxTokens = AGY_MCP_SAFE_TOKEN_BUDGET,
+  maxTokens?: number,
   alwaysLoadMaxBytes = 0,
   log?: (message: string) => void,
   lazyMcpTools = true,
 ): McpToolDef[] {
+  const budget = maxTokens ?? (lazyMcpTools ? AGY_MCP_EAGER_TOKEN_BUDGET : AGY_MCP_SAFE_TOKEN_BUDGET)
   const cap = Number.isFinite(alwaysLoadMaxBytes) && alwaysLoadMaxBytes > 0 ? Math.floor(alwaysLoadMaxBytes) : 0
   const catalog = rawTools.map((rawTool) => {
     const tool = {
@@ -432,33 +436,19 @@ export function prepareMcpTools(
       inputSchema: enforceArrayItems(sanitizeMcpSchema(rawTool.inputSchema)),
     }
     if (!lazyMcpTools) return { ...tool, _meta: { ...rawTool._meta, ...AGY_ALWAYS_LOAD_META } }
-    if (!isExternalMcpTool(tool)) tool._meta = { ...AGY_ALWAYS_LOAD_META, ...rawTool._meta }
+    if (isDefaultEagerMcpTool(tool)) tool._meta = { ...AGY_ALWAYS_LOAD_META, ...rawTool._meta }
     return cap > 0 && tool._meta?.[AGY_ALWAYS_LOAD_KEY] === true && estimateToolWireBytes(tool) > cap ? deferMcpTool(tool) : tool
   })
-  if (!lazyMcpTools) return fitMcpToolboxOverflow(compressMcpTools(catalog, maxTokens), maxTokens, log)
+  if (!lazyMcpTools) return fitMcpToolboxOverflow(compressMcpTools(catalog, budget), budget, log)
 
   const eager = catalog.filter(tool => tool._meta?.[AGY_ALWAYS_LOAD_KEY] === true)
-  const compact = lightenMcpTools(eager, maxTokens)
-  if (estimateMcpToolsTokens(compact) <= maxTokens) {
-    if (compact === eager) return catalog
-    const compactByName = new Map(compact.map(tool => [tool.name, tool]))
-    return catalog.map(tool => compactByName.get(tool.name) ?? tool)
-  }
-
-  const essential = compressMcpTools(eager.filter(isEssentialMcpTool), maxTokens)
-  const initial = estimateMcpToolsTokens(essential) <= maxTokens ? essential : fitMcpEagerTools(essential, maxTokens)
-  const fits = createMcpToolBudget(maxTokens, initial)
-  const selected = new Map(initial.map(tool => [tool.name, tool]))
-  for (const [i, tool] of eager.entries()) {
-    if (isEssentialMcpTool(tool) || isExternalMcpTool(tool)) continue
-    const candidate = fits(tool) ? tool : fits(compact[i]!) ? compact[i]! : undefined
-    if (candidate) selected.set(tool.name, candidate)
-  }
+  const selected = new Set(fitMcpEagerTools(eager, budget))
+  if (selected.size === eager.length) return catalog
   try {
-    log?.(`[mcp] eager budget <= ${maxTokens} tokens: preloading ${selected.size} of ${catalog.length} tools`)
+    log?.(`[mcp] eager budget <= ${budget} tokens: preloading ${selected.size} of ${catalog.length} tools`)
   } catch { /* logging must never break a turn */ }
-  return catalog.map(tool => tool._meta?.[AGY_ALWAYS_LOAD_KEY] === true
-    ? selected.get(tool.name) ?? deferMcpTool(tool)
+  return catalog.map(tool => tool._meta?.[AGY_ALWAYS_LOAD_KEY] === true && !selected.has(tool)
+    ? deferMcpTool(tool)
     : tool)
 }
 

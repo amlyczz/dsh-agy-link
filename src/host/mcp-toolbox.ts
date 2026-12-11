@@ -47,8 +47,16 @@ export interface ToolLike {
 
 export type McpTokenMetric = 'compact' | 'indent2' | 'blend'
 
-/** Safely under `agy`'s 20,000-token hard ceiling. */
+/** Safely under `agy`'s 20,000-token legacy total-toolbox ceiling (< 1.5.26). */
 export const DEFAULT_MCP_TOKEN_BUDGET = 18_000
+
+/**
+ * Safe eager-preload budget for AGY 1.5.26+ (`antigravity/alwaysLoad: true`).
+ * AGY withholds eager tools once its own eager cap (~5.6 KB observed on 1.5.28)
+ * is exceeded without demoting them to `Lazy:`, so staying <= 1,500 tokens
+ * (~4.5 KB) keeps eager tools visible and lets overflow tools fall back cleanly.
+ */
+export const DEFAULT_EAGER_MCP_TOKEN_BUDGET = 1_500
 
 /** Resolve the token-estimator metric from `DSH_AGY_MCP_TOKEN_METRIC`. */
 function getMcpTokenMetric(): McpTokenMetric {
@@ -166,8 +174,23 @@ export function isEssentialMcpTool(tool: ToolLike): boolean {
   return ESSENTIAL_MCP_TOOL_NAMES.has(name) || name.startsWith('team_task_')
 }
 
-export function isExternalMcpTool(tool: ToolLike): boolean {
-  return toolKey(tool).startsWith('mcp__')
+const MODE_ENTRY_MCP_TOOL_NAMES = new Set(['run_code', 'tool_search', 'defer_execute_tool'])
+
+const DEFAULT_EAGER_MCP_TOOL_NAMES = new Set([
+  ...MODE_ENTRY_MCP_TOOL_NAMES,
+  'read',
+  'grep',
+  'send_message',
+])
+
+export function isDefaultEagerMcpTool(tool: ToolLike): boolean {
+  return DEFAULT_EAGER_MCP_TOOL_NAMES.has(toolKey(tool))
+}
+
+function eagerPriority(tool: ToolLike): number {
+  const key = toolKey(tool)
+  if (MODE_ENTRY_MCP_TOOL_NAMES.has(key)) return 2
+  return isEssentialMcpTool(tool) ? 1 : 0
 }
 
 /** Track exactly the serialized array size without re-encoding prior tools. */
@@ -186,9 +209,9 @@ export function createMcpToolBudget(maxTokens: number, selected: readonly ToolLi
   }
 }
 
-/** Prefer essential tools when the compressed core set still exceeds the eager budget. */
+/** Select complete eager declarations within budget, mode entries and essentials first. */
 export function fitMcpEagerTools<T extends ToolLike>(tools: readonly T[], maxTokens: number): T[] {
-  const prioritized = [...tools].sort((a, b) => Number(isEssentialMcpTool(b)) - Number(isEssentialMcpTool(a)))
+  const prioritized = [...tools].sort((a, b) => eagerPriority(b) - eagerPriority(a))
   return prioritized.filter(createMcpToolBudget(maxTokens))
 }
 

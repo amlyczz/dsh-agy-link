@@ -2,6 +2,7 @@ import { describe, it } from 'node:test'
 import assert from 'node:assert/strict'
 import {
   AGY_ALWAYS_LOAD_META,
+  AGY_MCP_EAGER_TOKEN_BUDGET,
   AGY_MCP_SAFE_TOKEN_BUDGET,
   enforceArrayItems,
   estimateMcpToolsTokens,
@@ -107,7 +108,7 @@ describe('Slice 4: Reverse MCP Bridge 4x hardening', () => {
     assert.equal(nodeProps.id?.type, 'string')
   })
 
-  it('trims verbose core schemas to keep them eager within the token budget', () => {
+  it('legacy AGY trims verbose core schemas to keep them eager within the token budget', () => {
     const hugeDesc = 'Detailed tool documentation explaining every single edge case and parameter. '.repeat(40)
     const raw: McpToolDef[] = Array.from({ length: 40 }, (_, i) => ({
       name: `tool_${i}`,
@@ -124,7 +125,7 @@ describe('Slice 4: Reverse MCP Bridge 4x hardening', () => {
     }))
 
     assert.ok(estimateMcpToolsTokens(raw) > AGY_MCP_SAFE_TOKEN_BUDGET)
-    const prepared = prepareMcpTools(raw)
+    const prepared = prepareMcpTools(raw, AGY_MCP_SAFE_TOKEN_BUDGET, 0, undefined, false)
     assert.equal(prepared.length, raw.length)
     assert.ok(estimateMcpToolsTokens(prepared) <= AGY_MCP_SAFE_TOKEN_BUDGET)
     for (const t of prepared) {
@@ -133,7 +134,7 @@ describe('Slice 4: Reverse MCP Bridge 4x hardening', () => {
     }
   })
 
-  it('issue #215: stage 1b drops nested property prose but keeps names, types, enums, required and the tool/top-level descriptions', () => {
+  it('legacy AGY issue #215: stage 1b drops nested property prose but keeps names, types, enums, required and the tool/top-level descriptions', () => {
     const prose = 'Per-parameter documentation that goes on for a while and explains every nuance of this field. '.repeat(6)
     // Tool descriptions are modest; the bulk is per-property prose, so stage 1b
     // (not the description-stubbing stage 2) is what must bring it under budget.
@@ -158,7 +159,7 @@ describe('Slice 4: Reverse MCP Bridge 4x hardening', () => {
       },
     }))
     assert.ok(estimateMcpToolsTokens(raw) > AGY_MCP_SAFE_TOKEN_BUDGET, 'fixture must start over budget')
-    const prepared = prepareMcpTools(raw)
+    const prepared = prepareMcpTools(raw, AGY_MCP_SAFE_TOKEN_BUDGET, 0, undefined, false)
     assert.equal(prepared.length, raw.length, 'no tool is ever dropped')
     assert.ok(estimateMcpToolsTokens(prepared) <= AGY_MCP_SAFE_TOKEN_BUDGET)
     const first = prepared[0]!
@@ -196,9 +197,9 @@ describe('Slice 4: Reverse MCP Bridge 4x hardening', () => {
     }
     const eagerExternal = { ...external, name: 'projected_find', dshName: 'mcp__gefei__find',
       _meta: { ...external._meta, ...AGY_ALWAYS_LOAD_META } }
-    const lazyNative = { ...external, name: 'local_search', dshName: 'local_search',
+    const lazyNative = { ...external, name: 'projected_search_local', dshName: 'tool_search',
       _meta: { 'antigravity/alwaysLoad': false } }
-    const eagerNative = { ...external, name: 'mcp__projected__local', dshName: 'local_find' }
+    const eagerNative = { ...external, name: 'mcp__projected__local', dshName: 'grep' }
     const prepared = prepareMcpTools([external, eagerExternal, lazyNative, eagerNative])
     assert.deepEqual(prepared, [external, eagerExternal, lazyNative, {
       ...eagerNative, _meta: { ...AGY_ALWAYS_LOAD_META, ...eagerNative._meta },
@@ -207,7 +208,31 @@ describe('Slice 4: Reverse MCP Bridge 4x hardening', () => {
     assert.deepEqual(capped, { ...eagerExternal, _meta: external._meta })
   })
 
-  it('preserves parameter keys and object values while stripping only schema prose', () => {
+  it('caps explicit alwaysLoad tools to the AGY 1.5.26+ eager budget and defers overflow intact', () => {
+    const modeEntry: McpToolDef = {
+      name: 'run_code', dshName: 'run_code', description: 'Run TS',
+      inputSchema: { type: 'object', properties: { code: { type: 'string' } }, required: ['code'] },
+    }
+    const optedIn = Array.from({ length: 40 }, (_, i): McpToolDef => ({
+      name: `ext_eager_${i}`, dshName: `mcp__ext__eager_${i}`,
+      description: `Opted-in tool ${i} ` + 'x'.repeat(260),
+      inputSchema: { type: 'object', properties: { payload: { type: 'string' } } },
+      _meta: { ...AGY_ALWAYS_LOAD_META, tag: i },
+    }))
+    const prepared = prepareMcpTools([...optedIn, modeEntry])
+    const eager = prepared.filter(t => t._meta?.['antigravity/alwaysLoad'] === true)
+    const deferred = prepared.filter(t => t._meta?.['antigravity/alwaysLoad'] !== true)
+    assert.equal(prepared.length, 41)
+    assert.ok(estimateMcpToolsTokens(eager) <= AGY_MCP_EAGER_TOKEN_BUDGET)
+    assert.ok(eager.some(t => t.dshName === 'run_code'), 'mode entry point prioritized inside eager cap')
+    assert.ok(deferred.length > 0, 'overflow tools demoted to lazy')
+    for (const t of deferred) {
+      assert.equal(typeof t._meta?.tag, 'number')
+      assert.equal(t.description.includes('Opted-in tool'), true)
+    }
+  })
+
+  it('legacy AGY preserves parameter keys and object values while stripping only schema prose', () => {
     const value = { title: 'value title', description: 'value description' }
     const tool: McpToolDef = {
       name: 'custom', dshName: 'custom', description: 'tool description',
@@ -220,7 +245,7 @@ describe('Slice 4: Reverse MCP Bridge 4x hardening', () => {
         patternProperties: { title: { type: 'string', description: 'long nested prose '.repeat(200) } },
       },
     }
-    const [prepared] = prepareMcpTools([tool], 220)
+    const [prepared] = prepareMcpTools([tool], 220, 0, undefined, false)
     assert.equal(prepared?._meta?.['antigravity/alwaysLoad'], true)
     assert.deepEqual(prepared?.inputSchema, {
       type: 'object', description: 'Input contract', required: ['description'],

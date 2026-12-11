@@ -1,5 +1,9 @@
 # Changelog
 
+## Unreleased
+
+- Split AGY 1.5.26+ eager preload budget (`1,500` tokens) from the legacy `18,000`-token total-toolbox ceiling, and default eager preloading to mode entry points plus compact core tools (`run_code`, `tool_search`, `defer_execute_tool`, `read`, `grep`, `send_message`) so remaining tools stay discoverable in AGY native `Lazy:` instead of being withheld.
+
 ## 0.6.157 (2026-12-11)
 
 ### English
