@@ -2,7 +2,7 @@ import assert from 'node:assert/strict'
 import { test } from 'node:test'
 import {
   classifyAgyTerminalBanner, extractAgyFailureBanner, isAgyFailureBanner,
-  isNonConsumableResultError, isTransientUpstreamBanner, TrailingBannerTracker,
+  isNonConsumableResultError, isTransientUpstreamBanner, selectAgyFailureBanner, TrailingBannerTracker,
 } from '../../src/common/types.ts'
 
 const transient = [
@@ -96,4 +96,33 @@ test('the tracking position follows the last cumulative snapshot before deltas',
   assert.equal(tracker.current, banner)
   assert.equal(note('\nThis was only an example.', true), false)
   assert.equal(tracker.current, null)
+})
+
+test('deterministic request failures veto incidental upstream status and transport words', () => {
+  for (const error of [
+    'fatal schema violation; upstream 502 Bad Gateway',
+    'schema violation; upstream returned 503',
+    'invalid_argument: connection reset by peer',
+    'invalid request: broken pipe',
+    'invalid parameter; 502', 'bad request; 503', 'malformed tool call: broken pipe',
+    'validation error: 503', 'failed precondition: broken pipe', 'unparseable format: 502',
+    'unsupported tool call: connection reset', 'HTTP 400: 503', 'code 400: broken pipe',
+  ]) {
+    const banner = '⚠ agent executor error: ' + error
+    assert.equal(isAgyFailureBanner(banner), true, banner)
+    assert.equal(isTransientUpstreamBanner(banner), false, banner)
+  }
+})
+
+test('policy, auth and quota resolve in the same order within and across banners', () => {
+  const quota = '⚠ agent executor error: RESOURCE_EXHAUSTED'
+  const auth = '⚠ agent executor error: token_revoked'
+  const policy = '⚠ agent executor error: invalid license'
+  assert.equal(classifyAgyTerminalBanner(quota + '; invalid_client'), 'auth')
+  assert.equal(classifyAgyTerminalBanner(quota + '; invalid_client; invalid license'), 'policy')
+  assert.equal(classifyAgyTerminalBanner('⚠ agent executor error: VALIDATION_REQUIRED; invalid request; HTTP 400'), 'policy')
+  for (const candidates of [[quota, auth, policy], [policy, auth, quota], [auth, quota, policy]]) {
+    assert.equal(selectAgyFailureBanner(candidates), policy)
+  }
+  assert.equal(selectAgyFailureBanner([quota, auth]), auth)
 })

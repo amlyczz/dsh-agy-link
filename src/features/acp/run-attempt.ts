@@ -42,7 +42,7 @@ export { isAgyFailureBanner, shouldSelfHealAcpResult } from './settle.ts'
 import { AcpAsyncHoldTracker, holdAcpAsyncTurnIfNeeded } from './bg-hold.ts'
 import { AcpTranscriptUsageTailer, flushTranscriptUsageSamples } from './transcript-usage.ts'
 import { reportAcpCacheTurn } from './cache-turn.ts'
-import { bindAcpPermissionBridge, bindInteractiveKeepalive, FIRST_OUTPUT_GATE_MS, firstLine, formatScheduleReleaseNotice, loadInlineAcpImages, maybeWarnRestrictedSubagent, mergeAddDirs, resolveAcpPromptBudgets } from './turn-format.ts'
+import { bindAcpPermissionBridge, bindInteractiveKeepalive, FIRST_OUTPUT_GATE_MS, formatScheduleReleaseNotice, loadInlineAcpImages, maybeWarnRestrictedSubagent, mergeAddDirs, resolveAcpPromptBudgets } from './turn-format.ts'
 import { createBackgroundWaitMonitor, persistInterimAcpBinding } from './bg-wait-notice.ts'
 import { healAcpAuthOnce, isAcpPreStreamAuthError } from './auth-heal.ts'
 
@@ -319,19 +319,13 @@ async function runAcpPrompt(opts: {
       })
     }
     failedBanner ??= danglingBanner ?? undefined
-    const quotaBanner = resEv.kind === 'result'
-      ? (extractAgyQuotaBanner(resEv.response) ?? extractAgyQuotaBanner(resEv.error))
-      : undefined
-    if (quotaBanner !== undefined) throw new Error(quotaBanner)
     const resolvedInTurn = holdTracker?.getResolvedWork()
     if (!quotaCancelled && isCancelled()) {
       return buildAcpPromptOutcome({ kind: 'aborted', code: Err.AGY_ERROR, message: 'ACP prompt cancelled' }, startedAt, roundStderr(), quotaCtrl.cooledFamilies(), { ...(resolvedInTurn ? { resolvedInTurn } : {}), ...(releaseHoldPin ? { releaseHoldPin } : {}) })
     }
+    if (danglingBanner !== null) throw new Error(danglingBanner)
     if (resEv.kind === 'result' && !resEv.ok && (resEv.response === '' || isNonConsumableResultError(resEv.ok, resEv.error, resEv.response))) {
       throw new Error(resEv.error ?? 'ACP prompt returned error without response')
-    }
-    if (sawRealOutput && danglingBanner !== null) {
-      throw new Error(`ACP prompt ended with upstream error banner: ${firstLine(danglingBanner)}`)
     }
     const finalResEv = applyThinkingOnlyNoReplyFallback(recorder.rec, resEv, {
       sid, isAux: input.isAux, cancelled: isCancelled(), quotaCancelled,

@@ -24,6 +24,7 @@ import type { Message } from '@deepseek-ai/dsh-llm'
 import {
   Err,
   extractQuotaErrorModel,
+  isAgyFailureBanner,
   isAuthoritativeAuthError,
   isThirdPartyQuotaError,
   isTransientBurstRateLimit,
@@ -31,6 +32,8 @@ import {
   looksLikeHardRateLimit,
   looksLikeInvalidGeminiApiKey,
   looksLikePrepaidBalanceEmpty,
+  looksLikeTosViolation,
+  looksLikeValidationRequired,
   isModelScopedQuotaFailure,
   parseResetDurationMs,
   shouldMarkAuthRequired,
@@ -287,14 +290,9 @@ function rotateCreditsOnFailure(input: FinalizeInput, failure: AttemptFailure): 
     })
   } else if (
     !outcome.aborted
-    && (input.silentTimeout || failure.code === Err.ELIGIBILITY || failure.code === Err.AUTH || unrecog !== null || (failure.code === Err.NETWORK && !input.sharesSingleEgress()))
+    && (input.silentTimeout || failure.code === Err.ELIGIBILITY || unrecog !== null || (failure.code === Err.NETWORK && !input.sharesSingleEgress()))
   ) {
     pool.recordCreditsFailure?.(account.id, failure.message, { advanceOnly: true, useG1CreditsGlobal, family: targetFamily })
-  }
-  if (shouldMarkAuthRequired(failure.code, failure.message)) {
-    const authoritative = isAuthoritativeAuthError(input.rawErrText + ' ' + input.runLogText)
-    if (failure.code === Err.AUTH && !authoritative) pool.noteAuthFailure(account.id, failure.message)
-    else pool.markAuthRequired(account.id, failure.message)
   }
 }
 
@@ -304,8 +302,34 @@ function rotateCreditsOnFailure(input: FinalizeInput, failure: AttemptFailure): 
  */
 function rotateOnFailure(input: FinalizeInput, failure: AttemptFailure): void {
   const { account, pool, family, outcome } = input
+  if (outcome.aborted) return
+  // The final classified failure owns account health. Losing banner evidence
+  // must not trigger a second pool mutation through the quota/transport paths.
+  if (failure.code === Err.AGY_ERROR) {
+    if (looksLikeTosViolation(failure.message) || looksLikeValidationRequired(failure.message)) {
+      if (account) pool?.markAuthRequired(account.id, failure.message)
+      return
+    }
+    if (isAgyFailureBanner(failure.message)) return
+  }
   if (account && (input.routeTier === 'gemini_api_key' || isGeminiKeyAccountId(account.id))) {
     rotateGeminiKeyOnFailure(input, failure)
+    return
+  }
+  if (failure.code === Err.AUTH) {
+    if (account && pool) {
+      const { rawErrText, runLogText } = input
+      if (isAuthoritativeAuthError(rawErrText + ' ' + runLogText)) {
+        pool.markAuthRequired(account.id, isAuthoritativeAuthError(rawErrText) ? rawErrText : failure.message)
+      } else {
+        pool.noteAuthFailure(account.id, failure.message)
+      }
+      if (input.routeTier === 'pool_credits') {
+        pool.recordCreditsFailure(account.id, failure.message, { advanceOnly: true, family, useG1CreditsGlobal: input.useG1CreditsGlobal ?? true })
+      } else {
+        pool.advanceAccount(account.id, family)
+      }
+    }
     return
   }
   if (account && input.routeTier === 'pool_credits') {
@@ -339,7 +363,7 @@ function rotateOnFailure(input: FinalizeInput, failure: AttemptFailure): void {
     typeof cachedFrac === 'number' &&
     cachedFrac > 0.5 &&
     !/individual quota reached|exhausted your capacity|ai credits/i.test(input.rawErrText)
-  if (account && !outcome.aborted && !transientBurst && !likelyPromptWafBare429 && (looksLikeHardRateLimit(input.rawErrText) || Boolean(qf))) {
+  if (account && !transientBurst && !likelyPromptWafBare429 && (looksLikeHardRateLimit(input.rawErrText) || Boolean(qf))) {
     if (modelScoped) {
       // Model-scoped 429 (e.g. image model): pause ONLY that model without
       // advancing the family's sticky pointer.
@@ -377,49 +401,13 @@ function rotateOnFailure(input: FinalizeInput, failure: AttemptFailure): void {
     }
     pool?.advanceAccount(account.id, family, input.activeModel)
   }
-  // Account-scoped failures must not let the retry land back on the
-  // account that could not serve this turn. One rotation per failure:
-  //  - NETWORK / OVERLOADED: transport blip or capacity refusal. Nothing
-  //    was spent, so NO cooldown — a 15-minute penalty would only shrink
-  //    the pool.
-  //  - AUTH: the account is marked authRequired below, which already
-  //    excludes it from rotation; rotating here makes the intent explicit.
-  // Account-scoped failures that must advance the pointer so the retry tries another account:
-  //  - RATE_LIMIT: account quota spent (cooldown applied in recordFailure above)
-  //  - NETWORK / AUTH: transport blip or dead login for this specific account
-  // Server capacity overload (OVERLOADED / 503 / 529): Google-side pressure.
-  // We deliberately STAY on the current account with exponential backoff rather
-  // than rotating, protecting healthy accounts in the pool from cascaded exhaustion.
-  //
-  // A transport failure only belongs on that list when the accounts have
-  // SEPARATE egress. With one shared proxy the failure says nothing about
-  // the account: rotating repoints the session, drops the conversation
-  // binding and spends the rotation budget a quota hop needs.
-  const sharedEgressNetwork = failure.code === Err.NETWORK && input.sharesSingleEgress()
-  const rotateAway = !outcome.aborted && failure.code !== Err.RATE_LIMIT
-    && failure.code !== Err.OVERLOADED
-    && !sharedEgressNetwork
-    && (failure.code === Err.NETWORK
-      || failure.code === Err.AUTH)
-  if (rotateAway && account) pool?.advanceAccount(account.id, family)
-  // Only authoritative auth states may flag an account: the old
-  // /auth/i substring matched "oauth2.googleapis.com … i/o timeout"
-  // transport noise and quarantined healthy accounts until a manual
-  // quota refresh disproved the flag. NETWORK is not AUTH, and
-  // shouldMarkAuthRequired additionally exempts transport-shaped text.
+  // A shared proxy failure says nothing about account health. Preserve the
+  // native conversation binding by advancing only across separate egress.
+  if (account && failure.code === Err.NETWORK && !input.sharesSingleEgress()) {
+    pool?.advanceAccount(account.id, family)
+  }
   if (account && shouldMarkAuthRequired(failure.code, failure.message)) {
-    // Authoritative OAuth evidence (invalid_grant, revoked…) or the
-    // explicit re-login paths quarantine immediately. A bare "not signed
-    // in" banner carries no such proof — it is byte-identical for a real
-    // sign-out and a keyring validation that lost the network race — so
-    // it needs a second independent confirmation before it may take the
-    // account out of rotation.
-    const authoritative = isAuthoritativeAuthError(input.rawErrText + ' ' + input.runLogText)
-    if (failure.code === Err.AUTH && !authoritative) {
-      pool?.noteAuthFailure(account.id, failure.message)
-    } else {
-      pool?.markAuthRequired(account.id, failure.message)
-    }
+    pool?.markAuthRequired(account.id, failure.message)
   }
 }
 

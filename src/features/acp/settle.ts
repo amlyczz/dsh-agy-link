@@ -11,7 +11,9 @@ import {
   extractAgyFailureBanner,
   failureBannerAfter,
   isAgyFailureBanner,
+  isDeterministicRequestBanner,
   isTransientUpstreamBanner,
+  selectAgyFailureBanner,
   sleepWithAbort,
   TrailingBannerTracker,
   transientRetryDelayMs,
@@ -114,10 +116,9 @@ export function extractTrailingAcpBanner(
   resEv: ReturnType<typeof acpPromptResultToAgyEvent>,
 ): string | null {
   if (resEv.kind !== 'result') return streamBanner
-  const response = extractAgyFailureBanner(resEv.response)
-  const error = extractAgyFailureBanner(resEv.error)
-  const candidates = [streamBanner, response, error]
-  return candidates.find(banner => banner && classifyAgyTerminalBanner(banner)) ?? streamBanner ?? response ?? error ?? null
+  return selectAgyFailureBanner([
+    streamBanner, extractAgyFailureBanner(resEv.response), extractAgyFailureBanner(resEv.error),
+  ]) ?? null
 }
 
 /**
@@ -138,7 +139,7 @@ export async function recoverAcpPromptResult(opts: {
   let resEv = opts.initialResEv
   let selfHealed = false
   const firstBanner = extractTrailingAcpBanner(opts.banners.current, resEv)
-  if (!(firstBanner && classifyAgyTerminalBanner(firstBanner)) &&
+  if (!(firstBanner && (classifyAgyTerminalBanner(firstBanner) || isDeterministicRequestBanner(firstBanner))) &&
     opts.canRetryTurn() && shouldSelfHealAcpResult(resEv, readFlags())) {
     selfHealed = true
     opts.deps.log?.(`acp self-heal: retrying empty/invalid model output on same session ${opts.sid}`)

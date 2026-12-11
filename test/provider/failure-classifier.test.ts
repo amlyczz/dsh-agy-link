@@ -1,5 +1,7 @@
 import { test } from 'node:test'
 import assert from 'node:assert/strict'
+import { RunRecording } from '../../src/host/recording.ts'
+import { finalizeAttempt, type FinalizeInput } from '../../src/provider/finalize.ts'
 import { classifyFailure, type FailureContext } from '../../src/provider/failure.ts'
 import { defaultConfig, Err } from '../../src/common/types.ts'
 
@@ -129,4 +131,48 @@ test('VALIDATION_REQUIRED preserves full validation_url even when stderr preambl
   const f = classifyFailure(c({ consumable: false, rawErrText: rawErr }, { code: 1, stderrTail: rawErr }))!
   assert.equal(f.code, Err.AGY_ERROR)
   assert.ok(f.message.includes(fullUrl), `full validation_url must survive 300-char brief truncation: ${f.message}`)
+})
+
+test('provider classification and finalization honor the winning banner without reinterpreting losing evidence', async () => {
+  const verification = 'https://accounts.google.com/signin/continue?plt=' + 'v'.repeat(400)
+  const appeal = 'https://support.google.com/legal/contact/tos?case=' + 'a'.repeat(400)
+  const cases = [
+    ['⚠ agent executor error: fatal schema violation; upstream 502 Bad Gateway', Err.AGY_ERROR, [], undefined],
+    ['⚠ agent executor error: invalid request; connection reset or broken pipe (503)', Err.AGY_ERROR, [], undefined],
+    ['⚠ agent executor error: RESOURCE_EXHAUSTED; token_revoked; upstream broken pipe', Err.AUTH, ['quarantine', 'advance'], undefined],
+    ['⚠ agent executor error: invalid_grant; proxyconnect failed', Err.AUTH, ['quarantine', 'advance'], undefined],
+    ['⚠ agent executor error: invalid_client; upstream connection reset', Err.AUTH, ['quarantine', 'advance'], undefined],
+    ['⚠ agent executor error: HTTP error 401; upstream 502', Err.AUTH, ['strike', 'advance'], undefined],
+    ['⚠ agent executor error: invalid license; invalid_grant; quota exhausted', Err.AGY_ERROR, [], undefined],
+    ['⚠ agent executor error: invalid request; VALIDATION_REQUIRED; broken pipe ' + verification, Err.AGY_ERROR, ['quarantine'], verification],
+    ['⚠ agent executor error: TOS_VIOLATION; connection reset ' + appeal, Err.AGY_ERROR, ['quarantine'], appeal],
+  ] as const
+  for (const [banner, code, methods, actionUrl] of cases) {
+    const rawErrText = 'unrelated result quota: RESOURCE_EXHAUSTED; ' + banner
+    const failure = classifyFailure(c({ consumable: false, transportFailure: true, isRateLimit: true, rawErrText, failureBanner: banner }, { code: 1 }))
+    assert.equal(failure?.code, code, banner)
+    if (actionUrl) {
+      assert.match(failure!.message, actionUrl === verification ? /^Google Antigravity account requires verification \(VALIDATION_REQUIRED\)/ : /^Google Antigravity account suspended \(TOS_VIOLATION\)/)
+      assert.ok(failure!.message.includes(actionUrl))
+    }
+    const calls: Array<[string, string?]> = []
+    const pool = {
+      markAuthRequired: (_id: string, reason: string) => { calls.push(['quarantine', reason]) },
+      noteAuthFailure: () => { calls.push(['strike']) },
+      advanceAccount: () => { calls.push(['advance']) },
+      recordFailure: () => { calls.push(['cooldown']) },
+    } as unknown as FinalizeInput['pool']
+    await finalizeAttempt({
+      rec: new RunRecording('banner'),
+      outcome: { code: 1, signal: null, timedOut: false, aborted: false, capped: false, stdout: '', stderrTail: '', durationMs: 0 },
+      failure, store: {} as FinalizeInput['store'], pool,
+      account: { id: 'one', alias: 'one', dir: '', enabled: true, createdAt: 0, cooldowns: {}, quotas: {} },
+      family: 'google', persistBinding: false, sessionAccountKey: '', conversationId: null,
+      messages: [], model: 'g', activeModel: 'g', superseded: false, newlySentImageIds: [],
+      rawErrText, runLogText: '', silentTimeout: false, sessionKey: 'one',
+      clearNetworkStreak() {}, dropFailoverBudget() {}, clearRateLimitFailover() {}, sharesSingleEgress: () => false,
+    })
+    assert.deepEqual(calls.map(([method]) => method), methods, banner)
+    if (actionUrl) assert.ok(calls[0]?.[1]?.includes(actionUrl))
+  }
 })

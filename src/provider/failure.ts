@@ -10,6 +10,8 @@ import {
   ELIGIBILITY_ERROR_HINT,
   extractAgyFailureBanner,
   HEADLESS_PERMISSION_ERROR_HINT,
+  isAuthoritativeAuthError,
+  isDeterministicRequestBanner,
   isTransientBurstRateLimit,
   isTransientUpstreamBanner,
   looksLikeAiCreditsLow,
@@ -21,6 +23,7 @@ import {
   looksLikePrepaidBalanceEmpty,
   looksLikeTosViolation,
   looksLikeValidationRequired,
+  selectAgyFailureBanner,
 } from '../common/types.ts'
 import type { PluginConfig } from '../common/types.ts'
 
@@ -73,12 +76,48 @@ function withPreservedActionUrl(message: string, rawErrText: string, resultErr: 
   return `${message} (${actionUrl})`
 }
 
-function classifyPolicyOrQuota(c: FailureContext): AttemptFailure | null {
-  const banner = c.failureBanner ?? extractAgyFailureBanner(c.rawErrText)
+function classifyPolicy(c: FailureContext, policyBanner: string | undefined): AttemptFailure | null {
+  if (policyBanner === undefined && c.transportFailure) return null
+  const resultErr = c.parser.stats.lastResultError ?? ''
+  const raw = policyBanner ?? c.rawErrText
+  const detail = policyBanner === undefined ? detailText(c, brief(raw)) : brief(raw)
+  if (looksLikeTosViolation(raw) || looksLikeTosViolation(resultErr)) {
+    // Terminal Google suspension (TOS_VIOLATION): non-rotatable AGY_ERROR stops
+    // DSH immediately (preventing an IP-correlated ban sweep across sibling
+    // accounts) while finalizeAttempt quarantines ONLY this account.
+    return {
+      kind: 'error',
+      code: Err.AGY_ERROR,
+      message: withPreservedActionUrl(
+        'Google Antigravity account suspended (TOS_VIOLATION): ' + detail,
+        raw,
+        resultErr,
+      ),
+    }
+  }
+  if (looksLikeValidationRequired(raw) || looksLikeValidationRequired(resultErr)) {
+    return {
+      kind: 'error',
+      code: Err.AGY_ERROR,
+      message: withPreservedActionUrl(
+        'Google Antigravity account requires verification (VALIDATION_REQUIRED): ' + detail,
+        raw,
+        resultErr,
+      ),
+    }
+  }
+  return policyBanner === undefined ? null : { kind: 'error', code: Err.AGY_ERROR, message: detail }
+}
+
+function classifyPolicyOrQuota(c: FailureContext, banner: string | undefined): AttemptFailure | null {
   const terminal = banner ? classifyAgyTerminalBanner(banner) : undefined
-  if (terminal === 'auth') return { kind: 'error', code: Err.AUTH, message: brief(banner!) }
-  if (terminal === 'policy') {
-    return { kind: 'error', code: Err.AGY_ERROR, message: withPreservedActionUrl(brief(banner!), banner!, '') }
+  const policy = classifyPolicy(c, terminal === 'policy' ? banner : undefined)
+  if (policy) return policy
+  if (terminal === 'auth' || (!c.transportFailure && isAuthoritativeAuthError(c.rawErrText))) {
+    return { kind: 'error', code: Err.AUTH, message: brief(banner ?? c.rawErrText) }
+  }
+  if (terminal === undefined && banner && isDeterministicRequestBanner(banner)) {
+    return { kind: 'error', code: Err.AGY_ERROR, message: banner }
   }
   if (terminal === 'quota' && !isTransientBurstRateLimit(banner))
     return { kind: 'error', code: Err.RATE_LIMIT, message: 'Google Antigravity quota / rate limit reached: ' + brief(banner!) }
@@ -132,34 +171,6 @@ function classifyPolicyOrQuota(c: FailureContext): AttemptFailure | null {
       message: 'Google AI prepaid / credit balance exhausted: ' + detailText(c, brief(c.rawErrText)),
     }
   }
-  // Check TOS_VIOLATION and VALIDATION_REQUIRED BEFORE generic region eligibility:
-  // agy's VALIDATION_REQUIRED banner uses "Eligibility check failed: Your current
-  // account is not eligible for Antigravity. Verify your account to continue."
-  if (!c.transportFailure && (looksLikeTosViolation(c.rawErrText) || looksLikeTosViolation(resultErr))) {
-    // Terminal Google suspension (TOS_VIOLATION): non-rotatable AGY_ERROR stops
-    // DSH immediately (preventing an IP-correlated ban sweep across sibling
-    // accounts) while finalizeAttempt quarantines ONLY this account.
-    return {
-      kind: 'error',
-      code: Err.AGY_ERROR,
-      message: withPreservedActionUrl(
-        'Google Antigravity account suspended (TOS_VIOLATION): ' + detailText(c, brief(c.rawErrText)),
-        c.rawErrText,
-        resultErr,
-      ),
-    }
-  }
-  if (!c.transportFailure && (looksLikeValidationRequired(c.rawErrText) || looksLikeValidationRequired(resultErr))) {
-    return {
-      kind: 'error',
-      code: Err.AGY_ERROR,
-      message: withPreservedActionUrl(
-        'Google Antigravity account requires verification (VALIDATION_REQUIRED): ' + detailText(c, brief(c.rawErrText)),
-        c.rawErrText,
-        resultErr,
-      ),
-    }
-  }
   if (!c.transportFailure && (looksLikeEligibilityFailure(c.rawErrText) || looksLikeEligibilityFailure(resultErr))) {
     const detail = detailText(c)
     return {
@@ -179,8 +190,7 @@ function classifyPolicyOrQuota(c: FailureContext): AttemptFailure | null {
   return null
 }
 
-function classifyExitOrFallback(c: FailureContext): AttemptFailure {
-  const banner = c.failureBanner ?? extractAgyFailureBanner(c.rawErrText)
+function classifyExitOrFallback(c: FailureContext, banner: string | undefined): AttemptFailure {
   if (c.outcome.code !== 0) {
     // `detailText` only looks at the parsed result / stderr. The ACP path's own
     // exception (e.g. "ACP prompt returned an empty turn: ...") lives in
@@ -243,5 +253,8 @@ export function classifyFailure(c: FailureContext): AttemptFailure | null {
   if ((c.outcome.idleGraceTerminated && c.failureBanner === undefined) || c.consumable) {
     return null
   }
-  return classifyPolicyOrQuota(c) ?? classifyExitOrFallback(c)
+  const banner = selectAgyFailureBanner([
+    c.failureBanner, extractAgyFailureBanner(c.parser.stats.lastResultError), extractAgyFailureBanner(c.rawErrText),
+  ])
+  return classifyPolicyOrQuota(c, banner) ?? classifyExitOrFallback(c, banner)
 }

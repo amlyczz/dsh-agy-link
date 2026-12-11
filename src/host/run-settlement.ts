@@ -6,6 +6,8 @@ import {
   classifyAgyTerminalBanner,
   extractAgyFailureBanner,
   extractQuotaErrorModel,
+  isAuthoritativeAuthError,
+  isDeterministicRequestBanner,
   isHardQuotaResultError,
   isNonConsumableResultError,
   isThirdPartyQuotaError,
@@ -18,7 +20,9 @@ import {
   looksLikeNetworkError,
   isModelScopedQuotaFailure,
   looksLikeTosViolation,
+  looksLikeValidationRequired,
   parseResetDurationMs,
+  selectAgyFailureBanner,
   shouldMarkAuthRequired,
   looksLikeInvalidGeminiApiKey,
   looksLikePrepaidBalanceEmpty,
@@ -51,7 +55,7 @@ export interface RunFailureFacts {
 }
 
 export type RunFailure =
-  | { kind: 'tos'; error: string }
+  | { kind: 'tos' | 'validation_required'; error: string }
   | { kind: 'effort'; refusedModel: string }
   | { kind: 'quota'; error: string }
   | { kind: 'model_unsupported'; error: string }
@@ -65,9 +69,8 @@ export const NOT_SIGNED_IN_ERROR = 'agy is not signed in — run /agy auth'
 /**
  * Classify a finished run and apply its pool side effects. Returns null when
  * the run is not one of the classified failures (the caller decides between
- * success, an exit-code error and empty output). Order matters and mirrors the
- * original inline one-shot checks: TOS, effort refusal, hard quota, model not
- * recognized, then eligibility / auth / other non-consumable failures.
+ * success, an exit-code error and empty output). Account policy and confirmed
+ * auth evidence win before any quota or transient recovery.
  */
 export function settleRunFailure(
   pool: SettlementPool | undefined,
@@ -75,17 +78,37 @@ export function settleRunFailure(
   family: ModelFamily,
   model: string | undefined,
   facts: RunFailureFacts,
+  routeTier: 'pool_free' | 'pool_credits' = 'pool_free',
 ): RunFailure | null {
   const { resultText, resultOk, resultError, text } = facts
-  const trailingBanner = extractAgyFailureBanner(resultText) ?? extractAgyFailureBanner(text) ?? extractAgyFailureBanner(resultError)
+  const trailingBanner = selectAgyFailureBanner([
+    extractAgyFailureBanner(resultText), extractAgyFailureBanner(text), extractAgyFailureBanner(resultError),
+    extractAgyFailureBanner(facts.rawErr),
+  ])
   const terminal = trailingBanner ? classifyAgyTerminalBanner(trailingBanner) : undefined
-  const rawErr = [facts.rawErr, trailingBanner].filter(Boolean).join(' ')
-  if (looksLikeTosViolation(rawErr) || looksLikeTosViolation(resultText)) {
-    if (pool && account) pool.markAuthRequired(account.id, rawErr || resultText)
-    return { kind: 'tos', error: rawErr || resultText || 'TOS_VIOLATION' }
+  const rawErr = [...new Set([facts.rawErr, resultError, trailingBanner])].filter(Boolean).join(' ')
+  const tos = looksLikeTosViolation(rawErr) || looksLikeTosViolation(resultText)
+  const validation = looksLikeValidationRequired(rawErr) || looksLikeValidationRequired(resultText)
+  if (tos || validation) {
+    const matches = tos ? looksLikeTosViolation : looksLikeValidationRequired
+    const refusalText = [...new Set([rawErr, resultText].filter(matches))].join(' ')
+    if (account) pool?.markAuthRequired(account.id, refusalText)
+    return { kind: tos ? 'tos' : 'validation_required', error: refusalText }
   }
-
   if (terminal === 'policy') return { kind: 'non_consumable', error: trailingBanner! }
+  const authoritativeAuth = isAuthoritativeAuthError(rawErr)
+  const settleAuth = (): RunFailure => {
+    if (pool && account && (authoritativeAuth || terminal === 'auth' || shouldMarkAuthRequired('AUTH', rawErr))) {
+      if (authoritativeAuth) pool.markAuthRequired(account.id, rawErr)
+      else pool.noteAuthFailure(account.id, rawErr)
+      if (routeTier === 'pool_free') pool.advanceAccount(account.id, family, model)
+    }
+    return { kind: 'auth', error: NOT_SIGNED_IN_ERROR }
+  }
+  if (terminal === 'auth' || authoritativeAuth) return settleAuth()
+  if (terminal === undefined && trailingBanner && isDeterministicRequestBanner(trailingBanner)) {
+    return { kind: 'non_consumable', error: trailingBanner }
+  }
 
   if (facts.effortRefusedModel !== undefined && facts.effortRefusedModel !== null) return { kind: 'effort', refusedModel: facts.effortRefusedModel }
 
@@ -104,7 +127,7 @@ export function settleRunFailure(
           : family
     const resetMs = parseResetDurationMs(rawErr)
     const resetIso = resetMs && resetMs > 0 ? new Date(Date.now() + resetMs).toISOString() : undefined
-    if (pool && account) {
+    if (pool && account && routeTier === 'pool_free') {
       if (modelScopedQuota) {
         const bucketModel = errModel || model
         if (bucketModel && typeof pool.recordModelFailure === 'function') {
@@ -121,6 +144,7 @@ export function settleRunFailure(
   if (rawErr !== '' && (text === '' || resultOk === false)) {
     const badModel = parseModelNotRecognized(rawErr)
     if (badModel !== null && pool && account) {
+      if (routeTier === 'pool_credits') return { kind: 'model_unsupported', error: rawErr }
       if (typeof pool.markModelUnsupported === 'function') pool.markModelUnsupported(account.id, badModel)
       pool.advanceAccount(account.id, family, model)
       return { kind: 'model_unsupported', error: rawErr }
@@ -130,16 +154,10 @@ export function settleRunFailure(
   const nonConsumable = isNonConsumableResultError(resultOk !== false, resultError, resultText) || trailingBanner !== undefined
   if (nonConsumable || text === '') {
     if (looksLikeEligibilityFailure(rawErr)) {
-      if (pool && account) pool.advanceAccount(account.id, family, model)
+      if (pool && account && routeTier === 'pool_free') pool.advanceAccount(account.id, family, model)
       return { kind: 'eligibility', error: rawErr }
     }
-    if (terminal === 'auth' || looksLikeAuthFailure(rawErr) || facts.sawAuthFailure === true) {
-      if (pool && account && (terminal === 'auth' || shouldMarkAuthRequired('AUTH', rawErr))) {
-        pool.noteAuthFailure(account.id, rawErr)
-        pool.advanceAccount(account.id, family, model)
-      }
-      return { kind: 'auth', error: NOT_SIGNED_IN_ERROR }
-    }
+    if (looksLikeAuthFailure(rawErr) || facts.sawAuthFailure === true) return settleAuth()
     if (
       isTransportFailure({
         rawErrText: rawErr,
@@ -226,7 +244,8 @@ export function settleOneShotAttemptFailure(opts: {
   if (routeTier === 'gemini_api_key') {
     const f = settleRunFailure(undefined, undefined, family, model, facts)
     if (f?.kind === 'effort') return { kind: 'effort-refused', refusedModel: f.refusedModel, durationMs }
-    const keyAuthBad = !looksLikeNetworkError(rawErr) && (
+    const keyAuthBad = f?.kind !== 'tos' && f?.kind !== 'validation_required' && f?.kind !== 'non_consumable' &&
+      !looksLikeNetworkError(rawErr) && (
       looksLikeInvalidGeminiApiKey(rawErr)
       || sawAuthFailure
       || (resultOk === false && looksLikeInvalidGeminiApiKey(resultText))
@@ -247,7 +266,7 @@ export function settleOneShotAttemptFailure(opts: {
       : { kind: 'done', result: { ok: false, text: '', conversationId, ...accountTag, error: f.error, durationMs } }
   }
 
-  const f = settleRunFailure(routeTier === 'pool_free' ? pool : undefined, routeTier === 'pool_free' ? account : undefined, family, model, facts)
+  const f = settleRunFailure(pool, account, family, model, facts, routeTier)
   if (!f) return null
   if (f.kind === 'effort') return { kind: 'effort-refused', refusedModel: f.refusedModel, durationMs }
   if (f.kind === 'transient') return { kind: 'transient-retry', error: f.error, durationMs }
@@ -262,11 +281,11 @@ export function settleOneShotAttemptFailure(opts: {
       const bad = parseModelNotRecognized(rawErr) ?? model ?? ''
       if (bad !== '') pool.markModelUnsupported?.(account.id, bad)
       pool.recordCreditsFailure(account.id, f.error, { advanceOnly: true, useG1CreditsGlobal: cfg.useG1Credits, family })
-    } else if (f.kind !== 'tos' && f.kind !== 'non_consumable') {
+    } else if (f.kind !== 'tos' && f.kind !== 'validation_required' && f.kind !== 'non_consumable') {
       pool.recordCreditsFailure(account.id, f.error, { advanceOnly: true, useG1CreditsGlobal: cfg.useG1Credits, family })
     }
   }
-  const retryable = f.kind !== 'tos' && f.kind !== 'non_consumable'
+  const retryable = f.kind !== 'tos' && f.kind !== 'validation_required' && f.kind !== 'non_consumable'
   return retryable && canRetry
     ? { kind: 'retry', error: f.error, durationMs }
     : { kind: 'done', result: { ok: false, text: '', conversationId, ...accountTag, error: f.error, durationMs } }

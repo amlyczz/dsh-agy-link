@@ -81,8 +81,8 @@ test('eligibility advances; auth notes the failure and advances only when it sho
 test('non-consumable failure with partial text, and unclassified output', () => {
   const d = poolDouble()
   const out = settleRunFailure(d.pool, account, 'google', undefined, facts('VALIDATION_REQUIRED', { text: 'partial' }))
-  assert.deepEqual(out, { kind: 'non_consumable', error: 'VALIDATION_REQUIRED' })
-  assert.deepEqual(d.calls, [])
+  assert.deepEqual(out, { kind: 'validation_required', error: 'VALIDATION_REQUIRED' })
+  assert.deepEqual(d.calls.splice(0), [['markAuthRequired', 'acc_b', 'VALIDATION_REQUIRED']])
   assert.equal(settleRunFailure(d.pool, account, 'google', undefined, facts('boom')), null)
   assert.equal(settleRunFailure(d.pool, account, 'google', undefined, { rawErr: '', resultText: 'ok', resultOk: true, text: 'ok' }), null)
 

@@ -417,6 +417,8 @@ export class ExternalLeaseRegistry {
       text: '',
     })
     switch (failure?.kind) {
+      case 'validation_required':
+        return 'auth'
       case 'tos':
       case 'quota':
       case 'model_unsupported':

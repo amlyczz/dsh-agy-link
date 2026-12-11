@@ -11,7 +11,7 @@ import {
   Err,
   extractAgyFailureBanner,
   extractAgyQuotaBanner,
-  isAgyFailureBanner,
+  selectAgyFailureBanner,
   isHardQuotaResultError,
   isTransportFailure,
   looksLikeAuthFailure,
@@ -319,10 +319,9 @@ function classifyRun(input: {
     && looksLikeTosViolation(r.response)
   const errorResponseTos = r !== null && !r.ok && looksLikeTosViolation(r.response)
   const errorResponseHardQuota = r !== null && isHardQuotaResultError(r.ok, r.error, r.response)
-  const errorResponseFailureBanner = r !== null
-    ? (extractAgyFailureBanner(r.response) ?? (!r.ok && r.error && isAgyFailureBanner(r.error) ? r.error : undefined))
-    : undefined
-  const failureBanner = errorResponseFailureBanner ?? trailingAgyFailureBanner(rec) ?? undefined
+  const failureBanner = selectAgyFailureBanner([
+    extractAgyFailureBanner(r?.response), extractAgyFailureBanner(r?.error), trailingAgyFailureBanner(rec),
+  ])
   const liveQuota = quotaFailover !== null
   const consumable =
     !liveQuota && r !== null && (r.ok || r.response !== '') && !zeroUsageTos && !errorResponseTos && !errorResponseHardQuota && failureBanner === undefined

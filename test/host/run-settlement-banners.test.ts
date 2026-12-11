@@ -27,3 +27,44 @@ test('warning prose and transient banners leave the pool alone while terminal ba
     assert.deepEqual(mutations.splice(0), expectedMutations, text)
   }
 })
+
+test('settlement selects the strongest banner and applies native account-health mutations', () => {
+  const calls: Array<[string, string?]> = []
+  const pool: SettlementPool = {
+    advanceAccount: () => { calls.push(['advance']); return null },
+    markAuthRequired: (_id, reason) => { calls.push(['quarantine', reason]) },
+    noteAuthFailure: (_id, reason) => { calls.push(['strike', reason]); return false },
+    recordFailure: () => { calls.push(['cooldown']) },
+  }
+  const account: ManagedAccount = { id: 'one', alias: 'one', dir: '', enabled: true, createdAt: 0, cooldowns: {}, quotas: {} }
+  const quota = '⚠ agent executor error: RESOURCE_EXHAUSTED'
+  const auth = '⚠ agent executor error: HTTP error 401'
+  const license = '⚠ agent executor error: invalid license'
+  const actionUrl = 'https://accounts.google.com/signin/continue?plt=' + 'v'.repeat(400)
+  const validation = '⚠ agent executor error: VALIDATION_REQUIRED; verify your account: ' + actionUrl
+  const settle = (text: string, resultError: string) => settleRunFailure(pool, account, 'google', undefined, {
+    text, resultText: text, resultError, resultOk: false, rawErr: text,
+  })
+  for (const banner of [
+    '⚠ agent executor error: fatal schema violation; upstream 502 Bad Gateway',
+    '⚠ agent executor error: invalid request; connection reset or broken pipe (503)',
+  ]) {
+    assert.equal(settle('partial output', banner)?.kind, 'non_consumable')
+    assert.deepEqual(calls.splice(0), [])
+  }
+  for (const evidence of ['invalid_grant', 'token_revoked', 'invalid_client']) {
+    const banner = '⚠ agent executor error: ' + evidence + '; connection reset'
+    assert.equal(settle(quota, banner)?.kind, 'auth')
+    assert.match(calls[0]?.[1] ?? '', new RegExp(evidence))
+    assert.deepEqual(calls.splice(0).map(([method]) => method), ['quarantine', 'advance'])
+  }
+  assert.equal(settle(quota, auth)?.kind, 'auth')
+  assert.deepEqual(calls.splice(0).map(([method]) => method), ['strike', 'advance'])
+  for (const lower of [quota, auth]) {
+    assert.equal(settle(lower, license)?.kind, 'non_consumable')
+    assert.deepEqual(calls.splice(0), [])
+    assert.equal(settle(lower, validation)?.kind, 'validation_required')
+    assert.ok(calls[0]?.[1]?.includes(actionUrl))
+    assert.deepEqual(calls.splice(0).map(([method]) => method), ['quarantine'])
+  }
+})

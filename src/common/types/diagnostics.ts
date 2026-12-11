@@ -1,4 +1,4 @@
-import { looksLikeNetworkError } from './failures.ts'
+import { isAuthoritativeAuthError, looksLikeNetworkError } from './failures.ts'
 
 // Text sniffing shared by the runner tail, parser output and the result
 // envelope: auth banners, eligibility refusals, rate-limit / capacity signals
@@ -310,8 +310,9 @@ const EXECUTOR_ERROR = /^agent executor error:\s*(?=\S)/i
 const LEGACY_TRANSIENT = /^(?:UNAUTHENTICATED\s*\(code 401\)|NOT_FOUND\s*\(code 404\)|There was a network issue connecting to the server|Our servers are experiencing high traffic|Model produced invalid output|failed to fetch user info)/i
 const INFRA_FAILURE = /^(?:failed to construct (?:the )?executor|plan model not specified)/i
 const LICENSE_FAILURE = /^(?:You do not have a valid license of this product)|\b(?:invalid|expired|missing) license\b|\blicense (?:is )?(?:invalid|expired|required)\b/i
-const EXECUTOR_AUTH = /(?:^401\b|\b(?:HTTP(?:\s+error)?|code|status)\s*[:=]?\s*401\b|\b401 Unauthorized\b|\b(?:UNAUTHENTICATED|unauthorized|invalid_grant|invalid_client|token_revoked|token (?:has |is )?expired|invalid credentials)\b)/i
+const EXECUTOR_AUTH = /(?:^401\b|\b(?:HTTP(?:\s+error)?|code|status)\s*[:=]?\s*401\b|\b401 Unauthorized\b|\b(?:UNAUTHENTICATED|unauthorized|token (?:has |is )?expired|invalid credentials)\b)/i
 const EXECUTOR_QUOTA = /(?:^429\b|\b(?:HTTP|code|status)\s*[:=]?\s*429\b|\b(?:RESOURCE_EXHAUSTED|QUOTA_EXHAUSTED)\b)/i
+const REQUEST_ERROR = /\b(?:(?:fatal )?schema (?:error|mismatch|violation)|invalid[_ -](?:argument|request|parameter|format|schema|tool call)|bad request|malformed|validation error|failed[_ ]precondition|unparseable|unsupported|(?:HTTP(?:\s+error)?|code|status)\s*[:=]?\s*400)\b/i
 const STEP_MISMATCH = /^expected (?:pending )?tool step at index \d+/i
 const UPSTREAM_STATUS = /\b(?:UNAVAILABLE|code\s*=\s*internal|internal\s+(?:error|server)|DEADLINE_EXCEEDED|ABORTED|50[0234]|service unavailable|bad gateway|gateway time-?out)\b/i
 const TRANSPORT_START = /^(?:broken pipe|connection (?:reset|refused|timed out)|(?:unexpected )?EOF\b|TLS (?:handshake\b|alert\b)|i\/o timeout|context deadline exceeded|no such host|network (?:is unreachable|error)|proxyconnect|E(?:CONNRESET|CONNREFUSED|PIPE|TIMEDOUT|AI_AGAIN)\b|socket hang up|http\/?2(?::\s*client connection lost\b|\s+stream error\b)|stream error\b|(?:dial|read|write) tcp|remote error:\s*tls\s*:|(?:GOAWAY|REFUSED_STREAM)\b)/i
@@ -324,18 +325,47 @@ function isDiagnosticTransport(text: string): boolean {
   return TRANSPORT_START.test(detail) || STATUS_START.test(detail) || /^(?:the )?(?:service|server) is (?:currently |temporarily )?unavailable\b/i.test(detail)
 }
 
-/** Explicit policy refusals win over quota and auth signals in the same banner. */
-export function classifyAgyTerminalBanner(text: string): 'auth' | 'quota' | 'policy' | undefined {
-  const body = text.trim().replace(WARNING_PREFIX, '').replace(/\s+/g, ' ')
-  if (!WARNING_PREFIX.test(text.trim())) return undefined
+const TERMINAL_BANNER_RANK = { policy: 3, auth: 2, quota: 1 } as const
+
+/** Account policy wins over authentication, which wins over quota. */
+export function classifyAgyTerminalBanner(text: string): keyof typeof TERMINAL_BANNER_RANK | undefined {
+  const trimmed = text.trim()
+  if (!WARNING_PREFIX.test(trimmed)) return undefined
+  const body = trimmed.replace(WARNING_PREFIX, '').replace(/\s+/g, ' ')
   const executor = EXECUTOR_ERROR.test(body)
-  const detail = executor ? body.replace(/^agent executor error:\s*/i, '') : body
+  const detail = executor ? body.replace(EXECUTOR_ERROR, '') : body
   if (LICENSE_FAILURE.test(body) && (executor || /^You do not have a valid license of this product/i.test(body))) return 'policy'
-  if (executor && (looksLikeTosViolation(body) || looksLikeValidationRequired(body))) return 'policy'
-  if (looksLikeHardRateLimit(body) || (executor && EXECUTOR_QUOTA.test(detail))) return 'quota'
-  if (executor && (EXECUTOR_AUTH.test(detail) || looksLikeInvalidGeminiApiKey(detail) ||
+  // Outside the executor wrapper, require the account status at the head.
+  const policy = executor ? body : body.split(/[:;\s]/, 1)[0]
+  if (looksLikeTosViolation(policy) || looksLikeValidationRequired(policy)) return 'policy'
+  if (executor && (isAuthoritativeAuthError(detail) || EXECUTOR_AUTH.test(detail) || looksLikeInvalidGeminiApiKey(detail) ||
     (looksLikeAuthFailure(detail) && !looksLikeNetworkError(detail)))) return 'auth'
+  if (looksLikeHardRateLimit(body) || (executor && EXECUTOR_QUOTA.test(detail))) return 'quota'
   return undefined
+}
+
+export function isDeterministicRequestBanner(banner: string): boolean {
+  const text = banner.trim()
+  if (!WARNING_PREFIX.test(text)) return false
+  const body = text.replace(WARNING_PREFIX, '').replace(/\s+/g, ' ')
+  const detail = body.replace(DIAGNOSTIC_PREFIX, '')
+  const match = REQUEST_ERROR.exec(detail)
+  return match !== null && (match.index === 0 || EXECUTOR_ERROR.test(detail))
+}
+
+/** Select one warning across the stream and result, retaining source order for ties. */
+export function selectAgyFailureBanner(candidates: readonly (string | null | undefined)[]): string | undefined {
+  let selected: string | undefined
+  let highest = -2
+  for (const banner of candidates) {
+    if (!banner) continue
+    const terminal = classifyAgyTerminalBanner(banner)
+    const rank = terminal ? TERMINAL_BANNER_RANK[terminal] : isDeterministicRequestBanner(banner) ? 0 : -1
+    if (rank <= highest) continue
+    selected = banner
+    highest = rank
+  }
+  return selected
 }
 
 /** Whether this warning still has the shape of a single diagnostic block. */
@@ -354,7 +384,7 @@ export function isAgyFailureBanner(text: string): boolean {
   if (!isPotentialAgyFailureBanner(text)) return false
   const body = text.trim().replace(WARNING_PREFIX, '').replace(/\s+/g, ' ').trim()
   return EXECUTOR_ERROR.test(body) || LEGACY_TRANSIENT.test(body) || INFRA_FAILURE.test(body) ||
-    isDiagnosticTransport(body) || classifyAgyTerminalBanner(text) !== undefined
+    isDiagnosticTransport(body) || classifyAgyTerminalBanner(text) !== undefined || isDeterministicRequestBanner(text)
 }
 
 /**
@@ -363,7 +393,7 @@ export function isAgyFailureBanner(text: string): boolean {
  */
 export function isTransientUpstreamBanner(text?: string): boolean {
   const banner = extractAgyFailureBanner(text)
-  if (banner === undefined || classifyAgyTerminalBanner(banner) !== undefined) return false
+  if (banner === undefined || classifyAgyTerminalBanner(banner) !== undefined || isDeterministicRequestBanner(banner)) return false
   const body = banner.replace(WARNING_PREFIX, '').replace(/\s+/g, ' ').trim()
   if (LEGACY_TRANSIENT.test(body) || isDiagnosticTransport(body)) return true
   if (!EXECUTOR_ERROR.test(body) && !INFRA_FAILURE.test(body)) return false

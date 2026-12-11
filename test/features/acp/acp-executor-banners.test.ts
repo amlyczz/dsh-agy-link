@@ -120,3 +120,38 @@ test('ordinary warning prose survives after a tool side effect without replaying
     }
   }
 })
+
+test('ACP settles the strongest failure without a recovery prompt after tool output', async () => {
+  const quota = '⚠ agent executor error: RESOURCE_EXHAUSTED'
+  const auth = '⚠ agent executor error: HTTP error 401'
+  const policy = '⚠ agent executor error: invalid license'
+  for (const [streamed, error, code] of [
+    ['⚠ agent executor error: fatal schema violation; upstream 502 Bad Gateway', undefined, Err.AGY_ERROR],
+    ['⚠ connection reset', '⚠ agent executor error: invalid request; broken pipe (503)', Err.AGY_ERROR],
+    [quota, policy, Err.AGY_ERROR],
+    [quota, auth, Err.AUTH],
+    [auth, policy, Err.AGY_ERROR],
+  ] as const) {
+    const dir = mkdtempSync(join(tmpdir(), 'agy-acp-banner-priority-'))
+    const proc = makeFakeProc([
+      { sessionUpdate: 'tool_call', toolCallId: 'write', name: 'write_file', status: 'completed', rawOutput: 'ok' },
+      { sessionUpdate: 'agent_message_chunk', content: { type: 'text', text: streamed } },
+    ], error ? { stopReason: 'error', error } : { stopReason: 'end_turn' })
+    const prompt = proc.prompt.bind(proc)
+    let calls = 0
+    proc.prompt = (opts) => { calls++; return prompt(opts) }
+    const pool = new AcpSessionPool({ bin: () => 'agy', cfg: () => defaultConfig(), createProcess: () => proc })
+    try {
+      const rec = await runAcpAttempt(pool, makeDeps(new SessionStore(join(dir, 'sessions.json'))), makeInput(dir), makeSlot())
+      assert.ok(rec)
+      await waitSettled(rec)
+      assert.equal(calls, 1, error ?? streamed)
+      assert.equal(rec.failureInfo?.code, code, error ?? streamed)
+      assert.ok(rec.failureInfo?.message.includes(error ?? streamed))
+      assert.equal(rec.failureInfo?.retryAfterMs, undefined)
+    } finally {
+      pool.dispose()
+      rmSync(dir, { recursive: true, force: true })
+    }
+  }
+})
