@@ -70,7 +70,7 @@ export function AgyMirrorToolView(props: AgyToolViewProps): unknown {
 		? { ...baseModel, output: tr(t, 'tv.mirrorReloadSkipped', MIRROR_TOOL_RELOAD_NOTICE) }
 		: baseModel;
 	const cardKey = callId ? `call:${callId}` : `${model.kind}:${model.tool ?? ''}:${model.title}:${model.path ?? model.command ?? ''}`;
-	const defaultOpen = model.kind === 'checklist';
+	const defaultOpen = model.kind === 'checklist' || (model.kind === 'question' && !model.output);
 	const [open, setOpen] = useToggle(defaultOpen, cardKey);
 	// Orchestrator sessions run two seats; the host attributes each step to the
 	// model that drove it, and the badge says which one this card belongs to.
@@ -176,7 +176,7 @@ export function AgyMirrorToolView(props: AgyToolViewProps): unknown {
 	},
 		header,
 		...(open ? [h('div', { key: 'wrap', className: 'agy-tv-body-wrap' },
-			h(CardBody, { model, openFile, cwd, home, inspect, t })
+			h(CardBody, { model, openFile, cwd, home, inspect, t, cardKey })
 		)] : [])
 	);
 }
