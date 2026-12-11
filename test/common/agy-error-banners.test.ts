@@ -11,7 +11,12 @@ const transient = [
   '⚠ unexpected EOF', '⚠ EOF', '⚠ 502 Bad Gateway', '⚠ 504 Gateway Timeout',
   '⚠ i/o timeout', '⚠ http2: client connection lost', '⚠ HTTP/2 stream error',
   '⚠ Error: TLS handshake timeout', '⚠ rpc error: code = ABORTED desc = upstream rolled back',
-  '⚠ proxyconnect tcp: connection refused',
+  '⚠ proxyconnect tcp: connection refused', '⚠ upstream error: connection reset',
+  '⚠ NOT_FOUND (code 404):\nRequested entity was not found.',
+  '⚠ NOT_FOUND (code 404)\nRequested entity was not found.',
+  '⚠ UNAUTHENTICATED (code 401):\nRequest had invalid authentication credentials.',
+  '⚠ HTTP error 503: unavailable', '⚠ INTERNAL (code 500):\nThe service failed.',
+  '⚠ connection refused localhost:443',
   '⚠ network is unreachable', '⚠ no such host', '⚠ ECONNRESET', '⚠ write tcp: EPIPE',
   '⚠ ETIMEDOUT', '⚠ ECONNREFUSED', '⚠ EAI_AGAIN', '⚠ socket hang up',
   '⚠ context deadline exceeded', '⚠ remote error: tls: certificate handshake failure',
@@ -51,6 +56,13 @@ test('prose, inline warnings and fenced or quoted examples remain consumable', (
     'Read this example: ⚠ connection reset by peer',
     '⚠ This guide covers HTTP2 stream error and proxyconnect.',
     '⚠ HTTP/2 is enabled in this example.',
+    '⚠ broken pipe is an error name described in this tutorial.',
+    '⚠ Error: broken pipe is an example phrase.',
+    '⚠ malformed input is a common validation error in this tutorial.',
+    '⚠ unsupported features are documented below.',
+    '⚠ upstream error: connection reset is an example phrase.',
+    '⚠ NOT_FOUND (code 404):\n- An example list entry.',
+    '⚠ HTTP error 503 is discussed in the tutorial.',
     '⚠ TLS is enabled in this example.',
     '⚠ Error: this sample mentions a broken pipe and status 503.',
     '⚠ broken pipe\nThis was only an example.',
@@ -68,6 +80,8 @@ test('executor policy, auth and quota stay failures without transient retries', 
   const cases = [
     ['⚠ agent executor error: RESOURCE_EXHAUSTED (code 429): upstream Service Unavailable', 'quota'],
     ['⚠ agent executor error: code 429', 'quota'],
+    ['⚠ agent executor error: HTTP error 429', 'quota'],
+    ['⚠ agent executor error: status = 429', 'quota'],
     ['⚠ agent executor error: HTTP 401 Unauthorized (token refresh: invalid_grant)', 'auth'],
     ['⚠ agent executor error: invalid_grant; proxyconnect failed', 'auth'],
     ['⚠ agent executor error: unauthorized', 'auth'],
@@ -96,6 +110,11 @@ test('the tracking position follows the last cumulative snapshot before deltas',
   assert.equal(tracker.current, banner)
   assert.equal(note('\nThis was only an example.', true), false)
   assert.equal(tracker.current, null)
+  assert.equal(note(banner + '\n', false), true)
+  assert.equal(note('caused by: a closed socket', true), true)
+  assert.equal(tracker.current, banner + '\ncaused by: a closed socket')
+  assert.equal(note(banner + '\n', false), true)
+  assert.equal(note('This was only an example.', true), false)
 })
 
 test('deterministic request failures veto incidental upstream status and transport words', () => {
@@ -106,7 +125,7 @@ test('deterministic request failures veto incidental upstream status and transpo
     'invalid request: broken pipe',
     'invalid parameter; 502', 'bad request; 503', 'malformed tool call: broken pipe',
     'validation error: 503', 'failed precondition: broken pipe', 'unparseable format: 502',
-    'unsupported tool call: connection reset', 'HTTP 400: 503', 'code 400: broken pipe',
+    'unsupported tool call: connection reset', 'HTTP 400: 503', 'HTTP error 400: broken pipe', 'code 400: broken pipe',
   ]) {
     const banner = '⚠ agent executor error: ' + error
     assert.equal(isAgyFailureBanner(banner), true, banner)

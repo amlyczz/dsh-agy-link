@@ -89,6 +89,10 @@ test('ACP sends nested executor quota, auth and policy failures to settlement wi
 test('ordinary warning prose survives after a tool side effect without replaying the prompt', async () => {
   for (const fragments of [
     ['⚠ HTTP/2 is enabled in this example.'],
+    ['⚠ broken pipe is an error name described in this tutorial.'],
+    ['⚠ Error: broken pipe', ' is an example phrase.'],
+    ['⚠ malformed input is a common validation error in this tutorial.'],
+    ['⚠ unsupported features are documented below.'],
     ['⚠ broken pipe', '\nThis was only an example.'],
     ['⚠ Error: this sample mentions a broken pipe.'],
   ]) {

@@ -446,3 +446,41 @@ test('issue #220: the worker attaches -p to an empty value instead of leaving it
   assert.deepEqual(args.slice(0, 2), ['-p=', '--output-format'], '-p must carry its (empty) value on the flag itself')
   assert.equal(args.includes(''), false, 'a separate empty argv element is an empty prompt, not "no prompt"')
 })
+
+test('TranslationWorkerPool settles streamed banners instead of returning them as translations', async (t) => {
+  const dir = mkdtempSync(join(tmpdir(), 'agy-worker-banner-'))
+  const pool = new AccountPoolManager(dir)
+  pool.setAccountEnabled(pool.ensurePrimaryAccount().id, false)
+  const account = pool.createAccountSlot('first')
+  const next = pool.createAccountSlot('next')
+  pool.setActiveAccount(account.id)
+  const quota = '⚠ agent executor error: HTTP error 429'
+  const url = 'https://accounts.google.com/signin/continue?plt=fixture'
+  const validation = '⚠ agent executor error: VALIDATION_REQUIRED: ' + url
+  let body = '⚠ broken pipe is an example phrase.'
+  let error: string | undefined
+  const h = makeHarness((_turn, _line, child) => {
+    queueMicrotask(() => child.emitResult(body, error === undefined ? {} : { ok: false, error }))
+  })
+  const workers = new TranslationWorkerPool({
+    cfg: defaultConfig, bin: () => '/usr/local/bin/agy', pool, log: () => {},
+    platform: 'darwin', spawn: h.spawn,
+  })
+  t.after(() => {
+    workers.dispose()
+    rmSync(dir, { recursive: true, force: true })
+  })
+  const run = () => workers.tryTranslate({ prompt: 'hello', model: 'gemini-3.8-flash', effort: '', maxTokens: 64, timeoutMs: 2_000 })
+  assert.equal((await run())?.text, body)
+  body = '⚠ agent executor error: invalid request; broken pipe'
+  assert.equal((await run())?.code, Err.AGY_ERROR)
+  assert.equal(pool.getActiveAccountId('google'), account.id)
+  body = quota
+  error = validation
+  assert.equal((await run())?.code, Err.AGY_ERROR)
+  assert.ok(pool.getAccount(account.id)?.authError?.includes(url))
+  assert.equal(pool.getAccount(account.id)?.cooldowns.google, undefined)
+  error = undefined
+  assert.equal((await run())?.code, Err.RATE_LIMIT)
+  assert.ok(pool.getAccount(next.id)?.cooldowns.google)
+})

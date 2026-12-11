@@ -4,11 +4,11 @@
 
 ### English
 
-- **Fix(ACP): classify executor and transient transport warnings.** Recognize standalone AGY diagnostics, including warnings split across snapshots and streamed deltas. Retry recoverable upstream failures with bounded backoff, preserve ordinary warning prose, and prioritize prompt timeout and cancellation over trailing transport warnings. Deterministic request failures stop without replay. Policy and auth refusals take precedence over quota and use the existing account-health rules.
+- **Fix(ACP): classify executor and transient transport warnings.** Recognize standalone AGY diagnostics, including warnings split across snapshots and streamed deltas. Retry recoverable upstream failures with bounded backoff, preserve ordinary warning prose, and prioritize prompt timeout and cancellation over trailing transport warnings. Deterministic request failures stop without replay. Policy and auth refusals take precedence over quota and use the existing account-health rules across subscription, credit, and API-key routes.
 
 ### 中文
 
-- **修复(ACP)：区分执行器告警与暂时性传输故障。** 识别独立的 AGY 诊断告警，包括跨累积快照和增量片段的告警。对可恢复的上游故障执行有界退避重试，保留正常告警正文，并优先处理提示超时或取消。确定性请求错误直接终止，策略和认证拒绝优先于配额，并沿用现有账号健康处理。
+- **修复(ACP)：区分执行器告警与暂时性传输故障。** 识别独立的 AGY 诊断告警，包括跨累积快照和增量片段的告警。对可恢复的上游故障执行有界退避重试，保留正常告警正文，并优先处理提示超时或取消。确定性请求错误直接终止，策略和认证拒绝优先于配额，并在订阅、积分和 API Key 路线上沿用现有账号健康处理。
 
 ## 0.6.158 (2026-12-11)
 

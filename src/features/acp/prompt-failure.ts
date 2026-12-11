@@ -14,6 +14,7 @@ import type { ModelFamily } from '../../common/pool-types.ts'
 import {
   Err,
   classifyAgyTerminalBanner,
+  isServerRpcAborted,
   isTransportFailure,
   looksLikeAuthFailure,
   looksLikeAuthVerificationJitter,
@@ -92,11 +93,11 @@ function joinUniqueErrParts(parts: readonly (string | undefined)[]): string {
 
 function textTermination(message: string): AcpPromptError['termination'] | undefined {
   const text = message.trim()
+  if (isServerRpcAborted(text)) return undefined
   if (/^(?:ACP )?(?:(?:session\/)?prompt|request) (?:was )?timed out\b/i.test(text)) {
     return /\(maxTurn\)$/i.test(text) ? 'turn-cap' : 'idle-timeout'
   }
-  // An uppercase ABORTED RPC status (bare or in a banner) is a server failure.
-  if (/^(?:aborted|cancell?ed)[.!]?$/.test(text) ||
+  if (/^(?:aborted|cancell?ed)(?: by (?:the )?(?:user|caller))?[.!]?$/.test(text) ||
     /^(?:(?:ACP )?(?:(?:session\/)?prompt|request)|context) (?:was )?(?:aborted|cancell?ed)\b/i.test(text)) return 'aborted'
   return undefined
 }

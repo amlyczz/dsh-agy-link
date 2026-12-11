@@ -41,6 +41,7 @@ test('ACP times out or cancels before retrying a dangling upstream banner', asyn
     { error: new AcpPromptError('idle-timeout', 'local watchdog'), code: Err.TIMEOUT, retired: true },
     { error: new Error('ACP prompt timed out'), code: Err.TIMEOUT, retired: true },
     { error: new Error('ACP prompt cancelled'), code: 'ABORTED', retired: false },
+    { result: { stopReason: 'error', error: 'cancelled by user' }, code: 'ABORTED', retired: false },
     { result: { stopReason: 'error', error: { message: 'ACP prompt timed out' } }, code: Err.TIMEOUT, retired: true },
     { result: { stopReason: 'cancelled', error: '⚠ broken pipe' }, code: 'ABORTED', retired: false },
   ]
@@ -92,6 +93,29 @@ test('a server ABORTED banner gets the bounded same-session retry instead of loc
     assert.ok(rec)
     await waitSettled(rec)
     assert.equal(rec.failureInfo?.code, Err.PROCESS_EXIT)
+    assert.deepEqual(prompts, ['check status', 'Continue and provide your response.', 'Continue and provide your response.'])
+  } finally {
+    pool.dispose()
+    rmSync(dir, { recursive: true, force: true })
+  }
+})
+
+test('bare RPC ABORTED in the ACP result retries on the same session even without prior output', async () => {
+  const dir = mkdtempSync(join(tmpdir(), 'agy-acp-bare-aborted-'))
+  const proc = makeFakeProc([])
+  const prompts: string[] = []
+  proc.prompt = async ({ text, onUpdate }) => {
+    prompts.push(text)
+    if (prompts.length < 3) return { stopReason: 'error', error: 'ABORTED' }
+    onUpdate({ sessionUpdate: 'agent_message_chunk', content: { type: 'text', text: 'Recovered.' } })
+    return { stopReason: 'end_turn' }
+  }
+  const pool = new AcpSessionPool({ bin: () => 'agy', cfg: () => defaultConfig(), createProcess: () => proc })
+  try {
+    const rec = await runAcpAttempt(pool, makeDeps(new SessionStore(join(dir, 'sessions.json'))), makeInput(dir), makeSlot())
+    assert.ok(rec)
+    await waitSettled(rec)
+    assert.equal(rec.failureInfo, null)
     assert.deepEqual(prompts, ['check status', 'Continue and provide your response.', 'Continue and provide your response.'])
   } finally {
     pool.dispose()

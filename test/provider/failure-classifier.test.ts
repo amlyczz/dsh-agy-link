@@ -143,6 +143,7 @@ test('provider classification and finalization honor the winning banner without 
     ['⚠ agent executor error: invalid_grant; proxyconnect failed', Err.AUTH, ['quarantine', 'advance'], undefined],
     ['⚠ agent executor error: invalid_client; upstream connection reset', Err.AUTH, ['quarantine', 'advance'], undefined],
     ['⚠ agent executor error: HTTP error 401; upstream 502', Err.AUTH, ['strike', 'advance'], undefined],
+    ['⚠ agent executor error: HTTP error 429', Err.RATE_LIMIT, ['cooldown'], undefined],
     ['⚠ agent executor error: invalid license; invalid_grant; quota exhausted', Err.AGY_ERROR, [], undefined],
     ['⚠ agent executor error: invalid request; VALIDATION_REQUIRED; broken pipe ' + verification, Err.AGY_ERROR, ['quarantine'], verification],
     ['⚠ agent executor error: TOS_VIOLATION; connection reset ' + appeal, Err.AGY_ERROR, ['quarantine'], appeal],

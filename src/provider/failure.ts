@@ -9,6 +9,7 @@ import {
   classifyAgyTerminalBanner,
   ELIGIBILITY_ERROR_HINT,
   extractAgyFailureBanner,
+  extractAgyResultErrorBanner,
   HEADLESS_PERMISSION_ERROR_HINT,
   isAuthoritativeAuthError,
   isDeterministicRequestBanner,
@@ -254,7 +255,7 @@ export function classifyFailure(c: FailureContext): AttemptFailure | null {
     return null
   }
   const banner = selectAgyFailureBanner([
-    c.failureBanner, extractAgyFailureBanner(c.parser.stats.lastResultError), extractAgyFailureBanner(c.rawErrText),
+    c.failureBanner, extractAgyResultErrorBanner(c.parser.stats.lastResultError), extractAgyFailureBanner(c.rawErrText),
   ])
   return classifyPolicyOrQuota(c, banner) ?? classifyExitOrFallback(c, banner)
 }

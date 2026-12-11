@@ -10,31 +10,24 @@ import type { Writable, Readable } from 'node:stream'
 import { modelFamilyOf, type ManagedAccount, type ModelFamily } from '../../common/pool-types.ts'
 import {
   Err,
-  isTransientBurstRateLimit,
-  looksLikeAuthFailure,
-  looksLikeAuthVerificationJitter,
-  looksLikeEligibilityFailure,
-  looksLikeHardRateLimit,
-  isModelScopedQuotaFailure,
-  looksLikeNetworkError,
-  looksLikeRateLimit,
+  extractAgyFailureBanner,
+  extractAgyResultErrorBanner,
+  selectAgyFailureBanner,
+  TrailingBannerTracker,
   looksLikeTosViolation,
-  looksLikeValidationRequired,
-  parseResetDurationMs,
-  shouldMarkAuthRequired,
   type AgyEvent,
   type PluginConfig,
 } from '../../common/types.ts'
 import { resolveModelSlug } from '../../domain/models/parse.ts'
 import { preemptAgyAutoUpdate } from '../../host/auto-updater.ts'
 import { StreamJsonParser } from '../../host/parser.ts'
-import type { AccountPoolManager } from '../../host/pool.ts'
-import { parseEffortUnsupported, parseModelNotRecognized } from '../../provider/effort-policy.ts'
+import { parseEffortUnsupported } from '../../provider/effort-policy.ts'
 import { withAgyQuietEnv } from '../../runtime/agy/env.ts'
 import { ensureIsolatedKeychain } from '../../runtime/agy/keychain.ts'
 import { buildStreamInputLine, stripNulBytes } from '../../runtime/agy/process.ts'
 import { buildAgyEnv } from '../../runtime/net/account-env.ts'
 import type { TranslationRunnerRequest, TranslationRunnerResult } from './types.ts'
+import { settleTranslationWorkerFailure, type TranslationAccountPool } from './worker-failure.ts'
 
 export const DEFAULT_IDLE_TTL_MS = 5 * 60_000
 export const DEFAULT_MAX_TURNS = 8
@@ -67,7 +60,7 @@ export type WorkerSpawnFn = (
 export interface TranslationWorkerDeps {
   cfg: () => PluginConfig
   bin: () => string | null
-  pool?: AccountPoolManager
+  pool?: TranslationAccountPool
   log: (msg: string) => void
   isEffortUnsupported?: (model: string) => boolean
   rememberEffortUnsupported?: (model: string, errText: string) => void
@@ -80,7 +73,7 @@ export interface TranslationWorkerDeps {
 }
 
 type TurnOutcome =
-  | { kind: 'result'; ok: boolean; response: string; error?: string }
+  | { kind: 'result'; ok: boolean; response: string; error?: string; banner?: string }
   | { kind: 'timeout'; error: string }
   | { kind: 'aborted'; error: string }
   | { kind: 'exit'; code: number | null; error?: string }
@@ -88,6 +81,7 @@ type TurnOutcome =
 interface TurnWaiter {
   deltaText: string
   fullStepText: string
+  banners: TrailingBannerTracker
   resolve: (outcome: TurnOutcome) => void
 }
 
@@ -154,14 +148,20 @@ function attachWorkerStreams(
     const waiter = worker.activeTurn
     if (!waiter) return
     for (const ev of events) {
+      if (ev.kind !== 'result') waiter.banners.note(ev)
       if (ev.kind === 'step' && ev.stepKind === 'text') {
         if (ev.fragment) waiter.deltaText += ev.text
         else if (ev.text !== '') waiter.fullStepText = ev.text
       } else if (ev.kind === 'result') {
         worker.activeTurn = null
         const text = (ev.response || waiter.deltaText || waiter.fullStepText).trim()
+        const banner = selectAgyFailureBanner([
+          extractAgyFailureBanner(text), extractAgyResultErrorBanner(ev.error),
+          waiter.banners.current,
+        ])
         waiter.resolve({
           kind: 'result',
+          ...(banner === undefined ? {} : { banner }),
           ok: ev.ok,
           response: text,
           ...(ev.error === undefined ? {} : { error: ev.error }),
@@ -223,7 +223,7 @@ function awaitWorkerTurn(
       onKill()
       finish({ kind: 'aborted', error: 'aborted by caller' })
     }
-    worker.activeTurn = { deltaText: '', fullStepText: '', resolve: finish }
+    worker.activeTurn = { deltaText: '', fullStepText: '', banners: new TrailingBannerTracker(), resolve: finish }
     if (signal?.aborted) {
       onAbort()
       return
@@ -462,10 +462,10 @@ export class TranslationWorkerPool {
     const durationMs = this.now() - startedAt
     const pool = this.deps.pool
     const sawAuthFailure = active.parser.stats.sawAuthFailure
-    if (outcome.kind === 'result' && outcome.ok) {
+    if (outcome.kind === 'result' && outcome.ok && outcome.banner === undefined) {
       if (looksLikeTosViolation(outcome.response)) {
         this.dropWorker(active)
-        return this.mapFailure(outcome.response, pool, account, family, resolvedModel, true, durationMs, sawAuthFailure)
+        return settleTranslationWorkerFailure(outcome.response, pool, account, family, resolvedModel, true, durationMs, sawAuthFailure, this.now())
       }
       if (outcome.response === '') {
         this.finishHealthyTurn(active, promptLen)
@@ -497,7 +497,7 @@ export class TranslationWorkerPool {
     ].filter((s): s is string => typeof s === 'string' && s.trim() !== '').join('\n')
 
     const refusedModel = parseEffortUnsupported(errText)
-    if (canRetryEffort && effort !== '' && (refusedModel !== null || (/--effort/i.test(errText) && /not supported|unsupported/i.test(errText)))) {
+    if (!(outcome.kind === 'result' && outcome.banner) && canRetryEffort && effort !== '' && (refusedModel !== null || (/--effort/i.test(errText) && /not supported|unsupported/i.test(errText)))) {
       this.deps.rememberEffortUnsupported?.(refusedModel ?? resolvedModel, errText)
       this.dropWorker(active)
       return 'retry-without-effort'
@@ -510,7 +510,9 @@ export class TranslationWorkerPool {
     if (outcome.kind === 'timeout') {
       return { ok: false, text: '', code: Err.TIMEOUT, error: outcome.error, durationMs }
     }
-    return this.mapFailure(errText, pool, account, family, resolvedModel, outcome.kind === 'result', durationMs, sawAuthFailure)
+    const wasResult = outcome.kind === 'result'
+    return settleTranslationWorkerFailure(errText, pool, account, family, resolvedModel, wasResult, durationMs,
+      sawAuthFailure, this.now(), wasResult ? outcome.banner : undefined)
   }
 
   private finishHealthyTurn(active: ActiveWorker, promptLen: number): void {
@@ -523,71 +525,6 @@ export class TranslationWorkerPool {
       this.dropWorker(active)
     } else if (!active.closed) {
       this.armIdleTimer(active)
-    }
-  }
-
-  private mapFailure(
-    errText: string,
-    pool: AccountPoolManager | undefined,
-    account: ManagedAccount | undefined,
-    family: ModelFamily,
-    resolvedModel: string,
-    wasResultEnvelope: boolean,
-    durationMs: number,
-    sawAuthFailure: boolean,
-  ): TranslationRunnerResult {
-    const accountPatch = account ? { accountId: account.id } : {}
-    if (looksLikeTosViolation(errText)) {
-      if (account) pool?.markAuthRequired(account.id, errText)
-      return { ok: false, text: '', code: Err.AGY_ERROR, error: errText, ...accountPatch, durationMs }
-    }
-    if (looksLikeValidationRequired(errText)) {
-      return { ok: false, text: '', code: Err.AGY_ERROR, error: errText, ...accountPatch, durationMs }
-    }
-    if (looksLikeHardRateLimit(errText) && !isTransientBurstRateLimit(errText)) {
-      if (account && pool) {
-        const resetMs = parseResetDurationMs(errText)
-        const resetIso = resetMs ? new Date(this.now() + resetMs).toISOString() : undefined
-        if (isModelScopedQuotaFailure(errText)) pool.advanceAccount(account.id, family, resolvedModel)
-        else pool.recordFailure(account.id, family, errText, resetIso)
-        if (pool.getActiveAccountId(family) === account.id) {
-          pool.advanceAccount(account.id, family, resolvedModel)
-        }
-      }
-      return { ok: false, text: '', code: Err.RATE_LIMIT, error: errText, ...accountPatch, durationMs }
-    }
-    if (looksLikeRateLimit(errText)) {
-      return { ok: false, text: '', code: Err.OVERLOADED, error: errText, ...accountPatch, durationMs }
-    }
-    if (looksLikeNetworkError(errText) || looksLikeAuthVerificationJitter(errText)) {
-      return { ok: false, text: '', code: Err.NETWORK, error: errText, ...accountPatch, durationMs }
-    }
-    const unrecog = parseModelNotRecognized(errText)
-    if (unrecog || looksLikeEligibilityFailure(errText)) {
-      if (account && pool) {
-        if (unrecog && typeof (pool as unknown as { markModelUnsupported?: (id: string, m: string) => void }).markModelUnsupported === 'function') {
-          ;(pool as unknown as { markModelUnsupported: (id: string, m: string) => void }).markModelUnsupported(account.id, unrecog)
-        }
-        pool.advanceAccount(account.id, family, resolvedModel)
-      }
-      return { ok: false, text: '', code: Err.ELIGIBILITY, error: errText, ...accountPatch, durationMs }
-    }
-    if (sawAuthFailure || looksLikeAuthFailure(errText)) {
-      if (account && pool && shouldMarkAuthRequired(Err.AUTH, errText)) {
-        pool.noteAuthFailure(account.id, errText)
-        if (pool.getActiveAccountId(family) === account.id) {
-          pool.advanceAccount(account.id, family, resolvedModel)
-        }
-      }
-      return { ok: false, text: '', code: Err.AUTH, error: errText, ...accountPatch, durationMs }
-    }
-    return {
-      ok: false,
-      text: '',
-      code: wasResultEnvelope ? Err.AGY_ERROR : Err.PROCESS_EXIT,
-      error: errText || 'translation worker failed',
-      ...accountPatch,
-      durationMs,
     }
   }
 }

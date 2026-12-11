@@ -6,10 +6,14 @@ import { existsSync } from 'node:fs'
 import { isAbsolute, resolve as resolvePath } from 'node:path'
 import {
   Err,
+  classifyAgyTerminalBanner,
+  extractAgyFailureBanner,
+  isDeterministicRequestBanner,
   extractQuotaErrorModel,
   isTransientBurstRateLimit,
   looksLikeHardRateLimit,
   looksLikeTosViolation,
+  looksLikeValidationRequired,
   type PluginConfig,
 } from '../../common/types.ts'
 import {
@@ -36,21 +40,26 @@ import {
   type ImageTarget,
 } from './types.ts'
 
+function isTerminalImageFailure(text?: string): boolean {
+  if (looksLikeTosViolation(text) || looksLikeValidationRequired(text)) return true
+  const banner = extractAgyFailureBanner(text)
+  if (!banner) return false
+  const terminal = classifyAgyTerminalBanner(banner)
+  return terminal === 'policy' || (terminal === undefined && isDeterministicRequestBanner(banner))
+}
+
 function isHardQuotaErrorText(text: string | undefined): text is string {
-  return Boolean(
-    text
-    && text.trim() !== ''
-    && looksLikeHardRateLimit(text)
-    && !isTransientBurstRateLimit(text)
-    && !looksLikeTosViolation(text),
-  )
+  if (!text || isTerminalImageFailure(text) || isTransientBurstRateLimit(text)) return false
+  const terminal = classifyAgyTerminalBanner(extractAgyFailureBanner(text) ?? '')
+  return terminal === 'quota' || (terminal === undefined && looksLikeHardRateLimit(text))
 }
 
 function detectHardQuotaError(res: ImageAgentResult, replyError?: string): string | null {
   if (!res.ok) {
     const err = res.error ?? ''
-    if (looksLikeTosViolation(err)) return null
-    if (res.code === Err.RATE_LIMIT || res.code === Err.QUOTA || isHardQuotaErrorText(err)) {
+    const terminal = classifyAgyTerminalBanner(extractAgyFailureBanner(err) ?? '')
+    if (res.code === Err.AUTH || terminal === 'auth') return null
+    if (res.code === Err.RATE_LIMIT || res.code === Err.QUOTA || terminal === 'quota' || isHardQuotaErrorText(err)) {
       return isTransientBurstRateLimit(err) ? null : (err || 'Antigravity quota exhausted')
     }
     return null
@@ -243,8 +252,8 @@ export class ImageService {
       last.durationMs = this.now() - startedAt
       if (res.conversationId !== undefined) last.conversationId = res.conversationId
 
-      if (!res.ok && looksLikeTosViolation(res.error)) {
-        return { ...last, ok: false, code: 'AGY_ERROR', error: res.error ?? 'account suspended (TOS_VIOLATION)' }
+      if (!res.ok && isTerminalImageFailure(res.error)) {
+        return { ...last, ok: false, code: 'AGY_ERROR', error: res.error ?? 'image generation failed' }
       }
 
       const reply = res.ok ? parseImageReply(res.text) : { error: undefined }
@@ -293,7 +302,7 @@ export class ImageService {
       const toolError = res.toolCalls.find((t) => t.name === 'generate_image' && t.error !== undefined && t.error !== '')
       if (toolError !== undefined) {
         last = { ...last, ok: false, code: 'IMAGE_TOOL_ERROR', error: toolError.error ?? 'generate_image failed' }
-        if (attempt < maxAttempts) continue
+        if (!isTerminalImageFailure(toolError.error) && attempt < maxAttempts) continue
         return last
       }
       if (reply.error !== undefined) {

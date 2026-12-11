@@ -9,9 +9,11 @@ import {
   Err,
   classifyAgyTerminalBanner,
   extractAgyFailureBanner,
+  extractAgyResultErrorBanner,
   failureBannerAfter,
   isAgyFailureBanner,
   isDeterministicRequestBanner,
+  isServerRpcAborted,
   isTransientUpstreamBanner,
   selectAgyFailureBanner,
   sleepWithAbort,
@@ -117,7 +119,7 @@ export function extractTrailingAcpBanner(
 ): string | null {
   if (resEv.kind !== 'result') return streamBanner
   return selectAgyFailureBanner([
-    streamBanner, extractAgyFailureBanner(resEv.response), extractAgyFailureBanner(resEv.error),
+    streamBanner, extractAgyFailureBanner(resEv.response), extractAgyResultErrorBanner(resEv.error),
   ]) ?? null
 }
 
@@ -149,7 +151,7 @@ export async function recoverAcpPromptResult(opts: {
   let danglingBanner = extractTrailingAcpBanner(opts.banners.current, resEv)
   while (
     transientRetries < MAX_ACP_MID_TURN_TRANSIENT_RETRIES &&
-    readFlags().sawRealOutput &&
+    (readFlags().sawRealOutput || (resEv.kind === 'result' && isServerRpcAborted(resEv.error))) &&
     danglingBanner !== null &&
     isTransientUpstreamBanner(danglingBanner) &&
     opts.canRetryTurn()

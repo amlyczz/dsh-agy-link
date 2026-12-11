@@ -10,6 +10,7 @@ import { withRunLogTail } from './failure-log-tail.ts'
 import {
   Err,
   extractAgyFailureBanner,
+  extractAgyResultErrorBanner,
   extractAgyQuotaBanner,
   selectAgyFailureBanner,
   isHardQuotaResultError,
@@ -320,7 +321,7 @@ function classifyRun(input: {
   const errorResponseTos = r !== null && !r.ok && looksLikeTosViolation(r.response)
   const errorResponseHardQuota = r !== null && isHardQuotaResultError(r.ok, r.error, r.response)
   const failureBanner = selectAgyFailureBanner([
-    extractAgyFailureBanner(r?.response), extractAgyFailureBanner(r?.error), trailingAgyFailureBanner(rec),
+    extractAgyFailureBanner(r?.response), extractAgyResultErrorBanner(r?.error), trailingAgyFailureBanner(rec),
   ])
   const liveQuota = quotaFailover !== null
   const consumable =

@@ -369,3 +369,22 @@ test('resolveImageTarget defaults to medium effort, prefers discovered Hydrogen 
   })
   assert.deepEqual(svc.target(), { model: 'gemini-4-hydrogen', effort: 'medium' })
 })
+
+test('image failure retry preserves policy, auth and deterministic banner precedence', async () => {
+  for (const [error, code, expected] of [
+    ['⚠ agent executor error: invalid license; quota exhausted', 'AGY_ERROR', 'AGY_ERROR'],
+    ['⚠ agent executor error: invalid request; broken pipe', 'AGY_ERROR', 'AGY_ERROR'],
+    ['VALIDATION_REQUIRED: verify your account', 'AGY_ERROR', 'AGY_ERROR'],
+    ['⚠ agent executor error: unauthorized; quota exhausted', 'AUTH', 'AGY_AUTH'],
+  ] as const) {
+    let calls = 0
+    const service = serviceWith(async () => {
+      calls++
+      return { ok: false, error, code, text: '', toolCalls: [], subagents: [], durationMs: 1 }
+    })
+    const result = await service.generate({ prompt: 'draw a square' })
+    assert.equal(result.code, expected, error)
+    assert.equal(result.error, error)
+    assert.equal(calls, 1, error)
+  }
+})
