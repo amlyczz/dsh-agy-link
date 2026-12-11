@@ -38,6 +38,7 @@ function uiAndCommandFlags(cfg: ReturnType<HostServices['getConfig']>) {
     showOrchestration: cfg.showOrchestration,
     nativeSubagents: cfg.nativeSubagents,
     builtInMediaPreviewOnly: cfg.builtInMediaPreviewOnly,
+    enhanceMediaLinks: cfg.enhanceMediaLinks,
     poolWideCatalog: cfg.poolWideCatalog,
     btwEnabled: cfg.btwEnabled,
     slashCommandsEnabled: cfg.slashCommandsEnabled,

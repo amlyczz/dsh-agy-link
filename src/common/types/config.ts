@@ -426,6 +426,11 @@ export interface PluginConfig {
    * (e.g. Cloudflare Tunnel) automatically enforce this regardless of the flag.
    */
   builtInMediaPreviewOnly: boolean
+  /**
+   * Intercept local media links in chat and open the agy-link lightbox/sidebar.
+   * Disable to delegate clicks to DSH's native file/sidebar handlers (issue #344).
+   */
+  enhanceMediaLinks: boolean
   /** Override for agy's `AGY_CLI_AUTO_COMPACT_OVERRIDE` (`80%`, `800K`, `0.5M`, token count, or empty = default). */
   autoCompactOverride: string
   /** Global AI Credits overage toggle synced to `settings.json` (`useG1Credits`). */

@@ -119,6 +119,8 @@ so they are gated more strictly than the console routes:
     out-of-root / sensitive absolute paths are rejected **before** calling `existsSync`
     (`isDisallowedAbsoluteTarget`), eliminating both outbound Windows SMB/NTLM credential leaks
     and filesystem existence oracles.
+  - `collectWorkspaceRoots()` includes `config.addDirs`: directories explicitly granted to the agent for work are also valid media/open targets. This does not widen to arbitrary paths; all realpath, sensitive-file and cross-origin guards still apply.
+  - `enhanceMediaLinks` (default `true`) controls client-side interception of local image/video/audio links. When `false`, the scanner injects no preview/play chips and the global click handler delegates to DSH's native file/sidebar flow (issue #344).
   - Sensitive credential files across both `SENSITIVE_PATH_RE` and `SECRET_FILE_RE`
     (`.env`, `.npmrc`, `*.pem`, `*.key`, `antigravity-oauth-token`, `.primary-credential.json`,
     `.ssh`, `Keychains`, `key4.db`) are unconditionally blocked (`403`).

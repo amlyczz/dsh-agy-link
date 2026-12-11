@@ -2,7 +2,7 @@
 import { observeBodyMutations } from '../dom-observer.ts';
 import { isInteractionLocked, onScrollSettle } from '../scroll-guard.ts';
 import { translateOr } from '../i18n-bridge.ts';
-import { buildMediaUrl, getOrigin, isImageFile, isVideoFile, isAudioFile, isLocalFilePath, openInSystem, shouldUseBuiltInMediaOnly } from './media.ts';
+import { buildMediaUrl, getOrigin, isImageFile, isVideoFile, isAudioFile, isLocalFilePath, openInSystem, shouldUseBuiltInMediaOnly, isMediaLinkEnhancementEnabled } from './media.ts';
 import { enhanceAudioLink } from './audio.ts';
 import { openLightbox, setLightboxSidebarOpener, showToast } from './lightbox.ts';
 import { hasRelevantMutation } from './mutation-filter.ts';
@@ -472,6 +472,7 @@ function enhanceFileLink(link: HTMLAnchorElement, rawHref: string, resolvedHref:
 }
 
 function enhanceLinks(): void {
+  if (!isMediaLinkEnhancementEnabled()) return;
   const links = document.querySelectorAll<HTMLAnchorElement>(
     'a[href]:not([data-agy-link-scanned]):not([data-agy-link-enhanced]):not([data-agy-video-enhanced]):not([data-agy-audio-enhanced]):not([data-agy-file-enhanced])',
   );
@@ -525,6 +526,7 @@ function scheduleImageScan(delayMs = 100): void {
 }
 
 function handleGlobalLinkClick(e: MouseEvent): void {
+  if (!isMediaLinkEnhancementEnabled()) return;
   const target = e.target as HTMLElement | null;
   const a = target?.closest('a') as HTMLAnchorElement | null;
   if (!a) return;

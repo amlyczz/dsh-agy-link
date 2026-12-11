@@ -16,6 +16,7 @@ import {
   isRemoteClient,
   isVideoFile,
   setBuiltInMediaPreviewOnly,
+  setEnhanceMediaLinks,
   shouldUseBuiltInMediaOnly,
 } from '../../src/client/images/media.ts'
 import { openLightbox, setLightboxSidebarOpener } from '../../src/client/images/lightbox.ts'
@@ -62,6 +63,7 @@ function restoreDom(): void {
   setClientContext(null)
   setLightboxSidebarOpener(null, null)
   setBuiltInMediaPreviewOnly(false)
+  setEnhanceMediaLinks(true)
   disposeStatusPolling()
   for (const [key, desc] of saved.reverse()) {
     if (desc !== undefined) Object.defineProperty(globalThis, key, desc)
@@ -160,6 +162,20 @@ test('lightbox & audio & scanner: hide host Open/Reveal in remote or builtInMedi
   await wait(10)
   assert.equal(fetchUrls.some((u) => u.includes('/plugins/agy-link/open')), false, 'must never call /open from remote browser')
   assert.ok((document.querySelector('.agy-toast')?.textContent ?? '').includes('Host OS app launch is disabled'))
+})
+
+test('issue #344: media link enhancement can be disabled so DSH native handling wins', () => {
+  installDom('http://127.0.0.1:3000/')
+  setEnhanceMediaLinks(false)
+  const link = document.createElement('a')
+  link.setAttribute('href', 'file:///D:/work/demo.mp4')
+  link.textContent = 'demo.mp4'
+  document.body.appendChild(link)
+  scanAndEnhanceImages()
+  assert.equal(link.dataset.agyVideoEnhanced, undefined, 'no injected Play chip or click handler')
+  const click = new window.MouseEvent('click', { bubbles: true, cancelable: true })
+  link.dispatchEvent(click)
+  assert.equal(click.defaultPrevented, false, 'the native DSH click flow must not be intercepted')
 })
 
 test('lightbox video: auto-retries with ?compat=1 on first error and displays real HTTP error on second failure', async () => {

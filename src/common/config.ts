@@ -273,7 +273,7 @@ export function resolveConfig(
     backgroundWakeupTtlMinutes: asNum(get('backgroundWakeupTtlMinutes')) ?? base.backgroundWakeupTtlMinutes,
     backgroundWakeupMaxPerSession: asNum(get('backgroundWakeupMaxPerSession')) ?? base.backgroundWakeupMaxPerSession,
     scheduleReleaseSeconds: asNum(get('scheduleReleaseSeconds')) ?? base.scheduleReleaseSeconds,
-    builtInMediaPreviewOnly: asBool(get('builtInMediaPreviewOnly')) ?? base.builtInMediaPreviewOnly,
+    builtInMediaPreviewOnly: asBool(get('builtInMediaPreviewOnly')) ?? base.builtInMediaPreviewOnly, enhanceMediaLinks: asBool(get('enhanceMediaLinks')) ?? base.enhanceMediaLinks,
     autoCompactOverride: asAutoCompactOverride(get('autoCompactOverride')) ?? base.autoCompactOverride,
     useG1Credits: asBool(get('useG1Credits')) ?? base.useG1Credits,
     authMode: asAuthMode(get('authMode')) ?? base.authMode,
@@ -283,8 +283,7 @@ export function resolveConfig(
     geminiBaseUrl: asString(get('geminiBaseUrl')) ?? base.geminiBaseUrl,
   }
   // Env wins last (spec ADR-13).
-  if (env.DSH_AGY_ENABLED !== undefined) cfg.enabled = asBool(env.DSH_AGY_ENABLED) ?? cfg.enabled
-  if (env.DSH_AGY_BIN) cfg.agyBin = env.DSH_AGY_BIN
+  if (env.DSH_AGY_ENABLED !== undefined) cfg.enabled = asBool(env.DSH_AGY_ENABLED) ?? cfg.enabled; if (env.DSH_AGY_BIN) cfg.agyBin = env.DSH_AGY_BIN
   if (env.DSH_AGY_MODE) {
     const m = asMode(env.DSH_AGY_MODE)
     if (m) cfg.permissionMode = m
@@ -557,6 +556,7 @@ export function resolveConfig(
     const bm = asBool(env.DSH_AGY_BUILTIN_MEDIA_ONLY)
     if (bm !== undefined) cfg.builtInMediaPreviewOnly = bm
   }
+  if (env.DSH_AGY_ENHANCE_MEDIA_LINKS !== undefined) cfg.enhanceMediaLinks = asBool(env.DSH_AGY_ENHANCE_MEDIA_LINKS) ?? cfg.enhanceMediaLinks
   if (env.DSH_AGY_MAC_FILE_AUTH_ONLY !== undefined) {
     const mfa = asBool(env.DSH_AGY_MAC_FILE_AUTH_ONLY)
     if (mfa !== undefined) cfg.macFileAuthOnly = mfa

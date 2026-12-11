@@ -376,6 +376,8 @@ export const en: AgyDictionary = {
   'slash.metaList': '/atw · /tsl · /acompact · /afork · /alearn',
   'config.builtInMediaPreviewOnly': 'Built-in media preview only',
   'config.builtInMediaPreviewOnlyDesc': 'Off by default. Hides host OS Open/Reveal buttons so images, videos, and audio always stay inside DSH. Remote browsers (e.g. Cloudflare Tunnel) enforce this automatically.',
+  'config.enhanceMediaLinks': 'Enhance local media links',
+  'config.enhanceMediaLinksDesc': "On by default. Open image/video/audio links in the agy-link lightbox. Turn off to use DSH's native file and sidebar handlers.",
   'lightbox.sidebarChip': 'Sidebar',
   'lightbox.sidebarTitle': 'Open in the DSH right sidebar',
   'lightbox.downloadChip': 'Download',
