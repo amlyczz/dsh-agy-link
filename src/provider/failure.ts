@@ -77,7 +77,9 @@ function classifyPolicyOrQuota(c: FailureContext): AttemptFailure | null {
   const banner = c.failureBanner ?? extractAgyFailureBanner(c.rawErrText)
   const terminal = banner ? classifyAgyTerminalBanner(banner) : undefined
   if (terminal === 'auth') return { kind: 'error', code: Err.AUTH, message: brief(banner!) }
-  if (terminal === 'policy') return { kind: 'error', code: Err.AGY_ERROR, message: brief(banner!) }
+  if (terminal === 'policy') {
+    return { kind: 'error', code: Err.AGY_ERROR, message: withPreservedActionUrl(brief(banner!), banner!, '') }
+  }
   if (terminal === 'quota' && !isTransientBurstRateLimit(banner))
     return { kind: 'error', code: Err.RATE_LIMIT, message: 'Google Antigravity quota / rate limit reached: ' + brief(banner!) }
   if (c.sawAuthFailure) {
@@ -216,6 +218,8 @@ function classifyExitOrFallback(c: FailureContext): AttemptFailure {
 }
 
 export function classifyFailure(c: FailureContext): AttemptFailure | null {
+  // Caller abort, the turn cap and idle timeout outrank any dangling banner.
+  // Account/policy banners are otherwise classified before transport retries.
   if (c.outcome.aborted) {
     return { kind: 'aborted', code: 'ABORTED', message: 'agy run aborted by caller' }
   }

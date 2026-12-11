@@ -316,11 +316,11 @@ export class EventMapper {
         }
         let d: StreamChunk | null = null
         const atSpanTextStart = this.openType !== 'text' && this.totalTextOutput === ''
+        const startsAtLine = ev.fragment !== true || this.pendingWarnFrag !== '' || this.warnLineStart
+        const warnSplit = splitPendingWarn(ev.fragment === true ? this.pendingWarnFrag + ev.text : ev.text, startsAtLine)
+        this.warnLineStart = (ev.fragment !== true || this.warnLineStart || ev.text.includes('\n')) && /(?:^|\n)[ \t]*$/.test(ev.text)
+        this.pendingWarnFrag = warnSplit.pending
         if (ev.fragment === true) {
-          const startsAtLine = this.pendingWarnFrag !== '' || this.warnLineStart
-          const warnSplit = splitPendingWarn(this.pendingWarnFrag + ev.text, startsAtLine)
-          this.warnLineStart = (this.warnLineStart || ev.text.includes('\n')) && /(?:^|\n)[ \t]*$/.test(ev.text)
-          this.pendingWarnFrag = warnSplit.pending
           const stripped = stripQuotaBannerLines(warnSplit.ready, startsAtLine)
           if (stripped !== '' || this.pendingEmbedFrag !== '') {
             const embedSplit = splitPendingEmbedFragment(this.pendingEmbedFrag + stripped)
@@ -343,8 +343,8 @@ export class EventMapper {
             }
           }
         } else {
-          // Cumulative snapshot: emit only the grown suffix (without agy quota banners).
-          const cleaned = stripQuotaBannerLines(ev.text)
+          this.pendingLeadingWs = '' // The snapshot supersedes whitespace held from deltas.
+          const cleaned = stripQuotaBannerLines(warnSplit.ready)
           if (cleaned !== '' && !(atSpanTextStart && cleaned.trim() === '')) {
             this.sawTextStep = true
             yield* this.ensureBlock('text')

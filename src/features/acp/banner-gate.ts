@@ -41,6 +41,10 @@ export class AcpBannerGate {
     }
     const startsAtLine = ev.fragment !== true || this.atLineStart
     this.atLineStart = (startsAtLine || ev.text.includes('\n')) && /(?:^|\n)[ \t]*$/.test(ev.text)
+    if (this.held.length > 0 && ev.fragment !== true) {
+      this.held = []
+      this.heldText = ''
+    }
     if (this.held.length > 0) {
       this.held.push({ ev, update })
       this.heldText += ev.text

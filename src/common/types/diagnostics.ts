@@ -310,28 +310,29 @@ const EXECUTOR_ERROR = /^agent executor error:\s*(?=\S)/i
 const LEGACY_TRANSIENT = /^(?:UNAUTHENTICATED\s*\(code 401\)|NOT_FOUND\s*\(code 404\)|There was a network issue connecting to the server|Our servers are experiencing high traffic|Model produced invalid output|failed to fetch user info)/i
 const INFRA_FAILURE = /^(?:failed to construct (?:the )?executor|plan model not specified)/i
 const LICENSE_FAILURE = /^(?:You do not have a valid license of this product)|\b(?:invalid|expired|missing) license\b|\blicense (?:is )?(?:invalid|expired|required)\b/i
-const EXECUTOR_AUTH = /(?:^401\b|\b(?:HTTP|code|status)\s*[:=]?\s*401\b|\b401 Unauthorized\b|\b(?:UNAUTHENTICATED|invalid_grant|invalid_client|token_revoked|invalid credentials)\b)/i
+const EXECUTOR_AUTH = /(?:^401\b|\b(?:HTTP(?:\s+error)?|code|status)\s*[:=]?\s*401\b|\b401 Unauthorized\b|\b(?:UNAUTHENTICATED|unauthorized|invalid_grant|invalid_client|token_revoked|token (?:has |is )?expired|invalid credentials)\b)/i
 const EXECUTOR_QUOTA = /(?:^429\b|\b(?:HTTP|code|status)\s*[:=]?\s*429\b|\b(?:RESOURCE_EXHAUSTED|QUOTA_EXHAUSTED)\b)/i
 const STEP_MISMATCH = /^expected (?:pending )?tool step at index \d+/i
 const UPSTREAM_STATUS = /\b(?:UNAVAILABLE|code\s*=\s*internal|internal\s+(?:error|server)|DEADLINE_EXCEEDED|ABORTED|50[0234]|service unavailable|bad gateway|gateway time-?out)\b/i
-const TRANSPORT_START = /^(?:broken pipe|connection (?:reset|refused|timed out)|(?:unexpected )?EOF\b|TLS\b|i\/o timeout|context deadline exceeded|no such host|network (?:is unreachable|error)|proxyconnect|E(?:CONNRESET|CONNREFUSED|PIPE|TIMEDOUT|AI_AGAIN)\b|socket hang up|http\/?2\b|stream error|(?:dial|read|write) tcp|remote error:\s*tls|(?:GOAWAY|REFUSED_STREAM)\b)/i
-const STATUS_START = /^(?:(?:HTTP(?:\/\d+(?:\.\d+)?)?\s+)?50[0234]\b|UNAVAILABLE\b|INTERNAL(?:\s*\(| error\b|:|$)|DEADLINE_EXCEEDED\b|ABORTED\b|service unavailable\b|bad gateway\b|gateway time-?out\b)/i
-const DIAGNOSTIC_START = /^(?:upstream\b|(?:network|transport|proxy|rpc|http) (?:error|failure|request failed)|(?:the )?(?:service|server) is\b|(?:error|request failed|fetch failed|net\/http|Post\s+["']?https?:|Get\s+["']?https?:)(?:\b|:))/i
+const TRANSPORT_START = /^(?:broken pipe|connection (?:reset|refused|timed out)|(?:unexpected )?EOF\b|TLS (?:handshake\b|alert\b)|i\/o timeout|context deadline exceeded|no such host|network (?:is unreachable|error)|proxyconnect|E(?:CONNRESET|CONNREFUSED|PIPE|TIMEDOUT|AI_AGAIN)\b|socket hang up|http\/?2(?::\s*client connection lost\b|\s+stream error\b)|stream error\b|(?:dial|read|write) tcp|remote error:\s*tls\s*:|(?:GOAWAY|REFUSED_STREAM)\b)/i
+const STATUS_START = /^(?:(?:HTTP(?:\/\d+(?:\.\d+)?)?\s+)?50[0234]\b|UNAVAILABLE\b|INTERNAL(?:\s*\(| error\b|:|$)|DEADLINE_EXCEEDED\b|(?:code\s*=\s*)?ABORTED\b|service unavailable\b|bad gateway\b|gateway time-?out\b)/i
+const DIAGNOSTIC_PREFIX = /^(?:(?:upstream|error|request failed|fetch failed|net\/http|(?:network|transport|proxy|rpc|http) (?:error|failure|request failed)):\s*|(?:Post|Get)\s+(?:"https?:\/\/[^"]+"|https?:\/\/\S+?):\s*)+/i
 const DIAGNOSTIC_CONTINUATION = /^(?:try again|currently unavailable|temporarily unavailable|(?:code|status)\s*[:=(]?\s*\d|caused by:|desc\s*=|invalid|credentials|last error|#\d+)/i
 
 function isDiagnosticTransport(text: string): boolean {
-  return TRANSPORT_START.test(text) || STATUS_START.test(text) ||
-    (DIAGNOSTIC_START.test(text) && (UPSTREAM_STATUS.test(text) || looksLikeNetworkError(text)))
+  const detail = text.replace(DIAGNOSTIC_PREFIX, '')
+  return TRANSPORT_START.test(detail) || STATUS_START.test(detail) || /^(?:the )?(?:service|server) is (?:currently |temporarily )?unavailable\b/i.test(detail)
 }
 
+/** Explicit policy refusals win over quota and auth signals in the same banner. */
 export function classifyAgyTerminalBanner(text: string): 'auth' | 'quota' | 'policy' | undefined {
   const body = text.trim().replace(WARNING_PREFIX, '').replace(/\s+/g, ' ')
   if (!WARNING_PREFIX.test(text.trim())) return undefined
   const executor = EXECUTOR_ERROR.test(body)
   const detail = executor ? body.replace(/^agent executor error:\s*/i, '') : body
-  if (looksLikeHardRateLimit(body) || (executor && EXECUTOR_QUOTA.test(detail))) return 'quota'
   if (LICENSE_FAILURE.test(body) && (executor || /^You do not have a valid license of this product/i.test(body))) return 'policy'
   if (executor && (looksLikeTosViolation(body) || looksLikeValidationRequired(body))) return 'policy'
+  if (looksLikeHardRateLimit(body) || (executor && EXECUTOR_QUOTA.test(detail))) return 'quota'
   if (executor && (EXECUTOR_AUTH.test(detail) || looksLikeInvalidGeminiApiKey(detail) ||
     (looksLikeAuthFailure(detail) && !looksLikeNetworkError(detail)))) return 'auth'
   return undefined
@@ -341,11 +342,10 @@ export function classifyAgyTerminalBanner(text: string): 'auth' | 'quota' | 'pol
 export function isPotentialAgyFailureBanner(text: string): boolean {
   const lines = text.trim().split(/\r?\n/)
   if (lines.length > MAX_BANNER_LINES || !WARNING_PREFIX.test(lines[0]!)) return false
-  return lines.slice(1).every((line, i) => {
+  return lines.slice(1).every((line) => {
     const next = line.trim()
     if (next === '' || /^(?:⚠|[>`~#]|[-*]\s)/.test(next)) return false
-    if (/^[ \t]/.test(line) || DIAGNOSTIC_CONTINUATION.test(next) || isDiagnosticTransport(next)) return true
-    return !/[.!?。]$/.test(lines[i]!.trim()) && !/^(?:I|we|all|here|now|the answer)\b/i.test(next)
+    return /^[ \t]/.test(line) || DIAGNOSTIC_CONTINUATION.test(next) || isDiagnosticTransport(next)
   })
 }
 
@@ -357,7 +357,10 @@ export function isAgyFailureBanner(text: string): boolean {
     isDiagnosticTransport(body) || classifyAgyTerminalBanner(text) !== undefined
 }
 
-/** Retry classification is deliberately stricter than recognition. */
+/**
+ * Retry confirmed upstream failures, including the server's RPC ABORTED status.
+ * Local prompt cancellation is carried by ACP separately and never retried here.
+ */
 export function isTransientUpstreamBanner(text?: string): boolean {
   const banner = extractAgyFailureBanner(text)
   if (banner === undefined || classifyAgyTerminalBanner(banner) !== undefined) return false
@@ -427,12 +430,10 @@ export class TrailingBannerTracker {
         this.banner = null
         return false
       }
-      this.fragmentAcc = ''
       const next = extractAgyFailureBanner(chunk) ?? failureBannerAfter(this.banner, chunk)
-      if (next !== null) {
-        this.banner = next
-        return true
-      }
+      this.fragmentAcc = next ?? chunk
+      this.banner = next
+      return next !== null
     }
     if (ev.kind !== 'init') {
       this.banner = null

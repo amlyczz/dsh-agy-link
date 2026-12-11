@@ -1,120 +1,18 @@
 // Regression coverage for transient 401/503/504 ACP status banner interception
 // and clean empty-stderr exit diagnostics.
 import assert from 'node:assert/strict'
-import { EventEmitter } from 'node:events'
 import { mkdtempSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { test } from 'node:test'
-import type { Message } from '@deepseek-ai/dsh-llm'
 import { defaultConfig, Err, extractAgyFailureBanner, isTransientUpstreamBanner } from '../../../src/common/types.ts'
 import { AcpProcess, AcpSessionPool, runAcpAttempt } from '../../../src/features/acp/index.ts'
 import { failureBannerAfter, isAgyFailureBanner } from '../../../src/features/acp/settle.ts'
 import { buildPromptFailure } from '../../../src/features/acp/prompt-failure.ts'
 import { RunRecording } from '../../../src/host/recording.ts'
-import { RunRegistry } from '../../../src/host/run-registry.ts'
 import { SessionStore } from '../../../src/host/sessions.ts'
-import type { AttemptDeps, AttemptInput, AttemptSlot } from '../../../src/provider/attempt.ts'
 
-async function waitSettled(rec: { isSettled?: boolean }, timeoutMs = 5_000): Promise<void> {
-  const deadline = Date.now() + timeoutMs
-  while (rec.isSettled !== true && Date.now() < deadline) {
-    await new Promise((r) => setTimeout(r, 15))
-  }
-}
-
-function makeDeps(store: SessionStore, overrides: Partial<AttemptDeps> = {}): AttemptDeps {
-  return {
-    acquire: async () => () => {},
-    runs: new RunRegistry(),
-    store,
-    clearInFlightPrompt: () => {},
-    registerActiveRun: () => {},
-    unregisterActiveRun: () => {},
-    isSuperseded: () => false,
-    noteNetworkFailure: () => 1,
-    clearNetworkStreak: () => {},
-    dropFailoverBudget: () => {},
-    clearRateLimitFailover: () => {},
-    sharesSingleEgress: () => false,
-    lastAccountSpawnTime: new Map(),
-    minSpawnIntervalMs: 0,
-    ...overrides,
-  }
-}
-
-function makeInput(dir: string, overrides: Partial<AttemptInput> = {}): AttemptInput {
-  const messages: Message[] = [{ role: 'user', content: [{ type: 'text', text: 'check status' }] } as unknown as Message]
-  return {
-    cfg: { ...defaultConfig(), transport: 'acp', permissionMode: 'skip' },
-    bin: 'agy',
-    permissionMode: 'skip',
-    sessionKey: 'sess-banner',
-    workspaceRoot: dir,
-    isAux: false,
-    account: undefined,
-    prompt: 'check status',
-    model: 'gemini-3.8-flash',
-    activeModel: 'gemini-3.8-flash',
-    effort: '',
-    addDirs: [],
-    persistBinding: false,
-    binding: undefined,
-    messages,
-    newlySentImageIds: [],
-    sessionAccountKey: 'sess-banner',
-    family: 'google',
-    signal: undefined,
-    agyOnEvent: undefined,
-    sandbox: false,
-    agent: '',
-    ...overrides,
-  }
-}
-
-function makeSlot(): AttemptSlot {
-  return {
-    releaseOnce: () => {},
-    armHandoff: () => ({ onFirstEvent: () => {}, dispose: () => {}, released: () => false, timedOut: () => false }),
-  }
-}
-
-function makeFakeProc(
-  updates: ReadonlyArray<Record<string, unknown>>,
-  result: Record<string, unknown> = { stopReason: 'end_turn' },
-): AcpProcess & { closed: boolean } {
-  const ee = new EventEmitter() as unknown as AcpProcess & { closed: boolean }
-  let alive = true
-  ee.closed = false
-  Object.assign(ee, {
-    lastUsedAt: Date.now(),
-    logFilePath: null,
-    supportsImageBlocks: false,
-    sessionCount: 1,
-    isBusy: false,
-    advertisedCommands: [],
-    isAlive: () => alive,
-    hasActivePrompt: () => false,
-    hasOpenSession: () => true,
-    stderrOffset: () => 0,
-    readStderrSince: () => '',
-    cancelSession: () => {},
-    openSession: async () => ({ sessionId: 'sid-banner', status: 'created' as const, resumeFailed: false }),
-    prompt: async (opts: { onUpdate?: (u: Record<string, unknown>) => void }) => {
-      for (const u of updates) opts.onUpdate?.(u)
-      return result
-    },
-    close: () => {
-      alive = false
-      ee.closed = true
-    },
-    closeGracefully: async () => {
-      alive = false
-      ee.closed = true
-    },
-  })
-  return ee
-}
+import { waitSettled, makeDeps, makeInput, makeSlot, makeFakeProc } from '../../helpers/acp-banner-harness.ts'
 
 test('isAgyFailureBanner recognises 401/404/503/504 transient status banners without false positives', () => {
   assert.equal(isAgyFailureBanner('⚠ UNAUTHENTICATED (code 401): Request had invalid authentication credentials.'), true)
@@ -637,83 +535,5 @@ test('ACP mid-turn agent executor step-mismatch stops after MAX_ACP_MID_TURN_TRA
     }
   } finally {
     rmSync(dir, { recursive: true, force: true })
-  }
-})
-
-test('ACP retries a folded executor proxy error at most twice and fails after exhaustion', async () => {
-  const dir = mkdtempSync(join(tmpdir(), 'agy-acp-folded-exec-'))
-  let calls = 0
-  const pool = new AcpSessionPool({
-    bin: () => 'agy',
-    cfg: () => defaultConfig(),
-    createProcess: () => {
-      const proc = makeFakeProc([])
-      proc.prompt = async (opts: { onUpdate?: (u: Record<string, unknown>) => void }) => {
-        calls++
-        if (calls === 1) {
-          opts.onUpdate?.({ sessionUpdate: 'tool_call', toolCallId: 'network-step', name: 'read_file', status: 'in_progress' })
-          opts.onUpdate?.({ sessionUpdate: 'tool_call_update', toolCallId: 'network-step', status: 'completed', rawOutput: 'ok' })
-        }
-        for (const text of ['⚠ agent executor ', 'error:\n  upstream proxy:\n  proxyconnect tcp:\n', '  TLS handshake timeout']) {
-          opts.onUpdate?.({ sessionUpdate: 'agent_message_chunk', content: { type: 'text', text } })
-        }
-        return { stopReason: 'end_turn' }
-      }
-      return proc
-    },
-  })
-  try {
-    const rec = await runAcpAttempt(pool, makeDeps(new SessionStore(join(dir, 'sessions.json'))), makeInput(dir), makeSlot())
-    assert.ok(rec)
-    await waitSettled(rec)
-    assert.equal(calls, 3)
-    assert.equal(rec.failureInfo?.code, Err.NETWORK)
-    assert.ok((rec.failureInfo?.retryAfterMs ?? 0) > 0)
-    for (let i = 0; i < rec.length; i++) {
-      const ev = rec.eventAt(i)
-      assert.ok(!(ev?.kind === 'step' && ev.stepKind === 'text' && /proxyconnect|TLS handshake/.test(ev.text)))
-    }
-  } finally {
-    pool.dispose()
-    rmSync(dir, { recursive: true, force: true })
-  }
-})
-
-test('ACP sends nested executor quota, auth and policy failures to settlement without a same-account replay', async () => {
-  for (const [detail, code] of [
-    ['RESOURCE_EXHAUSTED (code 429): upstream Service Unavailable', Err.RATE_LIMIT],
-    ['code 429', Err.RATE_LIMIT],
-    ['HTTP 401 Unauthorized: invalid_grant; proxyconnect failed', Err.AUTH],
-    ['invalid license: upstream 502 Bad Gateway', Err.AGY_ERROR],
-    ['fatal schema violation', Err.AGY_ERROR],
-  ] as const) {
-    const dir = mkdtempSync(join(tmpdir(), 'agy-acp-terminal-exec-'))
-    let calls = 0
-    const pool = new AcpSessionPool({
-      bin: () => 'agy',
-      cfg: () => defaultConfig(),
-      createProcess: () => {
-        const proc = makeFakeProc([])
-        proc.prompt = async (opts: { onUpdate?: (u: Record<string, unknown>) => void }) => {
-          calls++
-          for (const text of ['⚠ agent executor error:\n', '  ' + detail]) {
-            opts.onUpdate?.({ sessionUpdate: 'agent_message_chunk', content: { type: 'text', text } })
-          }
-          return { stopReason: 'end_turn' }
-        }
-        return proc
-      },
-    })
-    try {
-      const rec = await runAcpAttempt(pool, makeDeps(new SessionStore(join(dir, 'sessions.json'))), makeInput(dir), makeSlot())
-      assert.ok(rec, detail)
-      await waitSettled(rec)
-      assert.equal(calls, 1, detail)
-      assert.equal(rec.failureInfo?.code, code, detail)
-      assert.equal(rec.failureInfo?.retryAfterMs, undefined, detail)
-    } finally {
-      pool.dispose()
-      rmSync(dir, { recursive: true, force: true })
-    }
   }
 })

@@ -30,8 +30,8 @@ import { AcpSessionHandoffError } from './session-handoff.ts'
 import type { AcpProcess } from './client.ts'
 import type { AcpSessionPool } from './pool.ts'
 import type { AcpStdioMcpServer } from './session-ops.ts'
-import { buildEmptyAcpTurnMessage, buildPromptFailure } from './prompt-failure.ts'
-import { acpPromptResultToAgyEvent, acpUpdateToAgyEvents, createAcpStreamState } from './protocol.ts'
+import { buildEmptyAcpTurnMessage, buildPromptFailure, checkedAcpPromptResult } from './prompt-failure.ts'
+import { acpUpdateToAgyEvents, createAcpStreamState } from './protocol.ts'
 import { rebuildAcpSession } from './rebuild.ts'
 import {
   applyThinkingOnlyNoReplyFallback, buildAcpPromptOutcome, identityFailureKind, isAgyFailureBanner,
@@ -292,7 +292,7 @@ async function runAcpPrompt(opts: {
     const readFlags = (): AcpPromptFlags => ({ sawText, sawThinking, sawTools, sawRealOutput, trailingSawText, trailingSawThinking })
     const { resEv, selfHealed, danglingBanner } = await recoverAcpPromptResult({
       deps, input, sid,
-      initialResEv: acpPromptResultToAgyEvent(sid, result, streamState.accumulatedText, streamState.lastContextUsed),
+      initialResEv: checkedAcpPromptResult(sid, result, streamState.accumulatedText, streamState.lastContextUsed),
       banners,
       flags: readFlags,
       canRetryTurn,
@@ -308,7 +308,7 @@ async function runAcpPrompt(opts: {
         flushTranscriptUsage()
         liveQf = quotaCtrl.failoverState()
         if (liveQf !== null) throw new Error(liveQf.rawErrorText)
-        return acpPromptResultToAgyEvent(sid, result, streamState.accumulatedText, streamState.lastContextUsed)
+        return checkedAcpPromptResult(sid, result, streamState.accumulatedText, streamState.lastContextUsed)
       },
     })
     if (!input.isAux) {

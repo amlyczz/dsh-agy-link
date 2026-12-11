@@ -4,11 +4,11 @@
 
 ### English
 
-- **Fix(ACP): classify executor and transient transport warnings.** Recognize standalone AGY diagnostics, including warnings split across output chunks, and retry recoverable upstream or transport failures. Preserve terminal auth, quota and policy handling and keep quoted examples and ordinary assistant text intact.
+- **Fix(ACP): classify executor and transient transport warnings.** Recognize standalone AGY diagnostics, including warnings split across snapshots and streamed deltas. Retry recoverable upstream failures with bounded backoff, preserve ordinary warning prose, and prioritize prompt timeout and cancellation over trailing transport warnings.
 
 ### 中文
 
-- **修复(ACP)：区分执行器告警与暂时性传输故障。** 识别独立的 AGY 诊断告警，包括跨多个输出片段的告警，并重试可恢复的上游或传输故障。保留认证、配额和策略类终止处理，以及引用示例和正常回复正文。
+- **修复(ACP)：区分执行器告警与暂时性传输故障。** 识别独立的 AGY 诊断告警，包括跨累积快照和增量片段的告警。对可恢复的上游故障执行有界退避重试，保留正常告警正文，并优先处理提示超时或取消。
 
 ## 0.6.158 (2026-12-11)
 

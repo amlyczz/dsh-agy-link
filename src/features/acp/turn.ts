@@ -37,6 +37,13 @@ export interface AcpPromptOptions {
   onUpdate: (update: Record<string, unknown>) => void
 }
 
+/** Local prompt termination, independent of RPC errors and streamed diagnostics. */
+export class AcpPromptError extends Error {
+  constructor(readonly termination: 'aborted' | 'idle-timeout' | 'turn-cap', message: string) {
+    super(message)
+  }
+}
+
 const TERMINAL_TOOL_STATUS = new Set(['completed', 'failed', 'error', 'cancelled', 'canceled'])
 const FAILED_TOOL_STATUS = new Set(['failed', 'error', 'cancelled', 'canceled'])
 const SUBAGENT_TOOL_NAMES = new Set(['invoke_subagent', 'run_workflow', 'swarm', 'swarm_wait'])
@@ -116,7 +123,7 @@ interface ScheduleCall {
 /** Stream one prompt to completion, enforcing the per-turn idle / wall-clock budgets. */
 export async function runAcpTurn(host: AcpTurnHost, opts: AcpPromptOptions): Promise<Record<string, unknown>> {
   if (opts.signal?.aborted) {
-    throw new Error('ACP session/prompt aborted')
+    throw new AcpPromptError('aborted', 'ACP session/prompt aborted')
   }
   const idleMs = Math.max(0, opts.idleTimeoutMs ?? opts.timeoutMs)
   const longToolIdleMs = Math.max(0, opts.longToolIdleMs ?? 0)
@@ -163,7 +170,7 @@ export async function runAcpTurn(host: AcpTurnHost, opts: AcpPromptOptions): Pro
     if (idleTimer !== null) clearTimeout(idleTimer)
     const budget = activeTools.size > 0 && longToolIdleMs > 0 ? Math.max(idleMs, longToolIdleMs) : idleMs
     idleTimer = setTimeout(() => {
-      failWith(new Error(`ACP session/prompt timed out after ${budget}ms (idle)`))
+      failWith(new AcpPromptError('idle-timeout', `ACP session/prompt timed out after ${budget}ms (idle)`))
     }, budget)
     idleTimer.unref?.()
   }
@@ -247,14 +254,14 @@ export async function runAcpTurn(host: AcpTurnHost, opts: AcpPromptOptions): Pro
     lastActivityAt = Date.now()
     armIdle()
   })
-  const onAbort = () => failWith(new Error('ACP session/prompt aborted'))
+  const onAbort = () => failWith(new AcpPromptError('aborted', 'ACP session/prompt aborted'))
   opts.signal?.addEventListener('abort', onAbort, { once: true })
 
   try {
     armIdle()
     if (maxTurnMs > 0) {
       turnTimer = setTimeout(() => {
-        failWith(new Error(`ACP session/prompt timed out after ${maxTurnMs}ms (maxTurn)`))
+        failWith(new AcpPromptError('turn-cap', `ACP session/prompt timed out after ${maxTurnMs}ms (maxTurn)`))
       }, maxTurnMs)
       turnTimer.unref?.()
     }

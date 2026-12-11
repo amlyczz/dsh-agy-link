@@ -85,6 +85,8 @@ export function settleRunFailure(
     return { kind: 'tos', error: rawErr || resultText || 'TOS_VIOLATION' }
   }
 
+  if (terminal === 'policy') return { kind: 'non_consumable', error: trailingBanner! }
+
   if (facts.effortRefusedModel !== undefined && facts.effortRefusedModel !== null) return { kind: 'effort', refusedModel: facts.effortRefusedModel }
 
   const hardQuota =
@@ -131,7 +133,6 @@ export function settleRunFailure(
       if (pool && account) pool.advanceAccount(account.id, family, model)
       return { kind: 'eligibility', error: rawErr }
     }
-    if (terminal === 'policy') return { kind: 'non_consumable', error: trailingBanner! }
     if (terminal === 'auth' || looksLikeAuthFailure(rawErr) || facts.sawAuthFailure === true) {
       if (pool && account && (terminal === 'auth' || shouldMarkAuthRequired('AUTH', rawErr))) {
         pool.noteAuthFailure(account.id, rawErr)

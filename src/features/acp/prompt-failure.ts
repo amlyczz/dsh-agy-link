@@ -27,6 +27,8 @@ import type { AttemptDeps, AttemptInput } from '../../provider/attempt.ts'
 import { classifyFailure } from '../../provider/failure.ts'
 import type { LiveQuotaFailoverState } from '../../provider/quota-failover.ts'
 import type { AcpPromptOutcome } from './settle.ts'
+import { acpPromptResultToAgyEvent } from './protocol.ts'
+import { AcpPromptError } from './turn.ts'
 
 export interface PromptFailureInput {
   cfg: AttemptInput['cfg']
@@ -88,23 +90,45 @@ function joinUniqueErrParts(parts: readonly (string | undefined)[]): string {
   return out.join(' ')
 }
 
+function textTermination(message: string): AcpPromptError['termination'] | undefined {
+  const text = message.trim()
+  if (/^(?:ACP )?(?:(?:session\/)?prompt|request) (?:was )?timed out\b/i.test(text)) {
+    return /\(maxTurn\)$/i.test(text) ? 'turn-cap' : 'idle-timeout'
+  }
+  // An uppercase ABORTED RPC status (bare or in a banner) is a server failure.
+  if (/^(?:aborted|cancell?ed)[.!]?$/.test(text) ||
+    /^(?:(?:ACP )?(?:(?:session\/)?prompt|request)|context) (?:was )?(?:aborted|cancell?ed)\b/i.test(text)) return 'aborted'
+  return undefined
+}
+
+/** Check the result before any same-session recovery can use a trailing banner. */
+export function checkedAcpPromptResult(...args: Parameters<typeof acpPromptResultToAgyEvent>) {
+  const result = acpPromptResultToAgyEvent(...args)
+  if (result.kind !== 'result') return result
+  const stop = args[1].stopReason
+  const termination = stop === 'cancelled' || stop === 'canceled' ? 'aborted' : textTermination(result.error ?? '')
+  if (termination !== undefined) throw new AcpPromptError(termination, result.error ?? 'ACP prompt cancelled')
+  return result
+}
+
 /** Turn one thrown prompt error into the attempt outcome the pool understands. */
 export function buildPromptFailure(opts: PromptFailureInput): AcpPromptOutcome {
   const { cfg, deps, input, rec, stderrText: errText, logText, quotaFailover: liveQf } = opts
   const msg = opts.err instanceof Error ? opts.err.message : String(opts.err)
   const rawErrText = joinUniqueErrParts([msg, errText, opts.failureBanner, liveQf?.rawErrorText])
-  // A quota-triggered kill is not a timeout and not the user aborting: its
-  // classification comes from the quota evidence, not from the error text.
-  const timedOut = liveQf === null && opts.failureBanner === undefined && /timed out/i.test(msg)
-  const aborted = !opts.quotaCancelled && liveQf === null
-    && (Boolean(input.signal?.aborted) || rec.isAbortRequested
-      || (opts.failureBanner === undefined && /aborted|cancelled|canceled/i.test(msg)))
+  // Quota-controlled cancellation must settle the quota failover. Otherwise
+  // caller cancellation and prompt timeouts take precedence over banner text.
+  const termination = opts.err instanceof AcpPromptError ? opts.err.termination : textTermination(msg)
+  const quotaStopped = opts.quotaCancelled || liveQf !== null
+  const aborted = !quotaStopped && (Boolean(input.signal?.aborted) || rec.isAbortRequested || termination === 'aborted')
+  const timedOut = !quotaStopped && !aborted && termination === 'idle-timeout'
+  const capped = !quotaStopped && !aborted && termination === 'turn-cap'
   const outcome: RunOutcome = {
     code: 1,
     signal: null,
     timedOut,
     aborted,
-    capped: false,
+    capped,
     stdout: '',
     stderrTail: errText !== '' ? errText : msg.trim(),
     durationMs: Date.now() - opts.startedAt,
@@ -152,4 +176,3 @@ export function buildPromptFailure(opts: PromptFailureInput): AcpPromptOutcome {
     ...(opts.releaseHoldPin === undefined ? {} : { releaseHoldPin: opts.releaseHoldPin }),
   }
 }
-

@@ -9,7 +9,9 @@ const transient = [
   '⚠ agent executor error: unexpected status from upstream: Service Unavailable',
   '⚠ broken pipe', '⚠ connection reset by peer', '⚠ TLS handshake timeout',
   '⚠ unexpected EOF', '⚠ EOF', '⚠ 502 Bad Gateway', '⚠ 504 Gateway Timeout',
-  '⚠ i/o timeout', '⚠ http2: client connection lost', '⚠ proxyconnect tcp: connection refused',
+  '⚠ i/o timeout', '⚠ http2: client connection lost', '⚠ HTTP/2 stream error',
+  '⚠ Error: TLS handshake timeout', '⚠ rpc error: code = ABORTED desc = upstream rolled back',
+  '⚠ proxyconnect tcp: connection refused',
   '⚠ network is unreachable', '⚠ no such host', '⚠ ECONNRESET', '⚠ write tcp: EPIPE',
   '⚠ ETIMEDOUT', '⚠ ECONNREFUSED', '⚠ EAI_AGAIN', '⚠ socket hang up',
   '⚠ context deadline exceeded', '⚠ remote error: tls: certificate handshake failure',
@@ -48,6 +50,10 @@ test('prose, inline warnings and fenced or quoted examples remain consumable', (
     'The proxy returned 502 Bad Gateway and the client hit broken pipe.',
     'Read this example: ⚠ connection reset by peer',
     '⚠ This guide covers HTTP2 stream error and proxyconnect.',
+    '⚠ HTTP/2 is enabled in this example.',
+    '⚠ TLS is enabled in this example.',
+    '⚠ Error: this sample mentions a broken pipe and status 503.',
+    '⚠ broken pipe\nThis was only an example.',
     'Instructions for troubleshooting:\n> ⚠ agent executor error: TLS handshake timeout',
     'Example from the log:\n```text\n⚠ broken pipe\n```',
     'The earlier error was:\n⚠ broken pipe.\nAll recovered and the upload finished.',
@@ -64,6 +70,10 @@ test('executor policy, auth and quota stay failures without transient retries', 
     ['⚠ agent executor error: code 429', 'quota'],
     ['⚠ agent executor error: HTTP 401 Unauthorized (token refresh: invalid_grant)', 'auth'],
     ['⚠ agent executor error: invalid_grant; proxyconnect failed', 'auth'],
+    ['⚠ agent executor error: unauthorized', 'auth'],
+    ['⚠ agent executor error: token expired', 'auth'],
+    ['⚠ agent executor error: HTTP error 401', 'auth'],
+    ['⚠ agent executor error: TOS_VIOLATION; QUOTA_EXHAUSTED; upstream ABORTED', 'policy'],
     ['⚠ agent executor error: invalid license; upstream Service Unavailable', 'policy'],
     ['⚠ agent executor error: fatal internal schema violation', undefined],
   ] as const
@@ -73,4 +83,17 @@ test('executor policy, auth and quota stay failures without transient retries', 
     assert.equal(isTransientUpstreamBanner(banner), false, banner)
     assert.equal(isNonConsumableResultError(true, undefined, banner), true)
   }
+})
+
+test('the tracking position follows the last cumulative snapshot before deltas', () => {
+  const tracker = new TrailingBannerTracker()
+  const note = (text: string, fragment: boolean) => tracker.note({ kind: 'step', stepKind: 'text', text, fragment })
+  const banner = '⚠ broken pipe'
+  note('Example: ', false)
+  assert.equal(note(banner, true), false)
+  note('Example:\n', false)
+  assert.equal(note(banner, true), true)
+  assert.equal(tracker.current, banner)
+  assert.equal(note('\nThis was only an example.', true), false)
+  assert.equal(tracker.current, null)
 })

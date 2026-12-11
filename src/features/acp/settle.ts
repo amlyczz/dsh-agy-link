@@ -113,12 +113,11 @@ export function extractTrailingAcpBanner(
   streamBanner: string | null,
   resEv: ReturnType<typeof acpPromptResultToAgyEvent>,
 ): string | null {
-  if (streamBanner !== null) return streamBanner
-  if (resEv.kind !== 'result') return null
-  const fromResp = extractAgyFailureBanner(resEv.response)
-  if (fromResp !== undefined) return fromResp
-  if (resEv.error && isAgyFailureBanner(resEv.error)) return resEv.error
-  return null
+  if (resEv.kind !== 'result') return streamBanner
+  const response = extractAgyFailureBanner(resEv.response)
+  const error = extractAgyFailureBanner(resEv.error)
+  const candidates = [streamBanner, response, error]
+  return candidates.find(banner => banner && classifyAgyTerminalBanner(banner)) ?? streamBanner ?? response ?? error ?? null
 }
 
 /**
