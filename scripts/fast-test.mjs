@@ -15,6 +15,14 @@ const ROOT = resolve(import.meta.dirname, '..')
 const TEST_DIR = join(ROOT, 'test')
 
 const COMPONENT_TEST_MAP = {
+  // Repository gates: editing a gate script or one of its ceilings must re-run
+  // the gate self-tests (real tree green, every rule red on a throwaway tree).
+  'scripts/check-architecture.mjs': ['test/integration/lint-ratchets.test.ts'],
+  'scripts/check-budgets.mjs': ['test/integration/lint-ratchets.test.ts'],
+  'scripts/check-hygiene.mjs': ['test/integration/lint-ratchets.test.ts'],
+  'scripts/arch-ratchet.json': ['test/integration/lint-ratchets.test.ts'],
+  'scripts/budgets-allowlist.json': ['test/integration/lint-ratchets.test.ts'],
+  'scripts/hygiene-allowlist.json': ['test/integration/lint-ratchets.test.ts'],
   'src/index.ts': ['test/integration/lifecycle.test.ts', 'test/host/services.test.ts'],
   'src/host/services.ts': ['test/host/services.test.ts', 'test/host/config-cache.test.ts', 'test/transport/http-contract-*.test.ts'],
   'src/host/adapter.ts': ['test/provider/adapter-*.test.ts', 'test/host/session-view.test.ts'],

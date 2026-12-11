@@ -18,27 +18,29 @@
 规则：
 
 1. 新测试落**被测代码所属层**的目录；只有同时断言 ≥2 层协作的用例才进 `integration/`。
-2. 单文件预算 ~600 行；超了就按行为切分，共享夹具抽到 `test/helpers/`。
+2. 单文件预算 600 行，由 `npm run lint:budget` 按 ratchet 强制（存量 25 个超限文件只能变小）；超了就按行为切分，共享夹具抽到 `test/helpers/`。
 3. 命名 `<被测对象>.test.ts` 或 `<issue>-<主题>.test.ts`；领域目录内不重复领域名前缀。
-4. 任何写盘测试必须走 `test/helpers/sandbox-env.ts`（或独立临时 `DSH_HOME`）隔离 `HOME` / 账号池，禁止触碰真实 `~/.dsh`。
+4. 任何写盘测试必须走 `test/helpers/sandbox-env.ts`（或独立临时 `DSH_HOME`）隔离 `HOME` / 账号池，禁止触碰真实 `~/.dsh`。测试里直接调用 `os.homedir()` 的次数按文件只降不升（`scripts/hygiene-allowlist.json`）——取沙箱目录请用 `sandboxEnv` 传入的那个目录。
 5. 新增目录要在 [../test/README.md](../test/README.md) 登记职责。
-6. 关键新增回归锚点（2026-12）：`test/features/acp/acp-session-fork-and-notfound.test.ts`、`test/features/ecosystem/ecosystem-1524-parity.test.ts`、`test/features/quota/banked-resets-and-credits.test.ts`、`test/host/gemini-key-mode.test.ts`、`test/transport/http-contract-extras.test.ts`、`test/client/zfold-responsive-and-ui-consistency.test.ts`。
+6. 关键新增回归锚点（2026-12）：`test/features/acp/acp-session-fork-and-notfound.test.ts`、`test/features/ecosystem/ecosystem-1524-parity.test.ts`、`test/features/quota/banked-resets-and-credits.test.ts`、`test/host/gemini-key-mode.test.ts`、`test/transport/http-contract-extras.test.ts`、`test/client/zfold-responsive-and-ui-consistency.test.ts`、`test/common/upstream-refusal.test.ts`（上游拒答判定的特征测试与单一来源守卫）、`test/common/in-flight.test.ts`（在途去重原语）、`test/integration/lint-ratchets.test.ts`（门禁脚本自测）。
 
 ## 3. 门禁
 
 | 门禁 | 命令 | 覆盖 |
 | --- | --- | --- |
 | 类型 | `npm run check` | `tsc --noEmit` |
-| 架构方向 | `npm run lint:arch` | 分层依赖方向（`src/**`） |
-| 单文件预算 | `npm run lint:budget` | 每文件 ≤600 行 |
+| 架构方向 | `npm run lint:arch` | 硬规则：client 只依赖 common、common 是叶子、domain/runtime 依赖方向、host 不依赖 index、无 import 环。分层 ratchet：`provider→host`、`features→host`、`provider→features` 的运行时 import 与 `import type` 数只降不升（`scripts/arch-ratchet.json`） |
+| 体积与卫生 ratchet | `npm run lint:budget`（含 `check-hygiene.mjs`，亦可单独 `npm run lint:hygiene`） | 源文件 ≤600 行；具名顶层函数**与类方法** ≤120 行，覆盖全部 `src/`；通用名文件（`helpers` / `shared` / `misc` / `extra-ops` / `utils`）不得新增；测试文件 ≤600 行；无语句的 `catch` 与测试直连 `os.homedir()` 按文件只降不升 |
 | 构建 | `npm run build` | tsdown 产物 |
 | 全量回归 | `npm test` | `test/**/*.test.ts` |
 | 覆盖率 | `npm run test:coverage` | 行 85% / 分支 80% / 函数 80% |
 
 `npm run verify` = check + arch + budget + build + test，是发版前的最小完整集合。
 
-- 新增代码若使单文件超过 600 行或顶层函数超过 120 行，**禁止添加 `scripts/budgets-allowlist.json` 豁免，也禁止靠删注释腾空间**。
-- 超限时按「纯函数 → 无状态分支 → 有状态协作」抽出独立模块，并保证 `check` / `lint:arch` / `lint:budget` / `build` / `test` 全绿。
+**ratchet 机制（三个脚本一致）**：清单里的上限只降不升。缩小某项后执行对应脚本的 `--ratchet` 锁定收益；`--ratchet` 拒绝上调任何条目，也拒绝为**新增**的超限项建立条目（新出现的超限必须拆分，而不是登记后放过），并自动删除已消失或已回到预算内的条目。`--init` 仅在清单文件不存在时可用一次。门禁脚本自身由 `test/integration/lint-ratchets.test.ts` 验证：既在真实仓库上跑绿，也在临时目录里故意制造每一类违规确认会红，并端到端验证「只降不升、绝不新增」。
+
+- 新增代码若造成任何超限（文件 >600 行、函数/类方法 >120 行、新通用名文件、测试文件 >600 行、新文件出现吞错 `catch` 或测试直连 `homedir()`），**禁止手工上调或新增清单条目，也禁止靠删注释腾空间**——`--ratchet` 工具本身也不会代劳。
+- 超限时按「纯函数 → 无状态分支 → 有状态协作」抽出**以职责命名**的独立模块（不是 `xxx-helpers.ts`），并保证 `check` / `lint:arch` / `lint:budget` / `build` / `test` 全绿。
 
 ## 4. 反模式
 

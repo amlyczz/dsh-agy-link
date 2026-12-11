@@ -1,50 +1,189 @@
 #!/usr/bin/env node
-// Size ratchet. God files may only shrink: every oversized file carries its
-// current ceiling in scripts/budgets-allowlist.json. New files must fit the
-// normal budget. Functions in the target modules (provider/transport/domain/
-// runtime/client ui+hooks+sections) must fit the function budget immediately.
+// Size ratchet. Oversized things may only shrink: every legacy offender carries
+// its current ceiling in scripts/budgets-allowlist.json, and anything new must
+// fit the normal budget.
+//
+//   files      src/**/*.{ts,mjs}                        <= 600 lines
+//   functions  named top-level functions AND class      <= 120 lines
+//              methods, everywhere under src/
+//   names      grab-bag file names (helpers / shared / misc / extra-ops /
+//              utils): the existing four are grandfathered, new ones are
+//              refused — "where does the overflow go" is not a module boundary
+//   testFiles  test/**/*.test.ts                         <= 600 lines
+//
+// WHY the function budget covers all of src: it used to stop at five
+// directories, so every giant function simply lived in the others
+// (`index.ts apply` 550 lines, `createHostServices` 492, `resolveConfig` 460).
+// A budget that is cheaper to dodge than to honour is not a budget.
+//
+// Ceilings only ever go DOWN:
+//   node scripts/check-budgets.mjs --ratchet
+// rewrites the allowlist to today's values. It refuses to raise an entry, never
+// ADDS a file / function / test entry (a new oversized thing must be refactored,
+// not blessed) and drops entries whose subject is gone or now within budget.
+//
+// `--init` seeds the allowlist ONCE, and only while the file does not exist.
+//
+// Usage: node scripts/check-budgets.mjs [--root <dir>] [--ratchet | --init]
 import ts from 'typescript'
 import fs from 'node:fs'
 import path from 'node:path'
 
-const root = process.cwd()
-const srcRoot = path.join(root, 'src')
+const argv = process.argv.slice(2)
+const rootIdx = argv.indexOf('--root')
+const root = rootIdx >= 0 && argv[rootIdx + 1] ? path.resolve(argv[rootIdx + 1]) : process.cwd()
+const ratchet = argv.includes('--ratchet')
+const init = argv.includes('--init')
+const rel = (p) => path.relative(root, p).replaceAll(path.sep, '/')
+
 const FILE_BUDGET = 600
 const FN_BUDGET = 120
-const allow = JSON.parse(fs.readFileSync(path.join(root, 'scripts/budgets-allowlist.json'), 'utf8'))
+const TEST_FILE_BUDGET = 600
+const GRAB_BAG_NAME_RE = /(?:^|[-./])(?:helpers?|misc|extra-ops|utils)\.ts$|[-/]shared\.ts$/
+const ALLOWLIST = path.join(root, 'scripts/budgets-allowlist.json')
+const COMMENT = 'Ceilings for things that are over budget today. They only ever go DOWN: run `node scripts/check-budgets.mjs --ratchet` after shrinking something to lock the gain. Never raise a number and never add an entry by hand — split the file/function/test instead.'
 
-const files = []
-function walk(dir) {
+function walk(dir, out) {
+  if (!fs.existsSync(dir)) return out
   for (const e of fs.readdirSync(dir, { withFileTypes: true })) {
     const p = path.join(dir, e.name)
-    if (e.isDirectory()) walk(p)
-    else if (p.endsWith('.ts') || p.endsWith('.mjs')) files.push(p)
+    if (e.isDirectory()) walk(p, out)
+    else out.push(p)
   }
+  return out
 }
-walk(srcRoot)
 
-const problems = []
-for (const file of files) {
-  const rel = path.relative(root, file).replaceAll(path.sep, '/')
-  const text = fs.readFileSync(file, 'utf8')
-  const lines = text.split('\n').length
-  const ceiling = allow.files[rel]
-  if (ceiling !== undefined) {
-    if (lines > ceiling) problems.push(`${rel}: ${lines} lines > ratchet ceiling ${ceiling}`)
-  } else if (lines > FILE_BUDGET) {
-    problems.push(`${rel}: ${lines} lines > ${FILE_BUDGET} (add it to the ratchet only for legacy files)`)
-  }
+const linesOf = (text) => text.split('\n').length
 
-  const inTarget = /^src\/(provider|transport|domain|runtime)\//.test(rel) || /^src\/client\/(ui|hooks|sections)\//.test(rel)
-  if (!inTarget) continue
+/** Named top-level functions and class methods over `FN_BUDGET`, as `[key, lines]`. */
+function oversizedFunctions(file, text) {
+  const out = []
   const sf = ts.createSourceFile(file, text, ts.ScriptTarget.Latest, true)
+  const span = (node) => {
+    const start = sf.getLineAndCharacterOfPosition(node.getStart()).line
+    return sf.getLineAndCharacterOfPosition(node.getEnd()).line - start + 1
+  }
   sf.forEachChild((n) => {
-    if (!ts.isFunctionDeclaration(n) || !n.name) return
-    const start = sf.getLineAndCharacterOfPosition(n.getStart()).line
-    const end = sf.getLineAndCharacterOfPosition(n.getEnd()).line
-    const size = end - start + 1
-    if (size > FN_BUDGET) problems.push(`${rel}: function ${n.name.text} is ${size} lines > ${FN_BUDGET}`)
+    if (ts.isFunctionDeclaration(n) && n.name) {
+      const size = span(n)
+      if (size > FN_BUDGET) out.push([`${rel(file)}:${n.name.text}`, size])
+    }
+    if (ts.isClassDeclaration(n) && n.name) {
+      for (const m of n.members) {
+        if (!ts.isMethodDeclaration(m) || !m.name) continue
+        const size = span(m)
+        if (size > FN_BUDGET) out.push([`${rel(file)}:${n.name.text}.${m.name.getText(sf)}`, size])
+      }
+    }
   })
+  return out
+}
+
+const srcFiles = walk(path.join(root, 'src'), []).filter((f) => f.endsWith('.ts') || f.endsWith('.mjs'))
+const testFiles = walk(path.join(root, 'test'), []).filter((f) => f.endsWith('.test.ts'))
+const allow = fs.existsSync(ALLOWLIST) ? JSON.parse(fs.readFileSync(ALLOWLIST, 'utf8')) : {}
+const ceil = {
+  files: allow.files ?? {},
+  functions: allow.functions ?? {},
+  names: allow.names ?? [],
+  testFiles: allow.testFiles ?? {},
+}
+
+// ---- measure ----------------------------------------------------------------------
+const measured = { files: [], functions: [], names: [], testFiles: [] }
+for (const file of srcFiles) {
+  const r = rel(file)
+  const text = fs.readFileSync(file, 'utf8')
+  const lines = linesOf(text)
+  if (lines > FILE_BUDGET) measured.files.push([r, lines])
+  if (file.endsWith('.ts')) measured.functions.push(...oversizedFunctions(file, text))
+  if (GRAB_BAG_NAME_RE.test(r)) measured.names.push(r)
+}
+for (const file of testFiles) {
+  const lines = linesOf(fs.readFileSync(file, 'utf8'))
+  if (lines > TEST_FILE_BUDGET) measured.testFiles.push([rel(file), lines])
+}
+
+const sort = (o) => Object.fromEntries(Object.entries(o).sort(([a], [b]) => a.localeCompare(b)))
+const writeAllowlist = (out) => {
+  fs.mkdirSync(path.dirname(ALLOWLIST), { recursive: true })
+  fs.writeFileSync(ALLOWLIST, JSON.stringify(out, null, 2) + '\n')
+}
+
+// ---- init: seed the allowlist once, only while it does not exist ---------------------
+if (init) {
+  if (fs.existsSync(ALLOWLIST)) {
+    console.error(`refusing to --init: ${rel(ALLOWLIST)} already exists — use --ratchet`)
+    process.exit(1)
+  }
+  const out = {
+    _comment: COMMENT,
+    files: sort(Object.fromEntries(measured.files)),
+    functions: sort(Object.fromEntries(measured.functions)),
+    names: [...measured.names].sort(),
+    testFiles: sort(Object.fromEntries(measured.testFiles)),
+  }
+  writeAllowlist(out)
+  console.log(`initialised ${rel(ALLOWLIST)}: ${Object.keys(out.files).length} file, ${Object.keys(out.functions).length} function, ${Object.keys(out.testFiles).length} test-file ceilings, ${out.names.length} grab-bag names`)
+  process.exit(0)
+}
+
+// ---- ratchet: lower ceilings to today's values, never raise, never add --------------
+if (ratchet) {
+  const next = { files: { ...ceil.files }, functions: { ...ceil.functions }, names: [...ceil.names], testFiles: { ...ceil.testFiles } }
+  const refused = []
+  const lowered = []
+  const dropped = []
+  const apply = (bucket, current) => {
+    const seen = new Set(current.map(([key]) => key))
+    for (const [key, size] of current) {
+      const existing = next[bucket][key]
+      if (existing === undefined) {
+        refused.push(`${bucket}[${key}] = ${size}`)
+        continue
+      }
+      if (size < existing) { next[bucket][key] = size; lowered.push(`${bucket}[${key}] ${existing} -> ${size}`) }
+    }
+    for (const key of Object.keys(next[bucket])) {
+      if (!seen.has(key)) { delete next[bucket][key]; dropped.push(`${bucket}[${key}]`) }
+    }
+  }
+  apply('files', measured.files)
+  apply('functions', measured.functions)
+  apply('testFiles', measured.testFiles)
+  for (const name of next.names) if (!measured.names.includes(name)) dropped.push(`names[${name}]`)
+  next.names = next.names.filter((name) => measured.names.includes(name))
+  writeAllowlist({ _comment: COMMENT, files: sort(next.files), functions: sort(next.functions), names: [...next.names].sort(), testFiles: sort(next.testFiles) })
+  for (const l of lowered) console.log('lowered ' + l)
+  for (const d of dropped) console.log('dropped ' + d)
+  for (const r of refused) console.error('REFUSED to add ' + r + ' — it is new and over budget; split it instead of blessing it')
+  console.log(`ratchet updated: ${Object.keys(next.functions).length} function, ${Object.keys(next.files).length} file, ${Object.keys(next.testFiles).length} test-file ceilings`)
+  if (refused.length) process.exit(1)
+  process.exit(0)
+}
+
+// ---- check ------------------------------------------------------------------------------
+const problems = []
+const slack = []
+const within = (bucket, [key, size], label) => {
+  const ceiling = ceil[bucket][key]
+  if (ceiling === undefined) problems.push(`${label} ${key} is ${size} lines > ${FN_BUDGET} and has no ceiling — split it (ceilings are never added by hand)`)
+  else if (size > ceiling) problems.push(`${label} ${key} grew to ${size} lines > ceiling ${ceiling} (may only shrink)`)
+  else if (size < ceiling) slack.push(`${bucket}[${key}] ${ceiling} -> ${size}`)
+}
+for (const [key, size] of measured.files) {
+  const ceiling = ceil.files[key]
+  if (ceiling === undefined) problems.push(`${key}: ${size} lines > ${FILE_BUDGET}`)
+  else if (size > ceiling) problems.push(`${key}: ${size} lines > ratchet ceiling ${ceiling}`)
+  else if (size < ceiling) slack.push(`files[${key}] ${ceiling} -> ${size}`)
+}
+for (const entry of measured.functions) within('functions', entry, 'function')
+for (const key of measured.names) if (!ceil.names.includes(key)) problems.push(`${key}: grab-bag file name (helpers/shared/misc/extra-ops/utils) — name the module after its responsibility`)
+for (const [key, size] of measured.testFiles) {
+  const ceiling = ceil.testFiles[key]
+  if (ceiling === undefined) problems.push(`${key}: ${size} lines > ${TEST_FILE_BUDGET} (split by behaviour, see .spec/testing.md)`)
+  else if (size > ceiling) problems.push(`${key}: ${size} lines > ratchet ceiling ${ceiling}`)
+  else if (size < ceiling) slack.push(`testFiles[${key}] ${ceiling} -> ${size}`)
 }
 
 if (problems.length) {
@@ -52,4 +191,8 @@ if (problems.length) {
   for (const p of problems) console.error('  ' + p)
   process.exit(1)
 }
-console.log(`budgets ok: ${files.length} files (${Object.keys(allow.files).length} legacy ratchet entries)`)
+console.log(`budgets ok: ${srcFiles.length} src files, ${measured.files.length} oversized (${Object.keys(ceil.files).length} ceilings) · functions ${measured.functions.length} oversized, all within ceiling · grab-bag names ${measured.names.length}, all grandfathered · ${testFiles.length} test files, ${measured.testFiles.length} oversized within ceiling`)
+if (slack.length) {
+  console.log('ratchet has slack — run `node scripts/check-budgets.mjs --ratchet` to lock the gain:')
+  for (const s of slack) console.log('  ' + s)
+}

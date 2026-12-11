@@ -8,18 +8,32 @@
 //   runtime  -> common, domain
 //   provider -> common, domain, runtime
 //   features -> common, domain, runtime, provider
+//   host     -> common, domain, runtime, provider, features, transport
 //   transport-> common, domain, runtime, provider, features
 //   client   -> common ONLY (never host/provider/transport/index)
 //   index    -> everything (composition root)
 //
-// Existing files are allowed to violate the TARGET paths only while their
-// phase is in progress; the rule set below already matches today's code for
-// the boundaries that must never regress.
+// Two classes of rule:
+//
+//   HARD (below) — the boundaries that must never regress. Any hit fails.
+//
+//   RATCHETED (scripts/arch-ratchet.json) — target directions the code base
+//   violates today. `provider -> host`, `features -> host` and
+//   `provider -> features` predate the target layering; moving ~100 imports in
+//   one sweep would be a conflict-heavy change with no behaviour value, so the
+//   counts are frozen at today's level and may only go DOWN. Raising a ceiling
+//   is not an escape hatch: fix the direction instead, or (for a pure type
+//   reference) turn the import into `import type`, which is tracked separately
+//   because it is compile-time coupling only.
+//
+// Usage: node scripts/check-architecture.mjs [--root <dir>]
 import ts from 'typescript'
 import fs from 'node:fs'
 import path from 'node:path'
 
-const root = process.cwd()
+const argv = process.argv.slice(2)
+const rootIdx = argv.indexOf('--root')
+const root = rootIdx >= 0 && argv[rootIdx + 1] ? path.resolve(argv[rootIdx + 1]) : process.cwd()
 const srcRoot = path.join(root, 'src')
 const files = []
 function walk(dir) {
@@ -43,13 +57,41 @@ function resolveImport(from, spec) {
   return null
 }
 
+/** True when an import/export declaration erases at runtime (`import type`, or only `type` specifiers). */
+function isTypeOnlyDependency(n) {
+  if (ts.isExportDeclaration(n)) return n.isTypeOnly
+  if (!ts.isImportDeclaration(n) || !n.importClause) return false
+  const c = n.importClause
+  if (c.isTypeOnly) return true
+  if (c.name) return false
+  const nb = c.namedBindings
+  if (!nb || !ts.isNamedImports(nb) || nb.elements.length === 0) return false
+  return nb.elements.every((e) => e.isTypeOnly)
+}
+
+/** [from prefix, to prefix, rule name] — target directions, enforced by ratchet. */
+const RATCHET_RULES = [
+  ['src/provider', 'src/host', 'provider may not import host'],
+  ['src/features', 'src/host', 'features may not import host'],
+  ['src/provider', 'src/features', 'provider may not import features'],
+]
+const edgeCounts = new Map(RATCHET_RULES.map(([f, t]) => [`${f} -> ${t}`, { runtime: 0, typeOnly: 0 }]))
+
 for (const file of files) {
   const sf = ts.createSourceFile(file, fs.readFileSync(file, 'utf8'), ts.ScriptTarget.Latest, true)
   const deps = []
   sf.forEachChild((n) => {
     if ((ts.isImportDeclaration(n) || ts.isExportDeclaration(n)) && n.moduleSpecifier && ts.isStringLiteral(n.moduleSpecifier)) {
       const to = resolveImport(file, n.moduleSpecifier.text)
-      if (to) deps.push(to)
+      if (!to) return
+      deps.push(to)
+      const f = rel(file)
+      const t = rel(to)
+      for (const [fromPrefix, toPrefix] of RATCHET_RULES) {
+        if (f.startsWith(fromPrefix + '/') && t.startsWith(toPrefix + '/')) {
+          edgeCounts.get(`${fromPrefix} -> ${toPrefix}`)[isTypeOnlyDependency(n) ? 'typeOnly' : 'runtime']++
+        }
+      }
     }
   })
   graph.set(file, deps)
@@ -94,6 +136,27 @@ function dfs(node) {
 }
 for (const node of graph.keys()) if ((color.get(node) ?? WHITE) === WHITE) dfs(node)
 
+// ratcheted target directions: may only go down
+const ratchetFile = path.join(root, 'scripts/arch-ratchet.json')
+const ratchet = fs.existsSync(ratchetFile)
+  ? JSON.parse(fs.readFileSync(ratchetFile, 'utf8')).edges ?? {}
+  : {}
+const ratchetProblems = []
+const ratchetSummary = []
+const canLower = []
+for (const [key, actual] of edgeCounts) {
+  const ceiling = ratchet[key]
+  const limit = { runtime: ceiling?.runtime ?? 0, typeOnly: ceiling?.typeOnly ?? 0 }
+  for (const kind of ['runtime', 'typeOnly']) {
+    if (actual[kind] > limit[kind]) {
+      ratchetProblems.push(`${key} ${kind}: ${actual[kind]} > ceiling ${limit[kind]} (${key.replace(' -> ', ' must not import ')})`)
+    } else if (actual[kind] < limit[kind]) {
+      canLower.push(`${key} ${kind}: ${limit[kind]} -> ${actual[kind]}`)
+    }
+  }
+  ratchetSummary.push(`${key.replaceAll('src/', '')} runtime ${actual.runtime}/${limit.runtime}, type-only ${actual.typeOnly}/${limit.typeOnly}`)
+}
+
 const lines = []
 if (cycles.length) {
   lines.push('Import cycles:')
@@ -103,9 +166,18 @@ if (violations.length) {
   lines.push('Dependency-direction violations:')
   for (const v of violations) lines.push('  ' + v)
 }
+if (ratchetProblems.length) {
+  lines.push('Layer ratchet exceeded (directions may only be removed, never added):')
+  for (const p of ratchetProblems) lines.push('  ' + p)
+}
 if (lines.length) {
   console.error(lines.join('\n'))
-  console.error(`\n${cycles.length} cycle(s), ${violations.length} violation(s)`)
+  console.error(`\n${cycles.length} cycle(s), ${violations.length} hard violation(s), ${ratchetProblems.length} ratchet violation(s)`)
   process.exit(1)
 }
-console.log(`architecture ok: ${graph.size} modules, 0 cycles, 0 direction violations`)
+console.log(`architecture ok: ${graph.size} modules, 0 cycles, 0 hard violations`)
+console.log(`layer ratchet (actual/ceiling): ${ratchetSummary.join(' · ')}`)
+if (canLower.length) {
+  console.log('ratchet has slack — lower scripts/arch-ratchet.json to lock the gain:')
+  for (const c of canLower) console.log('  ' + c)
+}
