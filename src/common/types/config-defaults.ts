@@ -128,6 +128,6 @@ export function defaultConfig(): PluginConfig {
     backgroundWakeupTtlMinutes: 30,
     backgroundWakeupMaxPerSession: 12,
     scheduleReleaseSeconds: 10,
-    builtInMediaPreviewOnly: false,
+    builtInMediaPreviewOnly: false, enhanceMediaLinks: true,
   }
 }

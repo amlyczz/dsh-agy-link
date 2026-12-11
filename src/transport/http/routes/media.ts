@@ -63,6 +63,9 @@ export function collectWorkspaceRoots(
   const roots: string[] = []
   const cfgRoot = getConfig().workspaceRoot
   if (cfgRoot) roots.push(cfgRoot)
+  for (const dir of getConfig().addDirs ?? []) {
+    if (typeof dir === 'string' && dir !== '' && !roots.includes(dir)) roots.push(dir)
+  }
   if (typeof mediaDir === 'function') {
     const md = mediaDir()
     if (md) roots.push(md)

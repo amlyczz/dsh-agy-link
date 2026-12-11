@@ -13,6 +13,8 @@ import { existsSync, writeFileSync, mkdirSync, rmSync, symlinkSync, mkdtempSync 
 import { join } from 'node:path';
 import { tmpdir } from 'node:os';
 import { EventEmitter } from 'node:events';
+import { collectWorkspaceRoots } from '../../src/transport/http/routes/media.ts';
+import type { HostServices } from '../../src/host/services.ts';
 
 test('media-route: resolveLocalMediaPath handles Windows paths, file://, and relative paths', () => {
   const isWin = process.platform === 'win32';
@@ -433,5 +435,26 @@ test('media-route: handleOpenFile rejects executable extensions unless reveal=1'
     }
   } finally {
     try { rmSync(root, { recursive: true, force: true }); } catch { /* ignore */ }
+  }
+});
+
+test('issue #344: media/open confinement includes explicitly configured addDirs', () => {
+  const base = mkdtempSync(join(tmpdir(), 'agy-media-roots-'));
+  const workspace = join(base, 'workspace');
+  const extra = join(base, 'extra');
+  mkdirSync(workspace, { recursive: true });
+  mkdirSync(extra, { recursive: true });
+  try {
+    const services = {
+      getConfig: () => ({ workspaceRoot: workspace, addDirs: [extra] }),
+      mediaDir: () => join(base, 'media'),
+      activeCwds: () => [],
+      store: { all: () => ({}) },
+    } as unknown as HostServices;
+    const roots = collectWorkspaceRoots(services);
+    assert.ok(roots.includes(workspace));
+    assert.ok(roots.includes(extra), 'addDirs must be previewable just like the workspace root');
+  } finally {
+    rmSync(base, { recursive: true, force: true });
   }
 });

@@ -1,5 +1,15 @@
 # Changelog
 
+## 0.6.159 (2026-12-12)
+
+### English
+
+- **Fix(media): honor `addDirs` in media/open confinement and add a media-link interception opt-out (issue #344).** Local image/video/audio links outside the session cwd previously opened the agy-link lightbox and then failed with HTTP 403, even when the directory was explicitly granted through `addDirs`; DSH's native sidebar could open the same file. `collectWorkspaceRoots()` now includes `config.addDirs` while retaining all realpath, sensitive-file and cross-origin guards. The new `enhanceMediaLinks` setting (default `true`, env `DSH_AGY_ENHANCE_MEDIA_LINKS`) lets users disable link interception and delegate clicks to DSH's native file/sidebar handlers.
+
+### 中文
+
+- **修复(media)：媒体/打开路由的目录白名单包含 `addDirs`，并新增媒体链接拦截开关（issue #344）。** 会话 cwd 之外的本地图片/视频/音频链接过去会打开 agy-link 灯箱后返回 HTTP 403，即使目录已通过 `addDirs` 显式授权；同一文件在 DSH 原生侧栏却能打开。现在 `collectWorkspaceRoots()` 包含 `config.addDirs`，同时保留 realpath、敏感文件与跨源防护。新增 `enhanceMediaLinks` 配置（默认 `true`，环境变量 `DSH_AGY_ENHANCE_MEDIA_LINKS`），关闭后不拦截本地媒体链接，交给 DSH 原生文件/侧栏处理。
+
 ## 0.6.158 (2026-12-11)
 
 ### English

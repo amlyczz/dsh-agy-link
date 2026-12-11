@@ -374,6 +374,8 @@ export const zh = {
   'slash.metaList': '/atw · /tsl · /acompact · /afork · /alearn',
   'config.builtInMediaPreviewOnly': '仅使用内置媒体预览',
   'config.builtInMediaPreviewOnlyDesc': '开启后隐藏“系统打开 / 定位文件”，所有媒体仅在 DSH 侧栏/全屏预览；远程访问自动强制开启。',
+  'config.enhanceMediaLinks': '增强本地媒体链接',
+  'config.enhanceMediaLinksDesc': '默认开启。点击图片/视频/音频链接时使用 agy-link 灯箱；关闭后交给 DSH 原生文件与侧栏处理。',
   'lightbox.sidebarChip': '侧栏预览',
   'lightbox.sidebarTitle': '在 DSH 右侧栏中预览',
   'lightbox.downloadChip': '下载',

@@ -33,7 +33,7 @@ test('/status answers 200 with the client-visible shape', async () => {
     'autoWarmup', 'warmupModels', 'autoTranslate', 'translateModel', 'translateEffort',
     'translateTargetLanguage', 'imageModel', 'imageEffort', 'imageOutputDir',
     'btwModel', 'btwEffort', 'mcpSchemaDoctor',
-    'showHeaderBadge', 'showTranslateAction', 'showOrchestration', 'nativeSubagents', 'poolWideCatalog',
+    'showHeaderBadge', 'showTranslateAction', 'showOrchestration', 'nativeSubagents', 'poolWideCatalog', 'enhanceMediaLinks',
   ]) {
     assert.ok(key in body, 'status must keep field ' + key)
   }
@@ -42,6 +42,7 @@ test('/status answers 200 with the client-visible shape', async () => {
   assert.equal(body.showOrchestration, true)
   assert.equal(body.nativeSubagents, true)
   assert.equal(body.poolWideCatalog, false)
+  assert.equal(body.enhanceMediaLinks, true)
 })
 
 test('/session-view answers for the family of the model this session selected', async () => {
@@ -100,7 +101,7 @@ test('/session-view answers for the family of the model this session selected', 
 
 test('/status forwards an explicit UI visibility opt-out (issue #105, #258)', async () => {
   const webServer = fakeWebServer()
-  registerRoutes(webServer, fakeServices({}, { showHeaderBadge: false, showTranslateAction: false, showOrchestration: false, nativeSubagents: false }))
+  registerRoutes(webServer, fakeServices({}, { showHeaderBadge: false, showTranslateAction: false, showOrchestration: false, nativeSubagents: false, enhanceMediaLinks: false }))
   const captured = await invoke(routeFor(webServer.routes, '/plugins/agy-link/status'), fakeReq('GET'))
   assert.equal(captured.status(), 200)
   const body = captured.json() as Record<string, unknown>
@@ -108,6 +109,7 @@ test('/status forwards an explicit UI visibility opt-out (issue #105, #258)', as
   assert.equal(body.showTranslateAction, false)
   assert.equal(body.showOrchestration, false)
   assert.equal(body.nativeSubagents, false)
+  assert.equal(body.enhanceMediaLinks, false)
 })
 
 test('issue #107: /status catalogModels follows the pool-wide switch', async () => {

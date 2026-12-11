@@ -6,6 +6,7 @@ import { timedSignal, WRITE_TIMEOUT_MS } from '../api.ts';
 import { translateOr } from '../i18n-bridge.ts';
 
 let builtInMediaPreviewOnlyFlag = false;
+let enhanceMediaLinksFlag = true;
 
 export function setBuiltInMediaPreviewOnly(enabled: boolean): void {
   builtInMediaPreviewOnlyFlag = enabled === true;
@@ -13,6 +14,14 @@ export function setBuiltInMediaPreviewOnly(enabled: boolean): void {
 
 export function isBuiltInMediaPreviewOnly(): boolean {
   return builtInMediaPreviewOnlyFlag;
+}
+
+export function setEnhanceMediaLinks(enabled: boolean): void {
+  enhanceMediaLinksFlag = enabled === true;
+}
+
+export function isMediaLinkEnhancementEnabled(): boolean {
+  return enhanceMediaLinksFlag;
 }
 
 /**
