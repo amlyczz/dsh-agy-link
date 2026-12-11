@@ -97,14 +97,13 @@ function reconcileAccountEmail(
   return true
 }
 
-/**
- * Every I/O seam the pipeline needs. QuotaService supplies these by closing
- * over its own (subclass-overridable) methods, so test doubles that override
- * fetchQuotaSummary/fetchAvailableModels/fetchUserQuota/getValidAccessToken
- * keep working unchanged.
- */
-export interface QuotaRefreshDeps {
+/** Pool mutation seam used by quota refresh. */
+export interface QuotaRefreshPoolDeps {
   pool: QuotaRefreshPool
+}
+
+/** CLI `/usage` and CloudCode PA HTTP transport seams used by quota refresh. */
+export interface QuotaTransportDeps {
   shouldUseCli(): boolean
   readCliUsageFamilies(account: ManagedAccount): Promise<Partial<Record<ModelFamily, FamilyQuotaInfo>> | null>
   getValidAccessToken(account: ManagedAccount): Promise<string | null>
@@ -113,13 +112,21 @@ export interface QuotaRefreshDeps {
   fetchQuotaSummary(token: string, proxyUrl?: string): Promise<QuotaSummaryResponse | null>
   fetchAvailableModels(token: string, proxyUrl?: string): Promise<DiscoveredModelsResponse | null>
   fetchUserQuota(token: string, proxyUrl?: string): Promise<UserQuotaResponse | null>
+  /** The refusal behind the last empty summary (undefined when not tracked). */
+  summaryFailure?(): QuotaSummaryFailure | null
+}
+
+/** On-disk credential and log-identity seams used by quota refresh. */
+export interface QuotaCredentialDeps {
   getTokenFilePath(account: ManagedAccount): string
   detectEmailFromLogs(home: string): string | undefined
   readPrimaryCredential(baseDir: string): PrimaryCredentialLike | null
   writePrimaryCredential(cred: PrimaryCredentialLike, baseDir: string): boolean
   credentialFingerprint(raw: string | null | undefined): string | null
-  /** The refusal behind the last empty summary (undefined when not tracked). */
-  summaryFailure?(): QuotaSummaryFailure | null
+}
+
+/** ACP plan-tier probe and negative-cache seams used by quota refresh. */
+export interface QuotaPlanTierProbeDeps {
   /** Raw CLI `/usage` groups from the most recent readCliUsageFamilies call. */
   lastCliUsageGroups?(): readonly PlanTierGroupLike[] | undefined
   /** True when the most recent CLI `/usage` result came from structured JSON (not a text-table fallback). */
@@ -143,6 +150,18 @@ export interface QuotaRefreshDeps {
   /** Record that an ACP probe returned `null` so subsequent background polls back off. */
   notePlanTierProbeFailed?(account: ManagedAccount): void
 }
+
+/**
+ * Every I/O seam the pipeline needs. QuotaService supplies these by closing
+ * over its own (subclass-overridable) methods, so test doubles that override
+ * fetchQuotaSummary/fetchAvailableModels/fetchUserQuota/getValidAccessToken
+ * keep working unchanged.
+ */
+export type QuotaRefreshDeps =
+  & QuotaRefreshPoolDeps
+  & QuotaTransportDeps
+  & QuotaCredentialDeps
+  & QuotaPlanTierProbeDeps
 
 /**
  * True when an account persisted as ACP `'pro'` by an older release shows the

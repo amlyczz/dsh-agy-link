@@ -26,7 +26,7 @@ import {
 import { extractAttemptBackgroundSignals, matchesTimerCondition } from '../../../src/features/background/schedule-parse.ts'
 import type { RunRecording } from '../../../src/host/recording.ts'
 import { RunRegistry } from '../../../src/host/run-registry.ts'
-import { hasPendingHumanNextStep, subscribeHumanNextStep } from '../../../src/host/service-helpers.ts'
+import { hasPendingHumanNextStep, subscribeHumanNextStep } from '../../../src/host/dsh-session-bridge.ts'
 import { SessionStore } from '../../../src/host/sessions.ts'
 import type { AttemptDeps, AttemptInput, AttemptSlot } from '../../../src/provider/attempt.ts'
 

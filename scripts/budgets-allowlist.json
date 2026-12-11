@@ -47,14 +47,13 @@
     "src/domain/accounts/pool-extra-ops.ts",
     "src/features/translation/helpers.ts",
     "src/host/commands/shared.ts",
-    "src/host/recording-helpers.ts",
-    "src/host/service-helpers.ts"
+    "src/host/recording-helpers.ts"
   ],
   "testFiles": {
     "test/client/btw-client.test.ts": 680,
     "test/client/client-dom.test.ts": 1273,
     "test/client/client-render.test.ts": 804,
-    "test/client/phase2-client.test.ts": 1207,
+    "test/client/phase2-client.test.ts": 1157,
     "test/domain/pool.test.ts": 1282,
     "test/features/acp/acp-async-hold-and-wakeup-race.test.ts": 799,
     "test/features/acp/acp-async-hold-false-positives.test.ts": 1213,

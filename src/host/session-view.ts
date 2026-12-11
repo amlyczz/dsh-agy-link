@@ -6,7 +6,7 @@
 // resolution itself is pure (`common/session-view.ts`); this module only reads
 // services.
 import type { HostServices } from './services.ts'
-import { latestAgyModelOf } from './service-helpers.ts'
+import { latestAgyModelOf } from './dsh-session-bridge.ts'
 import { buildSessionView, type SessionView } from '../common/session-view.ts'
 import { modelFamilyOf, sharedArgonPeerFamily, type ManagedAccount, type ModelFamily } from '../common/pool-types.ts'
 import {

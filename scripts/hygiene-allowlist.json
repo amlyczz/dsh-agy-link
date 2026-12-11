@@ -98,7 +98,6 @@
     "src/host/oauth.ts": 1,
     "src/host/optional-service.ts": 1,
     "src/host/pool-auth.ts": 5,
-    "src/host/service-helpers.ts": 7,
     "src/host/services.ts": 3,
     "src/host/sessions.ts": 5,
     "src/host/user-questions-bridge.ts": 2,

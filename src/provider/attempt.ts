@@ -11,18 +11,17 @@
 // The async outcome closure lives in ./attempt-outcome.ts (it also drives the
 // credential-slot dispatch); the adapter calls runAgyAttempt from there.
 import { bindingWatermarks } from './prompt-binding.ts'
-import { LlmError, type Message } from '@deepseek-ai/dsh-llm'
+import { LlmError } from '@deepseek-ai/dsh-llm'
 import type { AcpAsyncHoldTiming, BackgroundTurnObserver } from '../common/background-types.ts'
-import type { AgyEvent, AgyTransportMode, PluginConfig } from '../common/types.ts'
+import type { AgyEvent, PluginConfig } from '../common/types.ts'
 import type { AgyGenerateOptions } from '../common/protocol.ts'
 import { createToolWatchdog, type ToolWatchdog } from './tool-watchdog.ts'
 import { Err, isNonConsumableResultError, looksLikeTosViolation } from '../common/types.ts'
 import type { ManagedAccount, ModelFamily, RouteTier } from '../common/pool-types.ts'
 import type { AccountPoolManager } from '../host/pool.ts'
 import type { GeminiKeyPoolManager } from '../host/gemini-key-pool.ts'
-import type { PromptPlan } from './prompt.ts'
-import { confirmedPrefix, type SystemWatermarks } from './system-budget.ts'
-import type { SessionBinding, SessionStore } from '../host/sessions.ts'
+import { confirmedPrefix } from './system-budget.ts'
+import type { SessionStore } from '../host/sessions.ts'
 import { conversationsDirFor, diffConversations, snapshotConversations, type DirSnapshot } from '../host/discovery.ts'
 import type { RunRecording } from '../host/recording.ts'
 import type { RunRegistry } from '../host/run-registry.ts'
@@ -54,6 +53,16 @@ import {
 } from './quota-failover.ts'
 import { trimToUtf8Bytes, utf8Bytes } from './prompt-text.ts'
 import { promptBudgetBytes } from './prompt-budget.ts'
+import type { AcpSessionNotice, AttemptInput } from './attempt-types.ts'
+export type {
+  AcpSessionNotice,
+  AttemptBridgeInput,
+  AttemptContextInput,
+  AttemptInput,
+  AttemptPromptInput,
+  AttemptRoutingInput,
+  AttemptRuntimeInput,
+} from './attempt-types.ts'
 
 export function brief(s: string): string {
   const flat = s.trim().replace(/\s+/g, ' ')
@@ -162,61 +171,6 @@ export interface AttemptTelemetryDeps {
 
 /** What the attempt machinery needs from the adapter (nothing more). */
 export type AttemptDeps = AttemptConcurrencyDeps & AttemptRunStateDeps & AttemptCredentialDeps & AttemptAcpDeps & AttemptTelemetryDeps
-
-/** One user-visible ACP channel notice. */
-export interface AcpSessionNotice {
-  /**
-   * acp-reset: the persisted session vanished and was rebuilt from a digest.
-   * acp-drain-aborted: a background task was cut short (account switch / eviction).
-   */
-  kind: 'acp-reset' | 'acp-drain-aborted'
-  /** Markdown text shown in the conversation. */
-  text: string
-}
-
-/** Everything one attempt needs. Values are produced by streamAttempt. */
-export interface AttemptInput {
-  systemWatermarks?: SystemWatermarks
-  freshPromptPlan?: () => Promise<PromptPlan>
-  bridgeRoute?: string
-  askBridge?: { url: string; token: string } | null
-  cfg: PluginConfig
-  bin: string
-  permissionMode: PluginConfig['permissionMode']
-  sessionKey: string
-  workspaceRoot: string
-  isAux: boolean
-  isBackgroundAux?: boolean
-  account: ManagedAccount | undefined
-  prompt: string
-  model: string
-  activeModel: string
-  effort: string | undefined
-  addDirs: readonly string[]
-  persistBinding: boolean
-  binding: SessionBinding | undefined
-  messages: readonly Message[]
-  newlySentImageIds: readonly string[]
-  stagedImages?: readonly { path: string; mediaType: string }[]
-  /** Second model whose quota bucket must be clear (image: the image model). */
-  quotaModel?: string
-  /** Accounts this request must avoid (model-scoped rotation). */
-  avoidAccountIds?: readonly string[]
-  sessionAccountKey: string
-  family: ModelFamily
-  routeTier?: RouteTier
-  signal: AbortSignal | undefined
-  agyOnEvent: ((ev: AgyEvent) => void) | undefined
-  agent?: string
-  agySettings?: string
-  jsonSchema?: string
-  sandbox?: boolean
-  transport?: AgyTransportMode
-  /** Account id whose token was already pre-refreshed by the caller (avoids double refresh). */
-  tokenRefreshedFor?: string
-  /** Optional system prompt text eligible for ACP `_meta.antigravity.systemPrompt.append`. */
-  systemPromptAppend?: string
-}
 
 function serializeOpt(v: string | Record<string, unknown> | undefined): string | undefined {
   if (typeof v === 'string') return v.trim() !== '' ? v.trim() : undefined
@@ -581,7 +535,7 @@ export function persistBindingOnResult(
     updatedAt: Date.now(),
     model: input.activeModel,
     ...confirmedPrefix(input.binding, finalId),
-    lastInputTokens: input.binding?.conversationId === finalId ? input.binding.lastInputTokens : undefined,
+    lastInputTokens: input.binding?.conversationId === finalId ? input.binding?.lastInputTokens : undefined,
     ...(mergedImages && mergedImages.length > 0 ? { sentImageIds: mergedImages } : {}),
     ...(resolvedCwd ? { cwd: resolvedCwd } : {}),
   })

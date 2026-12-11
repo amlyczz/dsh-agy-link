@@ -1,0 +1,47 @@
+// Durable DSH session -> agy conversation binding record (spec ADR-4).
+
+export interface SessionBinding {
+  conversationId: string
+  /** DSH message count at bind/update time (digest watermark). */
+  lastMessageCount: number
+  /**
+   * Total characters of the message texts DSH handed us on the last turn.
+   * DSH can compact without changing `lastMessageCount` (it prunes tool results
+   * in place), so this is the second watermark compaction detection uses
+   * (issue #286).
+   */
+  lastSurfaceChars?: number
+  /**
+   * Identity of the newest `<compacted-summary>` / `compact-checkpoint` message.
+   * A small compaction can replace one summary and drop a couple of nodes —
+   * under the 20% count threshold — but the artifact id/length still rotates
+   * (issue #286).
+   */
+  lastCompactionKey?: string
+  updatedAt: number
+  model?: string
+  /**
+   * Attachment ids already forwarded to this agy conversation. Images ride
+   * as staged files referenced from the prompt; without this watermark every
+   * tool-hop continuation re-attached the whole history's screenshots.
+   * Capped (see `SENT_IMAGE_IDS_MAX`) — order is oldest-first.
+   */
+  sentImageIds?: string[]
+  /** Hashes acknowledged by this agy conversation on a successful turn. */
+  sentSystemHash?: string
+  sentSnapshotHashes?: Record<string, string>
+  /** Earliest expiry of a referenced system/snapshot archive. */
+  prefixFilesExpireAt?: number
+  /**
+   * The last turn on this conversation was cut mid-flight (Stop button, steer
+   * preemption, idle watchdog). agy's server-side turn has no finalized reply,
+   * so the next prompt carries an explicit "do not continue that unfinished
+   * work" boundary — without it the model answers the interrupted question
+   * instead of the newest user message.
+   */
+  interrupted?: boolean
+  /** Last measured per-call context input tokens for this session. */
+  lastInputTokens?: number
+  /** Original working directory where this agy conversation was opened (preserves prompt cache on resume). */
+  cwd?: string
+}

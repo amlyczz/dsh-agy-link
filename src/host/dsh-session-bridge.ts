@@ -1,68 +1,12 @@
-// Cohesive runtime helpers extracted from createHostServices (services.ts):
-// cross-session Semaphore, DSH session/goal/model-selection bridges, attachment
-// fallback reader, and the translation stream driver.
+// DSH Cordis service bridges: session logs, goals, plan mode, model selection,
+// attachment fallback reads, host approvals, workspace cwds, and human steers.
 import type { Context } from '@deepseek-ai/cordis'
-import { optionalService } from './optional-service.ts'
 import { existsSync, readFileSync, readdirSync } from 'node:fs'
 import { join } from 'node:path'
-import { createUserMessage, type GenerateOptions, type StreamChunk } from '@deepseek-ai/dsh-llm'
-import { Err, PROVIDER_ID, type PluginConfig } from '../common/types.ts'
 import { isAgyLinkNoticeSource } from '../common/agy-link-source.ts'
-import type { MediaRefLike } from './media.ts'
-import type { TranslationRunnerRequest, TranslationRunnerResult } from '../features/translation/types.ts'
-import type { TranslationWorkerPool } from '../features/translation/worker.ts'
-import { BtwService, type BtwContextSnapshot, type BtwOneShotRequest, type BtwOneShotResult } from '../features/btw/service.ts'
-import { extractLiveRunProgress, extractRecentHistory, type SessionLike } from './commands/slash-context.ts'
-import { runAgyOnce } from './oneshot.ts'
-import type { AccountPoolManager } from './pool.ts'
-import type { GeminiKeyPoolManager } from './gemini-key-pool.ts'
-import type { ModelCatalog } from './models.ts'
-import type { SessionStore } from './sessions.ts'
-import type { CommandDeps } from './commands/shared.ts'
-import { findBrainDir } from '../runtime/agy/db/paths.ts'
-
-/** Cross-session concurrency limiter (ADR-12). max() <= 0 means unlimited. */
-export class Semaphore {
-  private active = 0
-  private queue: Array<() => void> = []
-  constructor(private readonly max: () => number) {}
-  private makeReleaser(): () => void {
-    let released = false
-    return () => {
-      if (released) return
-      released = true
-      this.releaseOne()
-    }
-  }
-  async acquire(signal?: AbortSignal): Promise<() => void> {
-    if (signal?.aborted) throw new Error('aborted before semaphore acquisition')
-    const limit = this.max()
-    if (limit <= 0 || this.active < limit) {
-      this.active++
-      return this.makeReleaser()
-    }
-    return new Promise((resolve, reject) => {
-      let entry: () => void
-      const onAbort = () => {
-        const idx = this.queue.indexOf(entry)
-        if (idx >= 0) this.queue.splice(idx, 1)
-        reject(new Error('aborted while waiting for semaphore slot'))
-      }
-      entry = () => {
-        signal?.removeEventListener('abort', onAbort)
-        this.active++
-        resolve(this.makeReleaser())
-      }
-      signal?.addEventListener('abort', onAbort, { once: true })
-      this.queue.push(entry)
-    })
-  }
-  private releaseOne(): void {
-    if (this.active > 0) this.active--
-    const next = this.queue.shift()
-    if (next) next()
-  }
-}
+import type { MediaRefLike } from '../common/media-types.ts'
+import { PROVIDER_ID } from '../common/types.ts'
+import { optionalService } from './optional-service.ts'
 
 export function findSessionLogFile(dshHomeDir: string, sessionId: string): string | undefined {
   if (sessionId === '') return undefined
@@ -75,16 +19,16 @@ export function findSessionLogFile(dshHomeDir: string, sessionId: string): strin
         if (name.startsWith('session.') && name.endsWith('.jsonl.zstd')) return join(dir, name)
       }
     }
+    return undefined
   } catch {
-    // No sessions directory (or no permission)
+    return undefined
   }
-  return undefined
 }
 
-export function resolveSessionGoal(
+function resolveLiveSessionGoal(
   ctx: Context,
   sessionId: string,
-): { goalId: string; revision: number } | null | undefined {
+): { resolved: true; goal: { goalId: string; revision: number } | null } | { resolved: false } {
   try {
     const agents = (ctx.get('agents') as { get(id: unknown): unknown } | undefined)
       ?? (ctx as unknown as { agents?: { get(id: unknown): unknown } }).agents
@@ -94,13 +38,22 @@ export function resolveSessionGoal(
     if (agent && goals) {
       const g = goals.get(agent)
       if (g?.id && g.phase === 'active' && (g.activation === undefined || g.activation === 'armed')) {
-        return { goalId: g.id, revision: typeof g.revision === 'number' ? g.revision : 1 }
+        return { resolved: true, goal: { goalId: g.id, revision: typeof g.revision === 'number' ? g.revision : 1 } }
       }
-      return null
+      return { resolved: true, goal: null }
     }
+    return { resolved: false }
   } catch {
-    // Fall back to inspecting the session log below.
+    return { resolved: false }
   }
+}
+
+export function resolveSessionGoal(
+  ctx: Context,
+  sessionId: string,
+): { goalId: string; revision: number } | null | undefined {
+  const live = resolveLiveSessionGoal(ctx, sessionId)
+  if (live.resolved) return live.goal
 
   type SessionWithEvents = {
     log?: readonly { type: string; data?: unknown }[]
@@ -157,10 +110,6 @@ export function resolveSessionPlanMode(ctx: Context, sessionId: string): boolean
  * Resolve the session's latest selected Antigravity model from `model/selection`
  * session events so background compaction honors user model switches when DSH
  * passes stale `lastUsed` metadata.
- *
- * Split out of `resolveSessionPendingModel` so a caller that already holds the
- * session object (the HTTP session-view route) can read the SAME event stream
- * without reaching for `ctx`.
  */
 export function latestAgyModelOf(session: unknown): string | undefined {
   try {
@@ -224,7 +173,7 @@ export function syncSessionModelSelection(
       session.append('model/selection', selection)
     }
   } catch {
-    // safe containment
+    return
   }
 
   try {
@@ -253,27 +202,38 @@ export function syncSessionModelSelection(
       applyAgentSelection(agents.get(sessionId))
     }
   } catch {
-    // safe containment
+    return
+  }
+}
+
+type AttachmentsSvc = {
+  readImage?: (r: MediaRefLike) => Promise<{ data?: Uint8Array } | null>
+  readAttachment?: (r: MediaRefLike) => Promise<{ data?: Uint8Array } | Uint8Array | null>
+  read?: (idOrRef: unknown) => Promise<{ data?: Uint8Array } | Uint8Array | null>
+}
+
+async function tryAttachmentReader(
+  svc: AttachmentsSvc,
+  fn: ((r: MediaRefLike) => Promise<{ data?: Uint8Array } | Uint8Array | null>) | undefined,
+  ref: MediaRefLike,
+): Promise<Uint8Array | null> {
+  if (typeof fn !== 'function') return null
+  try {
+    const stored = await fn.call(svc, ref)
+    if (stored instanceof Uint8Array) return stored
+    if (stored && typeof stored === 'object' && stored.data) return stored.data
+    return null
+  } catch {
+    return null
   }
 }
 
 export async function readSessionImage(ctx: Context, dshHomeDir: string, ref: MediaRefLike): Promise<Uint8Array | null> {
-  type AttachmentsSvc = {
-    readImage?: (r: MediaRefLike) => Promise<{ data?: Uint8Array } | null>
-    readAttachment?: (r: MediaRefLike) => Promise<{ data?: Uint8Array } | Uint8Array | null>
-    read?: (idOrRef: unknown) => Promise<{ data?: Uint8Array } | Uint8Array | null>
-  }
   const svc = optionalService<AttachmentsSvc>(ctx, 'attachments')
   if (svc) {
     for (const fn of [svc.readImage, svc.readAttachment, svc.read]) {
-      if (typeof fn !== 'function') continue
-      try {
-        const stored = await fn.call(svc, ref)
-        if (stored instanceof Uint8Array) return stored
-        if (stored && typeof stored === 'object' && stored.data) return stored.data
-      } catch {
-        // try next reader / disk fallback
-      }
+      const hit = await tryAttachmentReader(svc, fn as ((r: MediaRefLike) => Promise<{ data?: Uint8Array } | Uint8Array | null>) | undefined, ref)
+      if (hit !== null) return hit
     }
   }
   try {
@@ -285,219 +245,9 @@ export async function readSessionImage(ctx: Context, dshHomeDir: string, ref: Me
     if (typeof ref.path === 'string' && ref.path !== '' && existsSync(ref.path)) {
       return readFileSync(ref.path)
     }
+    return null
   } catch {
     return null
-  }
-  return null
-}
-
-export async function runTranslationStream(
-  ctx: Context,
-  getConfig: () => PluginConfig,
-  log: (msg: string) => void,
-  req: TranslationRunnerRequest,
-  workerPool?: TranslationWorkerPool,
-): Promise<TranslationRunnerResult> {
-  if (workerPool !== undefined) {
-    const fast = await workerPool.tryTranslate(req)
-    if (fast !== null) return fast
-  }
-  const startedAt = Date.now()
-  const controller = new AbortController()
-  const timer = setTimeout(
-    () => controller.abort(new Error('translation timed out after ' + req.timeoutMs + 'ms')),
-    Math.max(1_000, req.timeoutMs),
-  )
-  timer.unref?.()
-  const signal = req.signal === undefined ? controller.signal : AbortSignal.any([req.signal, controller.signal])
-  try {
-    const messages = [createUserMessage({ content: [{ type: 'text', text: req.prompt }], source: { kind: 'user' } })]
-    const options = {
-      provider: PROVIDER_ID,
-      model: req.model,
-      ...(req.sessionId === undefined ? {} : { sessionId: req.sessionId }),
-      messages,
-      maxTokens: req.maxTokens,
-      ...(req.effort === undefined || req.effort === '' ? {} : { reasoningEffort: req.effort }),
-      purpose: 'translation',
-      signal,
-      ...(getConfig().translateBindConversation && req.setup !== undefined
-        ? { agyTranslateSession: { setup: req.setup, text: req.text ?? req.prompt } }
-        : {}),
-    } as unknown as GenerateOptions
-    let text = ''
-    let failure: { code?: string; message?: string } | null = null
-    let finishKind: string | undefined
-    const stream = ctx.llm.stream(options) as AsyncIterable<StreamChunk>
-    for await (const chunk of stream) {
-      if (chunk.type === 'text-delta') {
-        text += chunk.text
-      } else if (chunk.type === 'finish') {
-        const reason = chunk.reason
-        finishKind = reason.kind
-        if (reason.kind === 'error' || reason.kind === 'aborted') {
-          const f = (reason as { failure?: { code?: string; message?: string } }).failure
-          failure = {
-            ...(f?.code === undefined ? {} : { code: f.code }),
-            ...(f?.message === undefined ? {} : { message: f.message }),
-          }
-        }
-      }
-    }
-    const durationMs = Date.now() - startedAt
-    if (failure !== null) {
-      return {
-        ok: false,
-        text: text.trim(),
-        durationMs,
-        ...(failure.code === undefined ? {} : { code: failure.code }),
-        ...(failure.message === undefined ? {} : { error: failure.message }),
-      }
-    }
-    const trimmed = text.trim()
-    if (trimmed === '') {
-      const detail = finishKind === undefined ? '' : ' (finish: ' + finishKind + ')'
-      log(
-        'translation produced no text: model=' + req.model
-          + ' effort=' + (req.effort === undefined || req.effort === '' ? '-' : req.effort)
-          + ' durationMs=' + durationMs + detail,
-      )
-      return { ok: false, text: '', durationMs, code: Err.EMPTY_RESPONSE, error: 'the translate model returned no text' + detail }
-    }
-    return { ok: true, text: trimmed, durationMs }
-  } catch (e) {
-    const err = e as { code?: string; message?: string }
-    return { ok: false, text: '', durationMs: Date.now() - startedAt, ...(err.code === undefined ? {} : { code: err.code }), error: err.message ?? String(e) }
-  } finally {
-    clearTimeout(timer)
-  }
-}
-
-function resolveMainTranscriptPath(opts: {
-  sessionId: string
-  activeRun: CommandDeps['activeRun']
-  store?: SessionStore
-  pool?: AccountPoolManager
-}): string | undefined {
-  const run = opts.activeRun?.(opts.sessionId)
-  let conversationId = run?.conversationId ?? undefined
-  let accountHome = run?.accountHome
-  if (!conversationId && opts.store) {
-    let bestUpdated = -1
-    const prefix = `${opts.sessionId}:`
-    for (const [key, binding] of Object.entries(opts.store.all())) {
-      if (key !== opts.sessionId && !key.startsWith(prefix)) continue
-      if (!binding?.conversationId) continue
-      const ts = binding.updatedAt ?? 0
-      if (ts >= bestUpdated) {
-        bestUpdated = ts
-        conversationId = binding.conversationId
-        if (key.startsWith(prefix)) {
-          const accId = key.slice(prefix.length)
-          accountHome = opts.pool?.getAccount(accId)?.dir
-        }
-      }
-    }
-  }
-  if (!conversationId) return undefined
-  const brainDir = findBrainDir(conversationId, accountHome)
-  if (!brainDir) return undefined
-  const candidate = join(brainDir, '.system_generated', 'logs', 'transcript.jsonl')
-  return existsSync(candidate) ? candidate : undefined
-}
-
-export function resolveBtwContextSnapshot(opts: {
-  cfg: () => PluginConfig
-  sessions: () => { get(id: unknown): unknown } | undefined
-  activeRun: CommandDeps['activeRun']
-  store?: SessionStore
-  pool?: AccountPoolManager
-  sessionId: string
-}): BtwContextSnapshot {
-  const session = opts.sessions()?.get(opts.sessionId) as SessionLike | undefined
-  const cwd = typeof session?.header?.cwd === 'string' && session.header.cwd.trim() !== ''
-    ? session.header.cwd.trim()
-    : (opts.cfg().workspaceRoot.trim() || process.cwd())
-  const transcriptPath = resolveMainTranscriptPath({
-    sessionId: opts.sessionId,
-    activeRun: opts.activeRun,
-    ...(opts.store !== undefined ? { store: opts.store } : {}),
-    ...(opts.pool !== undefined ? { pool: opts.pool } : {}),
-  })
-  return {
-    workspaceRoot: cwd,
-    historyText: extractRecentHistory(session),
-    liveProgress: extractLiveRunProgress({ cfg: opts.cfg, activeRun: opts.activeRun } as CommandDeps, opts.sessionId),
-    ...(transcriptPath !== undefined ? { transcriptPath } : {}),
-  }
-}
-
-export function createBtwServiceForHost(opts: {
-  cfg: () => PluginConfig
-  bin: () => string | null
-  pool: AccountPoolManager
-  geminiKeys?: GeminiKeyPoolManager
-  catalog: ModelCatalog
-  semaphore: Semaphore
-  log: (msg: string) => void
-  effortUnsupported: () => readonly string[]
-  onEffortUnsupported: (model: string) => void
-  sessions: () => { get(id: unknown): unknown } | undefined
-  activeRun: CommandDeps['activeRun']
-  store?: SessionStore
-  agyVersion?: () => string | null
-  resolveAgyVersion?: () => Promise<string | null>
-}): BtwService {
-  return new BtwService({
-    cfg: opts.cfg,
-    catalog: () => opts.catalog,
-    resolveContext: (sessionId) => resolveBtwContextSnapshot({
-      cfg: opts.cfg,
-      sessions: opts.sessions,
-      activeRun: opts.activeRun,
-      ...(opts.store !== undefined ? { store: opts.store } : {}),
-      pool: opts.pool,
-      sessionId,
-    }),
-    runOnce: (req) => runAgyOnce({
-      cfg: opts.cfg,
-      bin: opts.bin,
-      pool: () => opts.pool,
-      ...(opts.geminiKeys === undefined ? {} : { geminiKeys: () => opts.geminiKeys }),
-      ...(opts.agyVersion === undefined ? {} : { agyVersion: opts.agyVersion }),
-      ...(opts.resolveAgyVersion === undefined ? {} : { resolveAgyVersion: opts.resolveAgyVersion }),
-      acquire: (sig) => opts.semaphore.acquire(sig),
-      log: opts.log,
-      effortUnsupported: opts.effortUnsupported,
-      onEffortUnsupported: opts.onEffortUnsupported,
-    }, req),
-  })
-}
-
-export type { BtwOneShotRequest, BtwOneShotResult }
-
-const FORCED_PLAN_TTL_MS = 5 * 60_000
-
-/** Tracks one-shot `/aplan` read-only permissions per session without leaking into later turns. */
-export function createForcedPlanGuard(now: () => number = Date.now): {
-  arm: (sessionId: string) => void
-  consume: (sessionId: string) => boolean
-  clear: (sessionId: string) => void
-} {
-  const armed = new Map<string, number>()
-  return {
-    arm: (sessionId: string): void => {
-      if (sessionId !== '') armed.set(sessionId, now())
-    },
-    consume: (sessionId: string): boolean => {
-      const ts = armed.get(sessionId)
-      if (ts === undefined) return false
-      armed.delete(sessionId)
-      return now() - ts <= FORCED_PLAN_TTL_MS
-    },
-    clear: (sessionId: string): void => {
-      if (sessionId !== '') armed.delete(sessionId)
-    },
   }
 }
 
@@ -545,10 +295,10 @@ export function collectSessionCwds(sessionsSvc: unknown): string[] {
       const cwd = s?.header?.cwd
       if (cwd && !list.includes(cwd)) list.push(cwd)
     }
+    return list
   } catch {
-    // ignore
+    return list
   }
-  return list
 }
 
 function isHumanNextStepMessage(msg: unknown): boolean {
@@ -586,7 +336,7 @@ export function subscribeHumanNextStep(ctx: Context, sessionId: string, onSteer:
           const inserted = ev.data.inserted
           if (Array.isArray(inserted) && inserted.some(isHumanNextStepMessage)) onSteer()
         } catch {
-          // contained
+          return
         }
       },
       { global: true },

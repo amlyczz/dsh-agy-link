@@ -44,11 +44,9 @@ import { prepareAccountTokenForSpawn, readPrimaryCredential, recoverPrimaryCrede
 import { buildCliQuotaDeps } from './quota-cli-deps.ts'
 import { createCachedConfigResolver } from './config-cache.ts'
 import { ACP_REPORT_RECORD_TYPE, createSessionRecords } from './session-records.ts'
+import { Semaphore } from '../common/semaphore.ts'
 import {
-  Semaphore,
   collectSessionCwds,
-  createBtwServiceForHost,
-  createForcedPlanGuard,
   findSessionLogFile,
   hasPendingHumanNextStep,
   readSessionImage,
@@ -56,10 +54,14 @@ import {
   resolveSessionGoal,
   resolveSessionPendingModel,
   resolveSessionPlanMode,
-  runTranslationStream,
   subscribeHumanNextStep,
   syncSessionModelSelection,
-} from './service-helpers.ts'
+} from './dsh-session-bridge.ts'
+import {
+  createBtwServiceForHost,
+  createForcedPlanGuard,
+  runTranslationStream,
+} from './host-aux-runners.ts'
 import { optionalService } from './optional-service.ts'
 
 function safeCtxGet<T>(ctx: Context, name: string): T | undefined {
