@@ -4,8 +4,8 @@
 // `security` command lines and the terminal-emulator candidate order are
 // unchanged.
 import { execFileSync, spawnSync } from 'node:child_process'
-import { existsSync, mkdirSync, rmSync } from 'node:fs'
-import { join } from 'node:path'
+import { existsSync, lstatSync, mkdirSync, readdirSync, realpathSync, renameSync, rmSync } from 'node:fs'
+import { join, resolve } from 'node:path'
 import { homedir } from 'node:os'
 import { macFileAuthOnly } from '../../common/config.ts'
 import { GO_KEYRING_PREFIX, unwrapGoKeyringPayload } from '../../common/go-keyring.ts'
@@ -129,6 +129,80 @@ export function purgeStaleIsolatedKeychain(
       // ignore
     }
     return true
+  }
+}
+
+const QUARANTINE_PREFIX = 'login.keychain-db.quarantine-'
+const QUARANTINE_RE = /^login\.keychain-db\.quarantine-\d+(?:-\d+)?$/
+const QUARANTINE_KEEP_MAX = 2
+
+function lstatSafe(path: string) {
+  try {
+    return lstatSync(path)
+  } catch {
+    return null
+  }
+}
+
+/**
+ * Quarantine a legacy isolated `login.keychain-db` after switching to `macFileAuthOnly`
+ * (issue #333) so macOS SecurityAgent never prompts for an unknown keychain password.
+ *
+ * Safeguards:
+ *   - runs ONLY when `macFileAuthOnly()` is active on darwin;
+ *   - excludes empty paths and the system HOME;
+ *   - refuses symlinks at any segment (`dir`, `Library`, `Keychains`, `login.keychain-db`)
+ *     and verifies realpath containment inside `<dir>/Library/Keychains`;
+ *   - renames rather than deleting immediately (bounded retention = 2 newest);
+ *   - never invokes the `security` CLI and never touches `antigravity-oauth-token`.
+ */
+export function quarantineIsolatedKeychain(
+  dir: string,
+  platform: string = process.platform,
+  now: () => number = Date.now,
+): boolean {
+  if (platform !== 'darwin' || !macFileAuthOnly() || dir === '') return false
+  if (resolve(dir) === resolve(homedir())) return false
+
+  const libDir = join(dir, 'Library')
+  const kcDir = join(libDir, 'Keychains')
+  const kc = join(kcDir, 'login.keychain-db')
+
+  const dirStat = lstatSafe(dir)
+  const libStat = lstatSafe(libDir)
+  const kcDirStat = lstatSafe(kcDir)
+  const kcStat = lstatSafe(kc)
+  if (!dirStat || dirStat.isSymbolicLink() || !dirStat.isDirectory()) return false
+  if (!libStat || libStat.isSymbolicLink() || !libStat.isDirectory()) return false
+  if (!kcDirStat || kcDirStat.isSymbolicLink() || !kcDirStat.isDirectory()) return false
+  if (!kcStat || kcStat.isSymbolicLink() || !kcStat.isFile()) return false
+
+  try {
+    const expectedKcDir = join(realpathSync(dir), 'Library', 'Keychains')
+    if (realpathSync(kcDir) !== expectedKcDir) return false
+
+    const ts = now()
+    let dest = join(kcDir, `${QUARANTINE_PREFIX}${ts}`)
+    for (let i = 1; existsSync(dest); i++) {
+      dest = join(kcDir, `${QUARANTINE_PREFIX}${ts}-${i}`)
+    }
+    renameSync(kc, dest)
+
+    const retained: Array<{ path: string; mtimeMs: number; name: string }> = []
+    for (const name of readdirSync(kcDir)) {
+      if (!QUARANTINE_RE.test(name)) continue
+      const p = join(kcDir, name)
+      const st = lstatSafe(p)
+      if (!st || st.isSymbolicLink() || !st.isFile()) continue
+      retained.push({ path: p, mtimeMs: st.mtimeMs, name })
+    }
+    retained.sort((a, b) => (b.mtimeMs - a.mtimeMs) || b.name.localeCompare(a.name))
+    for (const old of retained.slice(QUARANTINE_KEEP_MAX)) {
+      rmSync(old.path, { force: true })
+    }
+    return true
+  } catch {
+    return false
   }
 }
 

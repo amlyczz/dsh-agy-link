@@ -39,6 +39,7 @@ export {
 export {
   ensureIsolatedKeychain,
   purgeStaleIsolatedKeychain,
+  quarantineIsolatedKeychain,
   repairMacSystemKeychain,
 } from '../runtime/agy/keychain.ts'
 export {

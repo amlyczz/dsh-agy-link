@@ -10,7 +10,12 @@ import { macFileAuthOnly } from '../common/config.ts'
 import { detectSystemProxy } from './wincred.ts'
 import { resolveAccountPlanTier } from '../common/plan-tier.ts'
 import { findDuplicateEmailGroups } from '../common/account-duplicates.ts'
-import { ensureIsolatedKeychain, purgeStaleIsolatedKeychain, repairMacSystemKeychain } from './runner.ts'
+import {
+  ensureIsolatedKeychain,
+  purgeStaleIsolatedKeychain,
+  quarantineIsolatedKeychain,
+  repairMacSystemKeychain,
+} from './runner.ts'
 import { unwrapGoKeyringPayload } from '../runtime/agy/keychain.ts'
 import { resolvePrimaryCredential, findDuplicateCredentialIdentities } from './credential-slot.ts'
 import { hasRefreshToken, readAccountCredential, saveCredentialBackup } from './credential-backup.ts'
@@ -106,8 +111,10 @@ export function runBootHygiene(services: HostServices): void {
     }
   }
   let kcProvisioned = 0
+  let kcQuarantined = 0
   for (const acc of pool.getAccounts()) {
     if (acc.dir && !acc.systemHome) {
+      if (quarantineIsolatedKeychain(acc.dir)) kcQuarantined++
       purgeStaleIsolatedKeychain(acc.dir)
       if (ensureIsolatedKeychain(acc.dir)) kcProvisioned++
       const tokenFile = join(acc.dir, '.gemini', 'antigravity-cli', 'antigravity-oauth-token')
@@ -124,6 +131,7 @@ export function runBootHygiene(services: HostServices): void {
       }
     }
   }
+  if (kcQuarantined > 0) log('quarantined legacy isolated keychain(s) for ' + kcQuarantined + ' pool account(s) (macFileAuthOnly)')
   if (kcProvisioned > 0) log('provisioned isolated keychains for ' + kcProvisioned + ' pool account(s)')
   // Windows shares ONE process-global credential slot across every agy
   // process. Establish the durable, identity-verified primary credential that
