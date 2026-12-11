@@ -1,5 +1,19 @@
 # Changelog
 
+## 0.6.157 (2026-12-11)
+
+### English
+
+- **Fix(keychain, macOS): quarantine legacy isolated `login.keychain-db` files when `macFileAuthOnly` is active (issue #333).** Enabling `macFileAuthOnly` previously skipped `purgeStaleIsolatedKeychain()`, leaving old isolated keychains behind so subsequent macOS `security` calls could still trigger `SecurityAgent` password prompts. `boot-hygiene.ts` now invokes `quarantineIsolatedKeychain()` for non-`systemHome` accounts on macOS when `macFileAuthOnly` is enabled, rejecting symlinks (`lstatSync` / `realpathSync`), preserving `antigravity-oauth-token`, keeping the two newest quarantine backups, and never invoking `security`.
+- **Fix(warmup, models): align warmup billing-suspension handling and fix multi-entry placeholder name upgrades.** `describeWarmupError()` now reuses `looksLikeTosViolation()` so billing-disabled 403 responses are no longer misclassified as terminal `TOS_VIOLATION` bans, and `ModelCatalog.displaySources()` returns a reusable array instead of a single-pass iterator so multi-entry placeholder upgrades do not exhaust after the first entry.
+- **Refactor(arch, gates): tighten layer/budget ratchets and decompose hot modules.** Added monotonic architecture, file/function budget, and test-hygiene ratchet gates (`check-architecture.mjs`, `check-budgets.mjs`, `check-hygiene.mjs`); unified upstream refusal detection in `src/common/upstream-refusal.ts` and HTTP single-flight deduplication in `src/common/in-flight.ts`; extracted pure catalog-merge logic into `src/domain/models/catalog-merge.ts` and pure helpers (`semaphore.ts`, `session-binding.ts`, `mirror-call-id.ts`, `media-types.ts`, `oauth-constants.ts`) into `src/common/`; decomposed `AttemptDeps`/`AttemptInput`/`QuotaRefreshDeps` into role interfaces and split large orchestrators (`refresh.ts`, `adapter.ts`, `services.ts`, `index.ts`, `service-helpers.ts`) plus >1200-line / `homedir()`-dependent test suites.
+
+### 中文
+
+- **修复(keychain / macOS)：启用 `macFileAuthOnly` 时隔离重命名遗留的 `login.keychain-db`（issue #333）。** 开启 `macFileAuthOnly` 后此前会直接跳过 `purgeStaleIsolatedKeychain()`，导致旧隔离账号目录残留的钥匙串文件仍可能触发 macOS `SecurityAgent` 密码弹窗。现在 `boot-hygiene.ts` 在 macOS 且启用 `macFileAuthOnly` 时对非 `systemHome` 账号执行 `quarantineIsolatedKeychain()`：校验路径不跟随符号链接（`lstatSync` / `realpathSync`）、保留 `antigravity-oauth-token` 磁盘凭据、只重命名为带时间戳的隔离备份（保留最近 2 份）且全程不调用 `security`。
+- **修复(warmup / models)：对齐预热账单暂停判定并修复多条目模型占位名升级。** `describeWarmupError()` 改用共享的 `looksLikeTosViolation()`，不再把账单暂停误判为终态 `TOS_VIOLATION` 封禁；`ModelCatalog.displaySources()` 改返回可复用数组而非一次性迭代器，避免多条目占位名修复在首轮后失效。
+- **重构(arch / gates)：收紧架构与体量门禁并拆解核心编排模块。** 引入只降不升的架构分层、文件/函数体量及测试卫生棘轮门禁；统一上游拒绝判定（`src/common/upstream-refusal.ts`）与池 HTTP 单飞去重（`src/common/in-flight.ts`）；抽离纯目录合并逻辑（`src/domain/models/catalog-merge.ts`）及 `common/` 纯工具；将 `AttemptDeps`/`AttemptInput`/`QuotaRefreshDeps` 拆分为角色接口，并拆解 `refresh.ts`、`adapter.ts`、`services.ts`、`index.ts`、`service-helpers.ts` 及超长 / 直连 `os.homedir()` 的测试集。
+
 ## 0.6.156 (2026-12-11)
 
 ### English
