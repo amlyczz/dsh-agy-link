@@ -6,6 +6,7 @@
 import { extractHttpsActionUrlFromText } from '../common/action-url.ts'
 import {
   Err,
+  classifyAgyTerminalBanner,
   ELIGIBILITY_ERROR_HINT,
   extractAgyFailureBanner,
   HEADLESS_PERMISSION_ERROR_HINT,
@@ -73,6 +74,12 @@ function withPreservedActionUrl(message: string, rawErrText: string, resultErr: 
 }
 
 function classifyPolicyOrQuota(c: FailureContext): AttemptFailure | null {
+  const banner = c.failureBanner ?? extractAgyFailureBanner(c.rawErrText)
+  const terminal = banner ? classifyAgyTerminalBanner(banner) : undefined
+  if (terminal === 'auth') return { kind: 'error', code: Err.AUTH, message: brief(banner!) }
+  if (terminal === 'policy') return { kind: 'error', code: Err.AGY_ERROR, message: brief(banner!) }
+  if (terminal === 'quota' && !isTransientBurstRateLimit(banner))
+    return { kind: 'error', code: Err.RATE_LIMIT, message: 'Google Antigravity quota / rate limit reached: ' + brief(banner!) }
   if (c.sawAuthFailure) {
     return c.transportFailure
       ? {
@@ -85,7 +92,7 @@ function classifyPolicyOrQuota(c: FailureContext): AttemptFailure | null {
         }
       : { kind: 'error', code: Err.AUTH, message: 'agy is not signed in — run /agy auth (or run agy once in a terminal) to login' }
   }
-  if (c.isRateLimit) {
+  if (c.isRateLimit || terminal === 'quota') {
     const bestMsg = detailText(c, 'Rate limit or quota reached')
     const aiCreditsLow = looksLikeAiCreditsLow(c.rawErrText) || looksLikeAiCreditsLow(bestMsg)
     const transientBurst = !aiCreditsLow && isTransientBurstRateLimit(c.rawErrText)
@@ -229,7 +236,7 @@ export function classifyFailure(c: FailureContext): AttemptFailure | null {
           : ''),
     }
   }
-  if (c.outcome.idleGraceTerminated || c.consumable) {
+  if ((c.outcome.idleGraceTerminated && c.failureBanner === undefined) || c.consumable) {
     return null
   }
   return classifyPolicyOrQuota(c) ?? classifyExitOrFallback(c)

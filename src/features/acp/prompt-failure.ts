@@ -13,6 +13,7 @@ import type { ResolvedBackgroundWork } from '../../common/background-types.ts'
 import type { ModelFamily } from '../../common/pool-types.ts'
 import {
   Err,
+  classifyAgyTerminalBanner,
   isTransportFailure,
   looksLikeAuthFailure,
   looksLikeAuthVerificationJitter,
@@ -91,10 +92,10 @@ function joinUniqueErrParts(parts: readonly (string | undefined)[]): string {
 export function buildPromptFailure(opts: PromptFailureInput): AcpPromptOutcome {
   const { cfg, deps, input, rec, stderrText: errText, logText, quotaFailover: liveQf } = opts
   const msg = opts.err instanceof Error ? opts.err.message : String(opts.err)
-  const rawErrText = joinUniqueErrParts([msg, errText, liveQf?.rawErrorText])
+  const rawErrText = joinUniqueErrParts([msg, errText, opts.failureBanner, liveQf?.rawErrorText])
   // A quota-triggered kill is not a timeout and not the user aborting: its
   // classification comes from the quota evidence, not from the error text.
-  const timedOut = liveQf === null && /timed out/i.test(msg)
+  const timedOut = liveQf === null && opts.failureBanner === undefined && /timed out/i.test(msg)
   const aborted = !opts.quotaCancelled && liveQf === null
     && (Boolean(input.signal?.aborted) || rec.isAbortRequested
       || (opts.failureBanner === undefined && /aborted|cancelled|canceled/i.test(msg)))
@@ -131,7 +132,7 @@ export function buildPromptFailure(opts: PromptFailureInput): AcpPromptOutcome {
   }) ?? { kind: aborted ? 'aborted' : 'error', code: Err.AGY_ERROR, message: msg }
   // A transport or capacity-overload failure without a backoff makes the retry
   // path hammer the same upstream instantly.
-  if ((transport || failure.code === Err.OVERLOADED) && failure.retryAfterMs === undefined) {
+  if ((failure.code === Err.NETWORK || failure.code === Err.OVERLOADED) && failure.retryAfterMs === undefined) {
     failure.retryAfterMs = networkRetryDelayMs(deps.noteNetworkFailure(input.sessionKey))
   }
   return {
@@ -145,6 +146,7 @@ export function buildPromptFailure(opts: PromptFailureInput): AcpPromptOutcome {
     quotaFailover: liveQf,
     cooledInLiveFamilies: opts.cooledInLiveFamilies,
     empty: !opts.sawRealOutput,
+    ...(opts.failureBanner && classifyAgyTerminalBanner(opts.failureBanner) && { terminalBanner: true }),
     keyringJitter: looksLikeAuthVerificationJitter(`${errText} ${logText}`),
     ...(opts.resolvedInTurn === undefined ? {} : { resolvedInTurn: opts.resolvedInTurn }),
     ...(opts.releaseHoldPin === undefined ? {} : { releaseHoldPin: opts.releaseHoldPin }),

@@ -318,6 +318,7 @@ async function runAcpPrompt(opts: {
         ...(lastSampleModel ? { observedModel: lastSampleModel } : {}),
       })
     }
+    failedBanner ??= danglingBanner ?? undefined
     const quotaBanner = resEv.kind === 'result'
       ? (extractAgyQuotaBanner(resEv.response) ?? extractAgyQuotaBanner(resEv.error))
       : undefined
@@ -330,7 +331,6 @@ async function runAcpPrompt(opts: {
       throw new Error(resEv.error ?? 'ACP prompt returned error without response')
     }
     if (sawRealOutput && danglingBanner !== null) {
-      failedBanner = danglingBanner
       throw new Error(`ACP prompt ended with upstream error banner: ${firstLine(danglingBanner)}`)
     }
     const finalResEv = applyThinkingOnlyNoReplyFallback(recorder.rec, resEv, {
@@ -342,7 +342,6 @@ async function runAcpPrompt(opts: {
     input.agyOnEvent?.(finalResEv)
     const textOnly = streamState.accumulatedText.trim()
     if (!sawRealOutput) {
-      if (danglingBanner !== null) failedBanner = danglingBanner
       throw new Error(buildEmptyAcpTurnMessage(roundStderr(), roundLog(), textOnly))
     }
     return buildAcpPromptOutcome(null, startedAt, roundStderr(), quotaCtrl.cooledFamilies(), {

@@ -7,6 +7,7 @@ import type { ResolvedBackgroundWork } from '../../common/background-types.ts'
 import type { ManagedAccount, ModelFamily } from '../../common/pool-types.ts'
 import {
   Err,
+  classifyAgyTerminalBanner,
   extractAgyFailureBanner,
   failureBannerAfter,
   isAgyFailureBanner,
@@ -137,7 +138,9 @@ export async function recoverAcpPromptResult(opts: {
   const readFlags = () => (typeof opts.flags === 'function' ? opts.flags() : opts.flags)
   let resEv = opts.initialResEv
   let selfHealed = false
-  if (opts.canRetryTurn() && shouldSelfHealAcpResult(resEv, readFlags())) {
+  const firstBanner = extractTrailingAcpBanner(opts.banners.current, resEv)
+  if (!(firstBanner && classifyAgyTerminalBanner(firstBanner)) &&
+    opts.canRetryTurn() && shouldSelfHealAcpResult(resEv, readFlags())) {
     selfHealed = true
     opts.deps.log?.(`acp self-heal: retrying empty/invalid model output on same session ${opts.sid}`)
     resEv = await opts.nudgeAndRefresh()
@@ -176,6 +179,7 @@ export interface AcpPromptOutcome {
   cooledInLiveFamilies?: ReadonlySet<ModelFamily>
   /** Nothing at all was emitted — safe to re-run on the CLI transport. */
   empty: boolean
+  terminalBanner?: boolean
   /**
    * The failure was only a keyring/token-refresh blip. Retrying it on the CLI
    * transport would just re-trigger the same blip AND spend a second credential
@@ -441,6 +445,7 @@ function shouldRetryEmptyAcpOnCli(input: AttemptInput, result: AcpPromptOutcome)
   return (
     failure !== null &&
     result.empty &&
+    result.terminalBanner !== true &&
     failure.kind !== 'aborted' &&
     failure.code !== Err.TIMEOUT &&
     // AUTH / RATE_LIMIT / ELIGIBILITY are account-scoped: CLI fallback runs the
@@ -449,6 +454,7 @@ function shouldRetryEmptyAcpOnCli(input: AttemptInput, result: AcpPromptOutcome)
     failure.code !== Err.RATE_LIMIT &&
     failure.code !== Err.QUOTA &&
     failure.code !== Err.ELIGIBILITY &&
+    failure.code !== Err.AGY_ERROR &&
     // A keyring blip would simply repeat on the other transport, and the retry
     // would pay a second credential hand-off for nothing.
     result.keyringJitter !== true &&

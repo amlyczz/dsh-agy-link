@@ -123,6 +123,7 @@ export class EventMapper {
   // file:// → / rewrite sees a complete link instead of half of one.
   private pendingLinkFrag = ''
   private pendingWarnFrag = ''
+  private warnLineStart = true
   private pendingLeadingWs = ''
   private readonly toolCallStates = new Map<string, ToolCallState>()
   private emittedCompactionNotice = false
@@ -140,13 +141,13 @@ export class EventMapper {
   get isFinished(): boolean {
     return this.finished
   }
-
   private canCutOnTool(): boolean {
     if (!this.opts.cutOnTool) return false
     return this.opts.canCutOnTool ? this.opts.canCutOnTool() : true
   }
 
   private *flushPendingWarn(dropQuotaBanner = true): Generator<StreamChunk> {
+    this.warnLineStart = true
     if (this.pendingWarnFrag === '') return
     const raw = this.pendingWarnFrag
     this.pendingWarnFrag = ''
@@ -158,7 +159,6 @@ export class EventMapper {
     const d = this.appendDelta(formatAssistantText(text, this.opts.mediaBaseUrl))
     if (d) yield d
   }
-
   private *flushPendingEmbed(): Generator<StreamChunk> {
     yield* this.flushPendingWarn(true)
     for (const tail of [this.pendingLinkFrag, this.pendingEmbedFrag]) {
@@ -317,11 +317,11 @@ export class EventMapper {
         let d: StreamChunk | null = null
         const atSpanTextStart = this.openType !== 'text' && this.totalTextOutput === ''
         if (ev.fragment === true) {
-          // Sequential fragment (text_delta): hold incomplete `⚠` quota banners
-          // and `<agent-embed>` tags across chunk boundaries.
-          const warnSplit = splitPendingWarn(this.pendingWarnFrag + ev.text)
+          const startsAtLine = this.pendingWarnFrag !== '' || this.warnLineStart
+          const warnSplit = splitPendingWarn(this.pendingWarnFrag + ev.text, startsAtLine)
+          this.warnLineStart = (this.warnLineStart || ev.text.includes('\n')) && /(?:^|\n)[ \t]*$/.test(ev.text)
           this.pendingWarnFrag = warnSplit.pending
-          const stripped = stripQuotaBannerLines(warnSplit.ready)
+          const stripped = stripQuotaBannerLines(warnSplit.ready, startsAtLine)
           if (stripped !== '' || this.pendingEmbedFrag !== '') {
             const embedSplit = splitPendingEmbedFragment(this.pendingEmbedFrag + stripped)
             this.pendingEmbedFrag = embedSplit.pending

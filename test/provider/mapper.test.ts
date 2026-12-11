@@ -908,3 +908,23 @@ test('EventMapper suppresses transient upstream failure banners across fragments
 
 
 
+
+test('EventMapper removes a complete folded failure tail and preserves inline warnings', () => {
+  const mapper = new EventMapper({ runId: 'run-folded-banner', cutOnTool: false })
+  const parts = ['Checked output.\n⚠ agent executor error:\n', '  proxyconnect tcp:\n  TLS handshake timeout']
+  const chunks = parts.flatMap((text, index) => [...mapper.map({
+    kind: 'step', stepKey: 'one', stepKind: 'text', fragment: true, text,
+  }, index)])
+  chunks.push(...mapper.map({ kind: 'result', conversationId: 'cli', ok: true, response: parts.join(''), usage: {}, raw: {} }, 2))
+  assert.equal(chunks.filter(c => c.type === 'text-delta').map(c => c.text).join(''), 'Checked output.\n')
+  assert.equal(mapper.isFinished, false)
+
+  const prose = new EventMapper({ runId: 'run-inline-warning', cutOnTool: false })
+  const fragments = ['Example from a log: ', '⚠ connection reset by peer']
+  const output = fragments.flatMap((text, index) => [...prose.map({
+    kind: 'step', stepKey: 'two', stepKind: 'text', fragment: true, text,
+  }, index)])
+  output.push(...prose.map({ kind: 'result', conversationId: 'cli', ok: true, response: fragments.join(''), usage: {}, raw: {} }, 2))
+  assert.equal(output.filter(c => c.type === 'text-delta').map(c => c.text).join(''), fragments.join(''))
+  assert.equal(prose.isFinished, true)
+})

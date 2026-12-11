@@ -3,6 +3,7 @@
 // (src/host/external-lease.ts), so a run reported by an external process moves
 // the pool exactly the way the same failure inside this plugin would.
 import {
+  classifyAgyTerminalBanner,
   extractAgyFailureBanner,
   extractQuotaErrorModel,
   isHardQuotaResultError,
@@ -75,7 +76,10 @@ export function settleRunFailure(
   model: string | undefined,
   facts: RunFailureFacts,
 ): RunFailure | null {
-  const { rawErr, resultText, resultOk, resultError, text } = facts
+  const { resultText, resultOk, resultError, text } = facts
+  const trailingBanner = extractAgyFailureBanner(resultText) ?? extractAgyFailureBanner(text) ?? extractAgyFailureBanner(resultError)
+  const terminal = trailingBanner ? classifyAgyTerminalBanner(trailingBanner) : undefined
+  const rawErr = [facts.rawErr, trailingBanner].filter(Boolean).join(' ')
   if (looksLikeTosViolation(rawErr) || looksLikeTosViolation(resultText)) {
     if (pool && account) pool.markAuthRequired(account.id, rawErr || resultText)
     return { kind: 'tos', error: rawErr || resultText || 'TOS_VIOLATION' }
@@ -85,7 +89,7 @@ export function settleRunFailure(
 
   const hardQuota =
     isHardQuotaResultError(resultOk !== false, resultError, resultText)
-    || (looksLikeHardRateLimit(rawErr) && !isTransientBurstRateLimit(rawErr))
+    || ((terminal === 'quota' || looksLikeHardRateLimit(rawErr)) && !isTransientBurstRateLimit(rawErr))
   const modelScopedQuota = isModelScopedQuotaFailure(rawErr)
   if (hardQuota) {
     const errModel = extractQuotaErrorModel(rawErr)
@@ -121,15 +125,15 @@ export function settleRunFailure(
     }
   }
 
-  const trailingBanner = extractAgyFailureBanner(resultText) ?? extractAgyFailureBanner(text)
   const nonConsumable = isNonConsumableResultError(resultOk !== false, resultError, resultText) || trailingBanner !== undefined
   if (nonConsumable || text === '') {
     if (looksLikeEligibilityFailure(rawErr)) {
       if (pool && account) pool.advanceAccount(account.id, family, model)
       return { kind: 'eligibility', error: rawErr }
     }
-    if (looksLikeAuthFailure(rawErr) || facts.sawAuthFailure === true) {
-      if (pool && account && shouldMarkAuthRequired('AUTH', rawErr)) {
+    if (terminal === 'policy') return { kind: 'non_consumable', error: trailingBanner! }
+    if (terminal === 'auth' || looksLikeAuthFailure(rawErr) || facts.sawAuthFailure === true) {
+      if (pool && account && (terminal === 'auth' || shouldMarkAuthRequired('AUTH', rawErr))) {
         pool.noteAuthFailure(account.id, rawErr)
         pool.advanceAccount(account.id, family, model)
       }

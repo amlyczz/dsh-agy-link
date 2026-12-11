@@ -1,3 +1,5 @@
+import { looksLikeNetworkError } from './failures.ts'
+
 // Text sniffing shared by the runner tail, parser output and the result
 // envelope: auth banners, eligibility refusals, rate-limit / capacity signals
 // and reset-duration parsing.
@@ -174,7 +176,7 @@ export function isAccountScopedFailure(code: string | undefined): boolean {
  */
 export function looksLikeCapacityExhaustion(text?: string): boolean {
   if (!text) return false
-  return /model (?:is )?overloaded|experiencing high traffic|is overloaded|capacity (?:exhausted|unavailable)|temporarily (?:overloaded|unavailable)|server (?:is )?busy|overloaded and unable to|503\s+Service\s+Unavailable|UNAVAILABLE\s*\(code 503\)|service is currently unavailable|529\s+Overloaded/i.test(text)
+  return /model (?:is )?overloaded|experiencing high traffic|is overloaded|capacity (?:exhausted|unavailable)|temporarily (?:overloaded|unavailable)|server (?:is )?busy|overloaded and unable to|(?:503\s+)?service unavailable|UNAVAILABLE\s*\(code 503\)|service is currently unavailable|529\s+Overloaded/i.test(text)
 }
 
 /**
@@ -271,7 +273,7 @@ export function isAgyQuotaBannerLine(line: string): boolean {
   const trimmed = line.trim()
   if (!/^⚠\uFE0F?\s+/.test(trimmed)) return false
   const body = trimmed.replace(/^⚠\uFE0F?\s+/, '')
-  return looksLikeHardRateLimit(body) && !isTransientBurstRateLimit(body)
+  return classifyAgyTerminalBanner(trimmed) === 'quota' && !isTransientBurstRateLimit(body)
 }
 
 /**
@@ -284,7 +286,9 @@ export function extractAgyQuotaBanner(text?: string): string | undefined {
   const lines = text.split(/\r?\n/).map((l) => l.trim()).filter(Boolean)
   if (lines.length === 0) return undefined
   const last = lines[lines.length - 1]!
-  return isAgyQuotaBannerLine(last) ? last : undefined
+  if (isAgyQuotaBannerLine(last)) return last
+  const banner = extractAgyFailureBanner(text)
+  return banner && classifyAgyTerminalBanner(banner) === 'quota' && !isTransientBurstRateLimit(banner) ? banner : undefined
 }
 
 /**
@@ -300,71 +304,100 @@ export function isHardQuotaResultError(ok: boolean, error?: string, response?: s
   return Boolean(response && looksLikeHardRateLimit(response) && !isTransientBurstRateLimit(response))
 }
 
-const AGY_INFRA_BANNER =
-  /(failed to construct (?:the )?executor|plan model not specified|failed to fetch user info|proxyconnect)/i
-const AGY_TRANSIENT_INFRA_BANNER = /(failed to fetch user info|proxyconnect)/i
-const AGY_TRANSIENT_BANNER =
-  /^⚠\uFE0F?\s*(?:(?:UNAUTHENTICATED\s*\(code 401\)|INTERNAL\s*\(code 500\)|UNAVAILABLE\s*\(code 503\)|DEADLINE_EXCEEDED\s*\(code 504\)|NOT_FOUND\s*\(code 404\))|There was a network issue connecting to the server|Our servers are experiencing high traffic|Model produced invalid output|agent executor error:\s*expected (?:pending )?tool step at index \d+)/i
-const AGY_POLICY_BANNER =
-  /^⚠\uFE0F?\s*(?:You do not have a valid license of this product)/i
+const WARNING_PREFIX = /^⚠\uFE0F?[ \t]*/
+const MAX_BANNER_LINES = 4
+const EXECUTOR_ERROR = /^agent executor error:\s*(?=\S)/i
+const LEGACY_TRANSIENT = /^(?:UNAUTHENTICATED\s*\(code 401\)|NOT_FOUND\s*\(code 404\)|There was a network issue connecting to the server|Our servers are experiencing high traffic|Model produced invalid output|failed to fetch user info)/i
+const INFRA_FAILURE = /^(?:failed to construct (?:the )?executor|plan model not specified)/i
+const LICENSE_FAILURE = /^(?:You do not have a valid license of this product)|\b(?:invalid|expired|missing) license\b|\blicense (?:is )?(?:invalid|expired|required)\b/i
+const EXECUTOR_AUTH = /(?:^401\b|\b(?:HTTP|code|status)\s*[:=]?\s*401\b|\b401 Unauthorized\b|\b(?:UNAUTHENTICATED|invalid_grant|invalid_client|token_revoked|invalid credentials)\b)/i
+const EXECUTOR_QUOTA = /(?:^429\b|\b(?:HTTP|code|status)\s*[:=]?\s*429\b|\b(?:RESOURCE_EXHAUSTED|QUOTA_EXHAUSTED)\b)/i
+const STEP_MISMATCH = /^expected (?:pending )?tool step at index \d+/i
+const UPSTREAM_STATUS = /\b(?:UNAVAILABLE|code\s*=\s*internal|internal\s+(?:error|server)|DEADLINE_EXCEEDED|ABORTED|50[0234]|service unavailable|bad gateway|gateway time-?out)\b/i
+const TRANSPORT_START = /^(?:broken pipe|connection (?:reset|refused|timed out)|(?:unexpected )?EOF\b|TLS\b|i\/o timeout|context deadline exceeded|no such host|network (?:is unreachable|error)|proxyconnect|E(?:CONNRESET|CONNREFUSED|PIPE|TIMEDOUT|AI_AGAIN)\b|socket hang up|http\/?2\b|stream error|(?:dial|read|write) tcp|remote error:\s*tls|(?:GOAWAY|REFUSED_STREAM)\b)/i
+const STATUS_START = /^(?:(?:HTTP(?:\/\d+(?:\.\d+)?)?\s+)?50[0234]\b|UNAVAILABLE\b|INTERNAL(?:\s*\(| error\b|:|$)|DEADLINE_EXCEEDED\b|ABORTED\b|service unavailable\b|bad gateway\b|gateway time-?out\b)/i
+const DIAGNOSTIC_START = /^(?:upstream\b|(?:network|transport|proxy|rpc|http) (?:error|failure|request failed)|(?:the )?(?:service|server) is\b|(?:error|request failed|fetch failed|net\/http|Post\s+["']?https?:|Get\s+["']?https?:)(?:\b|:))/i
+const DIAGNOSTIC_CONTINUATION = /^(?:try again|currently unavailable|temporarily unavailable|(?:code|status)\s*[:=(]?\s*\d|caused by:|desc\s*=|invalid|credentials|last error|#\d+)/i
 
-const AGY_BANNER_CONTINUATION_RE =
-  /(?:try again|unavailable|timeout|timed out|proxyconnect|invalid|error|credentials|administrator|license|code \d+|#\d+)/i
-
-function isAgyBannerTwoLineContinuation(firstLine: string, secondLine: string): boolean {
-  return !/[.!?。]$/.test(firstLine.trim()) || AGY_BANNER_CONTINUATION_RE.test(secondLine)
+function isDiagnosticTransport(text: string): boolean {
+  return TRANSPORT_START.test(text) || STATUS_START.test(text) ||
+    (DIAGNOSTIC_START.test(text) && (UPSTREAM_STATUS.test(text) || looksLikeNetworkError(text)))
 }
 
-/** Recognise agy's own 1-2 line infrastructure, policy, or transient upstream banners sent as end_turn text. */
-export function isAgyFailureBanner(text: string): boolean {
-  const body = text.trim()
-  if (body === '') return false
-  const lines = body.split(/\r?\n/).map((l) => l.trim()).filter(Boolean)
-  if (lines.length === 0 || lines.length > 2) return false
-  if (lines.length === 2 && !isAgyBannerTwoLineContinuation(lines[0]!, lines[1]!)) return false
-  return AGY_INFRA_BANNER.test(body) || AGY_TRANSIENT_BANNER.test(body) || AGY_POLICY_BANNER.test(body)
-}
-
-/**
- * True when text (or its trailing standalone `⚠` banner) is a transient
- * upstream / transport / model-glitch banner where a bounded retry can succeed.
- */
-export function isTransientUpstreamBanner(text?: string): boolean {
-  const banner = extractAgyFailureBanner(text)
-  if (banner === undefined) return false
-  return AGY_TRANSIENT_BANNER.test(banner) || AGY_TRANSIENT_INFRA_BANNER.test(banner)
-}
-
-/**
- * Extract a trailing standalone agy failure banner from assistant text or
- * result envelope text without false-positives on multi-line prose.
- */
-export function extractAgyFailureBanner(text?: string): string | undefined {
-  if (!text) return undefined
-  const lines = text.split(/\r?\n/).map((l) => l.trim()).filter(Boolean)
-  if (lines.length === 0) return undefined
-  if (lines.length <= 2) {
-    const joined = lines.join('\n')
-    if (isAgyFailureBanner(joined)) return joined
-  }
-  const last = lines[lines.length - 1]!
-  if (/^⚠\uFE0F?\s+/.test(last) && isAgyFailureBanner(last)) return last
-  if (lines.length >= 2) {
-    const prev = lines[lines.length - 2]!
-    if (/^⚠\uFE0F?\s+/.test(prev) && isAgyFailureBanner(`${prev}\n${last}`)) {
-      return `${prev}\n${last}`
-    }
-  }
+export function classifyAgyTerminalBanner(text: string): 'auth' | 'quota' | 'policy' | undefined {
+  const body = text.trim().replace(WARNING_PREFIX, '').replace(/\s+/g, ' ')
+  if (!WARNING_PREFIX.test(text.trim())) return undefined
+  const executor = EXECUTOR_ERROR.test(body)
+  const detail = executor ? body.replace(/^agent executor error:\s*/i, '') : body
+  if (looksLikeHardRateLimit(body) || (executor && EXECUTOR_QUOTA.test(detail))) return 'quota'
+  if (LICENSE_FAILURE.test(body) && (executor || /^You do not have a valid license of this product/i.test(body))) return 'policy'
+  if (executor && (looksLikeTosViolation(body) || looksLikeValidationRequired(body))) return 'policy'
+  if (executor && (EXECUTOR_AUTH.test(detail) || looksLikeInvalidGeminiApiKey(detail) ||
+    (looksLikeAuthFailure(detail) && !looksLikeNetworkError(detail)))) return 'auth'
   return undefined
 }
 
-/**
- * The trailing banner after one more text chunk, or null when the chunk is not
- * banner text. A chunk starts a banner when it is one by itself; it CONTINUES a
- * pending one when the two together are still a single banner — at most two
- * lines, status glyph first — so a banner agy streams in pieces never has its
- * tail mistaken for a reply.
- */
+/** Whether this warning still has the shape of a single diagnostic block. */
+export function isPotentialAgyFailureBanner(text: string): boolean {
+  const lines = text.trim().split(/\r?\n/)
+  if (lines.length > MAX_BANNER_LINES || !WARNING_PREFIX.test(lines[0]!)) return false
+  return lines.slice(1).every((line, i) => {
+    const next = line.trim()
+    if (next === '' || /^(?:⚠|[>`~#]|[-*]\s)/.test(next)) return false
+    if (/^[ \t]/.test(line) || DIAGNOSTIC_CONTINUATION.test(next) || isDiagnosticTransport(next)) return true
+    return !/[.!?。]$/.test(lines[i]!.trim()) && !/^(?:I|we|all|here|now|the answer)\b/i.test(next)
+  })
+}
+
+/** A whole standalone AGY warning block, distinct from assistant prose. */
+export function isAgyFailureBanner(text: string): boolean {
+  if (!isPotentialAgyFailureBanner(text)) return false
+  const body = text.trim().replace(WARNING_PREFIX, '').replace(/\s+/g, ' ').trim()
+  return EXECUTOR_ERROR.test(body) || LEGACY_TRANSIENT.test(body) || INFRA_FAILURE.test(body) ||
+    isDiagnosticTransport(body) || classifyAgyTerminalBanner(text) !== undefined
+}
+
+/** Retry classification is deliberately stricter than recognition. */
+export function isTransientUpstreamBanner(text?: string): boolean {
+  const banner = extractAgyFailureBanner(text)
+  if (banner === undefined || classifyAgyTerminalBanner(banner) !== undefined) return false
+  const body = banner.replace(WARNING_PREFIX, '').replace(/\s+/g, ' ').trim()
+  if (LEGACY_TRANSIENT.test(body) || isDiagnosticTransport(body)) return true
+  if (!EXECUTOR_ERROR.test(body) && !INFRA_FAILURE.test(body)) return false
+  const detail = body.replace(/^agent executor error:\s*/i, '')
+  return STEP_MISMATCH.test(detail) || isDiagnosticTransport(detail) || looksLikeCapacityExhaustion(detail) ||
+    UPSTREAM_STATUS.test(detail) || looksLikeNetworkError(detail)
+}
+
+/** Offset of a possible final warning, excluding fenced examples in assistant prose. */
+export function trailingAgyWarningOffset(text: string, startsAtLine = true): number {
+  if (!text.includes('⚠')) return -1
+  let offset = -1
+  let fence: string | undefined
+  const lines = text.split(/(?<=\n)/)
+  let cursor = 0
+  for (const [i, line] of lines.entries()) {
+    const marker = (i > 0 || startsAtLine) && line.match(/^[ \t]*(`{3,}|~{3,})/)?.[1]
+    if (marker) {
+      if (fence === undefined) fence = marker
+      else if (marker[0] === fence[0] && marker.length >= fence.length &&
+        /^[ \t]*(?:`+|~+)[ \t]*$/.test(line.trimEnd())) fence = undefined
+    }
+    if (!fence && (i > 0 || startsAtLine) && WARNING_PREFIX.test(line.trimStart())) offset = cursor
+    cursor += line.length
+  }
+  return offset >= 0 && isPotentialAgyFailureBanner(text.slice(offset)) ? offset : -1
+}
+
+export function extractAgyFailureBanner(text?: string): string | undefined {
+  if (!text) return undefined
+  const offset = trailingAgyWarningOffset(text)
+  if (offset < 0) return undefined
+  const banner = text.slice(offset).trim()
+  return isAgyFailureBanner(banner) ? banner : undefined
+}
+
+/** Retain a complete banner or its diagnostic continuation across event snapshots. */
 export function failureBannerAfter(previous: string | null, chunk: string): string | null {
   const text = chunk.trim()
   if (isAgyFailureBanner(text)) return text
@@ -391,16 +424,11 @@ export class TrailingBannerTracker {
           this.banner = extracted
           return true
         }
-        const next = failureBannerAfter(this.banner, chunk)
-        if (next !== null) {
-          this.banner = next
-          return true
-        }
         this.banner = null
         return false
       }
       this.fragmentAcc = ''
-      const next = failureBannerAfter(this.banner, chunk)
+      const next = extractAgyFailureBanner(chunk) ?? failureBannerAfter(this.banner, chunk)
       if (next !== null) {
         this.banner = next
         return true
