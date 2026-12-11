@@ -1,5 +1,15 @@
 # Changelog
 
+## 0.6.156 (2026-12-11)
+
+### English
+
+- **Fix(auth, quota, client): bind target account email to Google verification links, refresh stale `plt` URLs, and preserve full URLs.** Google's `VALIDATION_REQUIRED` challenge URL ends with an empty `&authuser`, causing multi-account browsers to route verification clicks to the primary Google account; `provider/failure.ts` also misclassified `agy`'s eligibility-flavored `VALIDATION_REQUIRED` stderr as `Err.ELIGIBILITY` and chopped long URLs at 300 chars; `refresh.ts` stopped updating `account.authError` once `VALIDATION_REQUIRED` was set while `AccountsPanel` preferred stale `authError` over `quotaUnavailable.actionUrl`; and the CLI-first `/usage` path did not pass `force` to lift `VALIDATION_REQUIRED` after recovery. Added shared `src/common/action-url.ts` (`extractHttpsActionUrlFromText`, `bindVerificationAccountHint`, `resolveAccountVerificationUrl`) to prioritize `validation_url`/`appeal_url`/`accounts.google.com` over `support.google.com`, bind empty `authuser` to `acc.email`, prefer fresh `quotaUnavailable.actionUrl` in `AccountsPanel`, add a one-click copy link button in `QuotaPanel`, sync fresh `plt` URLs into `account.authError`, lift `VALIDATION_REQUIRED` symmetrically on authoritative CLI `/usage` success, and preserve full verification/appeal URLs in `provider/failure.ts`.
+
+### 中文
+
+- **修复(auth / quota / client)：验证链接自动绑定目标账号邮箱、同步刷新过期 `plt` 挑战链接并保留完整 URL。** Google 下发的 `VALIDATION_REQUIRED` 链接末尾带有空 `&authuser`，导致多账号浏览器点开后默认跳转到主账号；`provider/failure.ts` 此前还会把 `agy` 带 `Eligibility check failed` 前缀的 `VALIDATION_REQUIRED` 报错误判为 `Err.ELIGIBILITY` 并按 300 字符截断 URL；`refresh.ts` 在首次标记 `VALIDATION_REQUIRED` 后不再更新 `account.authError`，而 `AccountsPanel` 又优先读取旧 `authError` 遮蔽了最新的 `quotaUnavailable.actionUrl`；同时 CLI-first `/usage` 路径验证恢复后未传 `force` 清标。新增共享模块 `src/common/action-url.ts`，统一优先提取 `validation_url`/`appeal_url`/`accounts.google.com`（不误抓 `support.google.com`），将空 `authuser` 自动绑定为 `acc.email`，卡片徽标改用最新的 `quotaUnavailable.actionUrl` 并在配额提示条增加「复制链接」按钮，配额同步时同步刷新 `account.authError` 中的 `plt` 链接，CLI 权威配额恢复对称清标，并在 `provider/failure.ts` 中调整判断顺序并保留完整链接。
+
 ## 0.6.155 (2026-12-10)
 
 ### English
