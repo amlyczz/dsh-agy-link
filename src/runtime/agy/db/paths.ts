@@ -6,6 +6,11 @@ import { join } from 'node:path'
 
 let AGY_DB_DIR = join(homedir(), '.gemini', 'antigravity-cli', 'conversations')
 
+/** Current conversations dir (tests only). */
+export function getAgyDbDir(): string {
+  return AGY_DB_DIR
+}
+
 /** Point the resolver at a custom conversations dir (tests only). */
 export function setAgyDbDir(dir: string): void {
   AGY_DB_DIR = dir

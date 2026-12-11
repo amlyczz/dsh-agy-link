@@ -4,7 +4,7 @@
 import assert from 'node:assert/strict'
 import { describe, test } from 'node:test'
 import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs'
-import { homedir, tmpdir } from 'node:os'
+import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 
 import { defaultConfig } from '../../../src/common/types.ts'
@@ -21,10 +21,10 @@ import {
 } from '../../../src/features/background/schedule-parse.ts'
 import { createWatchState } from '../../../src/features/background/watch-state.ts'
 import { BackgroundWakeWatcher } from '../../../src/features/background/watcher.ts'
+import { getAgyDbDir, setAgyDbDir } from '../../../src/runtime/agy/db/paths.ts'
 import { RunRecording } from '../../../src/host/recording.ts'
-import { setAgyDbDir } from '../../../src/runtime/agy/db/paths.ts'
 
-const ORIG_DB_DIR = join(homedir(), '.gemini', 'antigravity-cli', 'conversations')
+const ORIG_DB_DIR = getAgyDbDir()
 
 function withBrain(convId: string, fn: (brain: string) => void | Promise<void>): Promise<void> | void {
   const root = mkdtempSync(join(tmpdir(), 'agy-branch-'))

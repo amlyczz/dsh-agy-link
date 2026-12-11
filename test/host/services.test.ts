@@ -7,10 +7,11 @@
 import assert from 'node:assert/strict'
 import { test, type TestContext } from 'node:test'
 import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
-import { homedir, tmpdir } from 'node:os'
+import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import type { Context } from '@deepseek-ai/cordis'
 import { defaultConfig } from '../../src/common/types.ts'
+import { sandboxEnv } from '../helpers/sandbox-env.ts'
 import { createHostServices } from '../../src/host/services.ts'
 
 type FakeCtx = {
@@ -410,7 +411,8 @@ test('constructing does not spawn agy and stays inside the temp HOME', (t) => {
   const bin = stubBin(root, 'agy-marker', marker)
   process.env.DSH_AGY_BIN = bin
 
-  assert.equal(homedir(), root, 'HOME is redirected to the temp dir before construction')
+  assert.equal(process.env.HOME, root, 'HOME is redirected to the temp dir before construction')
+  assert.equal(process.env.USERPROFILE, root, 'USERPROFILE is redirected to the temp dir before construction')
   const services = createHostServices(asCtx({}), {})
 
   // The factory resolves the binary by filesystem probe, never by executing it.

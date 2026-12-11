@@ -128,13 +128,5 @@
     "src/transport/http/routes/btw.ts": 1,
     "src/transport/http/routes/media.ts": 2
   },
-  "testHomedir": {
-    "test/features/acp/acp-active-work-protection.test.ts": 1,
-    "test/features/background/background-followup-wakeup.test.ts": 1,
-    "test/features/background/background-wakeup-branches.test.ts": 1,
-    "test/host/external-lease.test.ts": 3,
-    "test/host/services.test.ts": 1,
-    "test/provider/compaction-resilience.test.ts": 1,
-    "test/runtime/account-env.test.ts": 1
-  }
+  "testHomedir": {}
 }

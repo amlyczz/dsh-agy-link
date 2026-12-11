@@ -1,7 +1,7 @@
 import { describe, test } from 'node:test'
 import assert from 'node:assert/strict'
-import { mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, writeFileSync } from 'node:fs'
-import { homedir, tmpdir } from 'node:os'
+import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
+import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import type { GenerateOptions, Message, StreamChunk } from '@deepseek-ai/dsh-llm'
 import { defaultConfig, Err, type PluginConfig } from '../../src/common/types.ts'
@@ -24,31 +24,8 @@ import { createToolWatchdog } from '../../src/provider/tool-watchdog.ts'
 import { isBackgroundStderrNoise, startAgyProcess } from '../../src/runtime/agy/process.ts'
 
 import { FAKE_AGY } from '../helpers/paths.ts'
+import { sandboxEnv } from '../helpers/sandbox-env.ts'
 const fakeBin = FAKE_AGY
-
-/**
- * The `parent-429-loop` fake writes 429 transcripts under the real system HOME
- * (that is exactly where the adapter's findBrainDir() lookup resolves). Remove
- * those throwaway conversation dirs after each test so the harness never leaves
- * fake quota logs behind in ~/.gemini.
- */
-function cleanupFakeBrainDirs(): void {
-  const homes = [homedir(), process.env.USERPROFILE, process.env.HOME].filter(
-    (h): h is string => typeof h === 'string' && h !== '',
-  )
-  for (const home of new Set(homes)) {
-    const brain = join(home, '.gemini', 'antigravity-cli', 'brain')
-    try {
-      for (const name of readdirSync(brain)) {
-        if (name.startsWith('conv-parent-429-')) {
-          rmSync(join(brain, name), { recursive: true, force: true })
-        }
-      }
-    } catch {
-      // no brain dir — nothing to clean
-    }
-  }
-}
 
 function msg(role: 'user' | 'assistant' | 'system' | 'tool', text: string, extra: Record<string, unknown> = {}): Message {
   return { role, content: [{ type: 'text', text }], ...extra } as unknown as Message
@@ -234,6 +211,7 @@ describe('compaction deadlock & parent 429 loop resilience', () => {
 
   test('4. Live parent 429 loop kills stuck compaction quickly (< 3s) and fails over across accounts or fails fast when alone', async () => {
     const root = mkdtempSync(join(tmpdir(), 'agy-parent-loop-e2e-'))
+    const restoreEnv = sandboxEnv(root)
     const prevMode = process.env.FAKE_AGY_MODE
     const prevInv = process.env.FAKE_AGY_INVOCATION_FILE
     const prevWait = process.env.FAKE_AGY_LOOP_WAIT_MS
@@ -285,13 +263,14 @@ describe('compaction deadlock & parent 429 loop resilience', () => {
       if (prevStopHook === undefined) delete process.env.FAKE_AGY_STOP_HOOK
       else process.env.FAKE_AGY_STOP_HOOK = prevStopHook
       delete process.env.FAKE_AGY_FAIL_ALL
-      cleanupFakeBrainDirs()
+      restoreEnv()
       rmSync(root, { recursive: true, force: true })
     }
   })
 
   test('5. Background aux honors pending model selection and falls back from scarce exhausted models without mutating chat strictness', async () => {
     const root = mkdtempSync(join(tmpdir(), 'agy-aux-model-fallback-'))
+    const restoreEnv = sandboxEnv(root)
     const prevMode = process.env.FAKE_AGY_MODE
     const prevFailModel = process.env.FAKE_AGY_FAIL_MODEL
     const prevWait = process.env.FAKE_AGY_LOOP_WAIT_MS
@@ -416,7 +395,7 @@ describe('compaction deadlock & parent 429 loop resilience', () => {
       else process.env.FAKE_AGY_LOOP_WAIT_MS = prevWait
       if (prevArgs === undefined) delete process.env.FAKE_AGY_ARGS_FILE
       else process.env.FAKE_AGY_ARGS_FILE = prevArgs
-      cleanupFakeBrainDirs()
+      restoreEnv()
       rmSync(root, { recursive: true, force: true })
     }
   })

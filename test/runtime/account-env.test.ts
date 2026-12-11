@@ -1,8 +1,9 @@
 import { test } from 'node:test'
 import assert from 'node:assert/strict'
 import { mkdtempSync, rmSync } from 'node:fs'
-import { homedir, tmpdir } from 'node:os'
+import { tmpdir } from 'node:os'
 import { join } from 'node:path'
+import { sandboxEnv } from '../helpers/sandbox-env.ts'
 import { accountHome, buildAgyEnv, buildAgyEnvWithProxy, pickProxy, resolveProxy } from '../../src/runtime/net/account-env.ts'
 import { defaultConfig } from '../../src/common/types.ts'
 
@@ -20,10 +21,15 @@ test('resolveProxy uses the config proxy and trims it', () => {
 
 test('accountHome follows the isolated dir, else HOME', () => {
   assert.equal(accountHome({ dir: '/tmp/acc' }), '/tmp/acc')
-  // `os.homedir()` is the fallback and reads USERPROFILE on Windows, where HOME is unset.
-  const systemHome = process.env.HOME ?? homedir()
-  assert.equal(accountHome({ dir: '' }), systemHome)
-  assert.equal(accountHome(undefined), systemHome)
+  const dir = mkdtempSync(join(tmpdir(), 'agy-home-'))
+  const restore = sandboxEnv(dir)
+  try {
+    assert.equal(accountHome({ dir: '' }), dir)
+    assert.equal(accountHome(undefined), dir)
+  } finally {
+    restore()
+    rmSync(dir, { recursive: true, force: true })
+  }
 })
 
 test('buildAgyEnv isolates HOME and applies the proxy to every variable', () => {

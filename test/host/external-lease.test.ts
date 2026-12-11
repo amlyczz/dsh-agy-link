@@ -5,7 +5,8 @@ import test from 'node:test'
 import assert from 'node:assert/strict'
 import { existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
 import { join } from 'node:path'
-import { homedir, tmpdir } from 'node:os'
+import { tmpdir } from 'node:os'
+import { sandboxEnv } from '../helpers/sandbox-env.ts'
 import { AccountPoolManager } from '../../src/host/pool.ts'
 import { defaultConfig, type PluginConfig } from '../../src/common/types.ts'
 import { SlotUnavailableError, WaitTimeoutError, type ResolveOptions } from '../../src/host/credential-slot.ts'
@@ -27,6 +28,8 @@ type SlotCall = { account: ManagedAccount; options: ResolveOptions }
 
 function setup(t: test.TestContext, cfg: Partial<PluginConfig> = {}) {
   const dir = mkdtempSync(join(tmpdir(), 'agy-lease-'))
+  const home = mkdtempSync(join(tmpdir(), 'agy-lease-home-'))
+  const restoreEnv = sandboxEnv(home)
   const pool = new AccountPoolManager(dir)
   const primary = pool.getAccounts()[0]!
   const second = pool.createAccountSlot('Second')
@@ -57,10 +60,13 @@ function setup(t: test.TestContext, cfg: Partial<PluginConfig> = {}) {
   })
   t.after(() => {
     registry.dispose()
+    restoreEnv()
+    rmSync(home, { recursive: true, force: true })
     rmSync(dir, { recursive: true, force: true })
   })
   return {
     dir,
+    home,
     pool,
     primary,
     second,
@@ -91,7 +97,7 @@ test('acquire selects through the pool and wires the same slot options as the pr
   assert.equal(g.expiresAt, s.now() + LEASE_DEFAULT_TTL_MS)
   assert.equal(g.account.id, s.primary.id)
   assert.equal(g.account.primary, true)
-  assert.equal(g.account.home, homedir(), 'the primary runs in the host profile')
+  assert.equal(g.account.home, s.home, 'the primary runs in the host profile')
   assert.equal(g.account.proxyUrl, s.primary.proxyUrl || 'http://proxy.test:1')
   const opts = s.calls[0]!.options
   assert.equal(opts.baseDir, s.dir)
@@ -123,7 +129,7 @@ test('pinned by accountId or by accountDir (case/trailing-separator insensitive 
   const byDir = await grant(s, { holder: 'h', accountDir: dirVariant })
   assert.equal(byDir.account.id, s.second.id)
   // A recorded primary home (the host's os.homedir()) pins the primary.
-  const homeVariant = process.platform === 'win32' ? homedir().toUpperCase() + '\\' : homedir() + '/'
+  const homeVariant = process.platform === 'win32' ? s.home.toUpperCase() + '\\' : s.home + '/'
   const byHome = await grant(s, { holder: 'h', accountDir: homeVariant })
   assert.equal(byHome.account.id, s.primary.id)
   assert.equal(byHome.account.primary, true)

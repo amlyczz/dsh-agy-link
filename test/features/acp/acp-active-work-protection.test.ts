@@ -9,7 +9,7 @@
 import assert from 'node:assert/strict'
 import { EventEmitter } from 'node:events'
 import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs'
-import { homedir, tmpdir } from 'node:os'
+import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { describe, test } from 'node:test'
 
@@ -24,10 +24,10 @@ import { runAcpTurn, type AcpTurnHost } from '../../../src/features/acp/turn.ts'
 import { extractAttemptBackgroundSignals } from '../../../src/features/background/schedule-parse.ts'
 import { BackgroundWakeWatcher } from '../../../src/features/background/watcher.ts'
 import { RunRecording } from '../../../src/host/recording.ts'
-import { setAgyDbDir } from '../../../src/runtime/agy/db/paths.ts'
+import { getAgyDbDir, setAgyDbDir } from '../../../src/runtime/agy/db/paths.ts'
 import type { ProcessRow } from '../../../src/runtime/agy/process-table.ts'
 
-const ORIG_DB_DIR = join(homedir(), '.gemini', 'antigravity-cli', 'conversations')
+const ORIG_DB_DIR = getAgyDbDir()
 
 function makeBrain(convId: string): { brain: string; cleanup: () => void } {
   const root = mkdtempSync(join(tmpdir(), 'agy-active-work-'))
