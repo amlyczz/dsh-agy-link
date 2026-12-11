@@ -1,5 +1,6 @@
 // Pure session history, live-run progress, workspace resolution, and JSON payload
 // extraction helpers shared by `/agy` slash-command bridges.
+import { existsSync } from 'node:fs'
 import type { CommandContext, CommandDeps } from './shared.ts'
 
 export interface SessionEventLike {
@@ -166,15 +167,21 @@ export function extractLiveRunProgress(deps: CommandDeps, sessionId?: string): s
   return joined.length > 3_500 ? joined.slice(-3_500) : joined
 }
 
+function normalizeWorkspacePath(raw: unknown): string | undefined {
+  if (typeof raw !== 'string' || raw.trim() === '') return undefined
+  // Preserve exact path when it exists on disk (e.g. directories with trailing spaces).
+  if (existsSync(raw)) return raw
+  return raw.trim()
+}
+
 /** Resolve explicit `cfg().workspaceRoot`, falling back to session `header.cwd` (undefined when neither is set). */
 export function resolveSessionWorkspace(deps: CommandDeps, ctx: CommandContext): string | undefined {
-  const cfgRoot = deps.cfg().workspaceRoot.trim()
-  if (cfgRoot !== '') return cfgRoot
+  const cfgRoot = normalizeWorkspacePath(deps.cfg().workspaceRoot)
+  if (cfgRoot !== undefined) return cfgRoot
   const sessionId = ctx.invocation?.agent?.id ? String(ctx.invocation.agent.id) : undefined
   const session = (ctx.invocation?.agent?.session as SessionLike | undefined)
     ?? (deps.sessions?.() && sessionId ? (deps.sessions()!.get(sessionId) as SessionLike | undefined) : undefined)
-  const sessionCwd = typeof session?.header?.cwd === 'string' ? session.header.cwd.trim() : ''
-  return sessionCwd !== '' ? sessionCwd : undefined
+  return normalizeWorkspacePath(session?.header?.cwd)
 }
 
 export function resolveSessionContext(deps: CommandDeps, ctx: CommandContext): {

@@ -44,9 +44,9 @@ import {
 } from './run-settlement.ts'
 import { resolveEffectiveAgySettings } from '../provider/attempt-settings.ts'
 import { parsePrintTimeoutMinutes } from '../common/config.ts'
-import { inlineFiles, schemaArgs } from './oneshot-files.ts'
+import { inlineFiles, resolveExistingSpawnCwd, schemaArgs } from './oneshot-files.ts'
 
-export { inlineFiles, schemaArgs } from './oneshot-files.ts'
+export { inlineFiles, resolveExistingSpawnCwd, schemaArgs } from './oneshot-files.ts'
 export type { OneShotResult } from './run-settlement.ts'
 
 /**
@@ -228,7 +228,7 @@ async function runSingleOneShotAttempt(opts: {
         }
       }
     }
-    const effectiveCwd = cwd && cwd.trim() !== '' ? cwd.trim() : (cfg.workspaceRoot !== '' ? cfg.workspaceRoot : undefined)
+    const effectiveCwd = resolveExistingSpawnCwd(cwd, cfg.workspaceRoot)
     onAttemptStart?.()
     const proc = startAgyProcess({
       bin,
@@ -369,7 +369,7 @@ export async function runAgyOnce(
 
   let prompt = req.prompt
   if (req.readPaths && req.readPaths.length > 0) {
-    const workDir = req.cwd && req.cwd.trim() !== '' ? req.cwd.trim() : (cfg.workspaceRoot !== '' ? cfg.workspaceRoot : process.cwd())
+    const workDir = resolveExistingSpawnCwd(req.cwd, cfg.workspaceRoot) ?? process.cwd()
     prompt = await inlineFiles(prompt, req.readPaths, workDir)
   }
   prompt = stripNulBytes(prompt)
