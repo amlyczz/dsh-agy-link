@@ -24,7 +24,7 @@
 | `features/ecosystem/` | 生态面板与同步 | `src/features/ecosystem/` |
 | `integration/` | 跨层回归：issue 编号套件、阶段快照、端到端组合（`lifecycle`、`v02`、`phase2-*`、`orchestrator-settings`） | 多个层 |
 | `helpers/` | 测试基建：`client-render.ts`（React SSR shim）、`sandbox-env.ts`（隔离 HOME/env）、`paths.ts`（目录常量，唯一的路径计算入口）、`adapter-fixtures.ts`（adapter 套件共享夹具） | — |
-| `fixtures/` | 录制/回放数据 | — |
+| `fixtures/` | 录制/回放数据与假二进制；`upstream-refusal/` 是**脱敏后**的真实上游拒答形态（REST 403 信封、agy CLI stderr / `[warning]` 横幅），由 `test/common/upstream-refusal.test.ts` 做特征测试 | — |
 
 ## 约定
 

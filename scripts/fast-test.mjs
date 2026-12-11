@@ -23,6 +23,14 @@ const COMPONENT_TEST_MAP = {
   'scripts/arch-ratchet.json': ['test/integration/lint-ratchets.test.ts'],
   'scripts/budgets-allowlist.json': ['test/integration/lint-ratchets.test.ts'],
   'scripts/hygiene-allowlist.json': ['test/integration/lint-ratchets.test.ts'],
+  // Upstream refusals (TOS / VALIDATION_REQUIRED) have one home; every alias
+  // must keep answering the same way for every consumer.
+  'src/common/upstream-refusal.ts': ['test/common/upstream-refusal.test.ts'],
+  'src/common/pool-health.ts': ['test/common/upstream-refusal.test.ts', 'test/host/auth-flag.test.ts', 'test/host/auth-jitter.test.ts', 'test/domain/phase1-pool-quota-warmup-catalog.test.ts'],
+  'src/common/types/diagnostics.ts': ['test/common/upstream-refusal.test.ts', 'test/common/rate-limit-classify.test.ts', 'test/common/failure-log-tail.test.ts'],
+  'src/common/types/failures.ts': ['test/common/upstream-refusal.test.ts', 'test/common/rate-limit-classify.test.ts', 'test/host/auth-jitter.test.ts'],
+  'src/features/warmup/policy.ts': ['test/common/upstream-refusal.test.ts', 'test/features/warmup/warmup.test.ts'],
+  'src/features/warmup/probe.ts': ['test/common/upstream-refusal.test.ts', 'test/features/warmup/warmup.test.ts'],
   'src/index.ts': ['test/integration/lifecycle.test.ts', 'test/host/services.test.ts'],
   'src/host/services.ts': ['test/host/services.test.ts', 'test/host/config-cache.test.ts', 'test/transport/http-contract-*.test.ts'],
   'src/host/adapter.ts': ['test/provider/adapter-*.test.ts', 'test/host/session-view.test.ts'],

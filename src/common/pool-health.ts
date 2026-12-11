@@ -1,6 +1,11 @@
 // Auth-reverify backoff constants and terminal/validation error predicates for
 // the account pool. Extracted from pool-types.ts to stay cleanly inside the
 // 600-line module budget with zero cyclic imports.
+//
+// The two refusal predicates are thin POLICY aliases over the shared patterns
+// (`common/upstream-refusal.ts`): the pool asks "is this terminal / does this
+// need the human", it does not own the regex.
+import { isTosRefusalText, isValidationRequiredText } from './upstream-refusal.ts'
 
 /** How many independent non-authoritative auth failures trigger sticky quarantine. */
 export const AUTH_CONFIRM_STRIKES = 2
@@ -22,13 +27,12 @@ export function authReverifyDelayMs(attempts: number): number {
 
 /** A terminal account ban (Google TOS_VIOLATION) is not a transient auth error. */
 export function isTerminalAuthError(message?: string): boolean {
-  return typeof message === 'string' && /\bTOS_VIOLATION\b|violation of Terms of Service/i.test(message)
+  return isTosRefusalText(message)
 }
 
 /** Account requires Google web verification (`VALIDATION_REQUIRED`), not background OAuth refresh. */
 export function isValidationRequiredAuthError(message?: string): boolean {
-  return typeof message === 'string'
-    && /\bVALIDATION_REQUIRED\b|verify your account|account verification required/i.test(message)
+  return isValidationRequiredText(message)
 }
 
 export interface AuthReverifyAccountLike {

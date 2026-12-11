@@ -1,5 +1,6 @@
 // Domain types and models for the Antigravity Multi-Account Pool & Sequential Drain.
 
+import type { UpstreamRefusalKind } from './upstream-refusal.ts'
 import { EFFORT_SUFFIX_RE } from './reasoning.ts'
 export { GEMINI_KEY_ACCOUNT_ID, GEMINI_KEY_ACCOUNT_PREFIX, extractGeminiKeyId, geminiKeyAccountId, isGeminiKeyAccountId, type RouteTier } from './routing-types.ts'
 
@@ -273,10 +274,12 @@ export type QuotaUnavailableReason =
    * in the poll (issue #137).
    */
   | 'no_summary_access'
-  /** Google requires web verification (`403 PERMISSION_DENIED` + `VALIDATION_REQUIRED`). */
-  | 'validation_required'
-  /** Account suspended (`403 PERMISSION_DENIED` + `TOS_VIOLATION`). */
-  | 'tos_violation'
+  /**
+   * Google account sanctions — web verification (`403 PERMISSION_DENIED` +
+   * `VALIDATION_REQUIRED`) or suspension (`TOS_VIOLATION`). These ARE the
+   * shared refusal kinds, so a reason id can never drift from its pattern.
+   */
+  | UpstreamRefusalKind
   | 'auth'
   | 'unreachable'
   | 'partial'

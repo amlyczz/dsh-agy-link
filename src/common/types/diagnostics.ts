@@ -1,6 +1,11 @@
 // Text sniffing shared by the runner tail, parser output and the result
 // envelope: auth banners, eligibility refusals, rate-limit / capacity signals
 // and reset-duration parsing.
+//
+// The Google account refusals (TOS / VALIDATION_REQUIRED) are recognised by the
+// shared patterns in `common/upstream-refusal.ts`; this module only adds the
+// policy that is specific to raw CLI text (the billing exclusion below).
+import { isTosRefusalText, isValidationRequiredText } from '../upstream-refusal.ts'
 
 // Auth-failure sniffing shared by the runner tail, parser output and the
 // result envelope (observed on agy 1.1.13: an authentication-required
@@ -21,17 +26,19 @@ export function looksLikeAuthFailure(text: string): boolean {
 /** Terminal Google account suspension (TOS_VIOLATION). Must NEVER auto-rotate across sibling accounts or misfire on billing/prepaid 403s. */
 export function looksLikeTosViolation(text?: string): boolean {
   if (!text) return false
-  if (/\bTOS_VIOLATION\b|violation of Terms of Service/i.test(text)) return true
+  if (isTosRefusalText(text)) return true
   if (looksLikePrepaidBalanceEmpty(text) || looksLikeAiCreditsLow(text) || /\b(?:billing|payment|prepaid|credits?)\b/i.test(text)) {
     return false
   }
   return /This service has been disabled in this account/i.test(text)
 }
 
-/** Temporary Google account challenge (VALIDATION_REQUIRED) — recoverable via verification URL. */
+/**
+ * Temporary Google account challenge (VALIDATION_REQUIRED) — recoverable via verification URL.
+ * Same phrase set as the pool flag (`isValidationRequiredAuthError`), by design.
+ */
 export function looksLikeValidationRequired(text?: string): boolean {
-  if (!text) return false
-  return /\bVALIDATION_REQUIRED\b|Verify your account to continue/i.test(text)
+  return isValidationRequiredText(text)
 }
 
 /**

@@ -1,0 +1,17 @@
+{
+  "error": {
+    "code": 403,
+    "message": "This service has been disabled in this account for violation of Terms of Service.",
+    "status": "PERMISSION_DENIED",
+    "details": [
+      {
+        "@type": "type.googleapis.com/google.rpc.ErrorInfo",
+        "reason": "TOS_VIOLATION",
+        "domain": "cloudcode-pa.googleapis.com",
+        "metadata": {
+          "appeal_url": "https://forms.gle/REDACTEDAPPEALID"
+        }
+      }
+    ]
+  }
+}

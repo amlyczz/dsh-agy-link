@@ -3,6 +3,7 @@
 // Zero direct HTTP endpoints or spoofed headers — probes run exclusively via
 // the official `agy` CLI binary.
 import { extractHttpsActionUrlFromText } from '../../common/action-url.ts'
+import { isTosRefusalText, isValidationRequiredText } from '../../common/upstream-refusal.ts'
 import { argonSharesGoogleGroup, modelFamilyOf, modelMatches, type FamilyQuotaInfo, type ManagedAccount, type ModelFamily } from '../../common/pool-types.ts'
 import type { WarmupWindowMode } from '../../common/types.ts'
 import { isFamilyCooling } from '../../common/quota-bench.ts'
@@ -455,9 +456,14 @@ export function describeWarmupError(status: number, body: string): WarmupErrorIn
     (parsedActionUrl && !parsedActionUrl.startsWith('https://forms.gle/') && !parsedActionUrl.startsWith('https://support.google.com/') ? parsedActionUrl : undefined) ??
     /"validation_url"\s*:\s*"([^"]+)"/.exec(body)?.[1] ??
     /(https:\/\/accounts\.google\.com\/[^\s"')]+)/.exec(body)?.[1]
-  const terminal =
-    /TOS_VIOLATION|violation of Terms of Service|service has been disabled in this account/i.test(body)
-  const isValidation = !terminal && /VALIDATION_REQUIRED|verify your account/i.test(body)
+  // The refusal itself is read through the shared patterns. The prose banner
+  // ("service has been disabled in this account") stays here WITHOUT the
+  // billing exclusion `looksLikeTosViolation` applies — a known divergence that
+  // test/common/upstream-refusal.test.ts pins on purpose, so it can neither
+  // close nor widen silently. Aligning it is a behaviour change that belongs in
+  // its own commit with a warmup regression test.
+  const terminal = isTosRefusalText(body) || /service has been disabled in this account/i.test(body)
+  const isValidation = !terminal && isValidationRequiredText(body)
   const suffix = appealUrl
     ? ` Appeal: ${appealUrl}`
     : isValidation && validationUrl

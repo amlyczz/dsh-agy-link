@@ -1,0 +1,34 @@
+{
+  "error": {
+    "code": 403,
+    "message": "Verify your account to continue.",
+    "status": "PERMISSION_DENIED",
+    "details": [
+      {
+        "@type": "type.googleapis.com/google.rpc.ErrorInfo",
+        "reason": "VALIDATION_REQUIRED",
+        "domain": "cloudcode-pa.googleapis.com",
+        "metadata": {
+          "validation_error_message": "Verify your account to continue.",
+          "validation_url_link_text": "Verify your account",
+          "validation_url": "https://accounts.google.com/v3/signin/continue?plt=REDACTED&continue=https://developers.google.com%2Fgemini-code-assist%2Fauth%2Fauth_success_gemini&sarp=1&scc=1&flowName=GlifWebSignIn&authuser",
+          "validation_learn_more_link_text": "Learn more",
+          "validation_learn_more_url": "https://support.google.com/accounts?p=al_alert"
+        }
+      },
+      {
+        "@type": "type.googleapis.com/google.rpc.Help",
+        "links": [
+          {
+            "description": "Verify your account",
+            "url": "https://accounts.google.com/v3/signin/continue?plt=REDACTED&continue=https://developers.google.com%2Fgemini-code-assist%2Fauth%2Fauth_success_gemini&sarp=1&scc=1&flowName=GlifWebSignIn&authuser"
+          },
+          {
+            "description": "Learn more",
+            "url": "https://support.google.com/accounts?p=al_alert"
+          }
+        ]
+      }
+    ]
+  }
+}

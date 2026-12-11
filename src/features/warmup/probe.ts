@@ -9,6 +9,7 @@
 // official binary only — never a Node HTTP call, never a spoofed header.
 import type { ManagedAccount } from '../../common/pool-types.ts'
 import { extractAgyQuotaBanner, looksLikeHardRateLimit, type PluginConfig } from '../../common/types.ts'
+import { isValidationRequiredText } from '../../common/upstream-refusal.ts'
 import { acquireCredentialSlot } from '../../host/credential-slot.ts'
 import { StreamJsonParser } from '../../host/parser.ts'
 import type { AccountPoolManager } from '../../host/pool.ts'
@@ -103,7 +104,7 @@ function classifyProbe(account: ManagedAccount, ctx: WarmupProbeContext, cliMode
     return { ok: false, status: 403, error: described.error, durationMs: raw.durationMs, terminal: true }
   }
 
-  if (/VALIDATION_REQUIRED|verify your account/i.test(combinedText)) {
+  if (isValidationRequiredText(combinedText)) {
     ctx.pool.markAuthRequired(account.id, described.error)
     return { ok: false, status: 403, error: described.error, durationMs: raw.durationMs, validationRequired: true }
   }

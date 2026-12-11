@@ -1,6 +1,7 @@
 // Failure classification: AUTH vs NETWORK vs server capacity, and the retry
 // schedule / egress facts the adapter needs to decide whether rotating the
 // account is meaningful.
+import { isTosRefusalText, isValidationRequiredText } from '../upstream-refusal.ts'
 
 /**
  * Authoritative OAuth/token states that genuinely prove a login is dead.
@@ -8,11 +9,15 @@
  * error code must NOT flag an account — that used to produce "needs
  * re-login" false positives which a manual quota refresh immediately
  * disproved.
+ *
+ * The two Google account refusals are read through the shared patterns
+ * (`common/upstream-refusal.ts`) so this predicate can never recognise a
+ * wording the pool flag does not.
  */
 export function isAuthoritativeAuthError(message: string): boolean {
-  return /\b(?:invalid_grant|invalid_client|unauthorized_client|token_revoked|account_disabled|user_disabled|TOS_VIOLATION|VALIDATION_REQUIRED|revoked)\b|token has been expired or revoked|violation of Terms of Service|verify your account|account verification required/i.test(
+  return /\b(?:invalid_grant|invalid_client|unauthorized_client|token_revoked|account_disabled|user_disabled|revoked)\b|token has been expired or revoked/i.test(
     message,
-  )
+  ) || isTosRefusalText(message) || isValidationRequiredText(message)
 }
 
 /**

@@ -29,7 +29,7 @@
 
 `isAuthoritativeAuthError(message)`（`src/common/types/failures.ts`）**仅匹配精确的 OAuth / 账号撤销错误码**：
 
-- 匹配：`invalid_grant`、`invalid_client`、`unauthorized_client`、`token_revoked`、`account_disabled`、`user_disabled`、`token has been expired or revoked`、`TOS_VIOLATION`。
+- 匹配：`invalid_grant`、`invalid_client`、`unauthorized_client`、`token_revoked`、`account_disabled`、`user_disabled`、`token has been expired or revoked`、`TOS_VIOLATION`；以及 Google 账号拒答 `VALIDATION_REQUIRED` / `verify your account` / `account verification required`——这三类拒答的模式统一由 `src/common/upstream-refusal.ts` 定义（见 [quota-and-risk-control.md](quota-and-risk-control.md) §4.2），本判定、`pool-health.ts` 的 `isTerminalAuthError` / `isValidationRequiredAuthError` 与 `diagnostics.ts` 的 `looksLike*` 都只是它的别名，因此不会出现「号池已标记需验证、对话报错却归类成别的东西」的脑裂。
 - **严禁裸匹配宽泛词 `disabled`**：`agy` 运行日志中常含 `auto-update disabled`、`telemetry disabled`、`sandbox disabled`，或普通报错含 `model is disabled`；裸匹配 `/disabled/i` 会短路 `looksLikeAuthVerificationJitter()` 并绕过 `AUTH_CONFIRM_STRIKES = 2` 直接将健康账号打入 `authRequired`！
 - **同秒日志增量读取（`src/host/agy-log.ts`）**：`snapshotAgyLogs()` 记录 `Map<filename, byteOffset>` 而非仅文件名集合；同一秒内多次 `agy` 进程共享同一 `cli-YYYYMMDD_HHMMSS.log` 时，`readAgyRunLogText()` 按字节偏移读取新增尾部，确保 `keyringAuth: timed out` 等网络抖动证据永不丢失（issue #71 深化）。
 - **第三方 MCP 鉴权错误隔离**：stderr 中明确带 MCP 服务前缀的鉴权报错不归因于 Google Antigravity 账号登出。
