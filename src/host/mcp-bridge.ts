@@ -8,7 +8,7 @@
 import { bridgeAllows, projectBridgeTools, INTERNAL_TOOL_NAMES, toolNameBudget } from '../common/bridge-tools.ts'
 import type { PluginConfig } from '../common/types.ts'
 export { toMcpName } from '../common/bridge-tools.ts'
-import type { BridgeStep, StepToolSet } from './bridge-steps.ts'
+import type { BridgeStep } from './bridge-steps.ts'
 import { type BridgeExecutePayload } from './bridge-execute-payload.ts'
 import { type BridgeReadyGate } from './bridge-ready.ts'
 export { createBridgeReadyGate, DEFAULT_BRIDGE_READY_TIMEOUT_MS, type BridgeReadyGate } from './bridge-ready.ts'
@@ -18,7 +18,7 @@ import { basename, dirname, join } from 'node:path'
 import { randomBytes, randomUUID, timingSafeEqual } from 'node:crypto'
 import { readJsonBody } from './read-json-body.ts'
 import { AGY_MCP_EAGER_TOKEN_BUDGET, AGY_MCP_SAFE_TOKEN_BUDGET, prepareMcpTools } from './mcp-schema.ts'
-import { resolveStepSchemas, type PtcStepSchemas } from './mcp-ptc.ts'
+import { hostToolSchemas, resolveStepSchemas, type PtcStepSchemas, type PtcToolsServiceView } from './mcp-ptc.ts'
 import { executeBridgeToolCall } from './mcp-bridge-dispatch.ts'
 import { agyConfigHome, agyMcpConfigPath, applySchemaDoctor, BRIDGE_SERVER_KEY, fallbackMcpServerKey, invalidateToolStateCaches, makeRegistryRestore, matchesBridgeServerKey, mcpRegistryTargets, mcpServerKey, pruneBridgeToolStateCaches, sanitizeShimPath, syncStandaloneSchemaDoctor, writePrivateMcpFile } from './mcp-registry.ts'
 export { agyConfigHome, agyMcpConfigPath, mcpRegistryTargets, mcpServerKey, pruneStaleBridgeToolStateCaches } from './mcp-registry.ts'
@@ -46,12 +46,7 @@ function withToolMetadata(schema: PtcStepSchemas[number], definition: unknown): 
 }
 
 /** Minimal structural view of the DSH tool registry we need. */
-export interface ToolsServiceLike {
-  /**
-   * `scope` is a DSH Agent. Passing it matters for PTC detection: a native
-   * scope has no `run_code` tool, while a PTC scope exposes it.
-   */
-  schemas(scope?: unknown, toolSet?: StepToolSet): PtcStepSchemas
+export interface ToolsServiceLike extends PtcToolsServiceView {
   get?(name: string, scope?: unknown): unknown
   /**
    * DSH 0.2.2+ settles a whole *batch* (`{ calls, signal, agent }`); 0.2.1 took
@@ -150,6 +145,16 @@ async function resolveSessionAgent(
   return agent
 }
 
+function toolPolicy(opts: McpBridgeOptions, svc: ToolsServiceLike) {
+  const scope = opts.scope?.() ?? 'all'
+  const allowlist = opts.allowlist()
+  const allows = bridgeAllows(scope, allowlist)
+  // DSH 0.3 owns the program bindings. A filtered legacy toolSet cannot
+  // restrict those nested calls, so a restricted bridge must omit raw programs.
+  const restrictedRoot = svc.getAll && (scope !== 'all' || allowlist.trim() !== '')
+  return (name: string) => !(restrictedRoot && name === 'run_code') && allows(name)
+}
+
 async function respondWithTools(
   req: IncomingMessage,
   res: ServerResponse,
@@ -169,12 +174,12 @@ async function respondWithTools(
   const requestedKey = req.headers['x-dsh-server-key']
   const serverKey = typeof requestedKey === 'string' && matchesBridgeServerKey(requestedKey, port) ? requestedKey : fallbackMcpServerKey(port)
   const listRawTools = () => {
-    const baseSchemas = step ? resolveStepSchemas(step, svc) : (noStep ? [] : svc.schemas(sessionAgent))
+    const baseSchemas = step ? resolveStepSchemas(step, svc) : (noStep ? [] : hostToolSchemas(svc, sessionAgent))
     const definitions = step?.toolSet.view(step.agent)
     const schemas = projectMcpAskSchemas(baseSchemas.map(schema => withToolMetadata(schema,
       definitions ? definitions.get(schema.name) : svc.get?.(schema.name, sessionAgent),
     )), canDirectAsk(opts), !noStep)
-    const allows = bridgeAllows(opts.scope?.() ?? 'all', opts.allowlist())
+    const allows = toolPolicy(opts, svc)
     return projectBridgeTools(schemas, name => allows(name) && (name !== 'run_code' || !!step), toolNameBudget(serverKey)).map(({ name, tool }) => ({
       name,
       dshName: tool.name,
@@ -219,7 +224,6 @@ async function respondWithTools(
  * may arrive later (optional service): pass a thunk.
  */
 export function startMcpBridge(opts: McpBridgeOptions): Promise<McpBridge> {
-  const toolPolicy = () => bridgeAllows(opts.scope?.() ?? 'all', opts.allowlist())
   const token = randomBytes(24).toString('hex')
   const toolChanges = new ToolChangeHub()
   const routeAliases = createProcessRouteAliases(route => toolChanges.noteChanged(route))
@@ -310,7 +314,7 @@ export function startMcpBridge(opts: McpBridgeOptions): Promise<McpBridge> {
         // mcpToolAllowlist constrains; filtering only /tools would let a
         // (possibly prompt-injected) child POST /call with an arbitrary dshName
         // and reach tools outside the allowlist. Empty allowlist = all allowed.
-        const allows = toolPolicy()
+        const allows = toolPolicy(opts, svc)
         if (!allows(dshName)) {
           audit('denied: bridge scope or allowlist')
           sendJson(res, 403, { error: 'tool not allowed' })
@@ -340,7 +344,7 @@ export function startMcpBridge(opts: McpBridgeOptions): Promise<McpBridge> {
           // token only for a PTC surface: native calls must not carry it (a
           // pre-execute hook treats any parent as a PTC dispatch and then looks
           // for a session-log start that a native call does not have).
-          const isPtc = !step && svc.schemas(agent).some((tool) => tool.name === 'run_code')
+          const isPtc = !step && hostToolSchemas(svc, agent).some((tool) => tool.name === 'run_code')
           if (directAsk !== undefined) {
             const execSignal = step ? AbortSignal.any([controller.signal, step.signal]) : controller.signal
             const agentSessionId = (step?.agent as { session?: { id?: unknown } } | undefined)?.session?.id

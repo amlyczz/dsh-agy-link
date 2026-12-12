@@ -6,7 +6,7 @@ import { stripTypeScriptTypes } from 'node:module'
 import { test } from 'node:test'
 import ts from 'typescript'
 
-import { buildPtcCallProgram, isPtcCollapsedSchemas, resolveBridgeCallTarget, resolveStepSchemas } from '../../src/host/mcp-ptc.ts'
+import { buildPtcCallProgram, hostToolSchemas, isPtcCollapsedSchemas, resolveBridgeCallTarget, resolveStepSchemas } from '../../src/host/mcp-ptc.ts'
 
 const schema = (name: string) => ({ name, description: '', parameters: { type: 'object', properties: {} } })
 
@@ -89,4 +89,23 @@ test('issue #303: buildPtcCallProgram emits top-level-return-free JS/Python comp
   assert.equal(/\breturn\b/.test(pyProg.code), false, 'Python PTC program must not emit a top-level return')
   assert.match(pyProg.code, /json\.loads\(/)
   assert.match(pyProg.code, /inspect/)
+})
+
+test('registry projection keeps the current step and drops new or replaced entries', () => {
+  const active = schema('lookup')
+  const old = schema('edit')
+  const late = schema('late')
+  const toolSet = { view: () => new Map([[active.name, active], [old.name, old]]) }
+  const svc = { getAll: () => [active, schema('edit'), late] }
+  const declared = step({ schemas: [active, old, late], toolSet })
+  assert.deepEqual(resolveStepSchemas(declared, svc), [active])
+  assert.deepEqual(resolveStepSchemas(declared, { getAll: () => [] }), [])
+})
+
+test('registry inspection projects schema fields without exposing host callbacks', () => {
+  const root = { ...schema('read'), execute: () => 'host', internal: 'private' }
+  const agent = {}
+  const registry = { getAll: (scope: unknown) => { assert.equal(scope, agent); return [root] } }
+  assert.deepEqual(hostToolSchemas(registry, agent), [schema('read')])
+  assert.throws(() => hostToolSchemas({}, agent), /no registry or schema reader/)
 })

@@ -5,7 +5,7 @@
 import { randomUUID } from 'node:crypto'
 import type { ServerResponse } from 'node:http'
 import { bridgeExecutePayload, type BridgeExecutePayload } from './bridge-execute-payload.ts'
-import { isStepDisposed, type BridgeStep, type StepToolSet } from './bridge-steps.ts'
+import { isStepDisposed, type BridgeStep } from './bridge-steps.ts'
 import {
   annotateDeferredRetry,
   DEFER_EXECUTE_TOOL_NAME,
@@ -16,6 +16,8 @@ import {
   abortableSleep,
   DEFAULT_PTC_CONFLICT_RETRY_DELAYS_MS,
   extractBridgeContentBlocks,
+  hostToolSchemas,
+  type PtcToolsServiceView,
   isPtcCollapsedSchemas,
   isPtcConflictError,
   isStalePtcToolError,
@@ -25,8 +27,7 @@ import {
 } from './mcp-ptc.ts'
 import { ToolChangeHub, waitForToolChange } from './tool-change-hub.ts'
 
-export interface DispatchToolsService {
-  schemas(scope?: unknown, toolSet?: StepToolSet): Array<{ name: string; description: string; parameters: Record<string, unknown> }>
+export interface DispatchToolsService extends PtcToolsServiceView {
   execute(input: BridgeExecutePayload): Promise<unknown>
 }
 
@@ -122,7 +123,7 @@ export async function executeBridgeToolCall(
       // (issue #304).
       const attemptCallId = attemptIdx === 0 ? cid : 'agy-mcp-' + randomUUID()
       attemptIdx += 1
-      if (!(await refreshStepForCall())) {
+      if (!(await refreshStepForCall()) || (step && svc.getAll && !resolveStepSchemas(step, svc).some(tool => tool.name === targetName))) {
         return { err: new Error('tool unavailable for this session step'), stepUnavailable: true }
       }
       const call = resolveBridgeCallTarget(step, targetName, targetArgs)
@@ -207,7 +208,7 @@ export async function executeBridgeToolCall(
     const deferArgs = isDeferredToolSignal(failSignal, failText) && !currentExecSignal().aborted
       ? resolveDeferActivationArgs({
           targetToolName: dshName,
-          admittedSchemas: step ? resolveStepSchemas(step, svc) : svc.schemas(agent),
+          admittedSchemas: step ? resolveStepSchemas(step, svc) : hostToolSchemas(svc, agent),
           allows,
         })
       : null

@@ -14,6 +14,7 @@ export interface StepToolSet {
  * `ToolStep` (`toolStep`) whose admitted entries are `declarations`.
  */
 export interface StepToolSelection {
+  readonly agent?: object
   readonly declarations: readonly { name: string }[]
 }
 interface AssemblyStep {
@@ -52,6 +53,7 @@ function stepToolsOf(context: {
   const declared = context.toolStep
   const toolStep = declared && Array.isArray(declared.declarations) ? declared : undefined
   const agent = context.agent
+  if (toolStep?.agent && toolStep.agent !== agent) return undefined
   // A transitional host may carry both; keep the 0.2.2 view and still forward
   // the 0.2.3 selection rather than silently dropping one of them.
   if (context.toolSet) {
@@ -355,11 +357,8 @@ export function enterHostStep(
   const runInInitiator = agent !== undefined ? boundaryFor(agents, agent, options.sessionId) : undefined
   const lease = steps.enter(agent, options, runInInitiator, onChange)
   if (!lease) return
-  // Under Programmatic Tool Calling the step's `schemas` list is folded down to
-  // `run_code` alone (issue #271). Passing that through leaves agy blind to the
-  // real toolbox and `/call` admits only `run_code`, so expand it back through
-  // the live tool set for this agent. Non-PTC steps pass their declared list
-  // through untouched.
+  // Legacy PTC folds a view of callable tools. A registry-based host
+  // exposes only the program entry and keeps bindings inside the SDK.
   let bridgeTools: StepSchemas | undefined = options.tools
   if (agent && options.tools && isPtcCollapsedSchemas(options.tools)) {
     const toolsSvc = ctx.get('tools') as PtcToolsServiceView | undefined

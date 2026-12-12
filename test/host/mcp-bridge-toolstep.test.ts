@@ -126,3 +126,83 @@ test('issue #260: a diagnostics assembly (no step selection) still binds nothing
   const lease = enterHostStep(ctxFor(agent), steps, { sessionId: agent.id, signal: ac.signal, tools: [schema('subagent')] })
   assert.equal(lease, undefined, 'an assembly without a step selection must not mint a capability')
 })
+
+test('a registry step cannot be captured for another agent', () => {
+  const steps = new BridgeSteps()
+  const agent = agentFor('local')
+  const signal = new AbortController().signal
+  const toolStep = { agent: agentFor('other'), declarations: [schema('run_code')] }
+  steps.capture({ agent, signal, toolStep })
+  assert.equal(steps.enter(agent, { sessionId: agent.id, signal, tools: [schema('run_code')] }), undefined)
+})
+
+test('a DSH 0.3 PTC bridge lists and executes only the pinned program entry', async () => {
+  const agent = agentFor('registry-ptc')
+  const steps = new BridgeSteps()
+  const signal = new AbortController().signal
+  const root = schema('run_code')
+  const toolStep = { agent, declarations: [root] }
+  const args = { code: 'inspect(await tools.lookup({}))', description: 'look up a value' }
+  steps.capture({ agent, signal, toolStep })
+  const lease = steps.enter(agent, { signal, sessionId: agent.id, tools: [schema('run_code')] })!
+  const route = lease.bind('account')
+  let scope: 'all' | 'host-only' = 'all'
+  let allowlist = ''
+  let current = root
+  let calls = 0
+  const bridge = await startMcpBridge({
+    bridgeScript: BRIDGE_SCRIPT,
+    resolveStep: token => steps.resolve(token),
+    scope: () => scope,
+    allowlist: () => allowlist,
+    tools: () => ({
+      getAll(viewer) {
+        assert.equal(viewer, agent)
+        return [current]
+      },
+      async execute(input) {
+        calls++
+        assert.equal(input.agent, agent)
+        assert.equal(input.toolStep, toolStep)
+        const call = input.calls[0]!
+        assert.equal(call.name, 'run_code')
+        assert.deepEqual(JSON.parse(call.arguments), args)
+        return { results: [{ callId: call.id, result: { text: 'done' } }] }
+      },
+    }),
+  })
+  const headers = { authorization: 'Bearer ' + bridge.token, 'x-dsh-route': route }
+  const list = async () => {
+    const res = await fetch(bridge.url + '/tools', { headers })
+    assert.equal(res.status, 200)
+    const body = await res.json() as { tools: { dshName: string }[] }
+    return body.tools.map(t => t.dshName)
+  }
+  const call = async (name: string) => {
+    const res = await fetch(bridge.url + '/call', {
+      method: 'POST', headers, body: JSON.stringify({ dshName: name, arguments: args }),
+    })
+    await res.text()
+    return res.status
+  }
+  try {
+    assert.deepEqual(await list(), ['run_code'])
+    assert.equal(await call('lookup'), 403)
+    assert.equal(await call('run_code'), 200)
+    scope = 'host-only'
+    assert.deepEqual(await list(), [])
+    assert.equal(await call('run_code'), 403)
+    scope = 'all'
+    allowlist = 'run_code,lookup'
+    assert.deepEqual(await list(), [])
+    assert.equal(await call('run_code'), 403)
+    allowlist = ''
+    current = schema('run_code')
+    assert.deepEqual(await list(), [])
+    assert.equal(await call('run_code'), 403)
+    assert.equal(calls, 1)
+  } finally {
+    lease.close()
+    await bridge.close()
+  }
+})
