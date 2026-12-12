@@ -182,63 +182,69 @@ for (const registry of [true, false]) {
   })
 }
 
-test('a registry replacement after admission waits for the next step and uses its declaration', { timeout: 5000 }, async t => {
-  const agent = agentFor('registry-rebind')
-  const steps = new BridgeSteps()
-  const signal = new AbortController().signal
-  const old = schema('lookup')
-  const replacement = schema('lookup')
-  const enter = (root: typeof old) => {
-    const toolStep = { agent, declarations: [root], declares: (d: { name: string }) => d === root }
-    steps.capture({ agent, signal, toolStep })
-    return steps.enter(agent, { signal, sessionId: agent.id, tools: [schema('lookup')] })!
-  }
-  let root = old
-  const calls: unknown[] = []
-  const lease = enter(old)
-  const route = lease.bind('owner')
-  const stale = steps.resolve(route)!
-  let replaceAfterAdmission = false
-  let changed!: () => void
-  const changedPromise = new Promise<void>(resolve => { changed = resolve })
-  const bridge = await startMcpBridge({
-    bridgeScript: BRIDGE_SCRIPT, resolveStep: token => steps.resolve(token),
-    // The bridge reads policy after the initial schema check, before dispatch.
-    allowlist: () => {
-      if (replaceAfterAdmission) {
-        replaceAfterAdmission = false
-        root = replacement
-        changed()
-      }
-      return ''
-    },
-    callRebindWaitMs: 1000,
-    tools: () => ({
-      getAll(viewer) {
-        assert.equal(viewer, agent)
-        return [root]
+for (const tighten of ['none', 'allowlist', 'scope']) {
+  test(`post-admission registry replacement rechecks live policy (tighten: ${tighten})`, { timeout: 5000 }, async t => {
+    const agent = agentFor('registry-rebind')
+    const steps = new BridgeSteps()
+    const signal = new AbortController().signal
+    const old = schema('bash')
+    const replacement = schema('bash')
+    const enter = (root: typeof old) => {
+      const toolStep = { agent, declarations: [root], declares: (d: { name: string }) => d === root }
+      steps.capture({ agent, signal, toolStep })
+      return steps.enter(agent, { signal, sessionId: agent.id, tools: [schema('bash')] })!
+    }
+    let root = old
+    const calls: unknown[] = []
+    const lease = enter(old)
+    const route = lease.bind('owner')
+    const stale = steps.resolve(route)!
+    let scope: 'all' | 'host-only' = 'all'
+    let allowlist = ''
+    let policyCaptured = false
+    let changed!: () => void
+    const changedPromise = new Promise<void>(resolve => { changed = resolve })
+    const bridge = await startMcpBridge({
+      bridgeScript: BRIDGE_SCRIPT, resolveStep: token => steps.resolve(token),
+      scope: () => scope,
+      // Replace the root as the bridge validates policy after initial schema admission.
+      allowlist: () => {
+        if (policyCaptured && root === old) {
+          root = replacement
+          changed()
+        }
+        policyCaptured = true
+        return allowlist
       },
-      async execute(input) {
-        calls.push(input.toolStep)
-        return { results: [{ callId: input.calls[0]!.id, result: { text: 'ok' } }] }
-      },
-    }),
+      callRebindWaitMs: 1000,
+      tools: () => ({
+        getAll(viewer) {
+          assert.equal(viewer, agent)
+          return [root]
+        },
+        async execute(input) {
+          calls.push(input.toolStep)
+          return { results: [{ callId: input.calls[0]!.id, result: { text: 'ok' } }] }
+        },
+      }),
+    })
+    t.after(async () => { lease.close(); await bridge.close() })
+    const headers = { authorization: 'Bearer ' + bridge.token, 'x-dsh-route': route }
+    const pending = fetch(bridge.url + '/call', { method: 'POST', headers, body: JSON.stringify({ dshName: 'bash' }) })
+    await changedPromise
+    const gap = await fetch(bridge.url + '/tools', { headers })
+    assert.equal(((await gap.json()) as { reason?: string }).reason, 'no-step-binding')
+    assert.equal(calls.length, 0)
+    if (tighten === 'allowlist') allowlist = 'read'
+    if (tighten === 'scope') scope = 'host-only'
+    const next = enter(replacement)
+    assert.equal(stale.signal.aborted, true)
+    assert.equal(next.bind('owner'), route)
+    bridge.noteToolsChanged(route)
+    const response = await pending
+    await response.text()
+    assert.equal(response.status, tighten === 'none' ? 200 : 403)
+    assert.deepEqual(calls, tighten === 'none' ? [steps.resolve(route)?.toolStep] : [])
+    next.close()
   })
-  t.after(async () => { lease.close(); await bridge.close() })
-  const headers = { authorization: 'Bearer ' + bridge.token, 'x-dsh-route': route }
-  replaceAfterAdmission = true
-  const pending = fetch(bridge.url + '/call', { method: 'POST', headers, body: JSON.stringify({ dshName: 'lookup' }) })
-  await changedPromise
-  const gap = await fetch(bridge.url + '/tools', { headers })
-  assert.equal(((await gap.json()) as { reason?: string }).reason, 'no-step-binding')
-  assert.equal(calls.length, 0)
-  const next = enter(replacement)
-  assert.equal(stale.signal.aborted, true)
-  assert.equal(next.bind('owner'), route)
-  bridge.noteToolsChanged(route)
-  const response = await pending
-  await response.text()
-  assert.equal(response.status, 200)
-  assert.deepEqual(calls, [steps.resolve(route)?.toolStep])
-  next.close()
-})
+}

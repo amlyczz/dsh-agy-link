@@ -86,8 +86,9 @@ export function settledToolResult(result: unknown, callId: string): unknown {
 }
 
 function stillAdmitted(step: BridgeStep | undefined, svc: DispatchToolsService, agent: unknown, target: string): boolean {
-  if (!step || (!svc.getAll && !step.toolStep)) return true
-  return step.agent === agent && !step.signal.aborted && resolveStepSchemas(step, svc).some(tool => tool.name === target)
+  if (!step) return true
+  if (step.agent !== agent || step.signal.aborted) return false
+  return (!svc.getAll && !step.toolStep) || resolveStepSchemas(step, svc).some(tool => tool.name === target)
 }
 
 export async function executeBridgeToolCall(
@@ -126,7 +127,7 @@ export async function executeBridgeToolCall(
         await waitForToolChange(toolChanges, res, callRebindWaitMs, opts.route)
         if (!refreshStepForCall()) return { stepUnavailable: true }
       }
-      if (!stillAdmitted(step, svc, agent, targetName)) {
+      if (!allows(dshName) || !allows(targetName) || !stillAdmitted(step, svc, agent, targetName)) {
         return { err: new Error('tool unavailable for this session step'), stepUnavailable: true }
       }
       const call = resolveBridgeCallTarget(step, targetName, targetArgs)
@@ -165,8 +166,9 @@ export async function executeBridgeToolCall(
         await abortableSleep(delayMs, clientSignal)
         continue
       }
+      // A clean lease handoff changes the route object while the old call is still valid.
       const stepStale = resolveBoundStep !== undefined
-        && (isStepDisposed(step) || Boolean(step?.signal.aborted) || resolveBoundStep() !== step)
+        && (isStepDisposed(step) || Boolean(step?.signal.aborted) || resolveBoundStep() === undefined)
       const staleError = stepStale && (
         (attempt.err !== undefined && /unknown tool/i.test(errText))
         || (call.name === 'run_code' && isStalePtcToolError(attempt.settled, errText))

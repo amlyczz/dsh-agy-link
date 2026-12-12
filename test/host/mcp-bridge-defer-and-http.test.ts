@@ -254,3 +254,36 @@ test('mcp-bridge blocks deferred retry when defer_execute_tool is denied or not 
     await bridge.close()
   }
 })
+
+test('revoking a deferred target also stops activation when the loader remains permitted', async t => {
+  const agent = { session: { id: 'policy-change' } }
+  const signal = new AbortController().signal
+  const tools = ['office_read', 'defer_execute_tool'].map(name => ({ name, description: name, parameters: {} }))
+  const steps = new BridgeSteps()
+  steps.capture({ agent, signal, toolSet: { view: () => new Map(tools.map(tool => [tool.name, tool])) } })
+  const lease = steps.enter(agent, { sessionId: agent.session.id, signal, tools })!
+  const route = lease.bind('owner')
+  let allowlist = ''
+  const executed: string[] = []
+  const bridge = await startMcpBridge({
+    bridgeScript: '/unused/bridge.mjs',
+    allowlist: () => allowlist,
+    resolveStep: token => steps.resolve(token),
+    tools: () => ({
+      schemas: () => tools,
+      async execute({ calls }) {
+        executed.push(calls[0]!.name)
+        allowlist = 'defer_execute_tool'
+        return { results: [{ callId: calls[0]!.id, result: { isError: true, text: 'Tool is deferred and not yet loaded' } }] }
+      },
+    }),
+  })
+  t.after(async () => { lease.close(); await bridge.close() })
+  const response = await fetch(bridge.url + '/call', {
+    method: 'POST', headers: { authorization: 'Bearer ' + bridge.token, 'x-dsh-route': route },
+    body: JSON.stringify({ dshName: 'office_read' }),
+  })
+  await response.text()
+  assert.deepEqual(executed, ['office_read'])
+  assert.equal(response.status, 403)
+})

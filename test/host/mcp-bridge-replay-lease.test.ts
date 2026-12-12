@@ -393,3 +393,78 @@ test('issue #304: a handed-off lease closes without asking for a PTC drain', () 
   assert.equal(lease1.close(), false, 'the handed-off lease must not request a drain')
   lease2.close()
 })
+
+test('a clean 0.2.2 PTC handoff never replays a failed downstream operation', async t => {
+  const steps = new BridgeSteps()
+  const agent = { session: { id: 'handoff' } }
+  const signal = new AbortController().signal
+  const entries = new Map([['submit_order', schema('submit_order')]])
+  const enter = () => {
+    steps.capture({ agent, signal, toolSet: { view: () => entries } })
+    return steps.enter(agent, { signal, sessionId: agent.session.id, tools: [schema('run_code')] })!
+  }
+  let lease = enter()
+  const token = lease.bind('account')
+  const before = steps.resolve(token)!
+  let finish!: () => void
+  lease.hold(new Promise<void>(resolve => { finish = resolve }))
+  lease.close()
+  let executions = 0
+  const bridge = await startMcpBridge({
+    bridgeScript: BRIDGE_SCRIPT, allowlist: () => '', resolveStep: key => steps.resolve(key),
+    tools: () => ({
+      schemas: () => [...entries.values()],
+      execute: async ({ calls }) => {
+        executions++
+        if (executions === 1) {
+          lease = enter()
+          assert.equal(lease.bind('account'), token)
+        }
+        return { results: [{ callId: calls[0]!.id, result: { isError: true, text: 'Downstream step: unknown tool after order submit' } }] }
+      },
+    }),
+  })
+  t.after(async () => { finish(); lease.close(); await bridge.close() })
+  const response = await fetch(bridge.url + '/call', {
+    method: 'POST', headers: { authorization: 'Bearer ' + bridge.token, 'x-dsh-route': token },
+    body: JSON.stringify({ dshName: 'submit_order', arguments: {} }),
+  })
+  assert.equal(response.status, 422)
+  assert.match(await response.text(), /after order submit/)
+  assert.notEqual(steps.resolve(token), before)
+  assert.equal(before.signal.aborted, false)
+  assert.equal(before.toolSet.view(agent).size, 1)
+  assert.equal(executions, 1)
+})
+
+test('nested program bindings stay within both the entry and live bridge policies', async t => {
+  const agent = { session: { id: 'nested-policy' } }
+  const signal = new AbortController().signal
+  const steps = new BridgeSteps()
+  const entries = new Map(['read', 'lookup', 'late'].map(name => [name, schema(name)]))
+  steps.capture({ agent, signal, toolSet: { view: () => entries } })
+  const lease = steps.enter(agent, { signal, sessionId: agent.session.id, tools: [schema('run_code')] })!
+  const route = lease.bind('owner')
+  let allowlist = 'run_code,read,lookup'
+  const bindings: string[][] = []
+  const bridge = await startMcpBridge({
+    bridgeScript: BRIDGE_SCRIPT, allowlist: () => allowlist, resolveStep: token => steps.resolve(token),
+    tools: () => ({
+      schemas: () => [schema('run_code')],
+      execute: async ({ calls, toolSet }) => {
+        bindings.push([...toolSet!.view(agent).keys()])
+        allowlist = 'run_code,lookup,late'
+        bindings.push([...toolSet!.view(agent).keys()])
+        return { results: [{ callId: calls[0]!.id, result: { text: 'done' } }] }
+      },
+    }),
+  })
+  t.after(async () => { lease.close(); await bridge.close() })
+  const response = await fetch(bridge.url + '/call', {
+    method: 'POST', headers: { authorization: 'Bearer ' + bridge.token, 'x-dsh-route': route },
+    body: JSON.stringify({ dshName: 'run_code', arguments: { code: 'inspect(0)', description: 'test' } }),
+  })
+  await response.text()
+  assert.equal(response.status, 200)
+  assert.deepEqual(bindings, [['read', 'lookup'], ['lookup']])
+})

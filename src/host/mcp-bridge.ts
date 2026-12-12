@@ -145,6 +145,25 @@ async function resolveSessionAgent(
   return agent
 }
 
+// Keep the request's original ceiling and apply live restrictions at every
+// dispatch, including reads of a legacy program's filtered toolSet.
+function requestPolicy(opts: McpBridgeOptions): (name: string) => boolean {
+  let scope = opts.scope?.() ?? 'all'
+  let allowlist = opts.allowlist()
+  const initial = bridgeAllows(scope, allowlist)
+  let current = initial
+  return name => {
+    const nextScope = opts.scope?.() ?? 'all'
+    const nextList = opts.allowlist()
+    if (scope !== nextScope || allowlist !== nextList) {
+      scope = nextScope
+      allowlist = nextList
+      current = bridgeAllows(scope, allowlist)
+    }
+    return initial(name) && current(name)
+  }
+}
+
 async function respondWithTools(
   req: IncomingMessage,
   res: ServerResponse,
@@ -249,7 +268,9 @@ export function startMcpBridge(opts: McpBridgeOptions): Promise<McpBridge> {
         return respondWithTools(req, res, opts, { resolveBoundStep, rawRoute, toolChanges }, port)
       }
       if (req.method === 'POST' && (url === '/call' || url === '/mcp/call')) {
+        const allows = requestPolicy(opts)
         let step = resolveBoundStep()
+        const originalAgent = step?.agent
         let noStep = !!opts.resolveStep && !step
         const body = await readJsonBody(req, { maxBytes: opts.maxBodyBytes ?? MCP_MAX_BODY_BYTES })
         if (body.tooLarge) {
@@ -288,7 +309,7 @@ export function startMcpBridge(opts: McpBridgeOptions): Promise<McpBridge> {
         }
         const directAsk = dshName === ASK_USER_QUESTION_TOOL_NAME && canDirectAsk(opts) ? opts.userQuestions?.() : undefined
         const stepSchemas = step ? resolveStepSchemas(step, svc) : []
-        if (noStep || (step && directAsk === undefined && !stepSchemas.some(tool => tool.name === dshName))) {
+        if (noStep || (originalAgent && originalAgent !== step?.agent) || (step && directAsk === undefined && !stepSchemas.some(tool => tool.name === dshName))) {
           sendJson(res, 403, { error: 'tool unavailable for this session step' })
           return
         }
@@ -311,7 +332,6 @@ export function startMcpBridge(opts: McpBridgeOptions): Promise<McpBridge> {
         // mcpToolAllowlist constrains; filtering only /tools would let a
         // (possibly prompt-injected) child POST /call with an arbitrary dshName
         // and reach tools outside the allowlist. Empty allowlist = all allowed.
-        const allows = bridgeAllows(opts.scope?.() ?? 'all', opts.allowlist())
         if (!allows(dshName)) {
           audit('denied: bridge scope or allowlist')
           sendJson(res, 403, { error: 'tool not allowed' })
@@ -343,6 +363,7 @@ export function startMcpBridge(opts: McpBridgeOptions): Promise<McpBridge> {
           // for a session-log start that a native call does not have).
           const isPtc = !step && hostToolSchemas(svc, agent).some((tool) => tool.name === 'run_code')
           if (directAsk !== undefined) {
+            if (!allows(dshName)) return sendJson(res, 403, { error: 'tool not allowed' })
             const execSignal = step ? AbortSignal.any([controller.signal, step.signal]) : controller.signal
             const agentSessionId = (step?.agent as { session?: { id?: unknown } } | undefined)?.session?.id
             const waitSessionId = String(req.headers['x-dsh-session'] ?? '') || (typeof agentSessionId === 'string' ? agentSessionId : '')
