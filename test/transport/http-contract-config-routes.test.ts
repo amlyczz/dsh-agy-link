@@ -102,6 +102,21 @@ test('/config is POST-only and validates keys before writing', async () => {
   assert.equal(pickerEvents, 4, 'showOrchestration writes must refresh the model picker')
 })
 
+test('/config accepts and persists the lowQuotaCooldown boolean', async () => {
+  const written: Array<[string, unknown]> = []
+  const s = setup({ setOverride: (key: string, value: unknown) => written.push([key, value]) })
+  const route = s.route('/plugins/agy-link/config')
+  for (const value of [false, true]) {
+    const res = await invoke(route, fakeReq('POST', '/', { key: 'lowQuotaCooldown', value }))
+    assert.equal(res.status(), 200)
+    assert.deepEqual(res.json(), { ok: true, key: 'lowQuotaCooldown', value })
+  }
+  assert.deepEqual(written, [['lowQuotaCooldown', false], ['lowQuotaCooldown', true]])
+  const invalid = await invoke(route, fakeReq('POST', '/', { key: 'lowQuotaCooldown', value: 'off' }))
+  assert.equal(invalid.status(), 400)
+  assert.deepEqual(written, [['lowQuotaCooldown', false], ['lowQuotaCooldown', true]])
+})
+
 test('/config treats malformed and oversized bodies as empty (non-strict read)', async () => {
   const writes: unknown[] = []
   const s = setup({ setOverride: (...args: unknown[]) => writes.push(args) })

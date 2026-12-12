@@ -33,6 +33,7 @@ export function earliestAvailableCountdown(
   family: ModelFamily,
   now = Date.now(),
   model?: string,
+  lowQuotaCooldown = true,
 ): number | null {
   let earliest: number | null = null
   const bump = (at: number | null): void => {
@@ -64,10 +65,10 @@ export function earliestAvailableCountdown(
     }
     const quota = effectiveFamilyQuota(acc, family)
     const clearedAt = effectiveQuotaGateClearedAt(acc, family)
-    if (is5hQuotaBenched(quota, clearedAt, now)) {
+    if (is5hQuotaBenched(quota, clearedAt, now, lowQuotaCooldown)) {
       requireAtLeast(parseFutureReset(quota?.resetTime))
     }
-    if (isWeeklyQuotaBenched(quota, clearedAt, now)) {
+    if (isWeeklyQuotaBenched(quota, clearedAt, now, lowQuotaCooldown)) {
       requireAtLeast(parseFutureReset(quota?.weeklyResetTime))
     }
     if (!indefiniteBlock && accountUnblockAt !== null) bump(accountUnblockAt)

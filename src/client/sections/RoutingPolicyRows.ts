@@ -188,6 +188,15 @@ export function renderRoutingScheduleRows(p: RoutingScheduleRowsProps): unknown[
 			}),
 			renderBoolConfigRow({
 				t,
+				title: t('config.lowQuotaCooldown'),
+				desc: t('config.lowQuotaCooldownDesc'),
+				cfgKey: 'lowQuotaCooldown',
+				value: status.lowQuotaCooldown !== false,
+				loadingAction,
+				setCfg,
+			}),
+			renderBoolConfigRow({
+				t,
 				title: t('config.autoWarmup'),
 				desc: t('config.autoWarmupDesc'),
 				cfgKey: 'autoWarmup',

@@ -435,6 +435,12 @@ export interface PluginConfig {
   autoCompactOverride: string
   /** Global AI Credits overage toggle synced to `settings.json` (`useG1Credits`). */
   useG1Credits: boolean
+  /**
+   * Proactively cool down / bench a model family when cached 5h quota <= 10%
+   * or weekly quota <= 5% (default: true). Disable to keep using the account
+   * until an actual upstream 429 occurs.
+   */
+  lowQuotaCooldown: boolean
   /** Primary auth backend: Google Pool, Pool + Key Fallback, or Gemini API Key only. */
   authMode: AuthMode
   /** Fallback order inside `pool_fallback` mode (`credits_then_key` vs `key_then_credits`). */

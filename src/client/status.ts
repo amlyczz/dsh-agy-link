@@ -110,6 +110,7 @@ export interface StatusPayload {
 	/** Model ids ticked in the settings panel; empty means "show everything". */
 	selectedModels?: readonly string[];
 	autoWarmup?: boolean;
+	lowQuotaCooldown?: boolean;
 	warmupModels?: readonly string[];
 	warmupWindows?: 'weekly' | '5h' | 'both';
 	warmupMaxProbesPerRun?: number;

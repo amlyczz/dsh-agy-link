@@ -65,7 +65,7 @@ test('the env var a documented key names is the one the config reader consults',
   // Spot-check the mapping for the keys this test can see, using the reader's
   // own precedence contract: DSH_AGY_<SCREAMING_SNAKE> overrides <camelCase>.
   const envNames = new Set(documentedRows().map((r) => r.env))
-  for (const expected of ['DSH_AGY_RESPECT_EXTERNAL_SIGN_IN', 'DSH_AGY_MAC_FILE_AUTH_ONLY']) {
+  for (const expected of ['DSH_AGY_RESPECT_EXTERNAL_SIGN_IN', 'DSH_AGY_MAC_FILE_AUTH_ONLY', 'DSH_AGY_LOW_QUOTA_COOLDOWN']) {
     assert.ok(envNames.has(expected), `${expected} must stay documented`)
   }
 })

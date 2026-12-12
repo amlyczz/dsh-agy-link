@@ -151,6 +151,7 @@ function handleStatus(services: HostServices, req: unknown, res: unknown): void 
           poolSelectionPolicy: cfg.poolSelectionPolicy,
           credentialOrder: cfg.credentialOrder,
           useG1Credits: cfg.useG1Credits,
+          lowQuotaCooldown: cfg.lowQuotaCooldown,
           autoCompactOverride: cfg.autoCompactOverride,
           geminiBaseUrl: safeGeminiBaseUrl,
           geminiApiKey: {

@@ -190,6 +190,8 @@ export const zh = {
   'config.warmupModelsPlaceholder': '如 gemini-4-hydrogen, claude-sonnet-5-5',
   'config.warmupMaxProbes': '单轮探针上限',
   'config.warmupMaxProbesDesc': '一次预热最多发多少条 CLI 探针（0 = 不限）；超出上限的账号本轮跳过、下次再来',
+  'config.lowQuotaCooldown': '低额度自动预冷却',
+  'config.lowQuotaCooldownDesc': '默认开启。5 小时额度 ≤ 10% 或周额度 ≤ 5% 时提前冷却并切号；关闭后不再提前冷却，持续使用至真实 429 再切号',
   'config.autoWarmup': '7天周配额自动预热',
   'config.autoWarmupDesc': '可激活时按族自动探活（周窗口 1 次/周，5h 约每 4h 1 次；账号间 30–120s 间隔）',
   'config.autoTranslate': '自动翻译',

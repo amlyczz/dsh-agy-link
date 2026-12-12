@@ -53,8 +53,9 @@ export function is5hQuotaBenched(
   quota: FamilyQuotaInfo | undefined,
   clearedAt: number | undefined,
   now: number,
+  lowQuotaCooldown = true,
 ): boolean {
-  if (!quota) return false
+  if (!lowQuotaCooldown || !quota) return false
   if (clearedAt !== undefined && (quota.updatedAt ?? 0) <= clearedAt) return false
   return isWindowBenched(quota.remainingFraction, quota.resetTime, LOW_QUOTA_5H, now)
 }
@@ -64,8 +65,9 @@ export function isWeeklyQuotaBenched(
   quota: FamilyQuotaInfo | undefined,
   clearedAt: number | undefined,
   now: number,
+  lowQuotaCooldown = true,
 ): boolean {
-  if (!quota) return false
+  if (!lowQuotaCooldown || !quota) return false
   if (clearedAt !== undefined && (quota.updatedAt ?? 0) <= clearedAt) return false
   return isWindowBenched(quota.weeklyFraction, quota.weeklyResetTime, LOW_QUOTA_WEEKLY, now)
 }
@@ -87,11 +89,18 @@ export function effectiveQuotaGateClearedAt(acc: ManagedAccount, family: ModelFa
  * `updatedAt` of the snapshot it overrode; the gate stays off only while the
  * cached row is no newer than that stamp, so a fresh poll always re-arms it.
  */
-export function isQuotaBenched(acc: ManagedAccount, family: ModelFamily, now: number, model?: string): boolean {
+export function isQuotaBenched(
+  acc: ManagedAccount,
+  family: ModelFamily,
+  now: number,
+  model?: string,
+  lowQuotaCooldown = true,
+): boolean {
+  if (!lowQuotaCooldown) return false
   const quota = effectiveFamilyQuota(acc, family)
   if (!quota) return false
   const clearedAt = effectiveQuotaGateClearedAt(acc, family)
-  if (is5hQuotaBenched(quota, clearedAt, now) || isWeeklyQuotaBenched(quota, clearedAt, now)) return true
+  if (is5hQuotaBenched(quota, clearedAt, now, lowQuotaCooldown) || isWeeklyQuotaBenched(quota, clearedAt, now, lowQuotaCooldown)) return true
   if (!model || model.trim() === '' || !Array.isArray(quota.models)) return false
   if (clearedAt !== undefined && (quota.updatedAt ?? 0) <= clearedAt) return false
   const matched = quota.models.filter((m) => modelMatches(model, m.modelId))
@@ -111,8 +120,8 @@ export function accountHasActiveCooldown(acc: ManagedAccount, now: number): bool
  * not Argon-benched (unknown ≠ drained) — a drained Gemini pool must never
  * bench Argon, because the two are separate quota books.
  */
-export function accountHasQuotaBench(acc: ManagedAccount, now: number): boolean {
-  return QUOTA_FAMILIES.some((fam) => isQuotaBenched(acc, fam, now))
+export function accountHasQuotaBench(acc: ManagedAccount, now: number, lowQuotaCooldown = true): boolean {
+  return QUOTA_FAMILIES.some((fam) => isQuotaBenched(acc, fam, now, undefined, lowQuotaCooldown))
 }
 
 /** True when a family has an active local 429 cooldown timer on this account. */
@@ -126,8 +135,8 @@ export function isFamilyInCooldown(acc: ManagedAccount, family: ModelFamily, now
  * currently cooling (either via an active 429 cooldown timer or proactive
  * low-quota benching).
  */
-export function isFamilyCooling(acc: ManagedAccount, family: ModelFamily, now: number): boolean {
-  return isFamilyInCooldown(acc, family, now) || isQuotaBenched(acc, family, now)
+export function isFamilyCooling(acc: ManagedAccount, family: ModelFamily, now: number, lowQuotaCooldown = true): boolean {
+  return isFamilyInCooldown(acc, family, now) || isQuotaBenched(acc, family, now, undefined, lowQuotaCooldown)
 }
 
 /** Known quota families explicitly tracked on this account. */
@@ -147,18 +156,18 @@ export function accountKnownFamilies(acc: ManagedAccount): QuotaFamily[] {
 }
 
 /** Families on this account that are currently cooling. */
-export function accountCoolingFamilies(acc: ManagedAccount, now: number): QuotaFamily[] {
-  return accountKnownFamilies(acc).filter((fam) => isFamilyCooling(acc, fam, now))
+export function accountCoolingFamilies(acc: ManagedAccount, now: number, lowQuotaCooldown = true): QuotaFamily[] {
+  return accountKnownFamilies(acc).filter((fam) => isFamilyCooling(acc, fam, now, lowQuotaCooldown))
 }
 
 /**
  * True only when every known family on the account is cooling (drives the
  * account-level amber indicator dot without punishing healthy families).
  */
-export function isAccountFullyCooling(acc: ManagedAccount, now: number): boolean {
+export function isAccountFullyCooling(acc: ManagedAccount, now: number, lowQuotaCooldown = true): boolean {
   const known = accountKnownFamilies(acc)
   if (known.length === 0) return accountHasActiveCooldown(acc, now)
-  return known.every((fam) => isFamilyCooling(acc, fam, now))
+  return known.every((fam) => isFamilyCooling(acc, fam, now, lowQuotaCooldown))
 }
 
 /**

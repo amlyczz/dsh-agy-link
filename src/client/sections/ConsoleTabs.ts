@@ -233,6 +233,7 @@ function renderAccountsTab(p: ConsoleTabsProps): unknown {
 		),
 		h(AccountsPanel, {
 			t, pool, accounts, accountModels: p.accountModels, loadingAction,
+			lowQuotaCooldown: status.lowQuotaCooldown !== false,
 			quotaRefreshing: status.quotaRefreshing ?? [],
 			warmupState: status.warmupState ?? null,
 			proxyInputs: p.proxyInputs, setProxyInputs: p.setProxyInputs,

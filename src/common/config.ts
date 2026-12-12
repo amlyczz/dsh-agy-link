@@ -275,7 +275,7 @@ export function resolveConfig(
     scheduleReleaseSeconds: asNum(get('scheduleReleaseSeconds')) ?? base.scheduleReleaseSeconds,
     builtInMediaPreviewOnly: asBool(get('builtInMediaPreviewOnly')) ?? base.builtInMediaPreviewOnly, enhanceMediaLinks: asBool(get('enhanceMediaLinks')) ?? base.enhanceMediaLinks,
     autoCompactOverride: asAutoCompactOverride(get('autoCompactOverride')) ?? base.autoCompactOverride,
-    useG1Credits: asBool(get('useG1Credits')) ?? base.useG1Credits,
+    useG1Credits: asBool(get('useG1Credits')) ?? base.useG1Credits, lowQuotaCooldown: asBool(get('lowQuotaCooldown')) ?? base.lowQuotaCooldown,
     authMode: asAuthMode(get('authMode')) ?? base.authMode,
     poolFallbackOrder: asPoolFallbackOrder(get('poolFallbackOrder')) ?? base.poolFallbackOrder,
     poolSelectionPolicy: asPoolSelectionPolicy(get('poolSelectionPolicy')) ?? base.poolSelectionPolicy,
@@ -573,7 +573,7 @@ export function resolveConfig(
   if (env.DSH_AGY_AUTO_COMPACT_OVERRIDE !== undefined) {
     cfg.autoCompactOverride = asAutoCompactOverride(env.DSH_AGY_AUTO_COMPACT_OVERRIDE) ?? cfg.autoCompactOverride
   }
-  if (env.DSH_AGY_USE_G1_CREDITS !== undefined) cfg.useG1Credits = asBool(env.DSH_AGY_USE_G1_CREDITS) ?? cfg.useG1Credits
+  if (env.DSH_AGY_USE_G1_CREDITS !== undefined) cfg.useG1Credits = asBool(env.DSH_AGY_USE_G1_CREDITS) ?? cfg.useG1Credits; if (env.DSH_AGY_LOW_QUOTA_COOLDOWN !== undefined) cfg.lowQuotaCooldown = asBool(env.DSH_AGY_LOW_QUOTA_COOLDOWN) ?? cfg.lowQuotaCooldown
   if (env.DSH_AGY_AUTH_MODE !== undefined) cfg.authMode = asAuthMode(env.DSH_AGY_AUTH_MODE) ?? cfg.authMode
   if (env.DSH_AGY_POOL_FALLBACK_ORDER !== undefined) cfg.poolFallbackOrder = asPoolFallbackOrder(env.DSH_AGY_POOL_FALLBACK_ORDER) ?? cfg.poolFallbackOrder
   if (env.DSH_AGY_POOL_SELECTION_POLICY !== undefined) cfg.poolSelectionPolicy = asPoolSelectionPolicy(env.DSH_AGY_POOL_SELECTION_POLICY) ?? cfg.poolSelectionPolicy

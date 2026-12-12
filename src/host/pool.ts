@@ -87,10 +87,11 @@ export class AccountPoolManager {
   /** Callback fired whenever durable pool state changes (wakes waiting dispatches). */
   onChange?: () => void
   private policyGetter: () => PoolSelectionPolicy = () => 'expiry_first'
+  private lowQuotaCooldownGetter: () => boolean = () => true
 
-  setPolicyGetter(getter: () => PoolSelectionPolicy): void {
-    this.policyGetter = getter
-  }
+  setPolicyGetter(getter: () => PoolSelectionPolicy): void { this.policyGetter = getter }
+  setLowQuotaCooldownGetter(getter: () => boolean): void { this.lowQuotaCooldownGetter = getter }
+  isLowQuotaCooldownEnabled(): boolean { return this.lowQuotaCooldownGetter() }
 
   setCatalog(catalog: {
     get(accountId?: string): { models?: readonly { id: string }[]; source?: string }
@@ -329,12 +330,12 @@ export class AccountPoolManager {
     now = Date.now(),
     model?: string,
   ): AccountIneligibilityReason | null {
-    return explainIneligibility(acc, family, now, this, model)
+    return explainIneligibility(acc, family, now, this, model, this.lowQuotaCooldownGetter())
   }
 
   /** Check whether an account is eligible to serve requests for the given family. */
   isAccountEligible(acc: ManagedAccount, family: ModelFamily, now = Date.now()): boolean {
-    return isAccountEligible(acc, family, now, this)
+    return isAccountEligible(acc, family, now, this, undefined, this.lowQuotaCooldownGetter())
   }
 
   /** Check whether an account is eligible to serve requests for the given family and model. */
@@ -391,7 +392,7 @@ export class AccountPoolManager {
     // (a snapshot the user already overrode never rotates the pool).
     const now = Date.now()
     reconcileCooldownsFromQuota(acc, prevQuotas, quotas, now)
-    for (const famKey of freshlyExhaustedFamilies(acc, quotas, now)) {
+    for (const famKey of freshlyExhaustedFamilies(acc, quotas, now, this.lowQuotaCooldownGetter())) {
       const famPinned = this.data.activeAccountIds?.[famKey]
       const usesGoogleFallback = famKey === 'google' || (famKey === 'argon' && argonSharesGoogleGroup(acc))
       if (famPinned === id || (famPinned === undefined && usesGoogleFallback && this.data.lastActiveAccountId === id)) {
@@ -539,7 +540,7 @@ export class AccountPoolManager {
     const candidates = this.data.accounts.filter(
       (acc) =>
         this.isAccountEligibleForModel(acc, family, model, now) &&
-        (quotaModel === undefined || quotaModel === '' || isModelQuotaClear(acc, family, quotaModel, now)),
+        (quotaModel === undefined || quotaModel === '' || isModelQuotaClear(acc, family, quotaModel, now, this.lowQuotaCooldownGetter())),
     )
     if (candidates.length === 0) return null
     const policy = this.policyGetter()
@@ -587,6 +588,6 @@ export class AccountPoolManager {
 
   /** Earliest moment ANY enabled account can serve `family` again. */
   getEarliestAvailableCountdown(family: ModelFamily): number | null {
-    return earliestAvailableCountdown(this.data.accounts, family)
+    return earliestAvailableCountdown(this.data.accounts, family, Date.now(), undefined, this.lowQuotaCooldownGetter())
   }
 }

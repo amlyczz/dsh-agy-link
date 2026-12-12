@@ -23,7 +23,9 @@ export function freshlyExhaustedFamilies(
   acc: Pick<ManagedAccount, 'quotaGateClearedAt'> & Partial<Pick<ManagedAccount, 'quotas'>>,
   quotas: Partial<Record<ModelFamily, FamilyQuotaInfo>>,
   now: number,
+  lowQuotaCooldown = true,
 ): ModelFamily[] {
+  if (!lowQuotaCooldown) return []
   const out: ModelFamily[] = []
   for (const [famKey, info] of Object.entries(quotas) as [ModelFamily, FamilyQuotaInfo][]) {
     if (!info) continue

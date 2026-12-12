@@ -74,8 +74,9 @@ export function resolveBadgeReadout(input: {
   view: SessionView | null
   sessionScoped: boolean
   now: number
+  lowQuotaCooldown?: boolean
 }): BadgeReadout {
-  const { pool, accounts, view, sessionScoped, now } = input
+  const { pool, accounts, view, sessionScoped, now, lowQuotaCooldown = true } = input
   if (view !== null) {
     const account = view.accountId === null ? undefined : accounts.find((a) => a.id === view.accountId)
     return {
@@ -123,7 +124,7 @@ export function resolveBadgeReadout(input: {
     model: '',
     source: 'legacy',
     eligible: account.enabled === true && !isAccountCriticalAuth(account),
-    cooling: isFamilyCooling(account, 'google', now),
+    cooling: isFamilyCooling(account, 'google', now, lowQuotaCooldown),
     stale: false,
   }
 }
@@ -157,7 +158,7 @@ function HeaderBadge({ hostId, sessionId, t }: { hostId: string; sessionId: stri
 	const realSubItems = subItems.filter(isRealSubagentItem);
 	const accounts = pool?.accounts ?? [];
 	const now = Date.now();
-	const readout = resolveBadgeReadout({ pool, accounts, view, sessionScoped: sessionId !== '', now });
+	const readout = resolveBadgeReadout({ pool, accounts, view, sessionScoped: sessionId !== '', now, lowQuotaCooldown: status?.lowQuotaCooldown !== false });
 	const activeAcc = readout.account;
 	const activeAuthRequired = activeAcc ? isAccountCriticalAuth(activeAcc) : false;
 	const health = resolveConsoleHealth(status, now);

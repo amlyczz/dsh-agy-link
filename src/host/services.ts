@@ -135,6 +135,7 @@ function wirePoolAndAccountRuntime(opts: {
   const pool = new AccountPoolManager()
   const geminiKeys = new GeminiKeyPoolManager()
   pool.setPolicyGetter(() => getConfig().poolSelectionPolicy)
+  pool.setLowQuotaCooldownGetter(() => getConfig().lowQuotaCooldown)
   pool.onChange = () => routingBus.notify()
   geminiKeys.onChange = () => routingBus.notify()
   setGeminiApiKeyReader(readGeminiApiKey)

@@ -251,6 +251,8 @@ export function createImageAdapter(
   catalog: ModelCatalog = createImageCatalog(cfg),
   pool: AccountPoolManager = new AccountPoolManager(),
 ): AgyAdapter {
+  pool.setPolicyGetter(() => cfg.poolSelectionPolicy)
+  pool.setLowQuotaCooldownGetter(() => cfg.lowQuotaCooldown)
   return new AgyAdapter({
     getConfig: () => cfg,
     // Image generation never needs the model picker; hydrating the disk cache

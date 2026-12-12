@@ -32,11 +32,12 @@ export function renderCollapsedHints(opts: {
 	hasOpenAi: boolean;
 	isExpanded: boolean;
 	now: number;
+	lowQuotaCooldown?: boolean;
 }): unknown[] {
-	const { t, acc, hasClaude, hasOpenAi, isExpanded, now } = opts;
+	const { t, acc, hasClaude, hasOpenAi, isExpanded, now, lowQuotaCooldown = true } = opts;
 	if (isExpanded) return [];
 	const collapsed = (['anthropic', 'openai'] as const).filter((f) => (f === 'anthropic' ? hasClaude : hasOpenAi));
-	const cooling = collapsed.filter((f) => isFamilyCooling(acc, f, now)).map((f) => FAMILY_DISPLAY_NAME[f]);
+	const cooling = collapsed.filter((f) => isFamilyCooling(acc, f, now, lowQuotaCooldown)).map((f) => FAMILY_DISPLAY_NAME[f]);
 	return cooling.length > 0
 		? [h('span', { key: 'c-cool', style: { color: 'var(--agy-status-warn, #f59e0b)', fontWeight: 700 } }, t('account.collapsedCoolingHint', { families: cooling.join(', ') }))]
 		: [];

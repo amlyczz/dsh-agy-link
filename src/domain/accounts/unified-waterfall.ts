@@ -111,9 +111,10 @@ function isUnifiedOAuthEligible(
     ? input.poolSource.explainIneligibility(acc, input.family, now, input.model)
     : typeof input.poolSource?.isAccountEligible === 'function'
       ? (input.poolSource.isAccountEligible(acc, input.family) ? null : 'cooldown')
-      : explainIneligibility(acc, input.family, now, input.poolSource, input.model)
+      : explainIneligibility(acc, input.family, now, input.poolSource, input.model, input.poolSource?.isLowQuotaCooldownEnabled?.() ?? true)
   if (reason !== null) return false
-  return quotaModel === '' || isModelQuotaClear(acc, input.family, quotaModel, now)
+  const lqCooldown = input.poolSource?.isLowQuotaCooldownEnabled?.() ?? true
+  return quotaModel === '' || isModelQuotaClear(acc, input.family, quotaModel, now, lqCooldown)
 }
 
 /**
