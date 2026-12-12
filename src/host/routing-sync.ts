@@ -2,6 +2,7 @@
 // when routing-relevant config keys change.
 import { extractKeyIdsFromUnified, extractOAuthIdsFromUnified } from '../common/credential-order.ts'
 import { GEMINI_KEY_ACCOUNT_ID } from '../common/pool-types.ts'
+import { setLowQuotaCooldownEnabled } from '../common/quota-bench.ts'
 import { ensureGeminiKeyHome } from './gemini-key-store.ts'
 import type { HostServices } from './services.ts'
 
@@ -45,6 +46,12 @@ export function handleRoutingConfigChange(services: HostServices, key: string, v
   }
   if (key === 'geminiBaseUrl') {
     services.acpPool?.evictGeminiKeys?.(false)
+    services.routingBus?.notify()
+    return
+  }
+  if (key === 'lowQuotaCooldown') {
+    setLowQuotaCooldownEnabled(value !== false)
+    services.notifyPicker()
     services.routingBus?.notify()
     return
   }

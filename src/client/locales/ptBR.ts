@@ -190,6 +190,8 @@ export const ptBR: AgyDictionary = {
   'config.warmupModelsPlaceholder': 'ex.: gemini-4-hydrogen, claude-sonnet-5-5',
   'config.warmupMaxProbes': 'Sondas por execução',
   'config.warmupMaxProbesDesc': 'Limite de sondas CLI por execução (0 = ilimitado); contas além do limite são ignoradas nesta rodada',
+  'config.lowQuotaCooldown': 'Resfriamento proativo de cota baixa',
+  'config.lowQuotaCooldownDesc': 'Ativado por padrão. Entra em resfriamento e alterna a conta quando a cota de 5h <= 10% ou semanal <= 5%. Desative para continuar usando até ocorrer um 429 real',
   'config.autoWarmup': 'Pré-aquecimento automático de 7 dias',
   'config.autoWarmupDesc': 'Sonda uma vez quando uma janela de cota fica ativável (por família: no máx. 1/semana na janela semanal, ~a cada 4h no modo 5h; contas espaçadas 30–120s)',
   'config.autoTranslate': 'Tradução automática',

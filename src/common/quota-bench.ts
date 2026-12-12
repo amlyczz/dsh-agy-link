@@ -19,6 +19,18 @@ import { isAuthoritativeAuthError, looksLikeValidationRequired } from './types.t
 export const LOW_QUOTA_5H = 0.10
 export const LOW_QUOTA_WEEKLY = 0.05
 
+let lowQuotaCooldownEnabled = true
+
+/** Toggle proactive low-quota benching (5h <= 10% / weekly <= 5%) without affecting real 429 cooldowns. */
+export function setLowQuotaCooldownEnabled(enabled: boolean): void {
+  lowQuotaCooldownEnabled = enabled === true
+}
+
+/** True when proactive low-quota benching is active (default: true). */
+export function isLowQuotaCooldownEnabled(): boolean {
+  return lowQuotaCooldownEnabled
+}
+
 export type QuotaFamily = 'google' | 'argon' | 'anthropic' | 'openai'
 
 /** Ordered quota families tracked on an account card. */
@@ -54,7 +66,7 @@ export function is5hQuotaBenched(
   clearedAt: number | undefined,
   now: number,
 ): boolean {
-  if (!quota) return false
+  if (!lowQuotaCooldownEnabled || !quota) return false
   if (clearedAt !== undefined && (quota.updatedAt ?? 0) <= clearedAt) return false
   return isWindowBenched(quota.remainingFraction, quota.resetTime, LOW_QUOTA_5H, now)
 }
@@ -65,7 +77,7 @@ export function isWeeklyQuotaBenched(
   clearedAt: number | undefined,
   now: number,
 ): boolean {
-  if (!quota) return false
+  if (!lowQuotaCooldownEnabled || !quota) return false
   if (clearedAt !== undefined && (quota.updatedAt ?? 0) <= clearedAt) return false
   return isWindowBenched(quota.weeklyFraction, quota.weeklyResetTime, LOW_QUOTA_WEEKLY, now)
 }
@@ -88,6 +100,7 @@ export function effectiveQuotaGateClearedAt(acc: ManagedAccount, family: ModelFa
  * cached row is no newer than that stamp, so a fresh poll always re-arms it.
  */
 export function isQuotaBenched(acc: ManagedAccount, family: ModelFamily, now: number, model?: string): boolean {
+  if (!lowQuotaCooldownEnabled) return false
   const quota = effectiveFamilyQuota(acc, family)
   if (!quota) return false
   const clearedAt = effectiveQuotaGateClearedAt(acc, family)
