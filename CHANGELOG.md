@@ -1,5 +1,15 @@
 # Changelog
 
+## 0.6.161 (2026-12-12)
+
+### English
+
+- **Fix(MCP): support DSH 0.3 root registries while keeping PTC and recursive-tool boundaries fail-closed (PR #347, thanks @ZhangjiaxinGZS).** DSH 0.3 exposes root tools through `getAll(agent)` instead of `ToolsService.schemas`. Discovery and dispatch now intersect live root definitions with the exact step declarations, honor `toolStep.declares()` identity on replacement, preserve active handoffs, and recheck the request's original scope/allowlist ceiling at dispatch, retry and deferred activation. Raw `run_code` is omitted and rejected whenever `toolStep` or a root registry is present, preventing nested SDK calls from bypassing the `agy_ask` / `agy_tool` / `agy_image` denylist; DSH 0.2.2 retains its filtered `toolSet` path. Prompt routing uses the same projected catalog, and an offline DSH 0.3 native/PTC integration probe is included.
+
+### 中文
+
+- **修复(MCP)：支持 DSH 0.3 根工具注册表，同时让 PTC 与递归工具边界保持失败关闭（PR #347，感谢 @ZhangjiaxinGZS）。** DSH 0.3 通过 `getAll(agent)` 暴露根工具，不再使用 `ToolsService.schemas`。现在发现与执行会把实时根定义与当前步骤声明求交，在替换时依据 `toolStep.declares()` 校验声明身份，保留活跃接管，并在执行、重试与延迟激活时重新检查请求最初的 scope/allowlist 上限。只要存在 `toolStep` 或根注册表，就会隐藏并拒绝原始 `run_code`，防止嵌套 SDK 调用绕过 `agy_ask` / `agy_tool` / `agy_image` 黑名单；DSH 0.2.2 继续使用过滤后的 `toolSet` 路径。提示路由使用同一投影目录，并新增离线 DSH 0.3 native/PTC 集成探针。
+
 ## 0.6.160 (2026-12-12)
 
 ### English
