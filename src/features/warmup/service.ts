@@ -303,6 +303,7 @@ export class WarmupService {
         historyEntries: this.history.entriesSnapshot(),
         outcomes: this.lastAccountOutcomes,
         catalogModelsFor: (id) => this.discoveredCatalogModels(id),
+        lowQuotaCooldown: this.config().lowQuotaCooldown,
       }),
     }
   }
@@ -351,7 +352,7 @@ export class WarmupService {
       }
       if (options.model) {
         const fam = modelFamilyOf(options.model)
-        if (!options.force && isFamilyCooling(account, fam, now)) {
+        if (!options.force && isFamilyCooling(account, fam, now, this.config().lowQuotaCooldown)) {
           results = [skippedWarmupResult(account, options.model, `${fam} family is cooling down`)]
           return results
         }
@@ -387,6 +388,7 @@ export class WarmupService {
         isCoolingDown: (key, cooldownMs) => this.history.checkCooldown(key, cooldownMs, now),
         lastRecordedAt: (key) => this.history.lastRecordedAt(key),
         hasModelSpecificPark: (id, fam) => this.history.hasPrefix(`${id}:${fam}:parked:`),
+        lowQuotaCooldown: cfg.lowQuotaCooldown,
       })
       if (plan.kind === 'skip') {
         results = [skippedWarmupResult(account, plan.model, plan.reason, true)]
@@ -440,6 +442,7 @@ export class WarmupService {
       isCoolingDown: (key, cooldownMs) => this.history.checkCooldown(key, cooldownMs, now),
       lastRecordedAt: (key) => this.history.lastRecordedAt(key),
       hasModelSpecificPark: (id, fam) => this.history.hasPrefix(`${id}:${fam}:parked:`),
+      lowQuotaCooldown: cfg.lowQuotaCooldown,
     })
     return plan.kind === 'targets' && plan.targets.length > 0
   }

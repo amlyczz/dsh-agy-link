@@ -4,7 +4,6 @@
 // no overlap guard, and let a slow stale response overwrite a newer one.
 
 import type { AccountPoolData } from '../common/pool-types.ts';
-import { setLowQuotaCooldownEnabled } from '../common/quota-bench.ts';
 import type { AuthMode, GeminiKeyPoolView, PoolFallbackOrder, PoolSelectionPolicy } from '../common/routing-types.ts';
 import type { WarmupStatusSnapshot } from '../common/warmup-types.ts';
 import { base, win, timedSignal, STATUS_TIMEOUT_MS } from './api.ts';
@@ -168,7 +167,6 @@ function loadInitialStatusCache(): StatusPayload | null {
 let statusCache: StatusPayload | null = loadInitialStatusCache();
 setBuiltInMediaPreviewOnly(statusCache?.builtInMediaPreviewOnly === true);
 setEnhanceMediaLinks(statusCache?.enhanceMediaLinks !== false);
-setLowQuotaCooldownEnabled(statusCache?.lowQuotaCooldown !== false);
 let lastEtag: string | null = null;
 let lastPublishedEtag: string | null = null;
 let lastPublishedJson: string | null = null;
@@ -339,7 +337,6 @@ function publishStatus(st: StatusPayload, etag: string | null = null, preSeriali
 	lastPublishedJson = comparable;
 	setBuiltInMediaPreviewOnly(st.builtInMediaPreviewOnly === true);
 	setEnhanceMediaLinks(st.enhanceMediaLinks !== false);
-	setLowQuotaCooldownEnabled(st.lowQuotaCooldown !== false);
 	if (persistable !== null) {
 		schedulePersistStatus(persistable);
 	}

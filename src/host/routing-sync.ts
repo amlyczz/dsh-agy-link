@@ -2,7 +2,6 @@
 // when routing-relevant config keys change.
 import { extractKeyIdsFromUnified, extractOAuthIdsFromUnified } from '../common/credential-order.ts'
 import { GEMINI_KEY_ACCOUNT_ID } from '../common/pool-types.ts'
-import { setLowQuotaCooldownEnabled } from '../common/quota-bench.ts'
 import { ensureGeminiKeyHome } from './gemini-key-store.ts'
 import type { HostServices } from './services.ts'
 
@@ -50,7 +49,6 @@ export function handleRoutingConfigChange(services: HostServices, key: string, v
     return
   }
   if (key === 'lowQuotaCooldown') {
-    setLowQuotaCooldownEnabled(services.getConfig().lowQuotaCooldown)
     services.notifyPicker()
     services.routingBus?.notify()
     return

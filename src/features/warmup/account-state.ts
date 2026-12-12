@@ -73,13 +73,14 @@ function unactivatedWindowsForAccount(
   historyEntries: ReadonlyMap<string, number>,
   now: number,
   catalogModels?: readonly { id: string }[],
+  lowQuotaCooldown = true,
 ): string[] {
   if (!account.enabled || isAccountCriticalAuth(account)) return []
   const identity = account.email || account.id
   const out: string[] = []
   for (const fam of FAMILIES) {
     if (!isWarmupFamilyActive(account, fam, catalogModels)) continue
-    if (isFamilyCooling(account, fam, now)) continue
+    if (isFamilyCooling(account, fam, now, lowQuotaCooldown)) continue
     const q = account.quotas?.[fam]
     if (!q) continue
     if (isWindowSlidingIdle({
@@ -158,12 +159,13 @@ export function deriveWarmupAccountStates(params: {
   outcomes: ReadonlyMap<string, AccountWarmupOutcome>
   catalogModelsFor?: (accountId: string) => readonly { id: string }[] | undefined
   now?: number
+  lowQuotaCooldown?: boolean
 }): Record<string, WarmupAccountState> {
-  const { accounts, slidingIdleKeys, historyEntries, outcomes, catalogModelsFor, now = Date.now() } = params
+  const { accounts, slidingIdleKeys, historyEntries, outcomes, catalogModelsFor, now = Date.now(), lowQuotaCooldown = true } = params
   const states: Record<string, WarmupAccountState> = {}
   for (const acc of accounts) {
     const catalogModels = catalogModelsFor?.(acc.id)
-    const unactivated = unactivatedWindowsForAccount(acc, slidingIdleKeys, historyEntries, now, catalogModels)
+    const unactivated = unactivatedWindowsForAccount(acc, slidingIdleKeys, historyEntries, now, catalogModels, lowQuotaCooldown)
     const outcome = outcomes.get(acc.id) ?? historyDerivedOutcome(acc, historyEntries, now, catalogModels)
     if (unactivated.length === 0 && !outcome) continue
     states[acc.id] = {

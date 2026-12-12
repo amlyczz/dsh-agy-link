@@ -24,7 +24,7 @@
 | **Quota Snapshot（配额快照）** | 某族某时刻的 `remainingFraction` / `weeklyFraction` / reset / `models[]` / `updatedAt`。 | `FamilyQuotaInfo` |
 | **Family Cooldown（族级冷却）** | 账号级硬拒绝（如 `Individual quota reached`）导致**整个族**暂不可用。 | `cooldowns[family]` |
 | **Model Cooldown（模型级暂停）** | 单个桶的 429（如 `on this model`、`generate_image`）只暂停**该模型**，族与其他模型照常。 | `modelCooldowns[baseSlug]`、`recordModelFailure` |
-| **Quota Bench（主动让路）** | 剩余量过低时**主动**退出轮换：5h ≤10% 或周 ≤5%，到 reset 自动恢复；可被用户「清除冷却」覆盖。 | `LOW_QUOTA_5H`、`isQuotaBenched` |
+| **Quota Bench（主动让路）** | 可通过 `cfg.lowQuotaCooldown`（默认 `true`）控制的主动配额保护：开启时，剩余量过低（5h ≤10% 或周 ≤5%）主动退出轮换，到 reset 自动恢复；关闭时不因剩余量预先排除账号，但真实 429 / 模型级 429 冷却仍生效。 | `lowQuotaCooldown`、`LOW_QUOTA_5H`、`isQuotaBenched()`、`AccountPoolManager.isLowQuotaCooldownEnabled()` |
 | **Eligibility（资格）** | 一个账号能否服务「某族 + 某模型」：`disabled` / `auth` / `model-unsupported` / `cooldown` / `model-cooldown` / `quota`。 | `explainIneligibility()` |
 | **Quota Model（第二配额维度）** | 生图请求同时受「驱动聊天模型」与「图片模型桶」约束；`quotaModel` 就是后者。 | `quotaModel`、`isModelQuotaClear()` |
 | **Sticky Pointer（粘性指针）** | 每族当前唯一使用的账号；同族全会话严格锁死在此指针上，只有不可用才前进。 | `activeAccountIds[family]`、`lastActiveAccountId` |
@@ -51,8 +51,9 @@
 5. **无可用账号时必须显式报错**，严禁 `account = undefined` 回落系统主账号。
 6. **启动迁移**清掉历史遗留的「模型级 429 写出的族冷却」。
 7. **用户「清除冷却」** = 清该族冷却 + 该账号全部模型桶（`quotaGateClearedAt` 仅用于主动让路）。
-8. **同模型族严格单一活跃账号（防封号最高优先级）**：支持 `poolSelectionPolicy`（`expiry_first` 快过期优先 vs `manual_order` 列表顺序，切换策略重置过期指针，显式手动置顶优先）；`sessions.json` 历史绑定绝不压过当前活跃指针；禁止同族内按窄能力拆号；除跨模型族与生图单请求局部轮换外，同族严格锁定单一活跃账号。
-9. **3 级瀑布流与统一混排顺次调度不变量**：`pool_fallback` 与开启 `useG1Credits` 的 `google_pool` 按 `resolveWaterfallRoute()` 调度。其中 `pool_fallback` + `manual_order` 走 `resolveUnifiedManualRoute()`（`domain/accounts/unified-waterfall.ts`），支持 Google OAuth 账号与 Gemini API Key 按 `credentialOrder`（`accId` / `gemini_key:<id>` / `gemini_api_key`）跨类型混排从上往下顺次切换，显式手动置顶时间戳（`manualPinAtByFamily` vs `keyPool.manualPinAt`，不与自动 `markAccountActive`/`markActive` 混淆）按族竞争优先；`expiry_first` 走 L1 `pool_free` →（按 `poolFallbackOrder`）L2 `pool_credits` ↔ L3 `gemini_api_key`。L1 强制抑制 `useG1Credits: false`；L2 豁免 L1 冷却与让路并独立记录 `creditsCooldown`，成功不清除 L1 冷却；L3/API Key 槽位仅服务纯 Gemini 模型，Claude / Orchestrator / Argon / GPT-OSS 绝不静默降级；高顺位槽位或 L1 重置后自动切回；`RoutingChangeBus` 在策略/模式/顺序/密钥池/冷却变更时毫秒级唤醒 `waitForPoolReset()`。 |
+8. **低额度主动让路按实例配置**：`lowQuotaCooldown` 默认 `true`；关闭时不因 5h ≤10%、周 ≤5% 或匹配请求模型的低模型桶额度预先冷却/切号，但任何真实族级或模型级 429 冷却仍按原规则阻止选号。该策略必须由各自 `AccountPoolManager` 的配置 getter 显式传入纯选择/倒计时函数；不同 HostServices、图片 CLI 与客户端状态不得共享可变模块级策略。环境变量 `DSH_AGY_LOW_QUOTA_COOLDOWN` 覆盖运行时配置。
+9. **同模型族严格单一活跃账号（防封号最高优先级）**：支持 `poolSelectionPolicy`（`expiry_first` 快过期优先 vs `manual_order` 列表顺序，切换策略重置过期指针，显式手动置顶优先）；`sessions.json` 历史绑定绝不压过当前活跃指针；禁止同族内按窄能力拆号；除跨模型族与生图单请求局部轮换外，同族严格锁定单一活跃账号。
+10. **3 级瀑布流与统一混排顺次调度不变量**：`pool_fallback` 与开启 `useG1Credits` 的 `google_pool` 按 `resolveWaterfallRoute()` 调度。其中 `pool_fallback` + `manual_order` 走 `resolveUnifiedManualRoute()`（`domain/accounts/unified-waterfall.ts`），支持 Google OAuth 账号与 Gemini API Key 按 `credentialOrder`（`accId` / `gemini_key:<id>` / `gemini_api_key`）跨类型混排从上往下顺次切换，显式手动置顶时间戳（`manualPinAtByFamily` vs `keyPool.manualPinAt`，不与自动 `markAccountActive`/`markActive` 混淆）按族竞争优先；`expiry_first` 走 L1 `pool_free` →（按 `poolFallbackOrder`）L2 `pool_credits` ↔ L3 `gemini_api_key`。L1 强制抑制 `useG1Credits: false`；L2 豁免 L1 冷却与让路并独立记录 `creditsCooldown`，成功不清除 L1 冷却；L3/API Key 槽位仅服务纯 Gemini 模型，Claude / Orchestrator / Argon / GPT-OSS 绝不静默降级；高顺位槽位或 L1 重置后自动切回；`RoutingChangeBus` 在策略/模式/顺序/密钥池/冷却变更时毫秒级唤醒 `waitForPoolReset()`。 |
 
 ## 3. 传输与上下文
 

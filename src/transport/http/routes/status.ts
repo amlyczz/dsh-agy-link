@@ -3,7 +3,6 @@ import { runRoute, sendJsonWithEtag, type RawRes, type RouteRegistrar } from '..
 import { sanitizeCatalogEntries } from '../../../host/models.ts'
 import { mergeCatalogWithQuotaModels, quotaCatalogForAccount } from '../../../domain/models/quota-catalog.ts'
 import { GEMINI_KEY_ACCOUNT_ID, geminiKeyAccountId, type ManagedAccount } from '../../../common/pool-types.ts'
-import { setLowQuotaCooldownEnabled } from '../../../common/quota-bench.ts'
 import { isGeminiApiKeyCompatibleModel } from '../../../common/routing-types.ts'
 import { maskHttpUrl, maskPoolProxyCredentials } from '../../../common/proxy-validate.ts'
 import { isOrchestratorModel } from '../../../common/orchestrator.ts'
@@ -128,7 +127,6 @@ function handleStatus(services: HostServices, req: unknown, res: unknown): void 
   const { version: versionCache, dormantReason } = services.status
       runRoute(res, async () => {
         const cfg = getConfig()
-        setLowQuotaCooldownEnabled(cfg.lowQuotaCooldown)
         const poolData = pool?.getPoolData ? pool.getPoolData(cfg.proxyUrl?.trim() || undefined) : undefined
         const { sanitizedCatalogModels, activeCat, cat, catalogCount, accountModels } = resolveStatusCatalogView(services, cfg, poolData)
         const rawAcpStatus = typeof acpPool?.status === 'function' ? acpPool.status() : null

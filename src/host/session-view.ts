@@ -185,7 +185,7 @@ export function resolveSessionView(services: HostServices, sessionId: string): S
   if (liveInfo?.routeTier === 'pool_credits' && stickyId !== undefined) {
     const acc = accounts.find((a) => a.id === stickyId)
     if (acc) {
-      const view = buildSessionView({ poolData, accounts, model, stickyAccountId: acc.id, now })
+      const view = buildSessionView({ poolData, accounts, model, stickyAccountId: acc.id, now, lowQuotaCooldown: cfg.lowQuotaCooldown })
       return { ...view, cooling: false, eligible: true, routeTier: 'pool_credits', fallback: true, creditsBalance: acc.aiCreditsBalance ?? null }
     }
   }
@@ -197,11 +197,11 @@ export function resolveSessionView(services: HostServices, sessionId: string): S
       return buildGeminiKeySessionView(model, fam, decision.key, { source: 'predicted', eligible: true, cooling: false, fallback: decision.fallback })
     }
     if (decision.kind === 'selected' && decision.tier === 'pool_free') {
-      const view = buildSessionView({ poolData, accounts, model, stickyAccountId: decision.account.id, now })
+      const view = buildSessionView({ poolData, accounts, model, stickyAccountId: decision.account.id, now, lowQuotaCooldown: cfg.lowQuotaCooldown })
       return { ...view, source: 'predicted', routeTier: 'pool_free', fallback: false }
     }
     if (decision.kind === 'selected' && decision.tier === 'pool_credits') {
-      const fb = buildSessionView({ poolData, accounts, model, stickyAccountId: decision.account.id, now })
+      const fb = buildSessionView({ poolData, accounts, model, stickyAccountId: decision.account.id, now, lowQuotaCooldown: cfg.lowQuotaCooldown })
       return { ...fb, source: 'predicted', cooling: false, eligible: true, routeTier: 'pool_credits', fallback: true, creditsBalance: decision.account.aiCreditsBalance ?? null }
     }
   }
@@ -221,13 +221,13 @@ export function resolveSessionView(services: HostServices, sessionId: string): S
     poolData = { ...poolData, resolvedActiveAccountIds: resolved }
   }
 
-  const baseView = buildSessionView({ poolData, accounts, model, stickyAccountId: stickyId, now })
+  const baseView = buildSessionView({ poolData, accounts, model, stickyAccountId: stickyId, now, lowQuotaCooldown: cfg.lowQuotaCooldown })
   const needsWaterfallFallback =
     baseView.accountId === null || baseView.cooling || !baseView.eligible || poolData?.resolvedActiveAccountIds?.[fam] === undefined
   if (stickyId === undefined && fam !== 'unknown' && needsWaterfallFallback && poolData !== undefined) {
     const decision = resolveWaterfallRoute({ cfg, poolData, ...(pool !== undefined ? { poolSource: pool } : {}), keyPool, family: fam, model, now })
     if (decision.kind === 'selected' && decision.tier === 'pool_credits') {
-      const fb = buildSessionView({ poolData, accounts, model, stickyAccountId: decision.account.id, now })
+      const fb = buildSessionView({ poolData, accounts, model, stickyAccountId: decision.account.id, now, lowQuotaCooldown: cfg.lowQuotaCooldown })
       return { ...fb, source: 'predicted', cooling: false, eligible: true, routeTier: 'pool_credits', fallback: true, creditsBalance: decision.account.aiCreditsBalance ?? null }
     }
     if (decision.kind === 'selected' && decision.tier === 'gemini_api_key') {

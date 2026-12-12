@@ -9,7 +9,7 @@ import { POOL_DATA, fakeWebServer, fakeServices, fakeReq, invoke, routeFor, pool
 
 test('/status answers 200 with the client-visible shape', async () => {
   const webServer = fakeWebServer()
-  registerRoutes(webServer, fakeServices())
+  registerRoutes(webServer, fakeServices({}, { lowQuotaCooldown: true }))
   const captured = await invoke(routeFor(webServer.routes, '/plugins/agy-link/status'), fakeReq('GET'))
   assert.equal(captured.status(), 200)
   assert.equal(captured.headers()['Content-Type'], 'application/json; charset=utf-8')
@@ -33,7 +33,7 @@ test('/status answers 200 with the client-visible shape', async () => {
     'autoWarmup', 'warmupModels', 'autoTranslate', 'translateModel', 'translateEffort',
     'translateTargetLanguage', 'imageModel', 'imageEffort', 'imageOutputDir',
     'btwModel', 'btwEffort', 'mcpSchemaDoctor',
-    'showHeaderBadge', 'showTranslateAction', 'showOrchestration', 'nativeSubagents', 'poolWideCatalog', 'enhanceMediaLinks',
+    'showHeaderBadge', 'showTranslateAction', 'showOrchestration', 'nativeSubagents', 'poolWideCatalog', 'enhanceMediaLinks', 'lowQuotaCooldown',
   ]) {
     assert.ok(key in body, 'status must keep field ' + key)
   }

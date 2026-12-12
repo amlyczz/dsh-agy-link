@@ -180,11 +180,12 @@ function pickPureL1Candidate(
 ): ManagedAccount | null {
   const skip = new Set(input.avoid ?? [])
   const quotaModel = (input.quotaModel ?? '').trim()
+  const lqCooldown = pool?.isLowQuotaCooldownEnabled?.() ?? true
   const candidates = data.accounts.filter(
     (acc) =>
       !skip.has(acc.id) &&
-      explainIneligibility(acc, input.family, input.now, pool, input.model) === null &&
-      (quotaModel === '' || isModelQuotaClear(acc, input.family, quotaModel, input.now)),
+      explainIneligibility(acc, input.family, input.now, pool, input.model, lqCooldown) === null &&
+      (quotaModel === '' || isModelQuotaClear(acc, input.family, quotaModel, input.now, lqCooldown)),
   )
   if (candidates.length === 0) return null
   const anchorId = input.family === 'google'
@@ -240,18 +241,20 @@ function l1WaitState(input: WaterfallRouteInput, now: number): {
   const accounts = input.poolData?.accounts ?? []
   const enabled = accounts.filter((a) => a.enabled)
   const skip = new Set(input.avoidAccountIds ?? [])
+  const lowQuotaCooldown = input.poolSource?.isLowQuotaCooldownEnabled?.() ?? true
   const l1Reasons = enabled.map((a) =>
     typeof input.poolSource?.explainIneligibility === 'function'
       ? input.poolSource.explainIneligibility(a, input.family, now, input.model)
       : typeof input.poolSource?.isAccountEligible === 'function'
         ? (input.poolSource.isAccountEligible(a, input.family) ? null : 'cooldown')
-        : explainIneligibility(a, input.family, now, input.poolSource, input.model),
+        : explainIneligibility(a, input.family, now, input.poolSource, input.model, lowQuotaCooldown),
   )
   const allRecoverable =
     enabled.length > 0 &&
     l1Reasons.every((r) => r === 'cooldown' || r === 'quota' || r === 'model-cooldown' || r === null)
   const nonAvoidedAccounts = skip.size > 0 ? accounts.filter((a) => !skip.has(a.id)) : accounts
-  const computedCd = earliestAvailableCountdown(nonAvoidedAccounts, input.family, now, input.model)
+  const lqCooldown = input.poolSource?.isLowQuotaCooldownEnabled?.() ?? true
+  const computedCd = earliestAvailableCountdown(nonAvoidedAccounts, input.family, now, input.model, lqCooldown)
   const sourceCd = input.poolSource?.getEarliestAvailableCountdown?.(input.family)
     ?? input.poolSource?.getEarliestResetCountdown?.(input.family)
     ?? null

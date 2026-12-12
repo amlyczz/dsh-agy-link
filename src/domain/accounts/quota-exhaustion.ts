@@ -4,7 +4,7 @@
 // Pure on purpose: the pool manager decides what to DO about an exhausted
 // family (move the sticky pointer); this decides WHICH families qualify, so the
 // rule is testable without a pool and reads the same wherever a snapshot lands.
-import { effectiveQuotaGateClearedAt, isLowQuotaCooldownEnabled, LOW_QUOTA_5H, LOW_QUOTA_WEEKLY } from '../../common/quota-bench.ts'
+import { effectiveQuotaGateClearedAt, LOW_QUOTA_5H, LOW_QUOTA_WEEKLY } from '../../common/quota-bench.ts'
 import type { FamilyQuotaInfo, ManagedAccount, ModelFamily } from '../../common/pool-types.ts'
 
 /** True when a window's remaining fraction is at or below its floor and its reset has not passed. */
@@ -23,8 +23,9 @@ export function freshlyExhaustedFamilies(
   acc: Pick<ManagedAccount, 'quotaGateClearedAt'> & Partial<Pick<ManagedAccount, 'quotas'>>,
   quotas: Partial<Record<ModelFamily, FamilyQuotaInfo>>,
   now: number,
+  lowQuotaCooldown = true,
 ): ModelFamily[] {
-  if (!isLowQuotaCooldownEnabled()) return []
+  if (!lowQuotaCooldown) return []
   const out: ModelFamily[] = []
   for (const [famKey, info] of Object.entries(quotas) as [ModelFamily, FamilyQuotaInfo][]) {
     if (!info) continue

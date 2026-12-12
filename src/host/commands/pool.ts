@@ -82,7 +82,7 @@ function renderPool(deps: CommandDeps): CommandResult {
     const quotaLine = `   - Quota: Gemini ${qG} | Claude ${qC} | GPT-OSS ${qO}` +
       (qA !== undefined ? ` | Argon ${Math.round(qA * 100)}%` : '')
     const now = Date.now()
-    const coolingFamilies = accountCoolingFamilies(a, now)
+    const coolingFamilies = accountCoolingFamilies(a, now, deps.cfg().lowQuotaCooldown)
     const activeFamilies = QUOTA_FAMILIES
       .filter((fam) => data.resolvedActiveAccountIds?.[fam] === a.id)
       .map((fam) => FAMILY_LABELS[fam] ?? fam)

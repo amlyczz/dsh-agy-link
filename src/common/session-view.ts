@@ -135,6 +135,7 @@ export function buildSessionView(input: {
   model: string
   stickyAccountId?: string | undefined
   now?: number
+  lowQuotaCooldown?: boolean
 }): SessionView {
   const model = (input.model ?? '').trim()
   const family = model === '' ? null : asQuotaFamily(modelFamilyOf(model))
@@ -168,7 +169,7 @@ export function buildSessionView(input: {
     percent: reading.percent,
     window: reading.window,
     stale: reading.stale,
-    cooling: isFamilyCooling(acc, family, now),
+    cooling: isFamilyCooling(acc, family, now, input.lowQuotaCooldown !== false),
     eligible: acc.enabled === true,
   }
 }

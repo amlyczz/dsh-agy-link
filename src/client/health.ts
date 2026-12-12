@@ -60,7 +60,7 @@ export function resolveConsoleHealth(status: StatusPayload | null, now = Date.no
 	}
 	const accounts = status.pool?.accounts ?? [];
 	const enabled = accounts.filter((a) => a.enabled);
-	const healthyL1 = enabled.filter((a) => !isAccountCriticalAuth(a) && !isAccountFullyCooling(a, now));
+	const healthyL1 = enabled.filter((a) => !isAccountCriticalAuth(a) && !isAccountFullyCooling(a, now, status.lowQuotaCooldown !== false));
 	if (healthyL1.length > 0) {
 		return { state: 'ready', color: '#10b981', isReady: true };
 	}
