@@ -85,6 +85,11 @@ export function settledToolResult(result: unknown, callId: string): unknown {
   return inner
 }
 
+function stillAdmitted(step: BridgeStep | undefined, svc: DispatchToolsService, agent: unknown, target: string): boolean {
+  if (!step || (!svc.getAll && !step.toolStep)) return true
+  return step.agent === agent && !step.signal.aborted && resolveStepSchemas(step, svc).some(tool => tool.name === target)
+}
+
 export async function executeBridgeToolCall(
   opts: BridgeCallDispatchInput,
 ): Promise<{ status: number; body: Record<string, unknown> }> {
@@ -95,17 +100,11 @@ export async function executeBridgeToolCall(
   const currentExecSignal = (): AbortSignal =>
     step ? AbortSignal.any([clientSignal, step.signal]) : clientSignal
 
-  const refreshStepForCall = async (): Promise<boolean> => {
+  const refreshStepForCall = (): boolean => {
     if (!resolveBoundStep) return true
-    if (step && !step.signal.aborted && !isStepDisposed(step)) return true
-    const immediate = resolveBoundStep()
-    if (immediate && !immediate.signal.aborted && !isStepDisposed(immediate)) {
-      step = immediate
-      return true
-    }
-    await waitForToolChange(toolChanges, res, callRebindWaitMs, opts.route)
+    if (step && !svc.getAll && !step.toolStep && !step.signal.aborted && !isStepDisposed(step)) return true
     step = resolveBoundStep()
-    return Boolean(step)
+    return Boolean(step && !step.signal.aborted && !isStepDisposed(step))
   }
 
   const runDispatch = async (
@@ -123,7 +122,11 @@ export async function executeBridgeToolCall(
       // (issue #304).
       const attemptCallId = attemptIdx === 0 ? cid : 'agy-mcp-' + randomUUID()
       attemptIdx += 1
-      if (!(await refreshStepForCall()) || (step && svc.getAll && !resolveStepSchemas(step, svc).some(tool => tool.name === targetName))) {
+      if (!refreshStepForCall()) {
+        await waitForToolChange(toolChanges, res, callRebindWaitMs, opts.route)
+        if (!refreshStepForCall()) return { stepUnavailable: true }
+      }
+      if (!stillAdmitted(step, svc, agent, targetName)) {
         return { err: new Error('tool unavailable for this session step'), stepUnavailable: true }
       }
       const call = resolveBridgeCallTarget(step, targetName, targetArgs)
@@ -163,7 +166,7 @@ export async function executeBridgeToolCall(
         continue
       }
       const stepStale = resolveBoundStep !== undefined
-        && (isStepDisposed(step) || Boolean(step?.signal.aborted) || resolveBoundStep() === undefined)
+        && (isStepDisposed(step) || Boolean(step?.signal.aborted) || resolveBoundStep() !== step)
       const staleError = stepStale && (
         (attempt.err !== undefined && /unknown tool/i.test(errText))
         || (call.name === 'run_code' && isStalePtcToolError(attempt.settled, errText))

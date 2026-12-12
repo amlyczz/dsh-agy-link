@@ -253,7 +253,7 @@ export const zh = {
   'config.backgroundWakeupDesc': '默认关闭。开启后，当定时任务到期、后台命令/子代理完成或 ACP 常驻推送更新时自动唤醒空闲的 DSH 会话',
   'config.mcpBridge': '反向 MCP 桥（实验性）',
   'config.mcpBridgeScope': '桥接工具范围',
-  'config.mcpBridgeScopeDesc': '仅宿主工具会过滤基础文件和终端操作，并保留 PTC 模式的 run_code。',
+  'config.mcpBridgeScopeDesc': '仅宿主工具会过滤基础文件和终端操作。DSH 0.2.3 及以上版本的反向桥禁用原始 run_code，请用标准模式调用单项工具。',
   'config.mcpScopeAll': '全部工具',
   'config.mcpScopeHostOnly': '仅宿主工具',
   'config.mcpBridgeDesc': '默认关闭。开启后 agy 可以调用本插件的 DSH 工具（read/write/edit/skill 等），而不只是它自己的原生工具。实验性功能，下个会话生效。',

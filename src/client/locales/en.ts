@@ -253,7 +253,7 @@ export const en: AgyDictionary = {
   'config.backgroundWakeupDesc': 'Off by default. When on, idle DSH sessions wake up on their own when an agy timer fires or a background task / ACP session finishes',
   'config.mcpBridge': 'Reverse MCP bridge (experimental)',
   'config.mcpBridgeScope': 'Bridged tools',
-  'config.mcpBridgeScopeDesc': 'Host only omits basic file and terminal tools and keeps run_code in PTC mode.',
+  'config.mcpBridgeScopeDesc': 'Host only omits basic file and terminal tools. On DSH 0.2.3 and later, the bridge blocks raw run_code. Use standard mode for individual tools.',
   'config.mcpScopeAll': 'All tools',
   'config.mcpScopeHostOnly': 'Host only',
   'config.mcpBridgeDesc': 'Off by default. Lets agy call this plugin’s DSH tools (read/write/edit/skill/…) instead of only its own. Experimental; takes effect on the next session.',

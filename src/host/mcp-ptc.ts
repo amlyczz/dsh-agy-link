@@ -11,6 +11,7 @@ export interface PtcStepToolSet {
 
 export interface PtcStepLike {
   agent: unknown
+  toolStep?: object
   toolSet: PtcStepToolSet
   schemas: PtcStepSchemas
 }
@@ -33,23 +34,34 @@ export function isPtcCollapsedSchemas(schemas: readonly { name: string }[] | und
   return Boolean(schemas && schemas.length === 1 && schemas[0]?.name === 'run_code')
 }
 
+function liveRegistryEntries(step: PtcStepLike, getAll: NonNullable<PtcToolsServiceView['getAll']>): PtcStepSchemas {
+  const pinned = step.toolSet.view(step.agent)
+  const live = new Map(getAll(step.agent).map(entry => [entry.name, entry]))
+  return step.schemas.filter(({ name }) => {
+    const entry = pinned.get(name)
+    return entry !== undefined && live.get(name) === entry
+  })
+}
+
+/** A replacement needs a new step. An intentionally filtered catalog does not. */
+export function registryGap(step: PtcStepLike, svc: PtcToolsServiceView, target?: string): boolean {
+  if (!svc.getAll || !step.schemas.length) return false
+  const live = liveRegistryEntries(step, svc.getAll.bind(svc))
+  return !live.length || (target !== undefined && step.schemas.some(t => t.name === target) && !live.some(t => t.name === target))
+}
+
+/** Only legacy toolSet hosts apply the bridge's denylist to the program's SDK bindings. */
 export function resolveStepSchemas(
   step: PtcStepLike | undefined,
   svc: PtcToolsServiceView | undefined,
 ): PtcStepSchemas {
   if (!step) return []
-  if (!svc) return step.schemas
-  if (svc.getAll) {
-    // DSH 0.3 pins root definitions by identity. A PTC root only offers
-    // run_code. Its SDK bindings remain callable through that entry alone.
-    const pinned = step.toolSet.view(step.agent)
-    const live = new Map(svc.getAll(step.agent).map(entry => [entry.name, entry]))
-    return step.schemas.filter(({ name }) => {
-      const entry = pinned.get(name)
-      return entry !== undefined && live.get(name) === entry
-    })
-  }
-  if (!isPtcCollapsedSchemas(step.schemas) || !svc.schemas) return step.schemas
+  const entries = svc?.getAll ? liveRegistryEntries(step, svc.getAll.bind(svc)) : legacySchemas(step, svc)
+  return step.toolStep || svc?.getAll ? entries.filter(tool => tool.name !== 'run_code') : entries
+}
+
+function legacySchemas(step: PtcStepLike, svc: PtcToolsServiceView | undefined): PtcStepSchemas {
+  if (!isPtcCollapsedSchemas(step.schemas) || !svc?.schemas) return step.schemas
   try {
     const unfolded = svc.schemas(step.agent, step.toolSet)
     if (Array.isArray(unfolded) && unfolded.length > 0) {

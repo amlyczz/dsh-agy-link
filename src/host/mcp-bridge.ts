@@ -18,7 +18,7 @@ import { basename, dirname, join } from 'node:path'
 import { randomBytes, randomUUID, timingSafeEqual } from 'node:crypto'
 import { readJsonBody } from './read-json-body.ts'
 import { AGY_MCP_EAGER_TOKEN_BUDGET, AGY_MCP_SAFE_TOKEN_BUDGET, prepareMcpTools } from './mcp-schema.ts'
-import { hostToolSchemas, resolveStepSchemas, type PtcStepSchemas, type PtcToolsServiceView } from './mcp-ptc.ts'
+import { hostToolSchemas, registryGap, resolveStepSchemas, type PtcStepSchemas, type PtcToolsServiceView } from './mcp-ptc.ts'
 import { executeBridgeToolCall } from './mcp-bridge-dispatch.ts'
 import { agyConfigHome, agyMcpConfigPath, applySchemaDoctor, BRIDGE_SERVER_KEY, fallbackMcpServerKey, invalidateToolStateCaches, makeRegistryRestore, matchesBridgeServerKey, mcpRegistryTargets, mcpServerKey, pruneBridgeToolStateCaches, sanitizeShimPath, syncStandaloneSchemaDoctor, writePrivateMcpFile } from './mcp-registry.ts'
 export { agyConfigHome, agyMcpConfigPath, mcpRegistryTargets, mcpServerKey, pruneStaleBridgeToolStateCaches } from './mcp-registry.ts'
@@ -145,16 +145,6 @@ async function resolveSessionAgent(
   return agent
 }
 
-function toolPolicy(opts: McpBridgeOptions, svc: ToolsServiceLike) {
-  const scope = opts.scope?.() ?? 'all'
-  const allowlist = opts.allowlist()
-  const allows = bridgeAllows(scope, allowlist)
-  // DSH 0.3 owns the program bindings. A filtered legacy toolSet cannot
-  // restrict those nested calls, so a restricted bridge must omit raw programs.
-  const restrictedRoot = svc.getAll && (scope !== 'all' || allowlist.trim() !== '')
-  return (name: string) => !(restrictedRoot && name === 'run_code') && allows(name)
-}
-
 async function respondWithTools(
   req: IncomingMessage,
   res: ServerResponse,
@@ -179,7 +169,7 @@ async function respondWithTools(
     const schemas = projectMcpAskSchemas(baseSchemas.map(schema => withToolMetadata(schema,
       definitions ? definitions.get(schema.name) : svc.get?.(schema.name, sessionAgent),
     )), canDirectAsk(opts), !noStep)
-    const allows = toolPolicy(opts, svc)
+    const allows = bridgeAllows(opts.scope?.() ?? 'all', opts.allowlist())
     return projectBridgeTools(schemas, name => allows(name) && (name !== 'run_code' || !!step), toolNameBudget(serverKey)).map(({ name, tool }) => ({
       name,
       dshName: tool.name,
@@ -195,7 +185,7 @@ async function respondWithTools(
     lazyMcpTools = await Promise.resolve().then(() => opts.lazyMcpTools?.() ?? true).catch(() => false)
     // A step or the allowlist can change while the version probe is pending.
     const currentStep = resolveBoundStep()
-    if (currentStep !== step || toolChanges.current(rawRoute) !== epoch) {
+    if (svc.getAll || currentStep !== step || toolChanges.current(rawRoute) !== epoch) {
       step = currentStep
       noStep = !!opts.resolveStep && !step
       rawTools = listRawTools()
@@ -246,7 +236,13 @@ export function startMcpBridge(opts: McpBridgeOptions): Promise<McpBridge> {
       }
       if (await handleToolChangeRoute(toolChanges, req, res, parsedUrl, sendJson)) return
       const rawRoute = String(req.headers['x-dsh-route'] ?? '')
-      const resolveBoundStep = () => opts.resolveStep?.(routeAliases.resolve(rawRoute))
+      let requestedName: string | undefined
+      const resolveBoundStep = () => {
+        const step = opts.resolveStep?.(routeAliases.resolve(rawRoute))
+        if (!step) return undefined
+        const svc = opts.tools()
+        return svc && registryGap(step, svc, requestedName) ? undefined : step
+      }
       if ((req.method === 'GET' || req.method === 'POST') && (url === '/tools' || url === '/mcp/tools')) {
         const addr = server.address()
         const port = typeof addr === 'object' && addr !== null ? addr.port : 0
@@ -265,6 +261,7 @@ export function startMcpBridge(opts: McpBridgeOptions): Promise<McpBridge> {
           return
         }
         const parsed = body.value as { dshName?: unknown; arguments?: unknown }
+        requestedName = typeof parsed.dshName === 'string' ? parsed.dshName : ''
         // `/tools` admitted this call a moment ago, so an unbound route here is
         // the DSH 0.2.2 `step/end` dispose window, not a dead session: wait for
         // the next bind instead of failing a call the client already holds a
@@ -284,7 +281,7 @@ export function startMcpBridge(opts: McpBridgeOptions): Promise<McpBridge> {
           sendJson(res, 503, { error: 'tools service unavailable' })
           return
         }
-        const dshName = typeof parsed.dshName === 'string' ? parsed.dshName : ''
+        const dshName = requestedName
         if (dshName === '' || INTERNAL_TOOL_NAMES.has(dshName) || (dshName === 'run_code' && !step)) {
           sendJson(res, 400, { error: 'bad tool name' })
           return;
@@ -314,7 +311,7 @@ export function startMcpBridge(opts: McpBridgeOptions): Promise<McpBridge> {
         // mcpToolAllowlist constrains; filtering only /tools would let a
         // (possibly prompt-injected) child POST /call with an arbitrary dshName
         // and reach tools outside the allowlist. Empty allowlist = all allowed.
-        const allows = toolPolicy(opts, svc)
+        const allows = bridgeAllows(opts.scope?.() ?? 'all', opts.allowlist())
         if (!allows(dshName)) {
           audit('denied: bridge scope or allowlist')
           sendJson(res, 403, { error: 'tool not allowed' })

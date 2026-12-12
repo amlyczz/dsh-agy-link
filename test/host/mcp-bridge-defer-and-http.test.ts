@@ -135,7 +135,7 @@ test('mcp-bridge activates deferred tool once within the admitted step and recor
 
   const agent = { session: { id: 'sess-defer-1' } }
   const signal = new AbortController().signal
-  steps.capture({ agent, signal, toolSet: { view: () => new Map() } })
+  steps.capture({ agent, signal, toolSet: { view: () => new Map([['office_read', {}], ['defer_execute_tool', {}]]) } })
   const lease = steps.enter(agent, {
     signal,
     sessionId: 'sess-defer-1',
@@ -201,7 +201,7 @@ test('mcp-bridge blocks deferred retry when defer_execute_tool is denied or not 
 
   const agent = { session: { id: 'sess-defer-deny' } }
   const signal = new AbortController().signal
-  steps.capture({ agent, signal, toolSet: { view: () => new Map() } })
+  steps.capture({ agent, signal, toolSet: { view: () => new Map([['secret_tool', {}], ['defer_execute_tool', {}]]) } })
   const lease = steps.enter(agent, {
     signal,
     sessionId: 'sess-defer-deny',
