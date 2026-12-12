@@ -1,5 +1,15 @@
 # Changelog
 
+## 0.6.160 (2026-12-12)
+
+### English
+
+- **Fix(acp): normalize the extra leading slash on Windows drive paths before tier-probe `session/resume` (PR #346, thanks @xiaobaifly7).** `session/list` can return a cwd such as `/D:/a/b`; passing that to Windows `session/resume` can make the drive colon look like an NTFS alternate data stream. The probe now removes exactly one leading slash only for `win32` paths matching `/^\/[A-Za-z]:[\\/]/`. UNC paths, drive-relative paths, POSIX paths, malformed forms, and all non-Windows input are unchanged; the temporary-directory fallback and `session/new` path are untouched.
+
+### 中文
+
+- **修复(acp)：Windows 盘符路径在 tier 探针 `session/resume` 前去掉多余前导斜杠（PR #346，感谢 @xiaobaifly7）。** `session/list` 可能返回 `/D:/a/b` 这样的 cwd；直接传给 Windows `session/resume` 时，盘符冒号可能被当作 NTFS 备用数据流。现在仅在 `win32` 且路径匹配 `/^\/[A-Za-z]:[\\/]/` 时去掉一个前导斜杠。UNC、驱动器相对路径、POSIX 路径、异常格式以及所有非 Windows 输入保持不变；临时目录回退与 `session/new` 路径不受影响。
+
 ## 0.6.159 (2026-12-12)
 
 ### English
