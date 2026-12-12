@@ -68,7 +68,7 @@ export function defaultConfig(): PluginConfig {
     mcpBridgeScope: 'all',
     mcpConfigScope: 'global',
     mcpConfigPath: '',
-    mcpToolAllowlist: '',
+    mcpToolAllowlist: '', mcpEagerTools: '',
     askQuestionBridge: true,
     hooksConfigPath: '',
     mcpUseHostToolPolicy: false,

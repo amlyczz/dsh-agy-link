@@ -190,9 +190,10 @@ export function isDefaultEagerMcpTool(tool: ToolLike): boolean {
   return DEFAULT_EAGER_MCP_TOOL_NAMES.has(toolKey(tool))
 }
 
-function eagerPriority(tool: ToolLike): number {
+function eagerPriority(tool: ToolLike, pinned: ReadonlySet<string>): number {
   const key = toolKey(tool)
-  if (MODE_ENTRY_MCP_TOOL_NAMES.has(key)) return 2
+  if (MODE_ENTRY_MCP_TOOL_NAMES.has(key)) return 3
+  if (pinned.has(key)) return 2
   return isEssentialMcpTool(tool) ? 1 : 0
 }
 
@@ -217,13 +218,21 @@ export function createMcpToolBudget(
 }
 
 /** Select complete eager declarations within budget, mode entries and essentials first. */
-export function fitMcpEagerTools<T extends ToolLike>(tools: readonly T[], maxTokens: number): T[] {
-  const prioritized = [...tools].sort((a, b) => eagerPriority(b) - eagerPriority(a))
+export function fitMcpEagerTools<T extends ToolLike>(tools: readonly T[], maxTokens: number, pinned: ReadonlySet<string> = new Set()): T[] {
+  const prioritized = [...tools].sort((a, b) => eagerPriority(b, pinned) - eagerPriority(a, pinned))
   return prioritized.filter(createMcpToolBudget(maxTokens, [], MAX_EAGER_MCP_UTF8_BYTES))
 }
 
 export function logMcpDiagnostic(log: ((message: string) => void) | undefined, message: string): void {
   try { log?.(message) } catch { /* logging must never break a turn */ }
+}
+
+export function parseMcpEagerTools(value: string | undefined): ReadonlySet<string> {
+  return new Set((value ?? '').split(',').map(name => name.trim()).filter(Boolean))
+}
+
+export function formatMcpToolNames(names: readonly string[], limit = 40): string {
+  return names.slice(0, limit).join(', ') + (names.length > limit ? `, … (+${names.length - limit})` : '')
 }
 
 /**
@@ -235,6 +244,7 @@ export function fitMcpToolboxOverflow<T extends ToolLike>(
   tools: readonly T[],
   maxTokens = DEFAULT_MCP_TOKEN_BUDGET,
   log?: (message: string) => void,
+  pinned: ReadonlySet<string> = new Set(),
 ): T[] {
   const metric = getMcpTokenMetric()
   const tokens = (list: readonly T[]): number => estimateMcpToolsTokens(list, metric)
@@ -247,7 +257,7 @@ export function fitMcpToolboxOverflow<T extends ToolLike>(
     .map((t, idx) => ({
       idx,
       name: toolKey(t),
-      keep: isCoreMcpTool(t) || isEssentialMcpTool(t),
+      keep: pinned.has(toolKey(t)) || isCoreMcpTool(t) || isEssentialMcpTool(t),
       bytes: Buffer.byteLength(JSON.stringify(t), 'utf8'),
     }))
     .filter(e => !e.keep)
@@ -264,16 +274,16 @@ export function fitMcpToolboxOverflow<T extends ToolLike>(
 
   let stage: 'enforced' | 'degraded' = 'enforced'
   if (tokens(current) > maxTokens) {
-    current = tools.filter(t => isEssentialMcpTool(t) || CORE_MCP_TOOL_PREFIXES.some(p => toolKey(t).startsWith(p)))
+    current = tools.filter(t => pinned.has(toolKey(t)) || isEssentialMcpTool(t) || CORE_MCP_TOOL_PREFIXES.some(p => toolKey(t).startsWith(p)))
     stage = 'degraded'
     if (tokens(current) > maxTokens) {
       // Keep the mode's entry points together. A lone Deferred entry cannot
       // both discover and run tools, and PTC cannot run at all without run_code.
-      const entries = current.filter(tool => eagerPriority(tool) === 2)
+      const entries = current.filter(tool => eagerPriority(tool, pinned) === 3)
       if (entries.length > 0 && tokens(entries) <= maxTokens) {
         const fits = createMcpToolBudget(maxTokens, entries)
-        const remaining = current.filter(tool => eagerPriority(tool) !== 2)
-          .sort((a, b) => eagerPriority(b) - eagerPriority(a))
+        const remaining = current.filter(tool => eagerPriority(tool, pinned) !== 3)
+          .sort((a, b) => eagerPriority(b, pinned) - eagerPriority(a, pinned))
         const kept = new Set([...entries, ...remaining.filter(fits)])
         current = current.filter(tool => kept.has(tool))
       }
@@ -295,7 +305,7 @@ export function fitMcpToolboxOverflow<T extends ToolLike>(
   if (stage === 'enforced') {
     logMcpDiagnostic(log, `[mcp] budget guard enforced <= ${maxTokens} tokens (metric=${metric}): ${beforeCount} -> ${current.length} tools (${beforeTokens} -> ${finalTokens} tokens, pruned ${pruned.length} non-core: ${pruned.slice(0, 8).join(', ')}${pruned.length > 8 ? ', …' : ''})`)
   } else {
-    logMcpDiagnostic(log, `[mcp] budget guard degraded to essential ${current.length} tools / ${finalTokens} tokens`)
+    logMcpDiagnostic(log, `[mcp] budget guard degraded to essential ${current.length} tools / ${finalTokens} tokens; pruned: ${formatMcpToolNames(pruned)}`)
   }
   return current
 }

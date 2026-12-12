@@ -9,6 +9,7 @@ import { BridgeSteps } from '../../src/host/bridge-steps.ts'
 import { acpMcpServer, mcpServerKey, startMcpBridge, type McpBridge } from '../../src/host/mcp-bridge.ts'
 import { AGY_MCP_EAGER_TOKEN_BUDGET, estimateMcpToolsTokens, estimateToolWireBytes, prepareMcpTools, type McpToolDef } from '../../src/host/mcp-schema.ts'
 import { createLazyMcpCapability, supportsLazyMcpTools } from '../../src/host/mcp-toolbox.ts'
+import { handleRoutingConfigChange } from '../../src/host/routing-sync.ts'
 import { validateConfigValue } from '../../src/transport/http/routes/config.ts'
 
 const bridgeScript = resolve('src/host/bridge.mjs')
@@ -180,6 +181,40 @@ describe('mcpAlwaysLoadMaxBytes opt-in cap', () => {
       await bridge.close()
     }
   })
+})
+
+it('notifies connected bridges when mcpEagerTools changes', () => {
+  let notifications = 0
+  handleRoutingConfigChange({ bridgeState: { bridge: { noteToolsChanged: () => { notifications++ } } } } as never, 'mcpEagerTools', 'read')
+  assert.equal(notifications, 1)
+})
+
+it('pins extra eager tools and publishes a de-duplicated split report', async t => {
+  const steps = new BridgeSteps()
+  const schemas = [schema('read'), schema('mcp__work__create_ticket')]
+  const agent = { session: { id: 'eager-pin-session' } }
+  const signal = new AbortController().signal
+  steps.capture({ agent, signal, toolSet: { view: () => new Map(schemas.map(item => [item.name, item])) } })
+  const lease = steps.enter(agent, { sessionId: agent.session.id, signal, tools: schemas })!
+  const route = lease.bind('acc-1')
+  const logs: string[] = []
+  const bridge = await startMcpBridge({
+    bridgeScript,
+    allowlist: () => '',
+    eagerTools: () => 'mcp__work__create_ticket',
+    lazyMcpTools: () => true,
+    resolveStep: token => steps.resolve(token),
+    tools: () => ({ schemas: () => schemas, execute: async () => ({}) }),
+    log: message => logs.push(message),
+  })
+  t.after(async () => { lease.close(); await bridge.close() })
+  const headers = { authorization: 'Bearer ' + bridge.token, 'x-dsh-route': route }
+  const first = await fetch(bridge.url + '/tools', { headers }).then(res => res.json()) as { tools: McpToolDef[] }
+  assert.equal(first.tools.find(tool => tool.dshName === 'mcp__work__create_ticket')?._meta?.['antigravity/alwaysLoad'], true)
+  assert.ok(bridge.toolReport?.()?.eager.includes('mcp__work__create_ticket'))
+  const logCount = logs.length
+  await fetch(bridge.url + '/tools', { headers })
+  assert.equal(logs.length, logCount, 'identical splits are not logged again')
 })
 
 it('isolates discovery and parallel stdio calls across eight sessions on one bridge', { timeout: 12_000 }, async t => {

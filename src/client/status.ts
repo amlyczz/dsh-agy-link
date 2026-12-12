@@ -111,6 +111,8 @@ export interface StatusPayload {
 	selectedModels?: readonly string[];
 	autoWarmup?: boolean;
 	lowQuotaCooldown?: boolean;
+	mcpEagerTools?: string;
+	mcpToolReport?: { mode: 'modern' | 'legacy'; total: number; eager: string[]; lazy: string[]; pruned: string[]; budget: number } | null;
 	warmupModels?: readonly string[];
 	warmupWindows?: 'weekly' | '5h' | 'both';
 	warmupMaxProbesPerRun?: number;

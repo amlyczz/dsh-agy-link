@@ -1,5 +1,15 @@
 # Changelog
 
+## 0.6.163 (2026-12-13)
+
+### English
+
+- **Feat(MCP): add `mcpEagerTools` pins and expose the eager/lazy/pruned tool split (issues #353, #354).** `mcpEagerTools` / `DSH_AGY_MCP_EAGER_TOOLS` accepts a comma-separated list of extra tools to request eager on AGY 1.5.26+ and protect from legacy size pruning. Pins remain bounded by the existing 1,500-token / 5,400-byte eager caps, are prioritized after mode entry points, and are logged if they do not fit. Empty pins preserve current behavior. The bridge now logs eager, lazy and pruned names (capped at 40 per category) only when the split changes, names tools in the legacy degraded branch, and exposes the full latest split through `/status.mcpToolReport`. Reporting does not change the model-facing catalog.
+
+### 中文
+
+- **新增(MCP)：支持 `mcpEagerTools` 预加载固定列表，并公开 eager/lazy/pruned 工具分布（issue #353、#354）。** `mcpEagerTools` / `DSH_AGY_MCP_EAGER_TOOLS` 接受逗号分隔的工具名，在 AGY 1.5.26+ 请求额外预加载，并在旧版溢出保护中避免被按大小裁剪。固定列表仍受 1,500 token / 5,400 字节上限约束，优先级仅次于模式入口；无法放入时会记录日志。空列表保持现有行为。桥接现在仅在工具分布变化时记录 eager、lazy、pruned 名称（每类最多 40 个），旧版降级分支也会列出被裁剪工具，并通过 `/status.mcpToolReport` 暴露完整最新分布。报告本身不改变模型看到的工具目录。
+
 ## 0.6.162 (2026-12-12)
 
 ### English

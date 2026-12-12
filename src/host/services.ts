@@ -303,6 +303,7 @@ export function createHostServices(ctx: Context, entryConfig: Record<string, unk
     get lastRun() { return state.lastRun }, get lastParser() { return state.lastParser },
     mediaDir: (): string => { const cfg = getConfig(); return cfg.mediaDir !== '' ? cfg.mediaDir : defaultMediaDir(stateDir()) },
     bridgeState, askBridgeState, bridgeSteps, webServerPort,
+    mcpToolReport: () => bridgeState.bridge?.toolReport?.() ?? null,
     activeCwds: (): string[] => collectSessionCwds(sessionsSvc()),
     connection: () => safeCtxGet<{ requestRejection(req: { readonly headers: Record<string, string | string[] | undefined> }): 401 | 403 | undefined }>(ctx, 'connection'),
     hostDir: '', setMirrorToolCheck: (fn: (sessionId?: string) => boolean): void => { mirrorToolCheck = fn },

@@ -216,7 +216,7 @@ export function resolveConfig(
       .find(value => value === 'all' || value === 'host-only') ?? base.mcpBridgeScope,
     mcpConfigScope: asMcpConfigScope(get('mcpConfigScope')) ?? base.mcpConfigScope,
     mcpConfigPath: asString(get('mcpConfigPath')) ?? base.mcpConfigPath,
-    mcpToolAllowlist: asString(get('mcpToolAllowlist')) ?? base.mcpToolAllowlist,
+    mcpToolAllowlist: asString(get('mcpToolAllowlist')) ?? base.mcpToolAllowlist, mcpEagerTools: asString(get('mcpEagerTools')) ?? base.mcpEagerTools,
     askQuestionBridge: asBool(get('askQuestionBridge')) ?? base.askQuestionBridge,
     hooksConfigPath: asString(get('hooksConfigPath')) ?? base.hooksConfigPath,
     mcpUseHostToolPolicy: asBool(get('mcpUseHostToolPolicy')) ?? base.mcpUseHostToolPolicy,
@@ -403,7 +403,7 @@ export function resolveConfig(
     const sd = asBool(env.DSH_AGY_MCP_SCHEMA_DOCTOR)
     if (sd !== undefined) cfg.mcpSchemaDoctor = sd
   }
-  if (env.DSH_AGY_MCP_TOOL_ALLOWLIST) cfg.mcpToolAllowlist = env.DSH_AGY_MCP_TOOL_ALLOWLIST
+  if (env.DSH_AGY_MCP_TOOL_ALLOWLIST) cfg.mcpToolAllowlist = env.DSH_AGY_MCP_TOOL_ALLOWLIST; if (env.DSH_AGY_MCP_EAGER_TOOLS !== undefined) cfg.mcpEagerTools = env.DSH_AGY_MCP_EAGER_TOOLS
   if (env.DSH_AGY_ASK_QUESTION_BRIDGE !== undefined) {
     const ab = asBool(env.DSH_AGY_ASK_QUESTION_BRIDGE)
     if (ab !== undefined) cfg.askQuestionBridge = ab
