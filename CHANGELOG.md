@@ -1,5 +1,15 @@
 # Changelog
 
+## 0.6.162 (2026-12-12)
+
+### English
+
+- **Feat(quota): add a per-pool `lowQuotaCooldown` opt-out for proactive low-quota rotation (issue #349, PR #350, thanks @Joey0609).** The new setting defaults to `true`, preserving the existing 5h ≤ 10% / weekly ≤ 5% pre-cooldown behavior. When disabled, accounts are no longer excluded or rotated early for low cached quota; real family/model 429 cooldowns remain authoritative. Policy is instance-scoped through `AccountPoolManager` getters and explicit parameters across host routing, waterfall selection, countdowns, quota refresh, warmup, session views, the `dsh-agy-image` CLI, and UI status. Supports `DSH_AGY_LOW_QUOTA_COOLDOWN`, `/plugins/agy-link/config`, and the Scheduling & Warmup panel.
+
+### 中文
+
+- **新增(quota)：按账号池实例配置 `lowQuotaCooldown`，可关闭低额度主动轮换（issue #349、PR #350，感谢 @Joey0609）。** 新配置默认 `true`，保持现有 5h ≤ 10% / 周 ≤ 5% 预冷却行为。关闭后不再因缓存配额过低提前排除或切号；真实族级/模型级 429 冷却仍然优先。策略通过 `AccountPoolManager` getter 与显式参数隔离到各实例，并覆盖宿主路由、瀑布流选号、倒计时、配额刷新、预热、会话视图、`dsh-agy-image` CLI 与 UI 状态。支持 `DSH_AGY_LOW_QUOTA_COOLDOWN`、`/plugins/agy-link/config` 与「调度与预热」面板。
+
 ## 0.6.161 (2026-12-12)
 
 ### English
