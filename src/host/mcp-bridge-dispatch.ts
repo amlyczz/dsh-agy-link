@@ -5,7 +5,7 @@
 import { randomUUID } from 'node:crypto'
 import type { ServerResponse } from 'node:http'
 import { bridgeExecutePayload, type BridgeExecutePayload } from './bridge-execute-payload.ts'
-import { isStepDisposed, type BridgeStep, type StepToolSet } from './bridge-steps.ts'
+import { isStepDisposed, type BridgeStep } from './bridge-steps.ts'
 import {
   annotateDeferredRetry,
   DEFER_EXECUTE_TOOL_NAME,
@@ -16,6 +16,8 @@ import {
   abortableSleep,
   DEFAULT_PTC_CONFLICT_RETRY_DELAYS_MS,
   extractBridgeContentBlocks,
+  hostToolSchemas,
+  type PtcToolsServiceView,
   isPtcCollapsedSchemas,
   isPtcConflictError,
   isStalePtcToolError,
@@ -25,8 +27,7 @@ import {
 } from './mcp-ptc.ts'
 import { ToolChangeHub, waitForToolChange } from './tool-change-hub.ts'
 
-export interface DispatchToolsService {
-  schemas(scope?: unknown, toolSet?: StepToolSet): Array<{ name: string; description: string; parameters: Record<string, unknown> }>
+export interface DispatchToolsService extends PtcToolsServiceView {
   execute(input: BridgeExecutePayload): Promise<unknown>
 }
 
@@ -84,6 +85,12 @@ export function settledToolResult(result: unknown, callId: string): unknown {
   return inner
 }
 
+function stillAdmitted(step: BridgeStep | undefined, svc: DispatchToolsService, agent: unknown, target: string): boolean {
+  if (!step) return true
+  if (step.agent !== agent || step.signal.aborted) return false
+  return (!svc.getAll && !step.toolStep) || resolveStepSchemas(step, svc).some(tool => tool.name === target)
+}
+
 export async function executeBridgeToolCall(
   opts: BridgeCallDispatchInput,
 ): Promise<{ status: number; body: Record<string, unknown> }> {
@@ -94,17 +101,11 @@ export async function executeBridgeToolCall(
   const currentExecSignal = (): AbortSignal =>
     step ? AbortSignal.any([clientSignal, step.signal]) : clientSignal
 
-  const refreshStepForCall = async (): Promise<boolean> => {
+  const refreshStepForCall = (): boolean => {
     if (!resolveBoundStep) return true
-    if (step && !step.signal.aborted && !isStepDisposed(step)) return true
-    const immediate = resolveBoundStep()
-    if (immediate && !immediate.signal.aborted && !isStepDisposed(immediate)) {
-      step = immediate
-      return true
-    }
-    await waitForToolChange(toolChanges, res, callRebindWaitMs, opts.route)
+    if (step && !svc.getAll && !step.toolStep && !step.signal.aborted && !isStepDisposed(step)) return true
     step = resolveBoundStep()
-    return Boolean(step)
+    return Boolean(step && !step.signal.aborted && !isStepDisposed(step))
   }
 
   const runDispatch = async (
@@ -122,7 +123,11 @@ export async function executeBridgeToolCall(
       // (issue #304).
       const attemptCallId = attemptIdx === 0 ? cid : 'agy-mcp-' + randomUUID()
       attemptIdx += 1
-      if (!(await refreshStepForCall())) {
+      if (!refreshStepForCall()) {
+        await waitForToolChange(toolChanges, res, callRebindWaitMs, opts.route)
+        if (!refreshStepForCall()) return { stepUnavailable: true }
+      }
+      if (!allows(dshName) || !allows(targetName) || !stillAdmitted(step, svc, agent, targetName)) {
         return { err: new Error('tool unavailable for this session step'), stepUnavailable: true }
       }
       const call = resolveBridgeCallTarget(step, targetName, targetArgs)
@@ -161,6 +166,7 @@ export async function executeBridgeToolCall(
         await abortableSleep(delayMs, clientSignal)
         continue
       }
+      // A clean lease handoff changes the route object while the old call is still valid.
       const stepStale = resolveBoundStep !== undefined
         && (isStepDisposed(step) || Boolean(step?.signal.aborted) || resolveBoundStep() === undefined)
       const staleError = stepStale && (
@@ -207,7 +213,7 @@ export async function executeBridgeToolCall(
     const deferArgs = isDeferredToolSignal(failSignal, failText) && !currentExecSignal().aborted
       ? resolveDeferActivationArgs({
           targetToolName: dshName,
-          admittedSchemas: step ? resolveStepSchemas(step, svc) : svc.schemas(agent),
+          admittedSchemas: step ? resolveStepSchemas(step, svc) : hostToolSchemas(svc, agent),
           allows,
         })
       : null

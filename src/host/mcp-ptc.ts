@@ -1,14 +1,6 @@
-// PTC (Programmatic Tool Calling) unfolding & dispatch helpers for the reverse
-// MCP bridge. When a DSH preset runs in `mode: ptc`, `PtcExecutor.describe()`
-// collapses `options.tools` (= `step.schemas`) to `[run_code]` and rejects any
-// top-level `tools.execute()` call whose name !== 'run_code'.
-//
-// Here we:
-//  1. Unfold the real step-admitted schemas via `svc.schemas(step.agent, step.toolSet)`
-//     so `/tools` and `/call` admission see the session's actual non-deferred tools;
-//  2. Dispatch bridged calls inside PTC steps through `run_code` while keeping the
-//     `allows`-filtered `step.toolSet`, preserving host guards, pre-execute hooks,
-//     allowlist isolation, and image attachments.
+// PTC entry selection and dispatch for the reverse MCP bridge. Legacy DSH
+// exposes bindings through a filtered toolSet. Registry-based DSH exposes
+// run_code alone and authorizes its nested calls against the captured step.
 import { extractMcpContentBlocks } from './mcp-schema.ts'
 
 export type PtcStepSchemas = Array<{ name: string; description: string; parameters: Record<string, unknown>; _meta?: Record<string, unknown> }>
@@ -19,12 +11,21 @@ export interface PtcStepToolSet {
 
 export interface PtcStepLike {
   agent: unknown
+  toolStep?: object
   toolSet: PtcStepToolSet
   schemas: PtcStepSchemas
 }
 
 export interface PtcToolsServiceView {
-  schemas(scope?: unknown, toolSet?: PtcStepToolSet): PtcStepSchemas
+  schemas?(scope?: unknown, toolSet?: PtcStepToolSet): PtcStepSchemas
+  getAll?(scope?: unknown): ReadonlyArray<PtcStepSchemas[number]>
+}
+
+/** Project public root entries only. Execution callbacks and registry metadata stay in DSH. */
+export function hostToolSchemas(svc: PtcToolsServiceView, agent: unknown): PtcStepSchemas {
+  if (svc.getAll) return svc.getAll(agent).map(({ name, description, parameters }) => ({ name, description, parameters }))
+  if (svc.schemas) return svc.schemas(agent)
+  throw new Error('DSH tools service has no registry or schema reader')
 }
 
 export function isPtcCollapsedSchemas(schemas: readonly { name: string }[] | undefined): boolean {
@@ -33,12 +34,34 @@ export function isPtcCollapsedSchemas(schemas: readonly { name: string }[] | und
   return Boolean(schemas && schemas.length === 1 && schemas[0]?.name === 'run_code')
 }
 
+function liveRegistryEntries(step: PtcStepLike, getAll: NonNullable<PtcToolsServiceView['getAll']>): PtcStepSchemas {
+  const pinned = step.toolSet.view(step.agent)
+  const live = new Map(getAll(step.agent).map(entry => [entry.name, entry]))
+  return step.schemas.filter(({ name }) => {
+    const entry = pinned.get(name)
+    return entry !== undefined && live.get(name) === entry
+  })
+}
+
+/** A replacement needs a new step. An intentionally filtered catalog does not. */
+export function registryGap(step: PtcStepLike, svc: PtcToolsServiceView, target?: string): boolean {
+  if (!svc.getAll || !step.schemas.length) return false
+  const live = liveRegistryEntries(step, svc.getAll.bind(svc))
+  return !live.length || (target !== undefined && step.schemas.some(t => t.name === target) && !live.some(t => t.name === target))
+}
+
+/** Only legacy toolSet hosts apply the bridge's denylist to the program's SDK bindings. */
 export function resolveStepSchemas(
   step: PtcStepLike | undefined,
   svc: PtcToolsServiceView | undefined,
 ): PtcStepSchemas {
   if (!step) return []
-  if (!isPtcCollapsedSchemas(step.schemas) || !svc) return step.schemas
+  const entries = svc?.getAll ? liveRegistryEntries(step, svc.getAll.bind(svc)) : legacySchemas(step, svc)
+  return step.toolStep || svc?.getAll ? entries.filter(tool => tool.name !== 'run_code') : entries
+}
+
+function legacySchemas(step: PtcStepLike, svc: PtcToolsServiceView | undefined): PtcStepSchemas {
+  if (!isPtcCollapsedSchemas(step.schemas) || !svc?.schemas) return step.schemas
   try {
     const unfolded = svc.schemas(step.agent, step.toolSet)
     if (Array.isArray(unfolded) && unfolded.length > 0) {

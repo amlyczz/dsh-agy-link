@@ -32,6 +32,7 @@ export interface AgyAccountInfo {
 }
 
 export interface BridgeLease {
+  bridgeTools?: GenerateOptions['tools']
   serverName: string
   bind(owner: string): string
   resume(): void

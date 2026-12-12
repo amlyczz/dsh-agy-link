@@ -270,7 +270,7 @@ test('MCP bridge routes ask_user_question directly to ctx.userQuestions while en
   let allowlistValue = ''
   let stepBound = true
   const waits: Array<[string, boolean]> = []
-  const fakeTools: ToolsServiceLike = {
+  const fakeTools = {
     schemas: () => [
       { name: 'read', description: 'read file', parameters: { properties: { path: { type: 'string' } } } },
       {
@@ -289,7 +289,7 @@ test('MCP bridge routes ask_user_question directly to ctx.userQuestions while en
       executeCalls++
       return { content: [{ type: 'text', text: 'executed:' + String(input.name) }] }
     },
-  }
+  } satisfies ToolsServiceLike
 
   const fakeStep = {
     agent: { id: 'step-agent', session: { id: 'session-acp-fallback' } },

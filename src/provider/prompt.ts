@@ -37,6 +37,7 @@ import {
 
 export interface PromptPlanInput {
   bridgeServer?: string
+  routingTools?: AgyGenerateOptions['tools']
   options: AgyGenerateOptions
   cfg: PluginConfig
   ctx: CallContext
@@ -168,7 +169,8 @@ export async function buildPromptPlan(input: PromptPlanInput, freshConversation 
     newlySentImageIds.push(...staged.stagedIds)
     stagedImages.push(...staged.stagedImages)
   }
-  const bridgeHint = input.bridgeServer && options.tools?.length ? bridgeRouting(input.bridgeServer, options.tools, cfg) : ''
+  const routingTools = input.routingTools ?? options.tools
+  const bridgeHint = input.bridgeServer && routingTools?.length ? bridgeRouting(input.bridgeServer, routingTools, cfg) : ''
   const subagentHint = !cfg.nativeSubagents && !isAux ? `${NATIVE_SUBAGENTS_DISABLED_NOTICE}\n\n` : ''
   const routing = bridgeHint + subagentHint
   // A host-declared auxiliary purpose (issue #262) gets its system slot only

@@ -253,7 +253,7 @@ export const ptBR: AgyDictionary = {
   'config.backgroundWakeupDesc': 'Desativado por padrão. Quando ativado, sessões ociosas do DSH reativam sozinhas quando um timer vence ou uma tarefa/ACP termina',
   'config.mcpBridge': 'Ponte MCP reversa (experimental)',
   'config.mcpBridgeScope': 'Ferramentas da ponte',
-  'config.mcpBridgeScopeDesc': 'Somente do host exclui operações básicas de arquivos e terminal e mantém run_code no modo PTC.',
+  'config.mcpBridgeScopeDesc': 'Somente do host exclui operações básicas de arquivos e terminal. A partir do DSH 0.2.3, a ponte bloqueia run_code direto. Use o modo padrão para ferramentas individuais.',
   'config.mcpScopeAll': 'Todas',
   'config.mcpScopeHostOnly': 'Somente do host',
   'config.mcpBridgeDesc': 'Desativado por padrão. Permite que o agy use as ferramentas DSH deste plugin (read/write/edit/skill/…) em vez de apenas as suas. Experimental; vale na próxima sessão.',

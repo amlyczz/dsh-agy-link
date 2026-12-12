@@ -2,7 +2,7 @@ import type { BridgeLease } from '../common/protocol.ts'
 import { randomBytes } from 'node:crypto'
 import type { Context } from '@deepseek-ai/cordis'
 import type { GenerateOptions } from '@deepseek-ai/dsh-llm'
-import { drainPtcQueue, isPtcCollapsedSchemas, resolveStepSchemas, type PtcToolsServiceView } from './mcp-ptc.ts'
+import { drainPtcQueue, resolveStepSchemas, type PtcToolsServiceView } from './mcp-ptc.ts'
 
 export type StepSchemas = NonNullable<GenerateOptions['tools']>
 export interface StepToolSet {
@@ -14,6 +14,8 @@ export interface StepToolSet {
  * `ToolStep` (`toolStep`) whose admitted entries are `declarations`.
  */
 export interface StepToolSelection {
+  readonly agent?: object
+  declares?(entry: { name: string }): boolean
   readonly declarations: readonly { name: string }[]
 }
 interface AssemblyStep {
@@ -52,6 +54,7 @@ function stepToolsOf(context: {
   const declared = context.toolStep
   const toolStep = declared && Array.isArray(declared.declarations) ? declared : undefined
   const agent = context.agent
+  if (toolStep?.agent && toolStep.agent !== agent) return undefined
   // A transitional host may carry both; keep the 0.2.2 view and still forward
   // the 0.2.3 selection rather than silently dropping one of them.
   if (context.toolSet) {
@@ -100,6 +103,11 @@ function sameAdmittedTools(
   next: { toolSet: StepToolSet; toolStep?: StepToolSelection; admittedNames?: readonly string[] },
 ): boolean {
   if (!prev) return false
+  if (next.toolStep?.declares && prev.toolStep) {
+    const current = next.toolStep
+    return current.declarations.length === prev.toolStep.declarations.length &&
+      prev.toolStep.declarations.every(entry => current.declares?.(entry))
+  }
   if (prev.toolSet === next.toolSet) return true
   // Names, not object identity: DSH 0.2.2 hands a fresh ResolvedToolSet on every
   // step, and 0.2.3 re-wraps its toolStep (issue #282/#277).
@@ -250,7 +258,7 @@ export class BridgeSteps {
       // Abort the superseded step only when the admitted set really narrowed:
       // `prevActive.stop` also drives in-flight `/call` execution signals, so a
       // clean continuation handoff must let those calls finish (issue #282).
-      if (prevActive && prevActive !== step && !sameNames(prevActive.admittedNames ?? [], step.admittedNames ?? [])) {
+      if (prevActive && prevActive !== step && !sameAdmittedTools(prevActive, step)) {
         prevActive.stop.abort()
       }
       releaseHandoff(true)
@@ -282,9 +290,10 @@ export class BridgeSteps {
     return step
   }
 
-  /** The live tool set captured for `agent` (used to expand PTC-collapsed schemas). */
-  toolSetOf(agent: object): StepToolSet | undefined {
-    return this.assemblies.get(agent)?.toolSet
+  /** Use the same step projection for prompt routing and reverse MCP. */
+  routingTools(agent: object, schemas: StepSchemas, svc?: PtcToolsServiceView): StepSchemas {
+    const assembly = this.assemblies.get(agent)
+    return assembly ? resolveStepSchemas({ ...assembly, schemas }, svc) : []
   }
 }
 
@@ -355,19 +364,9 @@ export function enterHostStep(
   const runInInitiator = agent !== undefined ? boundaryFor(agents, agent, options.sessionId) : undefined
   const lease = steps.enter(agent, options, runInInitiator, onChange)
   if (!lease) return
-  // Under Programmatic Tool Calling the step's `schemas` list is folded down to
-  // `run_code` alone (issue #271). Passing that through leaves agy blind to the
-  // real toolbox and `/call` admits only `run_code`, so expand it back through
-  // the live tool set for this agent. Non-PTC steps pass their declared list
-  // through untouched.
-  let bridgeTools: StepSchemas | undefined = options.tools
-  if (agent && options.tools && isPtcCollapsedSchemas(options.tools)) {
-    const toolsSvc = ctx.get('tools') as PtcToolsServiceView | undefined
-    const toolSet = steps.toolSetOf(agent)
-    if (toolsSvc && toolSet) {
-      bridgeTools = resolveStepSchemas({ agent, toolSet, schemas: options.tools }, toolsSvc)
-    }
-  }
+  const bridgeTools = agent && options.tools
+    ? steps.routingTools(agent, options.tools, ctx.get('tools') as PtcToolsServiceView | undefined)
+    : undefined
   return { ...lease, serverName, ...(bridgeTools ? { bridgeTools } : {}) }
 }
 
