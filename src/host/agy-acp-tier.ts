@@ -31,6 +31,10 @@ function spawnAcpProbeChild(bin: string, cwd: string, env: NodeJS.ProcessEnv): C
   return spawnAcpChild({ bin, cwd }, ['acp', '--disable-telemetry'], env)
 }
 
+export function normalizeResumeCwd(cwd: string, platform: NodeJS.Platform): string {
+  return platform === 'win32' && /^\/[A-Za-z]:[\\/]/.test(cwd) ? cwd.slice(1) : cwd
+}
+
 function serverSupportsAcpTier(initResult: Record<string, unknown>): boolean {
   const caps = (initResult.agentCapabilities ?? initResult.capabilities) as Record<string, unknown> | undefined
   if (!caps || typeof caps !== 'object') return false
@@ -145,7 +149,7 @@ export async function readAgyAcpPlanTier(opts: ReadAgyAcpPlanTierOptions): Promi
     )
     if (first) {
       const targetSid = (first.sessionId as string).trim()
-      const targetCwd = typeof first.cwd === 'string' && first.cwd.trim() !== '' ? first.cwd : cwd
+      const targetCwd = typeof first.cwd === 'string' && first.cwd.trim() !== '' ? normalizeResumeCwd(first.cwd, process.platform) : cwd
       const resumed = await rpc('session/resume', { sessionId: targetSid, cwd: targetCwd, mcpServers: [] }).catch(() => null)
       if (resumed) {
         const sid = typeof resumed.sessionId === 'string' && resumed.sessionId !== '' ? resumed.sessionId : targetSid

@@ -41,9 +41,6 @@ const cfg = ${JSON.stringify(opts)};
 if (cfg.crash) process.exit(2);
 const rl = createInterface({ input: process.stdin, crlfDelay: Infinity });
 function send(obj) { process.stdout.write(JSON.stringify(obj) + '\\n'); }
-function logMethod(m) {
-  if (cfg.logFile) appendFileSync(cfg.logFile, m + '\\n');
-}
 function metaFor(t) {
   return t ? { _meta: { antigravity: { tier: t } } } : {};
 }
@@ -53,7 +50,8 @@ rl.on('line', (line) => {
   if (!trimmed) return;
   let msg;
   try { msg = JSON.parse(trimmed); } catch { return; }
-  logMethod(msg.method);
+  const entry = msg.method === 'session/resume' ? msg.method + ' ' + msg.params.cwd : msg.method;
+  if (cfg.logFile) appendFileSync(cfg.logFile, entry + '\\n');
   if (cfg.hang) return;
 
   if (msg.method === 'initialize') {
@@ -280,15 +278,16 @@ test('readAgyAcpPlanTier probes via session/list+resume or session/new, never ca
   const dir = mkdtempSync(join(tmpdir(), 'agy-acp-probe-'))
   try {
     const callsResume = join(dir, 'calls-resume.log')
+    const resumeCwd = process.platform === 'win32' ? 'D:/a/b' : '/D:/a/b'
     const binResume = writeFakeAcpScript(dir, {
       name: 'probe-resume',
-      sessions: [{ sessionId: 'existing-1', cwd: dir }],
+      sessions: [{ sessionId: 'existing-1', cwd: '/D:/a/b' }],
       resumeTier: { id: 'g1-ultra-tier', name: 'Google AI Ultra' },
       logFile: callsResume,
     })
     assert.equal(await readAgyAcpPlanTier({ bin: binResume, env: process.env, preemptAutoUpdate: false }), 'ultra')
     const methodsResume = (await import('node:fs')).readFileSync(callsResume, 'utf8').trim().split(/\r?\n/)
-    assert.deepEqual(methodsResume, ['initialize', 'session/list', 'session/resume', 'session/close'])
+    assert.deepEqual(methodsResume, ['initialize', 'session/list', `session/resume ${resumeCwd}`, 'session/close'])
 
     const callsNew = join(dir, 'calls-new.log')
     const binNew = writeFakeAcpScript(dir, {
