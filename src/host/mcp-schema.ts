@@ -12,6 +12,7 @@ import {
   estimateMcpToolsTokens,
   fitMcpEagerTools,
   fitMcpToolboxOverflow,
+  formatMcpToolNames,
   isDefaultEagerMcpTool,
   logMcpDiagnostic,
 } from './mcp-toolbox.ts'
@@ -25,6 +26,15 @@ export interface McpToolDef {
 }
 
 const AGY_ALWAYS_LOAD_KEY = 'antigravity/alwaysLoad'
+
+export interface McpToolReport {
+  mode: 'modern' | 'legacy'
+  total: number
+  eager: string[]
+  lazy: string[]
+  pruned: string[]
+  budget: number
+}
 
 export const AGY_ALWAYS_LOAD_META: Readonly<Record<string, boolean>> = {
   [AGY_ALWAYS_LOAD_KEY]: true,
@@ -428,36 +438,57 @@ export function prepareMcpTools(
   alwaysLoadMaxBytes = 0,
   log?: (message: string) => void,
   lazyMcpTools = false,
+  eagerTools: readonly string[] = [],
+  report?: (report: McpToolReport) => void,
 ): McpToolDef[] {
   const budget = maxTokens ?? (lazyMcpTools ? AGY_MCP_EAGER_TOKEN_BUDGET : AGY_MCP_SAFE_TOKEN_BUDGET)
   const cap = Number.isFinite(alwaysLoadMaxBytes) && alwaysLoadMaxBytes > 0 ? Math.floor(alwaysLoadMaxBytes) : 0
+  const pinned = new Set(eagerTools.map(name => name.trim()).filter(Boolean))
+  const nameOf = (tool: McpToolDef): string => tool.dshName || tool.name
   const catalog = rawTools.map((rawTool) => {
     const tool = {
       ...rawTool,
       // Gemini rejects the whole request if an array is missing `items`.
       inputSchema: enforceArrayItems(sanitizeMcpSchema(rawTool.inputSchema)),
     }
-    if (!lazyMcpTools || isDefaultEagerMcpTool(tool)) tool._meta = { ...AGY_ALWAYS_LOAD_META, ...rawTool._meta }
+    if (!lazyMcpTools || pinned.has(nameOf(tool)) || isDefaultEagerMcpTool(tool)) tool._meta = { ...AGY_ALWAYS_LOAD_META, ...rawTool._meta }
     return cap > 0 && tool._meta?.[AGY_ALWAYS_LOAD_KEY] === true && estimateToolWireBytes(tool) > cap ? deferMcpTool(tool) : tool
   })
   const eager = catalog.filter(tool => tool._meta?.[AGY_ALWAYS_LOAD_KEY] === true)
+  let prepared: McpToolDef[]
   if (!lazyMcpTools) {
-    if (eager.length === 0) return catalog
-    const fitted = new Map(fitMcpToolboxOverflow(compressMcpTools(eager, budget), budget, log)
-      .map(tool => [tool.name, tool]))
-    return catalog.flatMap(tool => {
-      if (tool._meta?.[AGY_ALWAYS_LOAD_KEY] !== true) return [tool]
-      const kept = fitted.get(tool.name)
-      return kept ? [kept] : []
-    })
+    if (eager.length === 0) {
+      prepared = catalog
+    } else {
+      const fitted = new Map(fitMcpToolboxOverflow(compressMcpTools(eager, budget), budget, log, pinned)
+        .map(tool => [tool.name, tool]))
+      prepared = catalog.flatMap(tool => {
+        if (tool._meta?.[AGY_ALWAYS_LOAD_KEY] !== true) return [tool]
+        const kept = fitted.get(tool.name)
+        return kept ? [kept] : []
+      })
+    }
+  } else {
+    const selected = new Set(fitMcpEagerTools(eager, budget, pinned))
+    const missingPins = eager.filter(tool => pinned.has(nameOf(tool)) && !selected.has(tool)).map(nameOf)
+    if (missingPins.length > 0) logMcpDiagnostic(log, `[mcp] eager pins did not fit: ${formatMcpToolNames(missingPins)}`)
+    prepared = catalog.map(tool => tool._meta?.[AGY_ALWAYS_LOAD_KEY] === true && !selected.has(tool)
+      ? deferMcpTool(tool)
+      : tool)
   }
 
-  const selected = new Set(fitMcpEagerTools(eager, budget))
-  if (selected.size === eager.length) return catalog
-  logMcpDiagnostic(log, `[mcp] eager budget <= ${budget} tokens and ${MAX_EAGER_MCP_UTF8_BYTES} UTF-8 bytes: preloading ${selected.size} of ${catalog.length} tools`)
-  return catalog.map(tool => tool._meta?.[AGY_ALWAYS_LOAD_KEY] === true && !selected.has(tool)
-    ? deferMcpTool(tool)
-    : tool)
+  const keptNames = new Set(prepared.map(nameOf))
+  const snapshot: McpToolReport = {
+    mode: lazyMcpTools ? 'modern' : 'legacy',
+    total: catalog.length,
+    eager: prepared.filter(tool => tool._meta?.[AGY_ALWAYS_LOAD_KEY] === true).map(nameOf),
+    lazy: prepared.filter(tool => tool._meta?.[AGY_ALWAYS_LOAD_KEY] !== true).map(nameOf),
+    pruned: catalog.map(nameOf).filter(name => !keptNames.has(name)),
+    budget,
+  }
+  try { report?.(snapshot) } catch (err) { logMcpDiagnostic(log, `[mcp] tool report callback failed: ${String(err)}`) }
+  logMcpDiagnostic(log, `[mcp] ${snapshot.mode} tool split: eager ${snapshot.eager.length} [${formatMcpToolNames(snapshot.eager)}]; lazy ${snapshot.lazy.length} [${formatMcpToolNames(snapshot.lazy)}]; pruned ${snapshot.pruned.length} [${formatMcpToolNames(snapshot.pruned)}]`)
+  return prepared
 }
 
 /** Extract MCP-compatible content blocks (text + image) when a tool returns image blocks. */

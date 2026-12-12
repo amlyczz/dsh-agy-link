@@ -117,6 +117,16 @@ test('/config accepts and persists the lowQuotaCooldown boolean', async () => {
   assert.deepEqual(written, [['lowQuotaCooldown', false], ['lowQuotaCooldown', true]])
 })
 
+test('/config accepts mcpEagerTools as a comma-separated string', async () => {
+  const written: Array<[string, unknown]> = []
+  const s = setup({ setOverride: (key: string, value: unknown) => written.push([key, value]) })
+  const route = s.route('/plugins/agy-link/config')
+  const value = 'mcp__work__create_ticket, read'
+  const res = await invoke(route, fakeReq('POST', '/', { key: 'mcpEagerTools', value }))
+  assert.equal(res.status(), 200)
+  assert.deepEqual(written, [['mcpEagerTools', value]])
+})
+
 test('/config treats malformed and oversized bodies as empty (non-strict read)', async () => {
   const writes: unknown[] = []
   const s = setup({ setOverride: (...args: unknown[]) => writes.push(args) })

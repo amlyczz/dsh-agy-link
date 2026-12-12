@@ -179,6 +179,7 @@ export const BASE_CONFIG: Record<string, unknown> = {
   nativeSubagents: true,
   builtInMediaPreviewOnly: false,
   enhanceMediaLinks: true,
+  mcpEagerTools: '',
   poolWideCatalog: false,
   imageModel: '',
   imageEffort: '',

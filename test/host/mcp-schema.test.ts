@@ -13,6 +13,7 @@ import {
   sanitizeMcpSchema,
   sanitizeRe2Pattern,
   type McpToolDef,
+  type McpToolReport,
 } from '../../src/host/mcp-schema.ts'
 
 describe('Slice 4: Reverse MCP Bridge 4x hardening', () => {
@@ -256,6 +257,47 @@ describe('Slice 4: Reverse MCP Bridge 4x hardening', () => {
         ? tool : { ...tool, _meta: { tag: i } }))
     }
     assert.deepEqual(prepareMcpTools(raw), raw)
+  })
+
+  it('pins extra tools into the modern eager set ahead of non-pinned essentials', () => {
+    const pinned: McpToolDef = {
+      name: 'projected_ticket', dshName: 'mcp__work__create_ticket', description: 'Create a ticket',
+      inputSchema: { type: 'object', properties: { title: { type: 'string' } }, required: ['title'] },
+    }
+    const read: McpToolDef = {
+      name: 'read', dshName: 'read', description: 'Read a file',
+      inputSchema: { type: 'object', properties: { path: { type: 'string' }, body: { type: 'string', description: 'x'.repeat(4_000) } } },
+    }
+    const budget = estimateMcpToolsTokens([{ ...pinned, _meta: AGY_ALWAYS_LOAD_META }])
+    const reports: McpToolReport[] = []
+    const prepared = prepareMcpTools([read, pinned], budget, 0, undefined, true, ['mcp__work__create_ticket'], report => reports.push(report))
+    assert.equal(prepared.find(tool => tool.dshName === 'mcp__work__create_ticket')?._meta?.['antigravity/alwaysLoad'], true)
+    assert.notEqual(prepared.find(tool => tool.dshName === 'read')?._meta?.['antigravity/alwaysLoad'], true)
+    assert.deepEqual(reports.at(-1)?.eager, ['mcp__work__create_ticket'])
+    assert.deepEqual(reports.at(-1)?.lazy, ['read'])
+  })
+
+  it('reports eager, lazy and pruned names without changing the catalog contract', () => {
+    const read: McpToolDef = {
+      name: 'read', dshName: 'read', description: 'Read a file',
+      inputSchema: { type: 'object', properties: { path: { type: 'string' } } },
+    }
+    const extra: McpToolDef = {
+      name: 'projected_extra', dshName: 'mcp__work__extra', description: 'Extra tool',
+      inputSchema: { type: 'object', properties: { value: { type: 'string' } } },
+    }
+    const reports: McpToolReport[] = []
+    const legacy = prepareMcpTools([read, extra], estimateMcpToolsTokens([read]) + 20, 0, undefined, false, [], report => reports.push(report))
+    assert.deepEqual(legacy.map(tool => tool.dshName), ['read'])
+    assert.deepEqual(reports.at(-1)?.eager, ['read'])
+    assert.deepEqual(reports.at(-1)?.pruned, ['mcp__work__extra'])
+
+    reports.length = 0
+    const modern = prepareMcpTools([read, extra], undefined, 0, undefined, true, [], report => reports.push(report))
+    assert.equal(modern.length, 2)
+    assert.deepEqual(reports.at(-1)?.eager, ['read'])
+    assert.deepEqual(reports.at(-1)?.lazy, ['mcp__work__extra'])
+    assert.deepEqual(reports.at(-1)?.pruned, [])
   })
 
   it('legacy AGY preserves parameter keys and object values while stripping only schema prose', () => {

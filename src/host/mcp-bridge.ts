@@ -17,8 +17,9 @@ import { existsSync, mkdirSync, readFileSync } from 'node:fs'
 import { basename, dirname, join } from 'node:path'
 import { randomBytes, randomUUID, timingSafeEqual } from 'node:crypto'
 import { readJsonBody } from './read-json-body.ts'
-import { AGY_MCP_EAGER_TOKEN_BUDGET, AGY_MCP_SAFE_TOKEN_BUDGET, prepareMcpTools } from './mcp-schema.ts'
+import { AGY_MCP_EAGER_TOKEN_BUDGET, AGY_MCP_SAFE_TOKEN_BUDGET, prepareMcpTools, type McpToolReport } from './mcp-schema.ts'
 import { hostToolSchemas, registryGap, resolveStepSchemas, type PtcStepSchemas, type PtcToolsServiceView } from './mcp-ptc.ts'
+import { parseMcpEagerTools } from './mcp-toolbox.ts'
 import { executeBridgeToolCall } from './mcp-bridge-dispatch.ts'
 import { agyConfigHome, agyMcpConfigPath, applySchemaDoctor, BRIDGE_SERVER_KEY, fallbackMcpServerKey, invalidateToolStateCaches, makeRegistryRestore, matchesBridgeServerKey, mcpRegistryTargets, mcpServerKey, pruneBridgeToolStateCaches, sanitizeShimPath, syncStandaloneSchemaDoctor, writePrivateMcpFile } from './mcp-registry.ts'
 export { agyConfigHome, agyMcpConfigPath, mcpRegistryTargets, mcpServerKey, pruneStaleBridgeToolStateCaches } from './mcp-registry.ts'
@@ -76,6 +77,8 @@ export interface McpBridge {
   noteToolsChanged(route?: string): void
   /** Current global change counter (tests/diagnostics). */
   toolsEpoch(): number
+  /** Latest eager/lazy/pruned split reported to the model-facing catalog. */
+  toolReport?(): McpToolReport | null
   /** Bind a persistent process route token to the active step route for one turn. */
   bindProcessRoute(processRoute: string, stepRoute: string): () => void
   close(): Promise<void>
@@ -107,6 +110,7 @@ interface McpBridgeOptions {
   allowlist: () => string
   scope?: () => PluginConfig['mcpBridgeScope']
   alwaysLoadMaxBytes?: () => number
+  eagerTools?: () => string
   lazyMcpTools?: () => boolean | Promise<boolean>
   /** Map the spawning DSH session id to the agent the call runs on behalf of. */
   resolveAgent?: (sessionId: string) => unknown | Promise<unknown>
@@ -168,10 +172,11 @@ async function respondWithTools(
   req: IncomingMessage,
   res: ServerResponse,
   opts: McpBridgeOptions,
-  route: { resolveBoundStep: () => BridgeStep | undefined; rawRoute: string; toolChanges: ToolChangeHub },
+  route: { resolveBoundStep: () => BridgeStep | undefined; rawRoute: string; toolChanges: ToolChangeHub; publishReport: (report: McpToolReport) => void },
   port: number,
+  log: ((message: string) => void) | undefined,
 ): Promise<void> {
-  const { resolveBoundStep, rawRoute, toolChanges } = route
+  const { resolveBoundStep, rawRoute, toolChanges, publishReport } = route
   let step = resolveBoundStep()
   let noStep = !!opts.resolveStep && !step
   const svc = opts.tools()
@@ -213,7 +218,8 @@ async function respondWithTools(
   let tools
   try {
     const tokenBudget = lazyMcpTools ? AGY_MCP_EAGER_TOKEN_BUDGET : AGY_MCP_SAFE_TOKEN_BUDGET
-    tools = prepareMcpTools(rawTools, tokenBudget, opts.alwaysLoadMaxBytes?.() ?? 0, opts.log, lazyMcpTools)
+    const eagerTools = [...parseMcpEagerTools(opts.eagerTools?.())]
+    tools = prepareMcpTools(rawTools, tokenBudget, opts.alwaysLoadMaxBytes?.() ?? 0, log, lazyMcpTools, eagerTools, publishReport)
   } catch (err) {
     const budget = err as { code?: string; tokens?: number; limit?: number; tools?: number }
     if (budget?.code !== 'AGY_MCP_BUDGET_EXCEEDED') throw err
@@ -235,6 +241,9 @@ async function respondWithTools(
 export function startMcpBridge(opts: McpBridgeOptions): Promise<McpBridge> {
   const token = randomBytes(24).toString('hex')
   const toolChanges = new ToolChangeHub()
+  let lastToolReport: McpToolReport | null = null
+  let lastToolLog = ''
+  const toolLog = (message: string): void => { if (message === lastToolLog) return; lastToolLog = message; opts.log?.(message) }
   const routeAliases = createProcessRouteAliases(route => toolChanges.noteChanged(route))
   const noteToolsChanged = (route?: string): void => {
     if (!route) {
@@ -265,7 +274,7 @@ export function startMcpBridge(opts: McpBridgeOptions): Promise<McpBridge> {
       if ((req.method === 'GET' || req.method === 'POST') && (url === '/tools' || url === '/mcp/tools')) {
         const addr = server.address()
         const port = typeof addr === 'object' && addr !== null ? addr.port : 0
-        return respondWithTools(req, res, opts, { resolveBoundStep, rawRoute, toolChanges }, port)
+        return respondWithTools(req, res, opts, { resolveBoundStep, rawRoute, toolChanges, publishReport: report => { lastToolReport = report } }, port, toolLog)
       }
       if (req.method === 'POST' && (url === '/call' || url === '/mcp/call')) {
         const allows = requestPolicy(opts)
@@ -421,6 +430,7 @@ export function startMcpBridge(opts: McpBridgeOptions): Promise<McpBridge> {
         port,
         noteToolsChanged,
         toolsEpoch: () => toolChanges.current(),
+        toolReport: () => lastToolReport,
         bindProcessRoute,
         close: () => new Promise<void>((done) => {
           routeAliases.clear()

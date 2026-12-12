@@ -173,6 +173,16 @@ describe('MCP eager toolbox budget', () => {
     assert.throws(() => fitMcpToolboxOverflow(tools, 1), { code: 'AGY_MCP_BUDGET_EXCEEDED' })
   })
 
+  test('legacy overflow protects explicitly pinned tools from size pruning', () => {
+    const pinned = tool('mcp__work__pinned', 5_000)
+    const small = tool('mcp__work__small', 10)
+    const essential = tool('read', 20)
+    const tools = [pinned, small, essential]
+    const budget = estimateMcpToolsTokens([pinned, essential])
+    const kept = fitMcpToolboxOverflow(tools, budget, undefined, new Set(['mcp__work__pinned']))
+    assert.deepEqual(kept.map(t => t.name), ['mcp__work__pinned', 'read'])
+  })
+
   test('legacy overflow preserves mode entry points when essentials cannot fit together', () => {
     const [read, search, execute, run, send, schedule] = [
       tool('read', 800), tool('tool_search', 20), tool('defer_execute_tool', 20),

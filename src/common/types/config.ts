@@ -219,6 +219,8 @@ export interface PluginConfig {
   mcpConfigPath: string
   /** Comma-separated tool-name allowlist for the MCP bridge (empty = all non-internal). */
   mcpToolAllowlist: string
+  /** Comma-separated extra tool names to request eager on AGY 1.5.26+ and protect from legacy size pruning. */
+  mcpEagerTools: string
   /** Bridge CLI `ask_question` (`PostToolUse` hook) and MCP `ask_user_question` directly to DSH `ctx.userQuestions` (default: true). */
   askQuestionBridge: boolean
   /** Absolute override for the agy hooks registry file. Empty = <agy home>/.gemini/config/hooks.json */

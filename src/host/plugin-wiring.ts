@@ -357,6 +357,7 @@ export function mountMcpBridgeController(
           allowlist: () => getConfig().mcpToolAllowlist,
           scope: () => getConfig().mcpBridgeScope,
           alwaysLoadMaxBytes: () => getConfig().mcpAlwaysLoadMaxBytes,
+          eagerTools: () => getConfig().mcpEagerTools,
           lazyMcpTools: createLazyMcpCapability({ version: () => services.status.version, resolveVersion: services.resolveVersion }),
           resolveStep: (token) => services.bridgeSteps.resolve(token),
           ...mcpBridgeUserQuestionsOpts(ctx, { getConfig, resolveAgent: resolveSessionAgent, activeRun: (id) => adapter.activeRun(id) }),

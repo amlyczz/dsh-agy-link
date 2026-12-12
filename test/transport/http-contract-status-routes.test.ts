@@ -33,7 +33,7 @@ test('/status answers 200 with the client-visible shape', async () => {
     'autoWarmup', 'warmupModels', 'autoTranslate', 'translateModel', 'translateEffort',
     'translateTargetLanguage', 'imageModel', 'imageEffort', 'imageOutputDir',
     'btwModel', 'btwEffort', 'mcpSchemaDoctor',
-    'showHeaderBadge', 'showTranslateAction', 'showOrchestration', 'nativeSubagents', 'poolWideCatalog', 'enhanceMediaLinks', 'lowQuotaCooldown',
+    'showHeaderBadge', 'showTranslateAction', 'showOrchestration', 'nativeSubagents', 'poolWideCatalog', 'enhanceMediaLinks', 'lowQuotaCooldown', 'mcpEagerTools', 'mcpToolReport',
   ]) {
     assert.ok(key in body, 'status must keep field ' + key)
   }
