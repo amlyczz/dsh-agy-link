@@ -16,6 +16,7 @@ import {
   isWeeklyQuotaBenched,
   setLowQuotaCooldownEnabled,
 } from '../../src/common/quota-bench.ts'
+import { freshlyExhaustedFamilies } from '../../src/domain/accounts/quota-exhaustion.ts'
 import { explainIneligibility, isAccountEligible } from '../../src/domain/accounts/selection.ts'
 import { handleRoutingConfigChange } from '../../src/host/routing-sync.ts'
 import { validateConfigValue } from '../../src/transport/http/routes/config.ts'
@@ -76,6 +77,7 @@ test('disabling lowQuotaCooldown suppresses proactive quota benching while keepi
     assert.equal(isAccountFullyCooling(acc, now), true)
     assert.equal(isAccountEligible(acc, 'google', now), false)
     assert.equal(explainIneligibility(acc, 'google', now), 'quota')
+    assert.deepEqual(freshlyExhaustedFamilies(acc, acc.quotas, now), ['google'])
 
     setLowQuotaCooldownEnabled(false)
     assert.equal(isLowQuotaCooldownEnabled(), false)
@@ -87,6 +89,7 @@ test('disabling lowQuotaCooldown suppresses proactive quota benching while keepi
     assert.equal(isAccountFullyCooling(acc, now), false)
     assert.equal(isAccountEligible(acc, 'google', now), true)
     assert.equal(explainIneligibility(acc, 'google', now), null)
+    assert.deepEqual(freshlyExhaustedFamilies(acc, acc.quotas, now), [])
 
     // Real 429 cooldowns must still cool down and block selection
     assert.equal(isFamilyInCooldown(real429Acc, 'google', now), true)
@@ -106,21 +109,32 @@ test('validateConfigValue and handleRoutingConfigChange handle lowQuotaCooldown 
 
   let pickerNotified = 0
   let routingNotified = 0
+  let resolvedFlag = true
   const fakeServices = {
+    getConfig: () => ({ lowQuotaCooldown: resolvedFlag }),
     notifyPicker: () => { pickerNotified++ },
     routingBus: { notify: () => { routingNotified++ } },
   } as never
 
   try {
+    resolvedFlag = false
     handleRoutingConfigChange(fakeServices, 'lowQuotaCooldown', false)
     assert.equal(isLowQuotaCooldownEnabled(), false)
     assert.equal(pickerNotified, 1)
     assert.equal(routingNotified, 1)
 
+    // Even if raw payload says true, resolved config (e.g. env override) remains authoritative
+    resolvedFlag = false
     handleRoutingConfigChange(fakeServices, 'lowQuotaCooldown', true)
-    assert.equal(isLowQuotaCooldownEnabled(), true)
+    assert.equal(isLowQuotaCooldownEnabled(), false)
     assert.equal(pickerNotified, 2)
     assert.equal(routingNotified, 2)
+
+    resolvedFlag = true
+    handleRoutingConfigChange(fakeServices, 'lowQuotaCooldown', true)
+    assert.equal(isLowQuotaCooldownEnabled(), true)
+    assert.equal(pickerNotified, 3)
+    assert.equal(routingNotified, 3)
   } finally {
     setLowQuotaCooldownEnabled(true)
   }

@@ -50,7 +50,7 @@ export function handleRoutingConfigChange(services: HostServices, key: string, v
     return
   }
   if (key === 'lowQuotaCooldown') {
-    setLowQuotaCooldownEnabled(value !== false)
+    setLowQuotaCooldownEnabled(services.getConfig().lowQuotaCooldown)
     services.notifyPicker()
     services.routingBus?.notify()
     return

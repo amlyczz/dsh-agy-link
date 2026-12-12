@@ -291,7 +291,7 @@ export function createHostServices(ctx: Context, entryConfig: Record<string, unk
     const current = readOverrides(file)
     if (key in current && JSON.stringify(current[key]) === JSON.stringify(value)) return
     current[key] = value
-    try { writeFileAtomicSync(file, JSON.stringify(current, null, 2)); getConfig.invalidate(); if (key === 'lowQuotaCooldown') setLowQuotaCooldownEnabled(value !== false) } catch (e) { log('failed to persist override: ' + String(e)) }
+    try { writeFileAtomicSync(file, JSON.stringify(current, null, 2)); getConfig.invalidate(); if (key === 'lowQuotaCooldown') setLowQuotaCooldownEnabled(getConfig().lowQuotaCooldown) } catch (e) { log('failed to persist override: ' + String(e)) }
   }
   return {
     getConfig, log, notifyPicker, bin, version, resolveVersion, status, store, pool, geminiKeys, routingBus,
