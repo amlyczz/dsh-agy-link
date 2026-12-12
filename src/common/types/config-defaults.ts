@@ -80,7 +80,7 @@ export function defaultConfig(): PluginConfig {
     quotaPollIntervalMs: 60 * 60_000,
     poolResetWaitMs: 15 * 60_000,
     quotaViaCli: true,
-    useG1Credits: false,
+    useG1Credits: false, lowQuotaCooldown: true,
     authMode: 'google_pool',
     poolFallbackOrder: 'credits_then_key',
     poolSelectionPolicy: 'expiry_first',

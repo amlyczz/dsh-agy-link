@@ -3,6 +3,7 @@ import type { Context } from '@deepseek-ai/cordis'
 import { join } from 'node:path'
 import { writeFileAtomicSync } from '../common/atomic-write.ts'
 import { dshHome, overridesPath, readOverrides, resolveConfig, stateDir } from '../common/config.ts'
+import { setLowQuotaCooldownEnabled } from '../common/quota-bench.ts'
 import { RoutingChangeBus } from '../common/routing-bus.ts'
 import { Semaphore } from '../common/semaphore.ts'
 import { geminiKeyAccountId, isGeminiKeyAccountId, type ManagedAccount } from '../common/pool-types.ts'
@@ -135,6 +136,7 @@ function wirePoolAndAccountRuntime(opts: {
   const pool = new AccountPoolManager()
   const geminiKeys = new GeminiKeyPoolManager()
   pool.setPolicyGetter(() => getConfig().poolSelectionPolicy)
+  setLowQuotaCooldownEnabled(getConfig().lowQuotaCooldown)
   pool.onChange = () => routingBus.notify()
   geminiKeys.onChange = () => routingBus.notify()
   setGeminiApiKeyReader(readGeminiApiKey)
@@ -289,7 +291,7 @@ export function createHostServices(ctx: Context, entryConfig: Record<string, unk
     const current = readOverrides(file)
     if (key in current && JSON.stringify(current[key]) === JSON.stringify(value)) return
     current[key] = value
-    try { writeFileAtomicSync(file, JSON.stringify(current, null, 2)); getConfig.invalidate() } catch (e) { log('failed to persist override: ' + String(e)) }
+    try { writeFileAtomicSync(file, JSON.stringify(current, null, 2)); getConfig.invalidate(); if (key === 'lowQuotaCooldown') setLowQuotaCooldownEnabled(getConfig().lowQuotaCooldown) } catch (e) { log('failed to persist override: ' + String(e)) }
   }
   return {
     getConfig, log, notifyPicker, bin, version, resolveVersion, status, store, pool, geminiKeys, routingBus,
