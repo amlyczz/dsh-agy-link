@@ -131,6 +131,20 @@ test('issue #266: the row and its label stay visible when the gear is hidden', (
 	}
 });
 
+test('issue #357: the emptied host navIcon slot is removed from flex layout', () => {
+	const dispose = installSettingsNavIcon({}, () => 'Antigravity');
+	try {
+		const row = buildRow('<span class="navIcon"><svg aria-hidden="true"><path d="M0 0"></path></svg></span>');
+		mark(row);
+		const slot = row.querySelector<HTMLElement>('.navIcon');
+		assert.ok(slot !== null);
+		assert.equal(getComputedStyle(slot!).display, 'none', 'the zero-width icon slot must not consume a second flex gap');
+		assert.notEqual(getComputedStyle(row.querySelector('.row-label')!).display, 'none');
+	} finally {
+		dispose();
+	}
+});
+
 test('the injected logo is a ::before rule on the marked row', () => {
 	const dispose = installSettingsNavIcon({}, () => 'Antigravity');
 	try {

@@ -158,6 +158,8 @@ function navIconCss(logoUrl: string): string {
 		// inline SVG. Hiding only the glyph (never the row or its label) keeps the
 		// failure mode cosmetic if a future host adds an unrelated icon there.
 		`[${NAV_ICON_MARKER}] svg { display: none !important; }`,
+		`[${NAV_ICON_MARKER}] > span:has(svg),`,
+		`[${NAV_ICON_MARKER}] > span[class*="navIcon"] { display: none !important; }`,
 		`[${NAV_ICON_MARKER}]::before {`,
 		`  content: '';`,
 		`  flex: none;`,
