@@ -48,8 +48,7 @@ export function apply(ctx: Context, entryConfig: Record<string, unknown> = {}): 
   })
   ctx.effect(() => () => stopBootMaintenance())
 
-  let versionProbePromise: Promise<void> | null = null
-  mountBootProbes(ctx, services, (p) => { versionProbePromise = p })
+  mountBootProbes(ctx, services)
 
   const syncAdapterRegistration = createAdapterSync(ctx, services)
   syncAdapterRegistration()
@@ -62,7 +61,6 @@ export function apply(ctx: Context, entryConfig: Record<string, unknown> = {}): 
 
   const quotaPoller = createQuotaPoller({
     getConfig,
-    waitVersionProbe: () => versionProbePromise ?? Promise.resolve(),
     getArgonSignature: () => pool.getAccounts().map((a) => Boolean(a.quotas?.argon)).join(','),
     refreshAllQuotas: () => quota.refreshAllQuotas(),
     notifyPicker,

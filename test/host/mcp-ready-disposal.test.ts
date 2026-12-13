@@ -43,10 +43,10 @@ test('disposing a ready plugin clears background timers, closes MCP and restores
     const servers = listeners.mock.calls.map(call => call.result).filter(server => server?.listening) as Server[]
     assert.equal(servers.length, 1)
     const sweeps = intervals.mock.calls.filter(c => Number(c.arguments[1]) >= 60000)
-    // Boot timers: the 4s agy version probe and the 5s quota refresh. The
+    // Boot timers: the deferred agy version probe and the 5s quota refresh. The
     // warmup scheduler is interval-only (no boot pass, so an upgrade never
     // probes on stale pool.json rows).
-    const boots = timeouts.mock.calls.filter(c => [4000, 5000].includes(Number(c.arguments[1])))
+    const boots = timeouts.mock.calls.filter(c => [0, 5000].includes(Number(c.arguments[1])))
     // media TTL, quota refresh, warmup, catalog TTL, the deferred boot-maintenance
     // interval (30 min), and the 2-minute fast self-heal for accounts flagged as
     // 需重新登录 (AUTH_FAST_REVERIFY_MS).

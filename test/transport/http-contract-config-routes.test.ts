@@ -127,6 +127,15 @@ test('/config accepts mcpEagerTools as a comma-separated string', async () => {
   assert.deepEqual(written, [['mcpEagerTools', value]])
 })
 
+test('/config accepts bootProbeEnabled as a boolean', async () => {
+  const written: Array<[string, unknown]> = []
+  const s = setup({ setOverride: (key: string, value: unknown) => written.push([key, value]) })
+  const route = s.route('/plugins/agy-link/config')
+  const res = await invoke(route, fakeReq('POST', '/', { key: 'bootProbeEnabled', value: false }))
+  assert.equal(res.status(), 200)
+  assert.deepEqual(written, [['bootProbeEnabled', false]])
+})
+
 test('/config treats malformed and oversized bodies as empty (non-strict read)', async () => {
   const writes: unknown[] = []
   const s = setup({ setOverride: (...args: unknown[]) => writes.push(args) })

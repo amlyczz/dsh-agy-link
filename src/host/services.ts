@@ -27,6 +27,7 @@ import { agyMcpConfigPath, registerBridgeMcpConfig, type BridgeRegistryState } f
 import { defaultMediaDir } from './media.ts'
 import { ModelCatalog } from './models.ts'
 import { setRuntimeAgyVersion } from './oauth.ts'
+import { resolveVersionWithCache } from './version-cache.ts'
 import { optionalService } from './optional-service.ts'
 import { StreamJsonParser } from './parser.ts'
 import { AccountPoolManager } from './pool.ts'
@@ -104,9 +105,11 @@ function createCoreHostHelpers(ctx: Context, entryConfig: Record<string, unknown
     if (state.versionCache !== null) return Promise.resolve(state.versionCache)
     const b = bin()
     if (!b) return Promise.resolve(null)
-    versionProbe ??= probeProcess(b, ['--version'], 10_000, undefined, undefined, getConfig().suppressAgyAutoUpdate)
-      .then((v) => {
-        const parsed = parseVersion(v.stdout)
+    versionProbe ??= resolveVersionWithCache({
+      bin: b,
+      cacheFile: join(stateDir(), 'agy-version-cache.json'),
+      probe: async () => parseVersion((await probeProcess(b, ['--version'], 10_000, undefined, undefined, getConfig().suppressAgyAutoUpdate)).stdout),
+    }).then((parsed) => {
         const previous = state.versionCache
         state.versionCache = parsed
         if (parsed) {

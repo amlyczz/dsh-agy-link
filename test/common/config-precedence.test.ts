@@ -181,6 +181,7 @@ test('every DSH_AGY_* env override is honoured, and junk values never corrupt th
     DSH_AGY_MCP_BRIDGE: 'yes',
     DSH_AGY_MCP_TOOL_ALLOWLIST: 'x,y',
     DSH_AGY_MCP_EAGER_TOOLS: 'mcp__work__create_ticket,read',
+    DSH_AGY_BOOT_PROBE_ENABLED: 'off',
     DSH_AGY_MCP_CONFIG_PATH: '/tmp/mcp.json',
     DSH_AGY_MCP_CONFIG_SCOPE: 'workspace',
     DSH_AGY_RATE_LIMIT_PER_MINUTE: '12',
@@ -218,6 +219,7 @@ test('every DSH_AGY_* env override is honoured, and junk values never corrupt th
   assert.deepEqual(cfg.hiddenModels, ['a', 'b'])
   assert.equal(cfg.mcpBridge, true)
   assert.equal(cfg.mcpEagerTools, 'mcp__work__create_ticket,read')
+  assert.equal(cfg.bootProbeEnabled, false)
   assert.equal(cfg.mcpConfigScope, 'workspace')
   assert.equal(cfg.rateLimitPerMinute, 12)
   assert.equal(cfg.autoFallbackModel, true)

@@ -180,6 +180,7 @@ export const BASE_CONFIG: Record<string, unknown> = {
   builtInMediaPreviewOnly: false,
   enhanceMediaLinks: true,
   mcpEagerTools: '',
+  bootProbeEnabled: true,
   poolWideCatalog: false,
   imageModel: '',
   imageEffort: '',

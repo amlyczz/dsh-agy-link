@@ -39,14 +39,13 @@ import { compareVersions, isolatedHomeEnv, MIN_AGY_VERSION } from './runner.ts'
 import type { HostServices } from './services.ts'
 import { tslCommandDefinition } from './tsl-command.ts'
 
-const BOOT_PROBE_DELAY_MS = 4_000
+const BOOT_PROBE_DELAY_MS = 0
 const BOOT_PROBE_RETRY_MS = 20_000
 
 /** Mount boot binary/version/catalog probes and periodic catalog refresh. */
 export function mountBootProbes(
   ctx: Context,
   services: HostServices,
-  setVersionProbePromise: (p: Promise<void> | null) => void,
 ): void {
   const { getConfig, log, bin, catalog, notifyPicker } = services
   let bootProbeTimer: ReturnType<typeof setTimeout> | null = null
@@ -81,7 +80,6 @@ export function mountBootProbes(
         log('version probe failed — continuing with fallback catalog')
       }
     })()
-    setVersionProbePromise(vp)
     await vp
     if (services.status.dormantReason !== null) return
 
@@ -97,6 +95,7 @@ export function mountBootProbes(
   const scheduleBootProbe = (delayMs: number): void => {
     if (bootProbeStopped) return
     bootProbeTimer = setTimeout(() => {
+      if (!getConfig().bootProbeEnabled) return
       if (bootProbeAttempts < 30 && services.adapter.activeRunCount() > 0) {
         bootProbeAttempts++
         scheduleBootProbe(BOOT_PROBE_RETRY_MS)
