@@ -1,5 +1,15 @@
 # Changelog
 
+## 0.6.165 (2026-12-13)
+
+### English
+
+- **Fix(client): align the Antigravity Settings navigation label with sibling rows (issue #357).** The host's fallback gear was hidden, but its zero-width `navIcon` flex item remained in layout and consumed a second 8px gap beside the injected `::before` logo. The emptied icon slot is now removed from layout, so the logo-to-label spacing matches Skills, Models, Usage and other Settings rows.
+
+### 中文
+
+- **修复(client)：让设置导航中的 Antigravity 文字与其它行对齐（issue #357）。** 宿主兜底齿轮虽然被隐藏，但零宽 `navIcon` flex 子项仍留在布局中，在注入的 `::before` logo 旁边多占了一个 8px 间距。现在已隐藏的图标容器会移出布局，logo 与文字的间距和技能、模型、费用等设置行一致。
+
 ## 0.6.164 (2026-12-13)
 
 ### English
