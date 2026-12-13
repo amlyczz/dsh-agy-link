@@ -153,6 +153,7 @@ function handleStatus(services: HostServices, req: unknown, res: unknown): void 
           useG1Credits: cfg.useG1Credits,
           lowQuotaCooldown: cfg.lowQuotaCooldown,
           mcpEagerTools: cfg.mcpEagerTools,
+          bootProbeEnabled: cfg.bootProbeEnabled,
           mcpToolReport: services.mcpToolReport?.() ?? null,
           autoCompactOverride: cfg.autoCompactOverride,
           geminiBaseUrl: safeGeminiBaseUrl,

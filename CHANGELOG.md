@@ -1,5 +1,15 @@
 # Changelog
 
+## 0.6.166 (2026-12-13)
+
+### English
+
+- **Perf(startup): cache agy versions and keep quota/catalog readiness independent of the boot probe (issue #358).** The startup version/catalog probe now runs asynchronously without the fixed 4-second delay, and the quota poller no longer waits for it before the first refresh. Successful `agy --version` results are cached in `<stateDir>/agy-version-cache.json` keyed by binary path, mtime and size, so unchanged binaries skip the cold spawn; changed binaries re-probe normally. New `bootProbeEnabled` / `DSH_AGY_BOOT_PROBE_ENABLED` (default `true`) can disable startup preheating entirely while preserving on-demand version resolution.
+
+### 中文
+
+- **优化(startup)：缓存 agy 版本，并让配额/目录就绪不再等待启动探测（issue #358）。** 启动版本/目录探测现在异步执行，不再固定延迟 4 秒；配额轮询器也不再等待它完成才进行首次刷新。成功的 `agy --version` 结果会按二进制路径、mtime 与大小写入 `<stateDir>/agy-version-cache.json`，二进制未变时跳过冷启动 spawn，变化后正常重新探测。新增 `bootProbeEnabled` / `DSH_AGY_BOOT_PROBE_ENABLED`（默认 `true`），可完全关闭启动预热，同时保留按需版本解析。
+
 ## 0.6.165 (2026-12-13)
 
 ### English

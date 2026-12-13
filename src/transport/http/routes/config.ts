@@ -12,7 +12,7 @@ const TRANSLATE_DISPLAYS = new Set(['card', 'replace'])
 
 const BOOLEAN_KEYS = new Set([
   'enabled', 'sandbox', 'askTool', 'imageTool', 'syncAccountCustomizations', 'backgroundWakeup',
-  'mcpBridge', 'mcpSchemaDoctor', 'btwEnabled', 'slashCommandsEnabled', 'tslEnabled', 'cloakSystemPrompt',
+  'mcpBridge', 'mcpSchemaDoctor', 'bootProbeEnabled', 'btwEnabled', 'slashCommandsEnabled', 'tslEnabled', 'cloakSystemPrompt',
   'respectExternalSignIn', 'macFileAuthOnly', 'auxNeutralWorkspace', 'builtInMediaPreviewOnly', 'enhanceMediaLinks',
   'autoWarmup', 'autoTranslate', 'translateSkipSameModel', 'translateBindConversation',
   'showHeaderBadge', 'showTranslateAction', 'showOrchestration', 'nativeSubagents', 'poolWideCatalog',
@@ -156,7 +156,7 @@ function handleConfig(services: HostServices, req: unknown, res: unknown): void 
         const body = await readBody(req)
         const key = typeof body.key === 'string' ? body.key : ''
         const allowed = [
-          'enabled', 'permissionMode', 'sandbox', 'agent', 'agySettings', 'transport', 'imageTool', 'syncAccountCustomizations', 'backgroundWakeup', 'mcpBridge', 'mcpSchemaDoctor', 'mcpBridgeScope', 'mcpConfigScope', 'mcpUseHostToolPolicy', 'mcpAlwaysLoadMaxBytes', 'mcpEagerTools', 'btwEnabled', 'slashCommandsEnabled', 'tslEnabled',
+          'enabled', 'permissionMode', 'sandbox', 'agent', 'agySettings', 'transport', 'imageTool', 'syncAccountCustomizations', 'backgroundWakeup', 'mcpBridge', 'mcpSchemaDoctor', 'mcpBridgeScope', 'mcpConfigScope', 'mcpUseHostToolPolicy', 'mcpAlwaysLoadMaxBytes', 'mcpEagerTools', 'bootProbeEnabled', 'btwEnabled', 'slashCommandsEnabled', 'tslEnabled',
           'cloakSystemPrompt', 'respectExternalSignIn', 'macFileAuthOnly', 'auxNeutralWorkspace',
           'defaultModel', 'defaultEffort',
           'orchestratorPlannerModel', 'orchestratorPlannerEffort', 'orchestratorExecutorModel', 'orchestratorExecutorEffort',

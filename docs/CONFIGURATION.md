@@ -102,6 +102,7 @@ Resolution order (highest first): `DSH_AGY_*` environment variable → runtime o
 | `mcpUseHostToolPolicy` | `—` | `false` | In `acp` + `host-only` bridge mode, let the live DSH step authorize its five native subagent tools. |
 | `mcpAlwaysLoadMaxBytes` | `DSH_AGY_MCP_ALWAYS_LOAD_MAX_BYTES` | `0` (disabled) | Optional per-tool preload byte cap for all AGY versions. A positive value such as `600` strips the preload flag from larger declarations and preserves their schemas. |
 | `mcpEagerTools` | `DSH_AGY_MCP_EAGER_TOOLS` | `''` | Comma-separated extra tool names to request eager on AGY 1.5.26+ and protect from legacy size pruning. Pins remain bounded by the 1,500-token / 5,400-byte eager caps; names that do not fit are logged and remain lazy. |
+| `bootProbeEnabled` | `DSH_AGY_BOOT_PROBE_ENABLED` | `true` | Run the startup agy version/catalog probe in the background. Disable to skip startup preheating; on-demand calls still resolve the version normally. |
 
 Scope selection takes effect when the bridge is enabled. It applies to discovery, direct calls and the inner tools available to PTC. With an explicit allowlist, include both `run_code` and the inner tools you need. For bridged tools that share an AGY built-in name, the prompt names the session's MCP server and requires that route.
 

@@ -112,6 +112,7 @@ export interface StatusPayload {
 	autoWarmup?: boolean;
 	lowQuotaCooldown?: boolean;
 	mcpEagerTools?: string;
+	bootProbeEnabled?: boolean;
 	mcpToolReport?: { mode: 'modern' | 'legacy'; total: number; eager: string[]; lazy: string[]; pruned: string[]; budget: number } | null;
 	warmupModels?: readonly string[];
 	warmupWindows?: 'weekly' | '5h' | 'both';

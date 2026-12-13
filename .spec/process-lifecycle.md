@@ -28,7 +28,7 @@
 
 - `preemptAgyAutoUpdate(env, now)`（`src/runtime/agy/auto-updater.ts`）在每次 `startAgyProcess()` spawn 之前刷新 `<appData>/last_check.timestamp` 与 `<appData>/updater/last_check.timestamp` 的 `mtime`，命中 `agy` 内部的 15 分钟 `skipping update (fast path)`，从源头避免派生 `--bg-updater` 且不影响用户手动执行 `agy update`。
 - `PluginConfig.suppressAgyAutoUpdate` 在 Windows 默认 `true`，其余平台默认 `false`。
-- 启动探测延迟执行并串行化，不在插件加载瞬间阻塞或并发拉起多份 `agy` 进程。
+- 启动探测在插件加载后异步执行并串行化，不在插件加载瞬间阻塞或并发拉起多份 `agy` 进程；固定 4 秒延迟已移除，版本按二进制指纹落盘缓存，配额刷新不等待启动探测。`bootProbeEnabled` 可关闭启动预热。
 
 ### Deferred Boot Maintenance 非阻塞不变式
 

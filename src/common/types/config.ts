@@ -221,6 +221,8 @@ export interface PluginConfig {
   mcpToolAllowlist: string
   /** Comma-separated extra tool names to request eager on AGY 1.5.26+ and protect from legacy size pruning. */
   mcpEagerTools: string
+  /** Run the startup agy version/catalog probe in the background (default: true). */
+  bootProbeEnabled: boolean
   /** Bridge CLI `ask_question` (`PostToolUse` hook) and MCP `ask_user_question` directly to DSH `ctx.userQuestions` (default: true). */
   askQuestionBridge: boolean
   /** Absolute override for the agy hooks registry file. Empty = <agy home>/.gemini/config/hooks.json */
