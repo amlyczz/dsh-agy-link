@@ -1,5 +1,5 @@
 // File-inlining, safe cwd resolution, and JSON-schema temp-file helpers used by the one-shot runner.
-import { existsSync } from 'node:fs'
+import { statSync } from 'node:fs'
 import { mkdtemp, readFile, realpath, rm, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { isAbsolute, join, relative, resolve } from 'node:path'
@@ -89,20 +89,108 @@ export async function schemaArgs(schema: unknown): Promise<{ args: string[]; cle
   return { args: ['--json-schema', file], cleanup: () => rm(dir, { recursive: true, force: true }) }
 }
 
+export type DirectoryProbe =
+  | { kind: 'absent' }
+  | { kind: 'dir'; path: string }
+  | { kind: 'missing'; path: string; code: 'ENOENT' | 'ENOTDIR' }
+  | { kind: 'not_dir'; path: string }
+  | { kind: 'error'; path: string; code?: string; message: string }
+
+type StatDirResult =
+  | 'dir'
+  | 'not_dir'
+  | { missing: 'ENOENT' | 'ENOTDIR' }
+  | { error: { code?: string; message: string } }
+
+function statDirectory(target: string): StatDirResult {
+  try {
+    return statSync(target).isDirectory() ? 'dir' : 'not_dir'
+  } catch (err) {
+    const e = err as NodeJS.ErrnoException
+    if (e.code === 'ENOENT' || e.code === 'ENOTDIR') return { missing: e.code }
+    return { error: { ...(e.code !== undefined ? { code: e.code } : {}), message: e.message || String(err) } }
+  }
+}
+
 /**
- * Resolve a safe spawn cwd: preserve exact existing paths (including trailing
- * spaces), fall back to trimmed existing paths, and return undefined when no
- * candidate exists on disk so Node spawn does not throw a misleading ENOENT.
+ * Probe a workspace candidate using `statSync(...).isDirectory()`.
+ * Preserves exact existing directory paths (including trailing spaces) and only
+ * tries the trimmed path on ENOENT/ENOTDIR.
  */
-export function resolveExistingSpawnCwd(
+export function probeDirectoryCandidate(raw: unknown): DirectoryProbe {
+  if (typeof raw !== 'string' || raw.trim() === '') return { kind: 'absent' }
+  const first = statDirectory(raw)
+  if (first === 'dir') return { kind: 'dir', path: raw }
+  if (first === 'not_dir') return { kind: 'not_dir', path: raw }
+  if ('error' in first) return { kind: 'error', path: raw, ...first.error }
+
+  const trimmed = raw.trim()
+  if (trimmed !== raw) {
+    const second = statDirectory(trimmed)
+    if (second === 'dir') return { kind: 'dir', path: trimmed }
+    if (second === 'not_dir') return { kind: 'not_dir', path: trimmed }
+    if ('error' in second) return { kind: 'error', path: trimmed, ...second.error }
+  }
+  return { kind: 'missing', path: raw, code: first.missing }
+}
+
+export type SpawnCwdResolution =
+  | { ok: true; cwd: string | undefined }
+  | { ok: false; error: string }
+
+function formatInvalidCwdError(
+  label: string,
+  probe: Exclude<DirectoryProbe, { kind: 'absent' | 'dir' }>,
+): string {
+  if (probe.kind === 'not_dir') return `${label} is not a directory: ${probe.path}`
+  if (probe.kind === 'error') {
+    return `${label} is inaccessible (${probe.code ?? 'error'}): ${probe.path}: ${probe.message}`
+  }
+  return `${label} does not exist (${probe.code}): ${probe.path}`
+}
+
+/**
+ * Resolve a spawn cwd while distinguishing absent from invalid inputs.
+ * - Both absent -> `{ ok: true, cwd: undefined }`
+ * - Explicit `cwd` or configured `fallbackWorkspaceRoot` present -> must be an
+ *   existing directory (preserving trailing spaces; falling back to trimmed
+ *   only on ENOENT/ENOTDIR), otherwise fails closed without falling back to host cwd.
+ */
+export function resolveSpawnCwd(
   cwd: string | undefined,
   fallbackWorkspaceRoot: string | undefined,
-): string | undefined {
-  for (const raw of [cwd, fallbackWorkspaceRoot]) {
-    if (typeof raw !== 'string' || raw.trim() === '') continue
-    if (existsSync(raw)) return raw
-    const trimmed = raw.trim()
-    if (trimmed !== raw && existsSync(trimmed)) return trimmed
+): SpawnCwdResolution {
+  const explicit = probeDirectoryCandidate(cwd)
+  if (explicit.kind === 'dir') return { ok: true, cwd: explicit.path }
+  if (explicit.kind !== 'absent') {
+    return { ok: false, error: formatInvalidCwdError('Workspace cwd', explicit) }
   }
-  return undefined
+
+  const fallback = probeDirectoryCandidate(fallbackWorkspaceRoot)
+  if (fallback.kind === 'dir') return { ok: true, cwd: fallback.path }
+  if (fallback.kind !== 'absent') {
+    return { ok: false, error: formatInvalidCwdError('Configured workspaceRoot', fallback) }
+  }
+  return { ok: true, cwd: undefined }
+}
+
+/**
+ * Directory-aware candidate chain (e.g. `[cfg.workspaceRoot, session.header.cwd]`).
+ * Returns the first valid directory, falling through only on absent or ENOENT/ENOTDIR.
+ * If all non-empty candidates are missing, returns the first invalid candidate so
+ * downstream callers fail closed instead of inheriting host `process.cwd()`.
+ */
+export function resolveDirectoryChain(candidates: readonly unknown[]): string | undefined {
+  let firstMissing: string | undefined
+  for (const raw of candidates) {
+    const probe = probeDirectoryCandidate(raw)
+    if (probe.kind === 'dir') return probe.path
+    if (probe.kind === 'absent') continue
+    if (probe.kind === 'missing') {
+      if (firstMissing === undefined) firstMissing = probe.path
+      continue
+    }
+    return probe.path
+  }
+  return firstMissing
 }

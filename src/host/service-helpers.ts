@@ -13,7 +13,7 @@ import type { TranslationRunnerRequest, TranslationRunnerResult } from '../featu
 import type { TranslationWorkerPool } from '../features/translation/worker.ts'
 import { BtwService, type BtwContextSnapshot, type BtwOneShotRequest, type BtwOneShotResult } from '../features/btw/service.ts'
 import { extractLiveRunProgress, extractRecentHistory, type SessionLike } from './commands/slash-context.ts'
-import { runAgyOnce } from './oneshot.ts'
+import { resolveDirectoryChain, runAgyOnce } from './oneshot.ts'
 import type { AccountPoolManager } from './pool.ts'
 import type { GeminiKeyPoolManager } from './gemini-key-pool.ts'
 import type { ModelCatalog } from './models.ts'
@@ -415,8 +415,7 @@ export function resolveBtwContextSnapshot(opts: {
   sessionId: string
 }): BtwContextSnapshot {
   const session = opts.sessions()?.get(opts.sessionId) as SessionLike | undefined
-  const keepCwd = (v: unknown) => (typeof v === 'string' && v.trim() !== '' ? (existsSync(v) ? v : v.trim()) : '')
-  const cwd = keepCwd(session?.header?.cwd) || keepCwd(opts.cfg().workspaceRoot) || process.cwd()
+  const cwd = resolveDirectoryChain([session?.header?.cwd, opts.cfg().workspaceRoot]) ?? process.cwd()
   const transcriptPath = resolveMainTranscriptPath({
     sessionId: opts.sessionId,
     activeRun: opts.activeRun,
