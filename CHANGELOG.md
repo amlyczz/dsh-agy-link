@@ -1,5 +1,15 @@
 # Changelog
 
+## 0.6.164 (2026-12-13)
+
+### English
+
+- **Perf(client): make lightbox image copying reliable with a decoded-canvas fast path (PR #341, thanks @dawangjiaowolaixunshan-dot).** When a same-origin `<img>` is already available, the clipboard path now awaits `img.decode()` before rasterizing, avoiding blank PNGs from pending or undecodable images. Decode/canvas/taint failures fall back to `fetch`, while clipboard permission/focus/write failures propagate directly without a redundant fetch or second write. The fast path intentionally re-encodes pixels as PNG and drops ancillary metadata; the fetch fallback still passes raw PNG payloads through untouched.
+
+### 中文
+
+- **优化(client)：用已解码 canvas 快速路径提升灯箱图片复制的可靠性（PR #341，感谢 @dawangjiaowolaixunshan-dot）。** 当已有同源 `<img>` 时，复制路径会先等待 `img.decode()` 再栅格化，避免图片尚未解码或解码失败时写入空白 PNG。解码、canvas 或跨源污染失败会回退到 `fetch`；剪贴板权限、焦点或写入失败则直接返回，不再触发多余请求或第二次写入。快速路径会有意将像素重新编码为 PNG 并丢弃附属元数据；fetch 回退仍保持原始 PNG 字节不变。
+
 ## 0.6.163 (2026-12-13)
 
 ### English
