@@ -51,6 +51,7 @@ type LinePart = Node | string;
 interface ParagraphLine {
   parts: LinePart[];
   text: string;
+  hasElement: boolean;
 }
 
 function splitParagraphIntoLines(p: HTMLElement): ParagraphLine[] | null {
@@ -90,9 +91,10 @@ function splitParagraphIntoLines(p: HTMLElement): ParagraphLine[] | null {
         .map((part) => (typeof part === 'string' ? part : (part.textContent ?? '')))
         .join('')
         .trim();
-      return { parts, text };
+      const hasElement = parts.some((part) => typeof part !== 'string' && part.nodeType === 1);
+      return { parts, text, hasElement };
     })
-    .filter((line) => line.text.length > 0);
+    .filter((line) => line.text.length > 0 || line.hasElement);
 }
 
 function hasQuestionContextForParagraph(p: HTMLElement, leadLines: ParagraphLine[]): boolean {
@@ -221,12 +223,39 @@ function isAskListMultiSelect(list: HTMLElement): boolean {
   return false;
 }
 
+function isReferenceListContext(list: HTMLElement): boolean {
+  let prev = list.previousElementSibling;
+  let steps = 0;
+  while (prev && steps < 4) {
+    const txt = (prev.textContent ?? '').trim();
+    if (txt) {
+      return REFERENCES_HINT_RE.test(txt);
+    }
+    prev = prev.previousElementSibling;
+    steps++;
+  }
+  return false;
+}
+
+export function getAskListHeadingLabel(list: HTMLElement): string {
+  let prev = list.previousElementSibling;
+  let steps = 0;
+  while (prev && steps < 3) {
+    const txt = (prev.textContent ?? '').trim();
+    if (txt) return txt.slice(0, 120);
+    prev = prev.previousElementSibling;
+    steps++;
+  }
+  return 'Options';
+}
+
 export function parseBracketLists(container: HTMLElement): MatchedAskList[] {
   const lists = Array.from(container.querySelectorAll<HTMLElement>('ul, ol'));
   const matched: MatchedAskList[] = [];
   for (const list of lists) {
     if (!belongsToMarkdownContainer(list, container)) continue;
     if (isInsideIgnoredContainer(list, `pre, code, ${NON_CONVERSATION_ANCESTOR_SELECTOR}`)) continue;
+    if (isReferenceListContext(list)) continue;
     const parsed: ParsedAskItem[] = [];
     for (const li of directListItems(list)) {
       const item = parseAskItemFromLi(li);

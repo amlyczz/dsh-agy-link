@@ -168,6 +168,16 @@ function extractOptionsFromList(container: HTMLElement): ExtractedOption[] {
   return options;
 }
 
+/** Fast deterministic content fingerprint (FNV-1a + length) so same-length replacements never bypass rescans. */
+function hashTextFingerprint(text: string): string {
+  let h = 0x811c9dc5;
+  for (let i = 0; i < text.length; i++) {
+    h ^= text.charCodeAt(i);
+    h = Math.imul(h, 0x01000193);
+  }
+  return `${text.length}:${(h >>> 0).toString(36)}`;
+}
+
 function isFullDom(): boolean {
   return typeof document !== 'undefined' && (document as { nodeType?: number }).nodeType === 9;
 }
@@ -243,23 +253,29 @@ export function scanAndEnhanceDecisions(
     const container = markdownContainers[i];
     if (!container) continue;
 
-    // Track text length fingerprint so idle non-asklist containers short-circuit in O(1),
-    // while active ask-list containers still re-check when React replaces nodes at identical length.
-    const fp = String((container.textContent ?? '').length);
+    // Track both legacy length fingerprint (for compatibility) and content hash
+    // so same-length text replacements never bypass rescans on scanned containers.
+    const rawText = container.textContent ?? '';
+    const fp = String(rawText.length);
+    const contentHash = hashTextFingerprint(rawText);
+    const prevHash = container.dataset.agyDecisionsHash;
+    const contentUnchanged =
+      container.dataset.agyDecisionsFp === fp && (prevHash === undefined || prevHash === contentHash);
     const askNeedsRefresh =
       isFullDom() && (opts?.forceAskCheck === true || needsAskListRefresh(container));
-    if (!askNeedsRefresh && container.dataset.agyDecisionsScanned === 'true' && container.dataset.agyDecisionsFp === fp) {
+    if (!askNeedsRefresh && container.dataset.agyDecisionsScanned === 'true' && contentUnchanged) {
       continue;
     }
 
     // Mark BEFORE mutating so a self-triggered re-scan short-circuits above.
     container.dataset.agyDecisionsFp = fp;
+    container.dataset.agyDecisionsHash = contentHash;
 
     // Enhance Markdown `[1][2][3]` interactive ask-lists owned by this container first.
     const askMutated = enhanceBracketedAskLists(container);
 
     // A previous pass (or virtualizer snapshot) already injected a chip toolbar into this
-    // container: never duplicate on virtualizer remount.
+    // container: never duplicate on virtualizer remount, while still allowing option updates.
     const existingDecisionBox = container.querySelector('.agy-decision-container');
     if (
       existingDecisionBox &&
@@ -267,7 +283,9 @@ export function scanAndEnhanceDecisions(
       container.dataset.agyDecisionsScanned !== 'true'
     ) {
       container.dataset.agyDecisionsScanned = 'true';
-      if (askMutated) container.dataset.agyDecisionsFp = String((container.textContent ?? '').length);
+      const afterText = container.textContent ?? '';
+      container.dataset.agyDecisionsFp = String(afterText.length);
+      container.dataset.agyDecisionsHash = hashTextFingerprint(afterText);
       continue;
     }
 
@@ -324,8 +342,9 @@ export function scanAndEnhanceDecisions(
 
       const nextSib = targetList.nextElementSibling as HTMLElement | null;
       const hasCardAfter = Boolean(nextSib && nextSib.className?.includes('agy-decision-container'));
-      const prevCount = Number(targetList.dataset?.agyDecisionCount || '0');
-      if (hasCardAfter && (prevCount === options.length || prevCount === 0)) {
+      const optionSig = hashTextFingerprint(options.map((o) => `${o.num ?? ''}\0${o.title}\0${o.fullText}`).join('\n'));
+      const prevSig = targetList.dataset?.agyDecisionSig;
+      if (hasCardAfter && prevSig === optionSig) {
         heading.dataset.agyDecisionAttached = 'true';
         continue;
       }
@@ -334,7 +353,10 @@ export function scanAndEnhanceDecisions(
       }
 
       heading.dataset.agyDecisionAttached = 'true';
-      if (targetList.dataset) targetList.dataset.agyDecisionCount = String(options.length);
+      if (targetList.dataset) {
+        targetList.dataset.agyDecisionCount = String(options.length);
+        targetList.dataset.agyDecisionSig = optionSig;
+      }
       attachedAny = true;
 
       // Build decision chip toolbar
@@ -350,8 +372,11 @@ export function scanAndEnhanceDecisions(
 
       const chips = document.createElement('div');
       chips.className = 'agy-decision-chips';
+      chips.setAttribute?.('role', 'group');
+      chips.setAttribute?.('aria-label', headingText.slice(0, 120));
 
-      for (const opt of options) {
+      const boundList = targetList;
+      options.forEach((opt, optIdx) => {
         const chip = document.createElement('button');
         chip.type = 'button';
         chip.className = 'agy-decision-chip';
@@ -370,8 +395,10 @@ export function scanAndEnhanceDecisions(
 
         chip.onclick = (e) => {
           e.stopPropagation();
-          const cleanText = opt.fullText.replace(/^[0-9]+[、.．:]\s*/, '').trim();
-          const insertPayload = COPY.insertPayload((opt.num ? opt.num + ' ' : '') + cleanText);
+          // Re-read the live list item so mid-stream text updates never send stale text.
+          const liveOpt = extractOptionsFromList(boundList)[optIdx] ?? opt;
+          const cleanText = liveOpt.fullText.replace(/^[0-9]+[、.．:]\s*/, '').trim();
+          const insertPayload = COPY.insertPayload((liveOpt.num ? liveOpt.num + ' ' : '') + cleanText);
           insertTextIntoChatComposer(insertPayload);
 
           chip.classList.add('selected');
@@ -383,14 +410,16 @@ export function scanAndEnhanceDecisions(
         };
 
         chips.appendChild(chip);
-      }
+      });
 
       box.appendChild(chips);
       targetList.parentNode?.insertBefore(box, targetList.nextSibling);
     }
     container.dataset.agyDecisionsScanned = 'true';
     if (attachedAny) {
-      container.dataset.agyDecisionsFp = String((container.textContent ?? '').length);
+      const finalText = container.textContent ?? '';
+      container.dataset.agyDecisionsFp = String(finalText.length);
+      container.dataset.agyDecisionsHash = hashTextFingerprint(finalText);
     }
   }
 }

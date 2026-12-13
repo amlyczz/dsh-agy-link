@@ -7,6 +7,7 @@ import {
   belongsToMarkdownContainer,
   convertInlineBracketParagraphs,
   directListItems,
+  getAskListHeadingLabel,
   isInsideIgnoredContainer,
   parseAskItemFromLi,
   parseBracketLists,
@@ -210,6 +211,7 @@ function createActionBar(
     const nextMulti = !curLists.some(({ list }) => list.dataset.agyAsklistMulti === '1');
     for (const { list } of curLists) {
       list.dataset.agyAsklistMulti = nextMulti ? '1' : '0';
+      list.setAttribute('role', nextMulti ? 'group' : 'radiogroup');
       const liveItems = directListItems(list).map(parseAskItemFromLi).filter((x): x is ParsedAskItem => x !== null);
       for (const item of liveItems) item.li.setAttribute('role', nextMulti ? 'checkbox' : 'radio');
       if (!nextMulti) {
@@ -268,10 +270,50 @@ function createActionBar(
   return bar;
 }
 
+function cleanupEnhancedList(list: HTMLElement): void {
+  delete list.dataset.agyAsklistEnhanced;
+  delete list.dataset.agyAsklistMulti;
+  list.classList?.remove('agy-asklist');
+  list.removeAttribute?.('role');
+  list.removeAttribute?.('aria-label');
+  for (const li of directListItems(list)) {
+    delete li.dataset.agyAskItemEnhanced;
+    li.classList?.remove('agy-asklist-item', 'agy-asklist-selected');
+    li.removeAttribute?.('role');
+    li.removeAttribute?.('aria-checked');
+    li.removeAttribute?.('tabindex');
+  }
+}
+
+function teardownAskListContainer(container: HTMLElement): boolean {
+  const rec = askListBarStore.get(container);
+  const prevSnap = askListSnapshotStore.get(container);
+  const prevMeta = askListMetaStore.get(container);
+  const prevState = askListSelectionStore.get(container);
+  if (!rec && !prevSnap && !prevMeta && !prevState) return false;
+
+  if (rec) {
+    rec.submitInFlight = false;
+    rec.bar.remove?.();
+    askListBarStore.delete(container);
+  }
+  const staleLists = new Set<HTMLElement>();
+  for (const l of prevSnap?.lists ?? []) staleLists.add(l);
+  for (const m of prevMeta ?? []) staleLists.add(m.list);
+  for (const l of prevState?.keys() ?? []) staleLists.add(l);
+  for (const l of staleLists) cleanupEnhancedList(l);
+
+  askListMetaStore.delete(container);
+  askListSelectionStore.delete(container);
+  askListSnapshotStore.delete(container);
+  return true;
+}
+
 /**
  * Incrementally enhance `[1][2][3]` Markdown choice lists owned by `container`.
  * Reads live DOM text at selection/submission time so streaming item growth and
- * React node replacements never submit truncated or stale payloads.
+ * React node replacements never submit truncated or stale payloads, and tears
+ * down stale bars/state cleanly if a list collapses below 2 options or disappears.
  */
 export function enhanceBracketedAskLists(container: HTMLElement): boolean {
   if (!container || typeof container.querySelectorAll !== 'function') return false;
@@ -280,13 +322,16 @@ export function enhanceBracketedAskLists(container: HTMLElement): boolean {
 
   convertInlineBracketParagraphs(container);
   const matchedLists = parseBracketLists(container);
-  if (matchedLists.length === 0) return false;
+  if (matchedLists.length === 0) {
+    return teardownAskListContainer(container);
+  }
 
   let state = askListSelectionStore.get(container);
   if (!state) {
     state = new Map();
     askListSelectionStore.set(container, state);
   }
+  const prevSnap = askListSnapshotStore.get(container);
   askListMetaStore.set(container, matchedLists);
   const getMatched = () => askListMetaStore.get(container) ?? matchedLists;
 
@@ -385,14 +430,16 @@ export function enhanceBracketedAskLists(container: HTMLElement): boolean {
     }
   };
 
+  let mutated = false;
   const activeListSet = new Set(matchedLists.map((m) => m.list));
-  for (const prevList of Array.from(state.keys())) {
-    if (!activeListSet.has(prevList) && !prevList.isConnected) {
+  for (const prevList of new Set([...state.keys(), ...(prevSnap?.lists ?? [])])) {
+    if (!activeListSet.has(prevList)) {
+      cleanupEnhancedList(prevList);
       state.delete(prevList);
+      mutated = true;
     }
   }
 
-  let mutated = false;
   const snapshot: TrackedAskSnapshot = { lists: [], liNodes: new Set(), liTexts: new WeakMap() };
 
   for (const { list, parsed, isMulti } of matchedLists) {
@@ -401,6 +448,8 @@ export function enhanceBracketedAskLists(container: HTMLElement): boolean {
       list.dataset.agyAsklistEnhanced = 'true';
       list.dataset.agyAsklistMulti = isMulti ? '1' : '0';
       list.classList?.add('agy-asklist');
+      list.setAttribute?.('role', isMulti ? 'group' : 'radiogroup');
+      list.setAttribute?.('aria-label', getAskListHeadingLabel(list));
       mutated = true;
     }
     const multiNow = list.dataset.agyAsklistMulti === '1';
@@ -425,14 +474,22 @@ export function enhanceBracketedAskLists(container: HTMLElement): boolean {
       entry.li.setAttribute?.('aria-checked', isSelected ? 'true' : 'false');
       entry.li.setAttribute?.('tabindex', '0');
 
+      if (entry.li.dataset.agyAskItemBound === 'true') continue;
+      entry.li.dataset.agyAskItemBound = 'true';
+
       const liNode = entry.li;
       const selectThis = (e: Event) => {
+        if (list.dataset.agyAsklistEnhanced !== 'true' || liNode.dataset.agyAskItemEnhanced !== 'true') return;
+        const targetEl = e.target instanceof Element ? e.target : null;
+        if (e.type === 'click' && targetEl?.closest?.('a[href]')) return;
         e.preventDefault();
         e.stopPropagation();
+        const curState = askListSelectionStore.get(container);
+        if (!curState) return;
         const live = parseAskItemFromLi(liNode);
         if (!live) return;
         if (list.dataset.agyAsklistMulti === '1') {
-          const current = new Set(state.get(list) ?? []);
+          const current = new Set(curState.get(list) ?? []);
           if (current.has(live.num)) {
             current.delete(live.num);
             liNode.classList?.remove('agy-asklist-selected');
@@ -442,8 +499,8 @@ export function enhanceBracketedAskLists(container: HTMLElement): boolean {
             liNode.classList?.add('agy-asklist-selected');
             liNode.setAttribute?.('aria-checked', 'true');
           }
-          if (current.size > 0) state.set(list, current);
-          else state.delete(list);
+          if (current.size > 0) curState.set(list, current);
+          else curState.delete(list);
         } else {
           for (const siblingLi of directListItems(list)) {
             siblingLi.classList?.remove('agy-asklist-selected');
@@ -451,23 +508,27 @@ export function enhanceBracketedAskLists(container: HTMLElement): boolean {
           }
           liNode.classList?.add('agy-asklist-selected');
           liNode.setAttribute?.('aria-checked', 'true');
-          state.set(list, new Set([live.num]));
+          curState.set(list, new Set([live.num]));
         }
         syncBar();
       };
 
       liNode.addEventListener?.('click', selectThis);
       liNode.addEventListener?.('dblclick', (e) => {
+        if (list.dataset.agyAsklistEnhanced !== 'true' || liNode.dataset.agyAskItemEnhanced !== 'true') return;
         if (list.dataset.agyAsklistMulti === '1') return;
+        const targetEl = e.target instanceof Element ? e.target : null;
+        if (targetEl?.closest?.('a[href]')) return;
         selectThis(e);
         if (getMatched().length === 1) {
-          const rec = askListBarStore.get(container);
-          const sBtn = rec?.bar.querySelector<HTMLButtonElement>('[data-agy-asklist-submit]') ?? null;
-          const fBtn = rec?.bar.querySelector<HTMLButtonElement>('[data-agy-asklist-fill]') ?? null;
+          const curRec = askListBarStore.get(container);
+          const sBtn = curRec?.bar.querySelector<HTMLButtonElement>('[data-agy-asklist-submit]') ?? null;
+          const fBtn = curRec?.bar.querySelector<HTMLButtonElement>('[data-agy-asklist-fill]') ?? null;
           submitSelection(sBtn, fBtn);
         }
       });
       liNode.addEventListener?.('keydown', (e: Event) => {
+        if (list.dataset.agyAsklistEnhanced !== 'true' || liNode.dataset.agyAskItemEnhanced !== 'true') return;
         const key = (e as KeyboardEvent).key;
         if (key === 'Enter' || key === ' ') selectThis(e);
       });

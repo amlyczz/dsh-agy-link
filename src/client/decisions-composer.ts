@@ -15,6 +15,7 @@ interface TrackedInput extends HTMLElement {
 
 interface PendingSubmitEntry {
   timer: ReturnType<typeof setTimeout> | null;
+  verifyTimer: ReturnType<typeof setTimeout> | null;
   raf: number | null;
   onResult?: (submitted: boolean) => void;
 }
@@ -68,6 +69,7 @@ export function isComposerSubmitInFlight(inputEl?: HTMLElement | null): boolean 
 export function cancelPendingComposerSubmits(): void {
   for (const [, entry] of pendingSubmits) {
     if (entry.timer !== null) clearTimeout(entry.timer);
+    if (entry.verifyTimer !== null) clearTimeout(entry.verifyTimer);
     if (entry.raf !== null && typeof cancelAnimationFrame === 'function') {
       cancelAnimationFrame(entry.raf);
     }
@@ -123,26 +125,39 @@ function isComposerSendButton(btn: HTMLButtonElement): boolean {
   return false;
 }
 
+function isComposerSubmitted(inputEl: HTMLElement, beforeVal: string): boolean {
+  if (beforeVal === '') return false;
+  if (inputEl.isConnected === false) return true;
+  if (inputEl.hasAttribute('disabled') || inputEl.getAttribute('aria-disabled') === 'true') return true;
+  return readComposerValue(inputEl).trim() === '';
+}
+
+function findComposerSendButton(inputEl: HTMLElement): HTMLButtonElement | null {
+  const scope = findComposerScope(inputEl);
+  if (!scope) return null;
+  const buttons = Array.from(scope.querySelectorAll<HTMLButtonElement>('button')).filter(isComposerSendButton);
+  if (buttons.length === 0) return null;
+  const laidOut = buttons.filter(hasVisibleRect);
+  return (laidOut.length > 0 ? laidOut[laidOut.length - 1] : buttons[buttons.length - 1]) ?? null;
+}
+
 /**
- * Click the nearest enabled composer send button inside the composer scope,
- * or dispatch Enter and return `true` only when a handler actually accepts it.
+ * Attempt to submit the active chat composer via its scoped send button (or
+ * Enter key when no send button exists). Returns `true` ONLY when observable
+ * submission evidence occurs (input cleared, disabled, or disconnected) — never
+ * merely because `button.click()` or `dispatchEvent()` returned.
  */
 export function triggerChatComposerSubmit(inputEl: HTMLElement): boolean {
   if (!inputEl || typeof document === 'undefined' || inputEl.isConnected === false) return false;
-  const scope = findComposerScope(inputEl);
-  if (scope) {
-    const buttons = Array.from(scope.querySelectorAll<HTMLButtonElement>('button')).filter(isComposerSendButton);
-    if (buttons.length > 0) {
-      const laidOut = buttons.filter(hasVisibleRect);
-      const target = laidOut.length > 0 ? laidOut[laidOut.length - 1] : buttons[buttons.length - 1];
-      if (target) {
-        target.click();
-        return true;
-      }
-    }
+  const beforeVal = readComposerValue(inputEl).trim();
+  if (beforeVal === '') return false;
+
+  const target = findComposerSendButton(inputEl);
+  if (target) {
+    target.click();
+    return isComposerSubmitted(inputEl, beforeVal);
   }
 
-  const beforeVal = readComposerValue(inputEl).trim();
   inputEl.focus();
   const evInit: KeyboardEventInit = {
     key: 'Enter',
@@ -150,28 +165,42 @@ export function triggerChatComposerSubmit(inputEl: HTMLElement): boolean {
     bubbles: true,
     cancelable: true,
   };
-  const keydownAccepted = !inputEl.dispatchEvent(new KeyboardEvent('keydown', evInit));
+  inputEl.dispatchEvent(new KeyboardEvent('keydown', evInit));
   inputEl.dispatchEvent(new KeyboardEvent('keypress', evInit));
   inputEl.dispatchEvent(new KeyboardEvent('keyup', evInit));
-  const afterVal = readComposerValue(inputEl).trim();
-  const clearedByHandler = beforeVal !== '' && afterVal === '';
-  return keydownAccepted || clearedByHandler;
+  return isComposerSubmitted(inputEl, beforeVal);
 }
 
 function scheduleAutoSubmit(inputEl: HTMLElement, onSubmitResult?: (submitted: boolean) => void): void {
-  const entry: PendingSubmitEntry = { timer: null, raf: null, onResult: onSubmitResult };
+  const entry: PendingSubmitEntry = { timer: null, verifyTimer: null, raf: null, onResult: onSubmitResult };
   pendingSubmits.set(inputEl, entry);
+
+  const settle = (sent: boolean) => {
+    if (pendingSubmits.get(inputEl) === entry) {
+      pendingSubmits.delete(inputEl);
+    }
+    entry.onResult?.(sent);
+  };
 
   const fire = () => {
     entry.raf = null;
     if (pendingSubmits.get(inputEl) !== entry) return;
     entry.timer = setTimeout(() => {
       entry.timer = null;
-      if (pendingSubmits.get(inputEl) === entry) {
-        pendingSubmits.delete(inputEl);
+      if (pendingSubmits.get(inputEl) !== entry) return;
+      const beforeVal = readComposerValue(inputEl).trim();
+      const syncSent = triggerChatComposerSubmit(inputEl);
+      if (syncSent || beforeVal === '') {
+        settle(syncSent);
+        return;
       }
-      const sent = triggerChatComposerSubmit(inputEl);
-      entry.onResult?.(sent);
+      // Allow one brief async tick for React/framework state updates to clear the composer;
+      // still fail closed (`false`) if the text remains unconsumed.
+      entry.verifyTimer = setTimeout(() => {
+        entry.verifyTimer = null;
+        if (pendingSubmits.get(inputEl) !== entry) return;
+        settle(isComposerSubmitted(inputEl, beforeVal));
+      }, 80);
     }, 60);
   };
 
@@ -218,10 +247,12 @@ export function insertTextIntoChatComposer(text: string, opts: InsertComposerOpt
     }
     if (nativeSetter) nativeSetter.call(inputEl, nextVal);
     else inputEl.value = nextVal;
-    try {
-      inputEl.setSelectionRange(nextVal.length, nextVal.length);
-    } catch {
-      // ignore unsupported selectionRange
+    if (typeof inputEl.setSelectionRange === 'function') {
+      try {
+        inputEl.setSelectionRange(nextVal.length, nextVal.length);
+      } catch {
+        inputEl.focus();
+      }
     }
     if (typeof InputEvent === 'function') {
       inputEl.dispatchEvent(new InputEvent('input', { bubbles: true, inputType: 'insertText', data: text }));
@@ -255,7 +286,7 @@ export function insertTextIntoChatComposer(text: string, opts: InsertComposerOpt
         return true;
       }
     } catch {
-      // fall through to fail closed
+      return false;
     }
     return false;
   }

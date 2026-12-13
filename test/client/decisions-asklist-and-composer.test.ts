@@ -45,12 +45,15 @@ g.IS_REACT_ACT_ENVIRONMENT = true;
 
 const wait = (ms: number): Promise<void> => new Promise((r) => setTimeout(r, ms));
 
-function mountComposerForm(initialValue = ''): {
+function mountComposerForm(initialValue = '', opts: { clearOnSubmit?: boolean; clearDelayMs?: number } = {}): {
 	form: HTMLFormElement;
 	ta: HTMLTextAreaElement;
 	sendBtn: HTMLButtonElement;
 	getClicks: () => number;
+	getSubmittedValues: () => string[];
 } {
+	const clearOnSubmit = opts.clearOnSubmit ?? true;
+	const clearDelayMs = opts.clearDelayMs ?? 0;
 	const form = document.createElement('form');
 	const ta = document.createElement('textarea');
 	ta.setAttribute('data-composer-input', '');
@@ -59,11 +62,25 @@ function mountComposerForm(initialValue = ''): {
 	sendBtn.type = 'submit';
 	sendBtn.textContent = 'Send';
 	let clicks = 0;
-	sendBtn.addEventListener('click', () => { clicks++; });
+	const submittedValues: string[] = [];
+	sendBtn.addEventListener('click', (e) => {
+		e.preventDefault();
+		clicks++;
+		if (!clearOnSubmit) return;
+		if (clearDelayMs > 0) {
+			setTimeout(() => {
+				submittedValues.push(ta.value);
+				ta.value = '';
+			}, clearDelayMs);
+		} else {
+			submittedValues.push(ta.value);
+			ta.value = '';
+		}
+	});
 	form.appendChild(ta);
 	form.appendChild(sendBtn);
 	document.body.appendChild(form);
-	return { form, ta, sendBtn, getClicks: () => clicks };
+	return { form, ta, sendBtn, getClicks: () => clicks, getSubmittedValues: () => submittedValues };
 }
 
 beforeEach(() => {
@@ -160,11 +177,17 @@ test('REGRESSION: send button lookup stays inside composer scope and Enter fallb
 	assert.equal(triggerChatComposerSubmit(ta), false, 'unhandled Enter with no composer send button must return false');
 	assert.equal(unrelatedClicks, 0, 'unrelated page submit button must never be clicked');
 
-	// When a keydown listener explicitly accepts Enter via preventDefault(), return true.
+	// A preventDefault()-only Enter listener that does NOT clear the input must still return false.
 	ta.addEventListener('keydown', (e) => {
 		if ((e as KeyboardEvent).key === 'Enter') e.preventDefault();
 	});
-	assert.equal(triggerChatComposerSubmit(ta), true, 'handled Enter keydown must report true');
+	assert.equal(triggerChatComposerSubmit(ta), false, 'preventDefault without clearing composer must not report false success');
+
+	// Only when the handler actually consumes/clears the composer value should it return true.
+	ta.addEventListener('keydown', (e) => {
+		if ((e as KeyboardEvent).key === 'Enter') ta.value = '';
+	});
+	assert.equal(triggerChatComposerSubmit(ta), true, 'consumed Enter clearing composer must report true');
 });
 
 test('REGRESSION: non-conversation DOM (settings, dialogs, articles, sections, .markdown-body) stays untouched', () => {
@@ -468,9 +491,10 @@ test('QuestionCardBody: authoritative model.output overrides stale cache, fallba
 		submitBtn.click();
 		submitBtn.click(); // duplicate click must be blocked
 	});
-	await act(async () => { await wait(120); });
-	assert.equal(ta.value, 'Beta');
+	await act(async () => { await wait(160); });
+	assert.equal(ta.value, '', 'submitted composer value should be cleared');
 	assert.equal(getClicks(), 1, 'duplicate clicks on QuestionCardBody submit must fire once');
+	assert.equal(submitBtn.textContent, '✓ Submitted');
 	await act(async () => { root5.unmount(); });
 
 	// 5. Bounded cache never exceeds 32 entries.
@@ -554,4 +578,108 @@ test('multi-select toggle, multi-question payload, keyboard selection, and live 
 	assert.equal(host.querySelectorAll('.agy-tv-q-opt')[0]!.classList.contains('selected'), false);
 	assert.equal(host.querySelectorAll('.agy-tv-q-opt')[1]!.classList.contains('selected'), true);
 	await act(async () => { root.unmount(); });
+});
+
+test('REGRESSION (#339 blockers 1-4 + a11y/refs/links): no false Submitted, fresh legacy chips on same-length edit, collapsing ask-list teardown, textless media preserved', async () => {
+	// Blocker 1: Send button exists & clicks, but fails to clear composer -> neither UI may show "✓ Submitted".
+	const noOpForm = mountComposerForm('', { clearOnSubmit: false });
+	const md1 = document.createElement('div');
+	md1.className = '_markdown_b1';
+	md1.innerHTML = '<p>Pick one:</p><ul><li>[1] Alpha <a href="https://example.com">docs</a></li><li>[2] Beta</li></ul>';
+	document.body.appendChild(md1);
+
+	scanAndEnhanceDecisions();
+	const list1 = md1.querySelector('ul')!;
+	assert.equal(list1.getAttribute('role'), 'radiogroup');
+	assert.equal(list1.getAttribute('aria-label'), 'Pick one:');
+
+	// Clicking an embedded link inside an option must NOT call preventDefault() or select the item.
+	const link = md1.querySelector('a')!;
+	const linkEv = new Event('click', { bubbles: true, cancelable: true });
+	link.dispatchEvent(linkEv);
+	assert.equal(linkEv.defaultPrevented, false, 'embedded option link must remain clickable');
+
+	(md1.querySelectorAll('li.agy-asklist-item')[0] as HTMLElement).click();
+	const askSubmit = md1.querySelector<HTMLButtonElement>('[data-agy-asklist-submit]')!;
+	askSubmit.click();
+	await wait(190);
+	assert.equal(noOpForm.getClicks(), 1);
+	assert.notEqual(askSubmit.textContent, '✓ Submitted', 'ask-list must not show Submitted when composer stays uncleared');
+
+	// Also verify QuestionCardBody does not show false Submitted and exposes radiogroup semantics.
+	noOpForm.ta.value = '';
+	const host = document.createElement('div');
+	document.body.appendChild(host);
+	const qRoot = ReactDOMClient.createRoot(host);
+	await act(async () => {
+		qRoot.render(createElement(QuestionCardBody, {
+			model: { kind: 'question', title: 'Q', questions: [{ question: 'Choose mode', options: ['Fast', 'Safe'], is_multi_select: false }], output: '' },
+			cardKey: 'call:q-no-false-submit',
+		}));
+	});
+	const optGroup = host.querySelector('.agy-tv-q-opts')!;
+	assert.equal(optGroup.getAttribute('role'), 'radiogroup');
+	assert.equal(optGroup.getAttribute('aria-label'), 'Choose mode');
+	await act(async () => { (host.querySelectorAll('.agy-tv-q-opt')[0] as HTMLButtonElement).click(); });
+	const qSubmit = host.querySelector('.agy-tv-q-submit-btn') as HTMLButtonElement;
+	await act(async () => { qSubmit.click(); });
+	await act(async () => { await wait(190); });
+	assert.notEqual(qSubmit.textContent, '✓ Submitted', 'QuestionCardBody must not show Submitted when composer stays uncleared');
+	await act(async () => { qRoot.unmount(); });
+
+	// Async React-style clear after 25ms still settles to true.
+	document.body.innerHTML = '';
+	const asyncForm = mountComposerForm('', { clearOnSubmit: true, clearDelayMs: 25 });
+	let asyncReported: boolean | undefined;
+	insertTextIntoChatComposer('Async Choice', {
+		replace: true,
+		autoSubmit: true,
+		onSubmitResult: (ok) => { asyncReported = ok; },
+	});
+	await wait(200);
+	assert.equal(asyncReported, true);
+	assert.deepEqual(asyncForm.getSubmittedValues(), ['Async Choice']);
+
+	// Blocker 2: Legacy decision chips refresh on same-length text replacement and never insert stale text.
+	document.body.innerHTML = '';
+	const chipForm = mountComposerForm();
+	const md2 = document.createElement('div');
+	md2.className = '_markdown_b2';
+	md2.innerHTML = '<h3>请选择方案</h3><ol><li>1. Foo</li><li>2. Bar</li></ol>';
+	document.body.appendChild(md2);
+	scanAndEnhanceDecisions();
+	// Replace "1. Foo" with same-length "1. Baz" without changing option count.
+	md2.querySelectorAll('ol > li')[0]!.textContent = '1. Baz';
+	scanAndEnhanceDecisions();
+	const firstChip = md2.querySelectorAll<HTMLButtonElement>('.agy-decision-chip')[0]!;
+	assert.ok((firstChip.textContent ?? '').includes('Baz'), 'chip label must update on same-length replacement');
+	firstChip.click();
+	assert.ok(chipForm.ta.value.includes('Baz') && !chipForm.ta.value.includes('Foo'), 'chip click must emit live text');
+
+	// Blocker 3: Collapsing ask-list (<2 options) tears down ghost action bar, metadata, and ARIA cleanly.
+	const md3 = document.createElement('div');
+	md3.className = '_markdown_b3';
+	md3.innerHTML = '<p>Pick:</p><ul><li>[1] Stay</li><li>[2] Drop</li></ul>';
+	document.body.appendChild(md3);
+	scanAndEnhanceDecisions();
+	assert.equal(md3.querySelectorAll('.agy-asklist-bar').length, 1);
+	md3.querySelectorAll('li')[1]!.remove(); // Collapse to 1 option
+	scanAndEnhanceDecisions();
+	assert.equal(md3.querySelectorAll('.agy-asklist-bar').length, 0, 'ghost action bar must be removed on collapse');
+	assert.equal(md3.querySelector('ul')!.classList.contains('agy-asklist'), false);
+	assert.equal(md3.querySelector('li')!.getAttribute('role'), null);
+
+	// Blocker 4: Lossless inline conversion preserves textless lead/tail elements (e.g. <img>) + skips References ul.
+	const md4 = document.createElement('div');
+	md4.className = '_markdown_b4';
+	md4.innerHTML = [
+		'<p><img id="lead-img" src="lead.png" alt=""><br>Which option do you prefer?<br>[1] Option One<br>[2] Option Two<br><img id="tail-img" src="tail.png" alt=""></p>',
+		'<h3>References</h3><ul id="ref-ul"><li>[1] Citation One</li><li>[2] Citation Two</li></ul>',
+	].join('');
+	document.body.appendChild(md4);
+	scanAndEnhanceDecisions();
+	assert.ok(md4.querySelector('#lead-img'), 'textless lead <img> must be preserved');
+	assert.ok(md4.querySelector('#tail-img'), 'textless tail <img> must be preserved');
+	assert.equal(md4.querySelectorAll('ul.agy-asklist').length, 1, 'only the question block should be enhanced');
+	assert.equal(md4.querySelector('#ref-ul')!.classList.contains('agy-asklist'), false, 'semantic References list must stay untouched');
 });

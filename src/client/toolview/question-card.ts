@@ -251,13 +251,25 @@ export function QuestionCardBody({ model, cardKey }: { model: MirrorCardModel; c
 			);
 		});
 
+		const promptLabel = q.question || 'Please select:';
 		qNodes.push(h('div', { key: 'q-' + i, className: 'agy-tv-q-item' },
-			h('div', { className: 'agy-tv-q-prompt' }, q.question || 'Please select:'),
-			h('div', { className: 'agy-tv-q-opts' }, ...optNodes)
+			h('div', { className: 'agy-tv-q-prompt' }, promptLabel),
+			h('div', {
+				className: 'agy-tv-q-opts',
+				role: isMulti ? 'group' : 'radiogroup',
+				'aria-label': promptLabel,
+			}, ...optNodes)
 		));
 	}
 
 	const hasSelection = hasAnySelection(selectedMap);
+	const liveAnnouncement = submitted
+		? translateOr('question.submitted', '✓ Submitted')
+		: inserted
+			? translateOr('question.inserted', '✓ Inserted into the chat')
+			: model.output
+				? translateOr('question.recorded', 'Recorded: {value}', { value: String(model.output) })
+				: '';
 
 	return h('div', {
 		className: 'agy-tv-question-wrap',
@@ -295,8 +307,8 @@ export function QuestionCardBody({ model, cardKey }: { model: MirrorCardModel; c
 						: translateOr('question.insert', '💬 Insert into the chat')
 				),
 			),
-			model.output
-				? h('div', { className: 'agy-tv-q-answered', role: 'status', 'aria-live': 'polite' }, translateOr('question.recorded', 'Recorded: {value}', { value: String(model.output) }))
+			liveAnnouncement
+				? h('div', { className: 'agy-tv-q-answered', role: 'status', 'aria-live': 'polite' }, liveAnnouncement)
 				: null
 		)
 	);
