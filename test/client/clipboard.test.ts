@@ -2,8 +2,14 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import { copyImageToClipboard } from '../../src/client/images/clipboard.ts';
 
+interface MockClipboardItemLike {
+  items: Record<string, Blob>;
+}
+
 function stubClipboardEnv(opts: {
-  taintedCanvas?: boolean;
+  taintAtToBlob?: boolean;
+  nullContext?: boolean;
+  clipboardWriteError?: Error;
   fetchHandler?: (url: string) => Promise<{ ok: boolean; status: number; blob: () => Promise<Blob> }>;
 }) {
   const prevNavigator = globalThis.navigator;
@@ -11,8 +17,12 @@ function stubClipboardEnv(opts: {
   const prevDocument = globalThis.document;
   const prevFetch = globalThis.fetch;
 
-  const writtenItems: unknown[] = [];
+  const writtenItems: MockClipboardItemLike[] = [];
+  const canvasDims: Array<{ width: number; height: number }> = [];
+  let writeCalls = 0;
   let fetchCalls = 0;
+  let drawCalls = 0;
+  let canvasCreates = 0;
 
   class MockClipboardItem {
     items: Record<string, Blob>;
@@ -25,7 +35,9 @@ function stubClipboardEnv(opts: {
   Object.defineProperty(globalThis, 'navigator', {
     value: {
       clipboard: {
-        write: async (items: unknown[]) => {
+        write: async (items: MockClipboardItemLike[]) => {
+          writeCalls++;
+          if (opts.clipboardWriteError) throw opts.clipboardWriteError;
           writtenItems.push(...items);
         },
       },
@@ -37,22 +49,27 @@ function stubClipboardEnv(opts: {
     value: {
       createElement: (tag: string) => {
         if (tag !== 'canvas') return {};
-        return {
+        canvasCreates++;
+        const canvas = {
           width: 0,
           height: 0,
-          getContext: () => ({
-            drawImage: () => {
-              if (opts.taintedCanvas) throw new Error('SecurityError: tainted canvas');
-            },
-          }),
+          getContext: () => {
+            if (opts.nullContext) return null;
+            return {
+              drawImage: (_src: unknown, _x: number, _y: number, w: number, h: number) => {
+                drawCalls++;
+                canvasDims.push({ width: w, height: h });
+              },
+            };
+          },
           toBlob: (cb: (b: Blob | null) => void, mime: string) => {
-            if (opts.taintedCanvas) {
-              cb(null);
-              return;
+            if (opts.taintAtToBlob) {
+              throw new Error('SecurityError: The operation is insecure.');
             }
-            cb(new Blob(['PNG_FROM_CANVAS'], { type: mime }));
+            cb(new Blob([`PNG_FROM_CANVAS:${canvas.width}x${canvas.height}`], { type: mime }));
           },
         };
+        return canvas;
       },
     },
     configurable: true,
@@ -74,7 +91,11 @@ function stubClipboardEnv(opts: {
 
   return {
     writtenItems,
+    canvasDims,
+    getWriteCalls: () => writeCalls,
     getFetchCalls: () => fetchCalls,
+    getDrawCalls: () => drawCalls,
+    getCanvasCreates: () => canvasCreates,
     restore: () => {
       Object.defineProperty(globalThis, 'navigator', { value: prevNavigator, configurable: true, writable: true });
       Object.defineProperty(globalThis, 'ClipboardItem', { value: prevClipboardItem, configurable: true, writable: true });
@@ -84,27 +105,128 @@ function stubClipboardEnv(opts: {
   };
 }
 
-test('clipboard: fast-path copies decoded same-origin <img> via Canvas with zero fetch calls', async () => {
+test('clipboard: fast-path awaits decode(), preserves dimensions, and writes canvas PNG with zero fetches', async () => {
   const env = stubClipboardEnv({});
   try {
-    const mockImg = { complete: true, naturalWidth: 640, naturalHeight: 480 } as unknown as HTMLImageElement;
-    const res = await copyImageToClipboard('/plugins/agy-link/media?path=a.png', mockImg);
+    let resolveDecode!: () => void;
+    const decodePromise = new Promise<void>((r) => { resolveDecode = r; });
+    const mockImg = {
+      complete: true,
+      naturalWidth: 640,
+      naturalHeight: 480,
+      decode: () => decodePromise,
+    } as unknown as HTMLImageElement;
+
+    const copyPromise = copyImageToClipboard('/plugins/agy-link/media?path=a.png', mockImg);
+    await Promise.resolve();
+    assert.equal(env.getDrawCalls(), 0, 'must not drawImage before img.decode() resolves');
+    assert.equal(env.getWriteCalls(), 0, 'must not write to clipboard while decode() is pending');
+
+    resolveDecode();
+    const res = await copyPromise;
     assert.equal(res.ok, true);
-    assert.equal(env.getFetchCalls(), 0, 'decoded same-origin <img> must not trigger a second fetch');
-    assert.equal(env.writtenItems.length, 1);
+    assert.equal(env.getFetchCalls(), 0);
+    assert.equal(env.getWriteCalls(), 1);
+    assert.deepEqual(env.canvasDims, [{ width: 640, height: 480 }]);
+    const writtenBlob = env.writtenItems[0]?.items['image/png'];
+    assert.ok(writtenBlob);
+    assert.equal(await writtenBlob.text(), 'PNG_FROM_CANVAS:640x480');
   } finally {
     env.restore();
   }
 });
 
-test('clipboard: falls back to fetch when <img> is tainted or incomplete', async () => {
-  const env = stubClipboardEnv({ taintedCanvas: true });
+test('clipboard: decode() rejection falls back cleanly to fetch', async () => {
+  const env = stubClipboardEnv({});
   try {
-    const mockImg = { complete: true, naturalWidth: 320, naturalHeight: 240 } as unknown as HTMLImageElement;
+    const mockImg = {
+      complete: true,
+      naturalWidth: 640,
+      naturalHeight: 480,
+      decode: () => Promise.reject(new Error('EncodingError: decode failed')),
+    } as unknown as HTMLImageElement;
+
+    const res = await copyImageToClipboard('/plugins/agy-link/media?path=a.png', mockImg);
+    assert.equal(res.ok, true);
+    assert.equal(env.getDrawCalls(), 0);
+    assert.equal(env.getFetchCalls(), 1);
+    assert.equal(env.getWriteCalls(), 1);
+    assert.equal(await env.writtenItems[0]!.items['image/png']!.text(), 'PNG_FROM_FETCH');
+  } finally {
+    env.restore();
+  }
+});
+
+test('clipboard: clipboard write failure propagates directly with one write and zero fetches', async () => {
+  const env = stubClipboardEnv({
+    clipboardWriteError: new Error('Document is not focused'),
+  });
+  try {
+    const mockImg = {
+      complete: true,
+      naturalWidth: 320,
+      naturalHeight: 240,
+      decode: () => Promise.resolve(),
+    } as unknown as HTMLImageElement;
+
+    const res = await copyImageToClipboard('/plugins/agy-link/media?path=a.png', mockImg);
+    assert.equal(res.ok, false);
+    assert.equal(res.error, 'Document is not focused');
+    assert.equal(env.getWriteCalls(), 1, 'must attempt clipboard.write only once');
+    assert.equal(env.getFetchCalls(), 0, 'must never fall back to fetch on clipboard write error');
+  } finally {
+    env.restore();
+  }
+});
+
+test('clipboard: incomplete image skips canvas and falls back to fetch', async () => {
+  const env = stubClipboardEnv({});
+  try {
+    const incompleteImg = { complete: false, naturalWidth: 0, naturalHeight: 0 } as unknown as HTMLImageElement;
+    const res = await copyImageToClipboard('/plugins/agy-link/media?path=loading.png', incompleteImg);
+    assert.equal(res.ok, true);
+    assert.equal(env.getCanvasCreates(), 0);
+    assert.equal(env.getFetchCalls(), 1);
+    assert.equal(await env.writtenItems[0]!.items['image/png']!.text(), 'PNG_FROM_FETCH');
+  } finally {
+    env.restore();
+  }
+});
+
+test('clipboard: real taint thrown at canvas.toBlob falls back to fetch', async () => {
+  const env = stubClipboardEnv({ taintAtToBlob: true });
+  try {
+    const mockImg = {
+      complete: true,
+      naturalWidth: 320,
+      naturalHeight: 240,
+      decode: () => Promise.resolve(),
+    } as unknown as HTMLImageElement;
     const res = await copyImageToClipboard('https://cdn.example.com/photo.png', mockImg);
     assert.equal(res.ok, true);
-    assert.equal(env.getFetchCalls(), 1, 'tainted cross-origin <img> must fall back to fetch');
-    assert.equal(env.writtenItems.length, 1);
+    assert.equal(env.getDrawCalls(), 1, 'drawImage succeeds before toBlob throws SecurityError');
+    assert.equal(env.getFetchCalls(), 1);
+    assert.equal(env.getWriteCalls(), 1);
+    assert.equal(await env.writtenItems[0]!.items['image/png']!.text(), 'PNG_FROM_FETCH');
+  } finally {
+    env.restore();
+  }
+});
+
+test('clipboard: unavailable 2D context falls back to fetch', async () => {
+  const env = stubClipboardEnv({ nullContext: true });
+  try {
+    const mockImg = {
+      complete: true,
+      naturalWidth: 200,
+      naturalHeight: 100,
+      decode: () => Promise.resolve(),
+    } as unknown as HTMLImageElement;
+    const res = await copyImageToClipboard('/plugins/agy-link/media?path=ctx.png', mockImg);
+    assert.equal(res.ok, true);
+    assert.equal(env.getFetchCalls(), 1);
+    assert.equal(env.getWriteCalls(), 1);
+    assert.equal(await env.writtenItems[0]!.items['image/png']!.text(), 'PNG_FROM_FETCH');
   } finally {
     env.restore();
   }

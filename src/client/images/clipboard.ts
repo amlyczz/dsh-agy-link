@@ -1,8 +1,13 @@
 // Clipboard image writer for the media lightbox.
 // Chromium / Electron's Async Clipboard API accepts `image/png` reliably on
 // write, while rejecting `image/webp`, `image/jpeg`, `image/svg+xml`, etc.
-// PNG payloads pass through untouched; other formats rasterize onto an
-// offscreen canvas first so every previewable image can be copied in one step.
+// When a decoded same-origin `<img>` is already available in the lightbox, the
+// fast path rasterizes its decoded pixels onto an offscreen canvas (re-encoding
+// pixels as `image/png`, which intentionally drops ancillary PNG metadata chunks
+// in exchange for zero redundant network/IPC fetch). If no ready `<img>` is
+// available or canvas rasterization fails (e.g. pending/failed decode, tainted
+// cross-origin image, unavailable 2D context), we fall back to `fetch(src)`
+// where raw `image/png` payloads pass through untouched.
 
 export interface CopyImageResult {
   ok: boolean;
@@ -27,14 +32,32 @@ function canvasToPngBlob(source: CanvasImageSource, width: number, height: numbe
   });
 }
 
-async function rasterizeBlobToPng(blob: Blob, imgEl?: HTMLImageElement | null): Promise<Blob> {
-  if (imgEl && imgEl.complete && imgEl.naturalWidth > 0 && imgEl.naturalHeight > 0) {
-    try {
-      return await canvasToPngBlob(imgEl, imgEl.naturalWidth, imgEl.naturalHeight);
-    } catch {
-      // Cross-origin tainted <img> falls through to blob decoding below.
-    }
+/**
+ * Attempt to rasterize a loaded `<img>` into a PNG Blob after ensuring
+ * asynchronous decoding has settled (`imgEl.decode()`).
+ * Returns `null` on any decode/canvas/taint conversion failure so callers can
+ * fall back cleanly without conflating conversion failures with clipboard write errors.
+ */
+async function tryRasterizeImgElement(imgEl?: HTMLImageElement | null): Promise<Blob | null> {
+  if (!imgEl || !imgEl.complete || imgEl.naturalWidth <= 0 || imgEl.naturalHeight <= 0) {
+    return null;
   }
+  try {
+    if (typeof imgEl.decode === 'function') {
+      await imgEl.decode();
+    }
+    if (imgEl.naturalWidth <= 0 || imgEl.naturalHeight <= 0) {
+      return null;
+    }
+    return await canvasToPngBlob(imgEl, imgEl.naturalWidth, imgEl.naturalHeight);
+  } catch {
+    return null;
+  }
+}
+
+async function rasterizeBlobToPng(blob: Blob, imgEl?: HTMLImageElement | null): Promise<Blob> {
+  const fromImg = await tryRasterizeImgElement(imgEl);
+  if (fromImg) return fromImg;
   if (typeof createImageBitmap === 'function') {
     const bitmap = await createImageBitmap(blob);
     try {
@@ -66,6 +89,10 @@ async function rasterizeBlobToPng(blob: Blob, imgEl?: HTMLImageElement | null): 
 /**
  * Copy an image URL (same-origin media route or remote) to the OS clipboard as
  * `image/png`. Never throws; returns `{ ok, error }` for toast feedback.
+ *
+ * Fast path: awaits `imgEl.decode()` and re-encodes via offscreen canvas (note:
+ * canvas re-encoding drops original PNG ancillary metadata). Only conversion
+ * failures fall back to `fetch(src)`; clipboard write errors propagate directly.
  */
 export async function copyImageToClipboard(
   src: string,
@@ -78,23 +105,21 @@ export async function copyImageToClipboard(
   ) {
     return { ok: false, error: 'Clipboard image API unavailable' };
   }
-  // Fast path: reuse an already-decoded same-origin <img> directly via Canvas
-  // to avoid a redundant network/IPC fetch on lightbox Cmd+C.
-  if (imgEl && imgEl.complete && imgEl.naturalWidth > 0 && imgEl.naturalHeight > 0) {
+
+  let pngBlob = await tryRasterizeImgElement(imgEl);
+  if (!pngBlob) {
     try {
-      const fastPng = await canvasToPngBlob(imgEl, imgEl.naturalWidth, imgEl.naturalHeight);
-      await navigator.clipboard.write([new ClipboardItem({ 'image/png': fastPng })]);
-      return { ok: true };
-    } catch {
-      // Cross-origin tainted <img> or canvas failure falls through to fetch below.
+      const res = await fetch(src);
+      if (!res.ok) return { ok: false, error: `HTTP ${res.status}` };
+      const rawBlob = await res.blob();
+      const mime = (rawBlob.type || '').toLowerCase();
+      pngBlob = mime === 'image/png' ? rawBlob : await rasterizeBlobToPng(rawBlob, imgEl);
+    } catch (err) {
+      return { ok: false, error: err instanceof Error ? err.message : String(err) };
     }
   }
+
   try {
-    const res = await fetch(src);
-    if (!res.ok) return { ok: false, error: `HTTP ${res.status}` };
-    const rawBlob = await res.blob();
-    const mime = (rawBlob.type || '').toLowerCase();
-    const pngBlob = mime === 'image/png' ? rawBlob : await rasterizeBlobToPng(rawBlob, imgEl);
     await navigator.clipboard.write([new ClipboardItem({ 'image/png': pngBlob })]);
     return { ok: true };
   } catch (err) {
