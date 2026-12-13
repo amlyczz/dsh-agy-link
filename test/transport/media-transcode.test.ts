@@ -2,7 +2,7 @@ import test from 'node:test'
 import assert from 'node:assert/strict'
 import { EventEmitter } from 'node:events'
 import { spawnSync } from 'node:child_process'
-import { mkdtempSync, writeFileSync, rmSync, utimesSync, existsSync, statSync } from 'node:fs'
+import { chmodSync, existsSync, mkdtempSync, readdirSync, readFileSync, rmSync, statSync, utimesSync, writeFileSync } from 'node:fs'
 import { join } from 'node:path'
 import { tmpdir } from 'node:os'
 import {
@@ -17,8 +17,10 @@ import {
 } from '../../src/host/media-route.ts'
 import {
   classifyVideoCompat,
+  clearMediaTranscodeCachesForTest,
   detectVideoToolboxSupport,
   findFfmpegBinaries,
+  findFfmpegBinariesAsync,
   inspectMp4Faststart,
   parseFfmpegStreamProbe,
   prepareCompatibleMedia,
@@ -393,8 +395,9 @@ test('media-transcode: prepareCompatibleMedia caches, deduplicates in-flight job
   }
 })
 
-test('media-transcode: real FFmpeg smoke test converts yuv444p non-faststart MP4 via VideoToolbox/H264 even without ffprobe', async (t) => {
-  const bins = findFfmpegBinaries()
+test('media-transcode: real FFmpeg smoke test exercises forced ffprobe:null path and checks codec/faststart', async (t) => {
+  clearMediaTranscodeCachesForTest()
+  const bins = await findFfmpegBinariesAsync()
   if (!bins.ffmpeg) {
     t.skip('ffmpeg not installed in this environment')
     return
@@ -425,6 +428,10 @@ test('media-transcode: real FFmpeg smoke test converts yuv444p non-faststart MP4
       size: rawStat.size,
       mtimeMs: rawStat.mtimeMs,
       cacheDir,
+      // Explicitly force ffprobe: null so the ffmpeg -i fallback probe is exercised.
+      deps: {
+        findBinaries: () => ({ ffmpeg: bins.ffmpeg, ffprobe: null }),
+      },
     })
     assert.equal(prepared.transcoded, true)
     assert.equal(prepared.mode, 'transcode')
@@ -438,33 +445,116 @@ test('media-transcode: real FFmpeg smoke test converts yuv444p non-faststart MP4
     assert.ok(parsed, 'ffmpeg fallback probe must parse output streams')
     assert.equal(parsed.videoCodec, 'h264')
     assert.equal(parsed.pixFmt, 'yuv420p')
-    if (process.platform === 'darwin') {
-      assert.equal(typeof detectVideoToolboxSupport(bins.ffmpeg), 'boolean')
-    }
+    const leftoverTmps = readdirSync(cacheDir).filter((n) => n.startsWith('.'))
+    assert.deepEqual(leftoverTmps, [], 'no temp files should remain after successful transcode')
   } finally {
     rmSync(root, { recursive: true, force: true })
   }
 })
 
-test('media-transcode: prefers h264_videotoolbox when available and falls back cleanly to libx264 on failure', async () => {
+test('media-transcode: parseFfmpegStreamProbe anchors Stream # to line starts and handles audio-less / invalid output', () => {
+  const root = mkdtempSync(join(tmpdir(), 'agy-probe-parse-'))
+  const dummy = join(root, 'clip.mp4')
+  writeFileSync(dummy, Buffer.alloc(32, 0))
+  try {
+    const stderrWithMetadataNoise = [
+      'Input #0, mov,mp4,m4a,3gp,3g2,mj2, from \'clip.mp4\':',
+      '  Metadata:',
+      '    title           : fake Stream #0:0: Video: mpeg4, yuv420p',
+      '  Stream #0:0[0x1](und): Video: hevc (Main 10) (hvc1 / 0x31637668), yuv420p10le(tv, bt2020nc), 1920x1080',
+      '  Stream #0:1[0x2](und): Audio: aac (LC), 48000 Hz, stereo',
+    ].join('\n')
+    const parsed = parseFfmpegStreamProbe(stderrWithMetadataNoise, dummy)
+    assert.ok(parsed)
+    assert.equal(parsed.videoCodec, 'hevc', 'must ignore metadata text containing Stream #')
+    assert.equal(parsed.pixFmt, 'yuv420p10le')
+    assert.equal(parsed.audioCodec, 'aac')
+
+    const videoOnly = '  Stream #0:0: Video: h264 (High), yuv444p, 320x240\n'
+    const parsedVideoOnly = parseFfmpegStreamProbe(videoOnly, dummy)
+    assert.ok(parsedVideoOnly)
+    assert.equal(parsedVideoOnly.videoCodec, 'h264')
+    assert.equal(parsedVideoOnly.pixFmt, 'yuv444p')
+    assert.equal(parsedVideoOnly.audioCodec, '')
+
+    assert.equal(parseFfmpegStreamProbe('Only metadata, no stream lines', dummy), null)
+  } finally {
+    rmSync(root, { recursive: true, force: true })
+  }
+})
+
+test('media-transcode: detectVideoToolboxSupport probes asynchronously and shares one cached promise', async () => {
+  clearMediaTranscodeCachesForTest()
+  const root = mkdtempSync(join(tmpdir(), 'agy-vt-detect-'))
+  try {
+    const countFile = join(root, 'count.txt')
+    const withVtBin = join(root, 'fake-ffmpeg-vt.mjs')
+    const noVtBin = join(root, 'fake-ffmpeg-novt.mjs')
+    writeFileSync(
+      withVtBin,
+      [
+        `#!${process.execPath}`,
+        'import { appendFileSync } from "node:fs"',
+        `appendFileSync(${JSON.stringify(countFile)}, "1\\n")`,
+        'process.stdout.write(" V..... h264_videotoolbox VideoToolbox H.264 Encoder\\n")',
+      ].join('\n'),
+      'utf8',
+    )
+    writeFileSync(
+      noVtBin,
+      [
+        `#!${process.execPath}`,
+        'process.stdout.write(" V..... libx264 H.264 software encoder\\n")',
+      ].join('\n'),
+      'utf8',
+    )
+    chmodSync(withVtBin, 0o755)
+    chmodSync(noVtBin, 0o755)
+
+    // Concurrent calls share one cached promise and spawn only once
+    const [a, b] = await Promise.all([
+      detectVideoToolboxSupport(withVtBin, { platform: 'darwin' }),
+      detectVideoToolboxSupport(withVtBin, { platform: 'darwin' }),
+    ])
+    assert.equal(a, true)
+    assert.equal(b, true)
+    assert.equal(readFileSync(countFile, 'utf8').trim().split('\n').length, 1)
+
+    assert.equal(await detectVideoToolboxSupport(noVtBin, { platform: 'darwin' }), false)
+    assert.equal(await detectVideoToolboxSupport(withVtBin, { platform: 'linux' }), false)
+  } finally {
+    clearMediaTranscodeCachesForTest()
+    rmSync(root, { recursive: true, force: true })
+  }
+})
+
+test('media-transcode: prefers h264_videotoolbox, falls back on empty/failed output with distinct temp paths & shared deadline', async () => {
+  clearMediaTranscodeCachesForTest()
   const root = mkdtempSync(join(tmpdir(), 'agy-vt-fallback-'))
   const cacheDir = join(root, 'cache')
   const srcVideo = join(root, 'hevc_clip.mov')
   writeFileSync(srcVideo, Buffer.from('RAW_HEVC_BYTES'))
   try {
     const seenCodecs: string[] = []
+    const seenTmpPaths: string[] = []
+    const seenTimeouts: number[] = []
     const deps: MediaTranscodeDeps = {
       findBinaries: () => ({ ffmpeg: '/fake/ffmpeg', ffprobe: '/fake/ffprobe' }),
-      hasVideoToolbox: () => true,
+      hasVideoToolbox: async () => true,
       runProbe: async () => ({ videoCodec: 'hevc', pixFmt: 'yuv420p', audioCodec: 'aac', faststart: false }),
-      runFfmpeg: async (_bin, args) => {
+      runFfmpeg: async (_bin, args, timeoutMs) => {
         const cvIdx = args.indexOf('-c:v')
         const codec = cvIdx >= 0 ? args[cvIdx + 1]! : ''
-        seenCodecs.push(codec)
-        if (codec === 'h264_videotoolbox') {
-          return { ok: false, stderr: 'simulated hardware encoder unavailable' }
-        }
         const outFile = args[args.length - 1]!
+        seenCodecs.push(codec)
+        seenTmpPaths.push(outFile)
+        seenTimeouts.push(timeoutMs)
+        if (codec === 'h264_videotoolbox') {
+          // Simulate a 0-byte output file even with ok:true — must still fall back!
+          writeFileSync(outFile, Buffer.alloc(0))
+          await new Promise((r) => setTimeout(r, 15))
+          return { ok: true, stderr: '' }
+        }
         writeFileSync(outFile, Buffer.from('SW_FALLBACK_MP4'))
         return { ok: true, stderr: '' }
       },
@@ -480,8 +570,63 @@ test('media-transcode: prefers h264_videotoolbox when available and falls back c
       deps,
     })
     assert.deepEqual(seenCodecs, ['h264_videotoolbox', 'libx264'])
+    assert.notEqual(seenTmpPaths[0], seenTmpPaths[1], 'fallback attempt must use a distinct temp path')
+    assert.ok(seenTimeouts[1]! <= seenTimeouts[0]!, 'fallback attempt must share the original deadline budget')
     assert.equal(prepared.transcoded, true)
     assert.equal(prepared.mode, 'transcode')
+    const leftoverTmps = readdirSync(cacheDir).filter((n) => n.startsWith('.'))
+    assert.deepEqual(leftoverTmps, [], 'all temp files must be cleaned up')
+
+    // Exception-safe cleanup when runner throws mid-job
+    const throwVideo = join(root, 'boom.mov')
+    writeFileSync(throwVideo, Buffer.from('BOOM'))
+    const st2 = statSync(throwVideo)
+    const fallbackRes = await prepareCompatibleMedia({
+      filePath: throwVideo,
+      ext: '.mov',
+      contentType: 'video/quicktime',
+      size: st2.size,
+      mtimeMs: st2.mtimeMs,
+      cacheDir,
+      deps: {
+        ...deps,
+        runFfmpeg: async (_bin, args) => {
+          writeFileSync(args[args.length - 1]!, Buffer.from('PARTIAL'))
+          throw new Error('unexpected runner crash')
+        },
+      },
+    })
+    assert.equal(fallbackRes.mode, 'fallback')
+    assert.deepEqual(readdirSync(cacheDir).filter((n) => n.startsWith('.')), [])
+  } finally {
+    rmSync(root, { recursive: true, force: true })
+  }
+})
+
+test('media-transcode: runCommandAsync waits for child exit on timeout before settling', async () => {
+  const { runCommandAsync } = await import('../../src/host/media-ffmpeg.ts')
+  const root = mkdtempSync(join(tmpdir(), 'agy-cmd-timeout-'))
+  try {
+    const marker = join(root, 'exited.txt')
+    const sleeper = join(root, 'slow-exit.mjs')
+    writeFileSync(
+      sleeper,
+      [
+        `#!${process.execPath}`,
+        'import { writeFileSync } from "node:fs"',
+        'process.on("SIGTERM", () => {',
+        `  setTimeout(() => { writeFileSync(${JSON.stringify(marker)}, "closed"); process.exit(0) }, 120)`,
+        '})',
+        'setInterval(() => {}, 1000)',
+      ].join('\n'),
+      'utf8',
+    )
+    chmodSync(sleeper, 0o755)
+
+    const res = await runCommandAsync(sleeper, [], 450, { maxStderr: 4096 })
+    assert.equal(res.timedOut, true)
+    assert.equal(res.code, null)
+    assert.equal(existsSync(marker), true, 'promise must settle only after the timed-out child actually exits')
   } finally {
     rmSync(root, { recursive: true, force: true })
   }
