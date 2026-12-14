@@ -6,7 +6,7 @@ import { stripTypeScriptTypes } from 'node:module'
 import { test } from 'node:test'
 import ts from 'typescript'
 
-import { buildPtcCallProgram, hostToolSchemas, isPtcCollapsedSchemas, resolveBridgeCallTarget, resolveStepSchemas } from '../../src/host/mcp-ptc.ts'
+import { buildPtcCallProgram, extractBridgeContentBlocks, hostToolSchemas, isPtcCollapsedSchemas, resolveBridgeCallTarget, resolveStepSchemas } from '../../src/host/mcp-ptc.ts'
 
 const schema = (name: string) => ({ name, description: '', parameters: { type: 'object', properties: {} } })
 
@@ -108,4 +108,39 @@ test('registry inspection projects schema fields without exposing host callbacks
   const registry = { getAll: (scope: unknown) => { assert.equal(scope, agent); return [root] } }
   assert.deepEqual(hostToolSchemas(registry, agent), [schema('read')])
   assert.throws(() => hostToolSchemas({}, agent), /no registry or schema reader/)
+})
+
+
+test('issue #362: DSH 0.3 attachment image blocks resolve to MCP image data', async () => {
+  const ref = { attachmentId: 'img-1', mediaType: 'image/jpeg', bytes: 3, width: 1, height: 1 }
+  const result = { content: [
+    { type: 'text', text: '<path>/tmp/a.jpg</path>\n<type>image</type>' },
+    { type: 'image', attachment: ref },
+  ] }
+  let reads = 0
+  const blocks = await extractBridgeContentBlocks(result, async received => {
+    reads++
+    assert.deepEqual(received, ref)
+    return new Uint8Array([1, 2, 3])
+  })
+  assert.equal(reads, 1)
+  assert.deepEqual(blocks, [
+    { type: 'text', text: '<path>/tmp/a.jpg</path>\n<type>image</type>' },
+    { type: 'image', data: 'AQID', mimeType: 'image/jpeg' },
+  ])
+})
+
+test('issue #362: legacy inline image blocks still pass through without a reader', async () => {
+  assert.deepEqual(await extractBridgeContentBlocks({ content: [
+    { type: 'image', data: 'AQID', mimeType: 'image/png' },
+  ] }), [{ type: 'image', data: 'AQID', mimeType: 'image/png' }])
+})
+
+test('issue #362: attachment images in additionalContexts are forwarded and unreadable images fail closed', async () => {
+  const ref = { attachmentId: 'img-2', mediaType: 'image/png', bytes: 2, width: 1, height: 1 }
+  const result = { additionalContexts: [{ role: 'user', content: [{ type: 'image', attachment: ref }] }] }
+  assert.deepEqual(await extractBridgeContentBlocks(result, async () => new Uint8Array([4, 5])), [
+    { type: 'image', data: 'BAU=', mimeType: 'image/png' },
+  ])
+  assert.equal(await extractBridgeContentBlocks(result, async () => null), undefined)
 })
