@@ -83,9 +83,20 @@ export async function resolveBackgroundAgentInCtx(
       resolveAgent?: (id: string) => Promise<{ agent?: AgentLike } | null | undefined>
     }>(ctx, 'sessionController')
     if (ctrl && typeof ctrl.resolveAgent === 'function') {
-      const res = await ctrl.resolveAgent(sessionId)
-      if (res && typeof res === 'object' && res.agent && typeof res.agent.followup === 'function') {
-        return res.agent
+      for (let attempt = 0; attempt < 2; attempt++) {
+        try {
+          const res = await ctrl.resolveAgent(sessionId)
+          if (res && typeof res === 'object' && res.agent && typeof res.agent.followup === 'function') {
+            return res.agent
+          }
+          return null
+        } catch (err) {
+          if (attempt === 0) {
+            await new Promise((r) => setTimeout(r, 250))
+            continue
+          }
+          log('background-wakeup resolveAgent error: ' + String(err))
+        }
       }
     }
   } catch (err) {

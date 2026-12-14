@@ -252,7 +252,7 @@ export const ptBR: AgyDictionary = {
   'config.syncCustomizations': 'Sincronização de ecossistema multi-conta',
   'config.syncCustomizationsDesc': 'Espelha Plugins, MCP, Skills, Rules e Agents da conta principal para contas isoladas do pool',
   'config.backgroundWakeup': 'Despertar automático em segundo plano',
-  'config.backgroundWakeupDesc': 'Desativado por padrão. Quando ativado, sessões ociosas do DSH reativam sozinhas quando um timer vence ou uma tarefa/ACP termina',
+  'config.backgroundWakeupDesc': 'Ativado por padrão. Quando ativado, sessões ociosas do DSH reativam sozinhas quando um timer vence ou uma tarefa/ACP termina',
   'config.mcpBridge': 'Ponte MCP reversa (experimental)',
   'config.mcpBridgeScope': 'Ferramentas da ponte',
   'config.mcpBridgeScopeDesc': 'Somente do host exclui operações básicas de arquivos e terminal. A partir do DSH 0.2.3, a ponte bloqueia run_code direto. Use o modo padrão para ferramentas individuais.',

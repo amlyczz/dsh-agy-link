@@ -3,6 +3,7 @@
 // suspends the `root agent idle` reaper while a subagent wake-up is pending
 // (#124). Extracted from attempt.ts so that file stays a coherent recorder.
 import { parsePrintTimeoutMinutes } from '../common/config.ts'
+import { isScheduleToolName } from '../common/background-types.ts'
 import type { AgyEvent, PluginConfig } from '../common/types.ts'
 import type { RunningProcess } from '../runtime/agy/process.ts'
 
@@ -103,7 +104,7 @@ function createBackgroundWaits(onChange: () => void) {
   const keys = new Set<string>()
   return {
     note(stepKey: string, name: string, state: string | undefined, completed: boolean): void {
-      if (!BACKGROUND_WAIT_TOOLS.has(name)) return
+      if (!BACKGROUND_WAIT_TOOLS.has(name) && !isScheduleToolName(name)) return
       const before = keys.size
       if (state === 'RUNNING') keys.add(stepKey)
       else if (completed) keys.delete(stepKey)

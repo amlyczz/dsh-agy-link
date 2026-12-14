@@ -2,6 +2,13 @@
 // so background wake observation stays free of dependency cycles.
 import type { AgyEvent, AgyTransportMode } from './types.ts'
 
+/** True for agy's built-in `schedule` tool, including ACP's `"Run schedule"` title. */
+export function isScheduleToolName(name: unknown): boolean {
+  if (typeof name !== 'string') return false
+  const clean = name.trim().toLowerCase()
+  return clean === 'schedule' || clean === 'run schedule'
+}
+
 export interface ReadableRecordingLike {
   readonly length: number
   readonly accountHome?: string

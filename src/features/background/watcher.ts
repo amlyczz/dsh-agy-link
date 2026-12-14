@@ -261,7 +261,7 @@ export class BackgroundWakeWatcher implements BackgroundTurnObserver, AcpWatchHo
     const turnGen = st.generation
     const scheduleReleased = info.scheduleReleased === true
     for (const s of signals.schedules) {
-      this.armScheduleTimer(st, turnGen, s.stepKey, Math.min(s.delayMs, ttlMs), s.prompt, s.timerCondition, info.transport, scheduleReleased)
+      this.armScheduleTimer(st, turnGen, s.stepKey, s.delayMs, s.prompt, s.timerCondition, info.transport, scheduleReleased)
     }
 
     if (info.transport === 'acp' && info.acpProcess && info.acpSessionId && keepsAcpAlive) {
@@ -405,7 +405,7 @@ export class BackgroundWakeWatcher implements BackgroundTurnObserver, AcpWatchHo
         continue
       }
       if (st.expiresAt > 0 && now > st.expiresAt) {
-        if (hasStandingBackgroundWork(st) || this.opts.hasActiveAcpWork?.(st.sessionKey) === true) {
+        if (st.schedules.size > 0 || hasStandingBackgroundWork(st) || this.opts.hasActiveAcpWork?.(st.sessionKey) === true) {
           st.expiresAt = now + Math.max(1, cfg.backgroundWakeupTtlMinutes) * 60_000
         } else {
           this.clearSessionWatches(st)
@@ -497,6 +497,7 @@ export class BackgroundWakeWatcher implements BackgroundTurnObserver, AcpWatchHo
       }
       const agent = await this.opts.resolveAgent(sessionKey).catch(() => null)
       if (!agent || typeof agent.followup !== 'function') {
+        if (st.pendingNotices.length > 0) this.opts.log?.(`[background-wakeup] session=${sessionKey}: agent unavailable, dropped ${st.pendingNotices.length} notice(s)`)
         st.pendingNotices = []
         this.cancelAnnouncementNudge(st)
         return

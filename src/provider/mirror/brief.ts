@@ -2,6 +2,7 @@
 // result labels).
 //
 // MOVED VERBATIM from src/host/mirror-tool.ts (Phase 5h).
+import { isScheduleToolName } from '../../common/background-types.ts'
 import { parseChecklistSteps, summarizeChecklist } from '../../common/checklist.ts'
 import { unwrapMcpTool } from './args.ts'
 
@@ -50,7 +51,7 @@ export function toolStepBrief(toolName: string, args: unknown, server?: string):
     const id = pickStr('TaskId', 'taskId', 'task_id')
     return id !== '' ? 'task ' + action + ' ' + id : 'task ' + action
   }
-  if (effTool === 'schedule') {
+  if (isScheduleToolName(effTool)) {
     const prompt = pickStr('Prompt', 'prompt')
     const cron = pickStr('CronExpression', 'cron_expression')
     const dur = pickStr('DurationSeconds', 'duration_seconds')

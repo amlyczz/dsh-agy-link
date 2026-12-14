@@ -407,10 +407,9 @@ export interface PluginConfig {
    * detached background task/subagent, or persistent ACP update finishes
    * after the turn ends.
    *
-   * Opt-in (default false): a session that speaks on its own after the turn is
-   * a behaviour change no existing install asked for. Turn it on in Settings →
-   * Runtime controls, with `/agy config wakeup on`, or with
-   * `DSH_AGY_BACKGROUND_WAKEUP=1`.
+   * On by default so scheduled timers and background tasks stay consistent with
+   * native agy / DSH behavior. Turn it off in Settings → Runtime controls, with
+   * `/agy config wakeup off`, or with `DSH_AGY_BACKGROUND_WAKEUP=0`.
    */
   backgroundWakeup: boolean
   /** Max lifetime (minutes) to retain post-turn background watches/timers (default 30). */

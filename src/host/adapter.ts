@@ -19,7 +19,7 @@ export { calcPromptTokens, mergeSentImageIds } from '../provider/finalize.ts'
 import { selectSessionAccountWithWait } from '../provider/session-selection.ts'
 import { StatusNoticeBlock } from '../provider/notices.ts'
 import { buildPromptPlan } from '../provider/prompt.ts'
-import { promptIdentity } from '../provider/prompt-identity.ts'
+import { isRealHumanTurnStart, promptIdentity } from '../provider/prompt-identity.ts'
 import { logOnce } from '../provider/log-once.ts'
 export { hasNewHumanTask } from '../provider/prompt-identity.ts'
 import { buildAgyArgs } from '../provider/attempt.ts'
@@ -27,7 +27,6 @@ import { runAgyAttempt } from '../provider/attempt-outcome.ts'
 export { STATUS_NOTICE_BLOCK_INDEX, StatusNoticeBlock, awaitWithNotices } from '../provider/notices.ts'
 export { AGY_PROMPT_SAFE_BYTES, AGY_SINGLE_MESSAGE_MAX_BYTES, buildDigest, collectUnsentImageRefs, elideMiddle, isRealUserMessage, isSyntheticHarnessMessage, latestUserMessageAny, latestUserTaskText, utf8Bytes } from '../provider/prompt-text.ts'
 import { routingPoolSharesSingleEgress, PROVIDER_ID, type PluginConfig, type RouteTier } from '../common/types.ts'
-import { isAgyLinkNoticeSource } from '../common/agy-link-source.ts'
 import { ActiveRunTracker, type LiveSessionAccount } from './active-runs.ts'
 import type { RunRecording } from './recording.ts'
 import { findEntry, resolveModelSlug } from './models.ts'
@@ -336,8 +335,7 @@ export class AgyAdapter extends LlmAdapter {
       binding = owned.binding
     }
     if (!isAux && sessionKey !== '') {
-      const lastUser = [...options.messages].reverse().find((m) => m.role === 'user') as { source?: { kind?: unknown; form?: unknown } } | undefined
-      if (!isAgyLinkNoticeSource(lastUser?.source)) this.deps.backgroundObserver?.onHumanTurn?.(sessionKey)
+      if (isRealHumanTurnStart(options.messages)) this.deps.backgroundObserver?.onHumanTurn?.(sessionKey)
       this.deps.backgroundObserver?.onAttemptStart?.(sessionKey)
     }
 

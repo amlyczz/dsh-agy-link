@@ -69,6 +69,8 @@ test('schedule helpers recognise the tool and its one-shot delay however ACP spe
   assert.equal(isScheduleToolName('schedule'), true)
   assert.equal(isScheduleToolName('Schedule'), true)
   assert.equal(isScheduleToolName(' schedule '), true)
+  assert.equal(isScheduleToolName('Run schedule'), true)
+  assert.equal(isScheduleToolName('run schedule'), true)
   assert.equal(isScheduleToolName('schedule_task'), false, 'only agy\'s own tool, like the post-turn extractor')
   assert.equal(isScheduleToolName('run_command'), false)
   assert.equal(isScheduleToolName(undefined), false)
@@ -268,4 +270,18 @@ test('#225 runAcpAttempt arms the release only with backgroundWakeup and records
   } finally {
     rmSync(root, { recursive: true, force: true })
   }
+})
+
+test('#225 ACP "Run schedule" title (without name field) also triggers scheduleRelease', async (t) => {
+  t.mock.timers.enable({ apis: ['setTimeout', 'Date'] })
+  const host = fakeHost()
+  const pending = runAcpTurn(host, options(host))
+  await Promise.resolve()
+  host.push({ sessionUpdate: 'tool_call', toolCallId: 'tc-rs', title: 'Run schedule', status: 'in_progress', rawInput: { DurationSeconds: 600, Prompt: 'check' } })
+  host.push({ sessionUpdate: 'tool_call_update', toolCallId: 'tc-rs', status: 'completed' })
+  t.mock.timers.tick(10_000)
+  await Promise.resolve()
+  const result = await pending
+  assert.equal(result._agyScheduleRelease, true)
+  assert.deepEqual(host.cancelled, ['sess-1'])
 })

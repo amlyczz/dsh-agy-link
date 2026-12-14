@@ -63,9 +63,9 @@ DSH 会在工具结果之后追加**宿主生成**的上下文消息。各生产
 
 ## 跨轮后台唤醒（PR #164，取代 #156）
 
-回合结束后，agy 的后台工作（`schedule` 定时器、游离任务/子代理、持久 ACP 更新）可能才完成。唤醒机制可以把空闲会话重新拉起来，但**默认必须关闭**。
+回合结束后，agy 的后台工作（`schedule` 定时器、游离任务/子代理、持久 ACP 更新）可能才完成。唤醒机制会把空闲会话重新拉起来，与原生 `agy` / DSH 定时行为保持一致。
 
-- **默认 `backgroundWakeup: false`**：会话在回合结束后自己说话属于行为变更，必须由用户显式开启（设置页 / `/agy wakeup on` / `DSH_AGY_BACKGROUND_WAKEUP=1`）。
+- **默认 `backgroundWakeup: true`**：开箱即启用跨回合唤醒与定时回执，可通过设置页 / `/agy wakeup off` / `DSH_AGY_BACKGROUND_WAKEUP=0` 关闭。
 - 护栏（缺一不可）：30 分钟 TTL、每会话在两次真人回合之间最多 12 次唤醒、归档会话跳过、活跃 run 阻止唤醒、消息 id 去重、忽略语言服务器重启通知（否则已死的 CLI 子代理会造成重试循环）。
 - 判定「空闲」与真正 `followup()` 之间存在竞态窗口，注入策略需保证不与用户正在进行的回合交错。
 - 锚点：`test/features/background/background-followup-wakeup.test.ts` 等三片的用例。

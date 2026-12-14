@@ -14,6 +14,7 @@ import type {
   ToolCallView,
   ToolResultView,
 } from '@deepseek-ai/dsh-tools'
+import { isScheduleToolName } from '../../common/background-types.ts'
 import { formatChecklistMarkdown, parseChecklistSteps, summarizeChecklist } from '../../common/checklist.ts'
 import { isMirrorToolNotFoundText, MIRROR_TOOL_RELOAD_NOTICE } from '../../common/mirror-error.ts'
 import { cleanToolOutput } from '../../common/tool-output.ts'
@@ -389,6 +390,7 @@ export function presentMirrorCall(args: unknown): ToolCallView | undefined {
     case 'manage_task':
       return presentManageTaskCall(input)
     case 'schedule':
+    case 'run schedule':
       return presentScheduleCall(input)
     case 'invoke_subagent':
       return presentSubagentCall(input)
@@ -465,7 +467,8 @@ export function presentMirrorResult(args: unknown, result: { content: unknown[];
       const view: TerminalResultView = { card: 'terminal', output: rendered, ...(exitCode !== undefined ? { exitCode } : {}) }
       return view
     }
-    case 'schedule': {
+    case 'schedule':
+    case 'run schedule': {
       const rendered = formatScheduleResultOutput(unwrapped.input, body)
       const view: GenericResultView = { card: 'generic', content: [{ type: 'text', text: clip(rendered, 4000) }] }
       return view

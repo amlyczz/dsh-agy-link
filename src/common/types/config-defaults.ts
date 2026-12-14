@@ -124,7 +124,7 @@ export function defaultConfig(): PluginConfig {
     btwEffort: 'medium',
     slashCommandsEnabled: true,
     tslEnabled: true,
-    backgroundWakeup: false,
+    backgroundWakeup: true,
     backgroundWakeupTtlMinutes: 30,
     backgroundWakeupMaxPerSession: 12,
     scheduleReleaseSeconds: 10,

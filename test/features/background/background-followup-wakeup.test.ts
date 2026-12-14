@@ -23,8 +23,8 @@ import { registerRoutes } from '../../../src/transport/http/router.ts'
 describe('cross-turn background wakeup, slice 1: one-shot schedule timers', () => {
   test('config resolves and clamps backgroundWakeup knobs with env overrides', () => {
     const def = defaultConfig()
-    // Opt-in: a fresh install must not start speaking on its own after the turn.
-    assert.equal(def.backgroundWakeup, false)
+    // On by default so agy schedule timers and background tasks wake consistently.
+    assert.equal(def.backgroundWakeup, true)
     assert.equal(def.backgroundWakeupTtlMinutes, 30)
     assert.equal(def.backgroundWakeupMaxPerSession, 12)
 
@@ -687,11 +687,11 @@ describe('cross-turn background wakeup, slice 2: task logs, completion messages,
     }
   })
 
-  test('wakeup stays off unless backgroundWakeup is enabled', async () => {
+  test('wakeup stays off when backgroundWakeup is disabled', async () => {
     const { brain, cleanup } = makeBrain('conv-off')
     const followups: string[] = []
     const watcher = new BackgroundWakeWatcher({
-      getConfig: () => defaultConfig(),
+      getConfig: () => ({ ...defaultConfig(), backgroundWakeup: false }),
       coalesceMs: 25,
       resolveAgent: async () => ({
         status: 'idle',

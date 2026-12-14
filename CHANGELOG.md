@@ -1,5 +1,19 @@
 # Changelog
 
+## 0.6.169 (2026-12-14)
+
+### English
+
+- **Feat(wakeup): enable `backgroundWakeup` by default for consistent cross-turn delivery.** Scheduled timers, detached background tasks, subagents, and persistent ACP updates now wake idle DSH sessions out of the box (still configurable via Settings, `/agy wakeup off`, or `DSH_AGY_BACKGROUND_WAKEUP=0`).
+- **Fix(background,acp): recognize ACP `"Run schedule"` tool calls and preserve long one-shot timers.** Unified `isScheduleToolName()` across ACP turn release, background extraction, watchdog, mirror presenters, and toolview cards so `"Run schedule"` is handled identically to `schedule`; removed the `Math.min(delayMs, ttlMs)` truncation in `BackgroundWakeWatcher` and kept `st.schedules` alive across `pollAll()` sweeps so timers longer than `backgroundWakeupTtlMinutes` fire at their full delay.
+- **Fix(background,host): prevent non-human continuations from clearing timers and retry transient `resolveAgent` errors.** Added `isRealHumanTurnStart()` in `prompt-identity.ts` so tool-result continuations and synthetic harness messages no longer trigger `onHumanTurn` to wipe pending timers/watches; added a bounded 250 ms retry when `sessionController.resolveAgent` throws transiently and logged dropped notices if an agent remains unavailable.
+
+### 中文
+
+- **新增(wakeup)：默认开启 `backgroundWakeup` 跨回合后台自动唤醒。** 定时任务到期、后台命令、子代理完成及 ACP 常驻推送默认即可自动唤醒空闲的 DSH 会话（仍可通过设置页、`/agy wakeup off` 或 `DSH_AGY_BACKGROUND_WAKEUP=0` 关闭）。
+- **修复(background,acp)：统一识别 ACP 的 `"Run schedule"` 标题并保留长一次性定时器完整延时。** 抽出共享 `isScheduleToolName()` 覆盖 ACP 回合释放、信号提取、看门狗、工具卡镜像与前端视图，使 `"Run schedule"` 与 `schedule` 行为一致；移除 `BackgroundWakeWatcher` 中 `Math.min(delayMs, ttlMs)` 截断并在 `pollAll()` 保活未到期 `st.schedules`，确保超过 `backgroundWakeupTtlMinutes` 的定时不会提前误触发。
+- **修复(background,host)：避免非人类续跑消息误清定时器，并为 `resolveAgent` 增加瞬时异常重试。** 新增 `isRealHumanTurnStart()` 排除工具结果续跑与宿主合成消息对 `onHumanTurn` 的误触发；在 `sessionController.resolveAgent` 瞬时抛错时自动 250 ms 重试一次，并在会话仍不可用导致丢弃待发通知时记录日志。
+
 ## 0.6.168 (2026-12-14)
 
 ### English

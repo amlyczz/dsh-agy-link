@@ -1,6 +1,6 @@
 // Pure extraction and formatting helpers for post-turn background wakeups.
 import type { Message } from '@deepseek-ai/dsh-llm'
-import type { ReadableRecordingLike, ResolvedBackgroundWork } from '../../common/background-types.ts'
+import { isScheduleToolName, type ReadableRecordingLike, type ResolvedBackgroundWork } from '../../common/background-types.ts'
 import type { AgyEvent } from '../../common/types.ts'
 import { isAgyLinkNoticeSource } from '../../common/agy-link-source.ts'
 import { pick, unwrapMcpTool } from '../../provider/mirror/args.ts'
@@ -226,7 +226,7 @@ export function extractAttemptBackgroundSignals(
       }
     }
 
-    if (name === 'schedule') {
+    if (isScheduleToolName(name)) {
       const cron = pick(input, 'CronExpression', 'cron_expression')
       const duration = numArg(input, 'DurationSeconds', 'duration_seconds')
       const prompt = pick(input, 'Prompt', 'prompt') ?? 'Check scheduled task progress and continue.'
@@ -355,7 +355,7 @@ export function extractAttemptBackgroundSignals(
     for (let j = cand.index + 1; j < rec.length; j++) {
       const later = rec.eventAt(j)
       if (!later || later.kind !== 'step') continue
-      if (later.stepKind === 'tool' && later.tool?.name.toLowerCase() !== 'schedule') {
+      if (later.stepKind === 'tool' && !isScheduleToolName(later.tool?.name)) {
         sawSubstantialLaterWork = true
         break
       }

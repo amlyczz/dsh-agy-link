@@ -8,6 +8,8 @@ import { existsSync, readFileSync } from 'node:fs'
 import { join } from 'node:path'
 import { type Message } from '@deepseek-ai/dsh-llm'
 import { isRealUserMessage, isSyntheticHarnessMessage, latestUserTaskText } from '../../src/host/adapter.ts'
+import { isRealHumanTurnStart } from '../../src/provider/prompt-identity.ts'
+import { agyLinkNoticeSource } from '../../src/common/agy-link-source.ts'
 import { collect, makeAdapter, msg, opts, runTurn, waitFor, workDir } from '../helpers/adapter-fixtures.ts'
 
 test('long prompts switch to --input-format stream-json on stdin (issue #14)', async () => {
@@ -377,4 +379,22 @@ test('plan approval continues execution via agy (drops --mode plan) while dismis
   } finally {
     delete process.env.FAKE_AGY_ARGS_FILE
   }
+})
+
+test('isRealHumanTurnStart skips tool continuations, synthetic harness messages, and agy-link wake notices', () => {
+  const human = msg('user', 'check schedule')
+  const assistant = msg('assistant', 'running tool')
+  const toolRes = {
+    role: 'user',
+    content: [{ type: 'tool-result', toolCallId: 'tc-1', content: [{ type: 'text', text: 'ok' }] }],
+  } as unknown as Message
+  const timeCtx = { ...msg('user', 'Time sampled...'), source: { kind: 'time-context', form: 'snapshot' } } as unknown as Message
+  const wakeNotice = { ...msg('user', '[Background Task Wakeup]'), source: agyLinkNoticeSource('Scheduled timer') } as unknown as Message
+
+  assert.equal(isRealHumanTurnStart([human]), true)
+  assert.equal(isRealHumanTurnStart([assistant, human]), true)
+  assert.equal(isRealHumanTurnStart([human, assistant, toolRes]), false, 'tool continuation must not reset timers via onHumanTurn')
+  assert.equal(isRealHumanTurnStart([assistant, timeCtx]), false, 'synthetic harness message must not reset timers')
+  assert.equal(isRealHumanTurnStart([assistant, wakeNotice]), false, 'agy-link wake notice must not reset timers')
+  assert.equal(isRealHumanTurnStart([assistant, wakeNotice, timeCtx]), false, 'trailing synthetic context after wake notice must not reset timers')
 })

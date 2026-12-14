@@ -5,6 +5,9 @@
 // abort hook. Split out of client.ts to keep the transport file inside the
 // module size budget; it talks to the process through a structural interface so
 // the two files do not import each other.
+import { isScheduleToolName } from '../../common/background-types.ts'
+export { isScheduleToolName }
+
 export interface AcpTurnHost {
   subscribeSession(sessionId: string, listener: (u: Record<string, unknown>) => void): () => void
   request(method: string, params: Record<string, unknown>, timeoutMs?: number): Promise<Record<string, unknown>>
@@ -91,10 +94,7 @@ function isBackgroundWorkUpdate(name: unknown, input: unknown, update: Record<st
   return BG_HANDOFF_RE.test(updateOutputText(update))
 }
 
-/** agy's built-in `schedule` tool (exact name, any case — the same test the post-turn extractor applies). */
-export function isScheduleToolName(name: unknown): boolean {
-  return typeof name === 'string' && name.trim().toLowerCase() === 'schedule'
-}
+/** Schedule calls stay tracked through turn.ts / common/background-types.ts. */
 
 /** The one-shot delay of a `schedule` call in seconds; 0 for cron-only / unknown. */
 export function scheduleDurationSeconds(input: unknown): number {

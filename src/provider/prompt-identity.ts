@@ -12,6 +12,7 @@
 // `hasNewHumanTask` is the other half of the same decision — a hop with no new
 // typed turn must never preempt the run that produced it.
 import { extractLeadingAgySlash, formatWithLeadingAgySlash } from './leading-slash.ts'
+import { isAgyLinkNoticeSource } from '../common/agy-link-source.ts'
 import type { Message } from '@deepseek-ai/dsh-llm'
 import {
   utf8Bytes,
@@ -44,16 +45,7 @@ export function promptIdentity(prompt: string): string {
   return withoutNotice.replace(/[ \t]+\n/g, '\n').replace(/\n{3,}/g, '\n\n').trim()
 }
 
-/**
- * True when the request carries a REAL human turn after the last assistant
- * reply — the user typed something or attached media.
- *
- * Appending a tool result, a system/developer context refresh, a memory
- * snapshot or any other harness lifecycle message is NOT a steer: aborting the
- * run that is producing that continuation is a self-inflicted cancel loop
- * (issue #205).
- */
-export function hasNewHumanTask(messages: readonly Message[]): boolean {
+function findTrailingHumanCandidate(messages: readonly Message[]): Message | undefined {
   let lastAssistantIdx = -1
   for (let i = messages.length - 1; i >= 0; i--) {
     const m = messages[i]
@@ -66,11 +58,35 @@ export function hasNewHumanTask(messages: readonly Message[]): boolean {
     const m = messages[i]
     if (m === undefined || m.role !== 'user') continue
     if (isToolResultMessage(m) || isSyntheticHarnessMessage(m) || isMemorySnapshotMessage(m)) continue
-    if (textOf(m).trim() !== '') return true
+    if (textOf(m).trim() !== '') return m
     // An image-only / attachment-only turn is still a human task.
     const refs: MediaRefLike[] = []
     collectMediaRefs(m, refs)
-    if (refs.length > 0) return true
+    if (refs.length > 0) return m
   }
-  return false
+  return undefined
+}
+
+/**
+ * True when the request carries a REAL human turn after the last assistant
+ * reply — the user typed something or attached media.
+ *
+ * Appending a tool result, a system/developer context refresh, a memory
+ * snapshot or any other harness lifecycle message is NOT a steer: aborting the
+ * run that is producing that continuation is a self-inflicted cancel loop
+ * (issue #205).
+ */
+export function hasNewHumanTask(messages: readonly Message[]): boolean {
+  return findTrailingHumanCandidate(messages) !== undefined
+}
+
+/**
+ * True only when the request starts or resumes from a genuine new human turn
+ * (excludes tool continuations, synthetic harness messages, and agy-link
+ * background wake notices).
+ */
+export function isRealHumanTurnStart(messages: readonly Message[]): boolean {
+  const m = findTrailingHumanCandidate(messages)
+  if (!m) return false
+  return !isAgyLinkNoticeSource((m as unknown as { source?: { kind?: unknown; form?: unknown } }).source)
 }

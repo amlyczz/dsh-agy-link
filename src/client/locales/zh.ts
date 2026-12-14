@@ -252,7 +252,7 @@ export const zh = {
   'config.syncCustomizations': '多账号定制同步',
   'config.syncCustomizationsDesc': '自动将主账号的 Plugins、MCP、Skills、Rules 与 Agents 镜像同步到隔离账号池',
   'config.backgroundWakeup': '跨回合后台自动唤醒',
-  'config.backgroundWakeupDesc': '默认关闭。开启后，当定时任务到期、后台命令/子代理完成或 ACP 常驻推送更新时自动唤醒空闲的 DSH 会话',
+  'config.backgroundWakeupDesc': '默认开启。开启后，当定时任务到期、后台命令/子代理完成或 ACP 常驻推送更新时自动唤醒空闲的 DSH 会话',
   'config.mcpBridge': '反向 MCP 桥（实验性）',
   'config.mcpBridgeScope': '桥接工具范围',
   'config.mcpBridgeScopeDesc': '仅宿主工具会过滤基础文件和终端操作。DSH 0.2.3 及以上版本的反向桥禁用原始 run_code，请用标准模式调用单项工具。',

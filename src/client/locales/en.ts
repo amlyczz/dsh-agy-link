@@ -252,7 +252,7 @@ export const en: AgyDictionary = {
   'config.syncCustomizations': 'Multi-account ecosystem sync',
   'config.syncCustomizationsDesc': 'Automatically mirror primary Plugins, MCP servers, Skills, Rules, and Agents into isolated pool accounts',
   'config.backgroundWakeup': 'Cross-turn background wakeup',
-  'config.backgroundWakeupDesc': 'Off by default. When on, idle DSH sessions wake up on their own when an agy timer fires or a background task / ACP session finishes',
+  'config.backgroundWakeupDesc': 'On by default. When on, idle DSH sessions wake up on their own when an agy timer fires or a background task / ACP session finishes',
   'config.mcpBridge': 'Reverse MCP bridge (experimental)',
   'config.mcpBridgeScope': 'Bridged tools',
   'config.mcpBridgeScopeDesc': 'Host only omits basic file and terminal tools. On DSH 0.2.3 and later, the bridge blocks raw run_code. Use standard mode for individual tools.',

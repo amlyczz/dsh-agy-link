@@ -286,7 +286,7 @@ describe('background wakeup watcher: lifecycle edges', () => {
 
   test('a disabled watcher ignores notices, settles, and polls', async () => {
     const watcher = new BackgroundWakeWatcher({
-      getConfig: () => defaultConfig(),
+      getConfig: () => ({ ...defaultConfig(), backgroundWakeup: false }),
       coalesceMs: 20,
       resolveAgent: async () => { throw new Error('must not be called') },
     })
@@ -421,5 +421,49 @@ describe('background wakeup watcher: lifecycle edges', () => {
     } finally {
       watcher.dispose()
     }
+  })
+
+  test('one-shot schedule timers longer than backgroundWakeupTtlMinutes are not truncated early', async (t) => {
+    t.mock.timers.enable({ apis: ['setTimeout', 'Date'] })
+    const followups: string[] = []
+    const watcher = new BackgroundWakeWatcher({
+      getConfig: () => ({ ...defaultConfig(), backgroundWakeup: true, backgroundWakeupTtlMinutes: 1 }),
+      coalesceMs: 10,
+      resolveAgent: async () => ({ status: 'idle', inbox: { nextTurn: [] }, followup: (m) => followups.push(String((m.content[0] as { text?: string })?.text)) }),
+    })
+    try {
+      const rec = new RunRecording()
+      rec.append({ kind: 'step', stepKey: 'long-sched', stepKind: 'tool', state: 'RUNNING', text: '', tool: { name: 'Run schedule', args: { DurationSeconds: 120, Prompt: 'two minutes elapsed' } } })
+      rec.settle(null)
+      watcher.onAttemptSettled({ sessionKey: 'long-1', conversationId: 'conv-long', transport: 'cli', recording: rec, failure: null, superseded: false })
+      assert.equal(watcher.status().pendingTimers, 1)
+
+      // Advancing past the 60s TTL (90s) must keep the 120s timer armed and NOT wake early.
+      t.mock.timers.tick(90_000)
+      watcher.pollNow()
+      await Promise.resolve()
+      assert.equal(followups.length, 0)
+      assert.equal(watcher.status().pendingTimers, 1)
+
+      // Only once 120s elapses (+ coalesce >= 20ms) does it fire.
+      t.mock.timers.tick(30_000)
+      t.mock.timers.tick(50)
+      for (let i = 0; i < 4; i++) await Promise.resolve()
+      assert.equal(followups.length, 1)
+      assert.ok(followups[0]?.includes('two minutes elapsed'))
+    } finally {
+      watcher.dispose()
+    }
+  })
+
+  test('extractAttemptBackgroundSignals recognizes ACP "Run schedule" title for both one-shot and recurring cron', () => {
+    const rec = new RunRecording()
+    rec.append({ kind: 'step', stepKey: 'rs-1', stepKind: 'tool', state: 'DONE', text: '', tool: { name: 'Run schedule', args: { DurationSeconds: 90, Prompt: 'one-shot check' } } })
+    rec.append({ kind: 'step', stepKey: 'rs-2', stepKind: 'tool', state: 'DONE', text: '', tool: { name: 'Run schedule', args: { CronExpression: '*/5 * * * *', Prompt: 'cron poll' } } })
+    const sig = extractAttemptBackgroundSignals(rec)
+    assert.equal(sig.schedules.length, 1)
+    assert.equal(sig.schedules[0]?.prompt, 'one-shot check')
+    assert.equal(sig.recurringCrons.length, 1)
+    assert.equal(sig.recurringCrons[0]?.cronExpression, '*/5 * * * *')
   })
 })

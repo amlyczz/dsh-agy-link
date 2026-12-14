@@ -1,5 +1,6 @@
 // Card classification for agy's advanced orchestration, checklist, focus & browser tools:
 // swarm, run_workflow, schedule, manage_task, subagent lifecycle, update_steps/focus, and browser/devtools.
+import { isScheduleToolName } from '../../common/background-types.ts';
 import { formatChecklistMarkdown, parseChecklistSteps, summarizeChecklist } from '../../common/checklist.ts';
 import { translateOr } from '../i18n-bridge.ts';
 import { extractImagePathsFromText, num, pick } from './args.ts';
@@ -122,7 +123,7 @@ export function classifyExtendedCard(
 		};
 	}
 
-	if (tool === 'schedule') {
+	if (isScheduleToolName(tool)) {
 		const cron = pick(input, 'CronExpression', 'cron_expression', 'cron');
 		const secs = num(input, 'DurationSeconds', 'duration_seconds');
 		const isDaemon = input.IsDaemon === true || input.is_daemon === true;
