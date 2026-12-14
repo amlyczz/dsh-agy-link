@@ -131,6 +131,7 @@ export function runCommandAsync(
       })
     }
     child.on('error', (err) => {
+      if (timedOut) return
       stderr += '\n' + String(err)
       done(null)
     })

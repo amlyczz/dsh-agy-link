@@ -2,7 +2,7 @@ import test from 'node:test'
 import assert from 'node:assert/strict'
 import { EventEmitter } from 'node:events'
 import { spawnSync } from 'node:child_process'
-import { chmodSync, existsSync, mkdtempSync, readdirSync, readFileSync, rmSync, statSync, utimesSync, writeFileSync } from 'node:fs'
+import { existsSync, mkdtempSync, readdirSync, rmSync, statSync, utimesSync, writeFileSync } from 'node:fs'
 import { join } from 'node:path'
 import { tmpdir } from 'node:os'
 import {
@@ -18,8 +18,6 @@ import {
 import {
   classifyVideoCompat,
   clearMediaTranscodeCachesForTest,
-  detectVideoToolboxSupport,
-  findFfmpegBinaries,
   findFfmpegBinariesAsync,
   inspectMp4Faststart,
   parseFfmpegStreamProbe,

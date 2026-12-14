@@ -89,16 +89,66 @@ test('media-ffmpeg: detectVideoToolboxSupport and findFfmpegBinariesAsync share 
     assert.equal(await detectVideoToolboxSupport(noVtBin, { platform: 'darwin' }), false)
     assert.equal(await detectVideoToolboxSupport(withVtBin, { platform: 'linux' }), false)
 
-    // Concurrent findFfmpegBinariesAsync calls share one promise; clearing mid-flight creates a fresh generation
-    clearFfmpegDiscoveryCaches()
-    const d1 = findFfmpegBinariesAsync()
-    const d2 = findFfmpegBinariesAsync()
-    assert.strictEqual(d1, d2, 'concurrent binary discovery calls must share one promise')
-    clearFfmpegDiscoveryCaches()
-    const d3 = findFfmpegBinariesAsync()
-    assert.notStrictEqual(d3, d1, 'clearing cache mid-flight must start a fresh discovery promise')
-    const [r1, r3] = await Promise.all([d1, d3])
-    assert.deepEqual(r1, r3)
+    // Concurrent findFfmpegBinariesAsync calls against slow fake binaries must keep
+    // the Node event loop ticking (would fail with 0 ticks if backed by spawnSync),
+    // share one promise, and respect mid-flight cache invalidation.
+    const fakeBinDir = join(root, 'fake-bin')
+    const ffmpegCalls = join(root, 'ffmpeg-calls.txt')
+    const ffprobeCalls = join(root, 'ffprobe-calls.txt')
+    const origPath = process.env.PATH ?? ''
+    const makeSlowBin = (name: string, logPath: string): void => {
+      const binPath = join(fakeBinDir, name)
+      writeFileSync(
+        binPath,
+        [
+          `#!${process.execPath}`,
+          'import { appendFileSync } from "node:fs"',
+          `appendFileSync(${JSON.stringify(logPath)}, "1\\n")`,
+          'setTimeout(() => process.exit(0), 180)',
+        ].join('\n'),
+        'utf8',
+      )
+      chmodSync(binPath, 0o755)
+    }
+    const { mkdirSync } = await import('node:fs')
+    mkdirSync(fakeBinDir, { recursive: true })
+    makeSlowBin('ffmpeg', ffmpegCalls)
+    makeSlowBin('ffprobe', ffprobeCalls)
+
+    try {
+      process.env.PATH = `${fakeBinDir}:${origPath}`
+      clearFfmpegDiscoveryCaches()
+      let eventLoopTicks = 0
+      const ticker = setInterval(() => {
+        eventLoopTicks++
+      }, 15)
+      try {
+        const d1 = findFfmpegBinariesAsync()
+        const d2 = findFfmpegBinariesAsync()
+        assert.strictEqual(d1, d2, 'concurrent binary discovery calls must share one promise')
+        const r1 = await d1
+        assert.deepEqual(r1, { ffmpeg: 'ffmpeg', ffprobe: 'ffprobe' })
+        assert.ok(
+          eventLoopTicks >= 3,
+          `expected event loop to tick during async discovery (got ${eventLoopTicks} ticks; spawnSync would freeze timers)`,
+        )
+        assert.equal(readFileSync(ffmpegCalls, 'utf8').trim().split('\n').length, 1)
+        assert.equal(readFileSync(ffprobeCalls, 'utf8').trim().split('\n').length, 1)
+
+        // Clearing cache mid-flight starts a fresh generation
+        clearFfmpegDiscoveryCaches()
+        const staleInFlight = findFfmpegBinariesAsync()
+        clearFfmpegDiscoveryCaches()
+        const freshDiscovery = findFfmpegBinariesAsync()
+        assert.notStrictEqual(freshDiscovery, staleInFlight, 'clearing cache mid-flight must start a fresh discovery promise')
+        const [rStale, rFresh] = await Promise.all([staleInFlight, freshDiscovery])
+        assert.deepEqual(rStale, rFresh)
+      } finally {
+        clearInterval(ticker)
+      }
+    } finally {
+      process.env.PATH = origPath
+    }
   } finally {
     clearFfmpegDiscoveryCaches()
     rmSync(root, { recursive: true, force: true })
