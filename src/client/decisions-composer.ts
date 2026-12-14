@@ -67,14 +67,17 @@ export function isComposerSubmitInFlight(inputEl?: HTMLElement | null): boolean 
 
 /** Cancel all pending scheduled auto-submit timers (for plugin dispose / test teardown). */
 export function cancelPendingComposerSubmits(): void {
+  const callbacks: Array<(submitted: boolean) => void> = [];
   for (const [, entry] of pendingSubmits) {
     if (entry.timer !== null) clearTimeout(entry.timer);
     if (entry.verifyTimer !== null) clearTimeout(entry.verifyTimer);
     if (entry.raf !== null && typeof cancelAnimationFrame === 'function') {
       cancelAnimationFrame(entry.raf);
     }
+    if (entry.onResult) callbacks.push(entry.onResult);
   }
   pendingSubmits.clear();
+  for (const cb of callbacks) cb(false);
 }
 
 /** Locate the active bottom chat composer input (supports both real browsers and jsdom). */
@@ -127,8 +130,9 @@ function isComposerSendButton(btn: HTMLButtonElement): boolean {
 
 function isComposerSubmitted(inputEl: HTMLElement, beforeVal: string): boolean {
   if (beforeVal === '') return false;
-  if (inputEl.isConnected === false) return true;
-  if (inputEl.hasAttribute('disabled') || inputEl.getAttribute('aria-disabled') === 'true') return true;
+  // Require observable consumption (cleared value) on a connected composer;
+  // disabled / aria-disabled or detached nodes alone do not prove submission.
+  if (inputEl.isConnected === false) return false;
   return readComposerValue(inputEl).trim() === '';
 }
 
@@ -144,8 +148,8 @@ function findComposerSendButton(inputEl: HTMLElement): HTMLButtonElement | null 
 /**
  * Attempt to submit the active chat composer via its scoped send button (or
  * Enter key when no send button exists). Returns `true` ONLY when observable
- * submission evidence occurs (input cleared, disabled, or disconnected) — never
- * merely because `button.click()` or `dispatchEvent()` returned.
+ * consumption occurs (connected composer cleared) — never merely because
+ * `button.click()` returned or the composer became disabled/disconnected.
  */
 export function triggerChatComposerSubmit(inputEl: HTMLElement): boolean {
   if (!inputEl || typeof document === 'undefined' || inputEl.isConnected === false) return false;

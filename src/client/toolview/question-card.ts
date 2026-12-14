@@ -61,6 +61,50 @@ function hasAnySelection(map?: Record<number, Set<string>>): boolean {
 	return Object.values(map).some((s) => s.size > 0);
 }
 
+function pruneSelectionsForQuestions(
+	src: Record<number, Set<string>> | undefined,
+	questions: ReadonlyArray<{ options?: string[]; is_multi_select?: boolean } | undefined>,
+): Record<number, Set<string>> {
+	const out: Record<number, Set<string>> = {};
+	if (!src) return out;
+	for (let i = 0; i < questions.length; i++) {
+		const q = questions[i];
+		const rawSel = src[i];
+		if (!q || !rawSel || rawSel.size === 0) continue;
+		const validOpts = new Set(q.options ?? []);
+		const kept: string[] = [];
+		for (const item of rawSel) {
+			if (validOpts.has(item)) {
+				kept.push(item);
+				if (q.is_multi_select !== true) break;
+			}
+		}
+		if (kept.length > 0) out[i] = new Set(kept);
+	}
+	return out;
+}
+
+function selectionMapsEqual(a: Record<number, Set<string>>, b: Record<number, Set<string>>): boolean {
+	const aKeys = Object.keys(a).filter((k) => (a[Number(k)]?.size ?? 0) > 0);
+	const bKeys = Object.keys(b).filter((k) => (b[Number(k)]?.size ?? 0) > 0);
+	if (aKeys.length !== bKeys.length) return false;
+	for (const k of aKeys) {
+		const sa = a[Number(k)];
+		const sb = b[Number(k)];
+		if (!sa || !sb || sa.size !== sb.size) return false;
+		for (const v of sa) if (!sb.has(v)) return false;
+	}
+	return true;
+}
+
+function buildQuestionsSignature(
+	questions: ReadonlyArray<{ question?: string; options?: string[]; is_multi_select?: boolean } | undefined>,
+): string {
+	return questions
+		.map((q) => `${q?.question ?? ''}\u001e${q?.is_multi_select === true ? '1' : '0'}\u001e${(q?.options ?? []).join('\u001f')}`)
+		.join('\u001d');
+}
+
 function getCachedSelection(key: string): Record<number, Set<string>> | undefined {
 	const existing = questionSelectionCache.get(key);
 	if (!existing) return undefined;
@@ -107,6 +151,7 @@ export function QuestionCardBody({ model, cardKey }: { model: MirrorCardModel; c
 	const h = hx;
 	const R = react();
 	const questions = model.questions ?? [];
+	const questionsSig = buildQuestionsSignature(questions);
 	const cacheKey = cardKey || buildFallbackCacheKey(model);
 
 	const readInitialSelection = (): Record<number, Set<string>> => {
@@ -114,7 +159,13 @@ export function QuestionCardBody({ model, cardKey }: { model: MirrorCardModel; c
 		if (hasAnySelection(authoritative)) return authoritative;
 		if ((model.output ?? '').trim() !== '') return {};
 		const cached = getCachedSelection(cacheKey);
-		return cached && hasAnySelection(cached) ? cloneSelectionMap(cached) : {};
+		if (!cached || !hasAnySelection(cached)) return {};
+		const pruned = pruneSelectionsForQuestions(cached, questions);
+		if (!selectionMapsEqual(cached, pruned)) {
+			if (hasAnySelection(pruned)) setCachedSelection(cacheKey, pruned);
+			else questionSelectionCache.delete(cacheKey);
+		}
+		return pruned;
 	};
 
 	const [selectedMap, setSelectedMap] = R.useState<Record<number, Set<string>>>(readInitialSelection());
@@ -136,13 +187,24 @@ export function QuestionCardBody({ model, cardKey }: { model: MirrorCardModel; c
 		};
 	}, [life]);
 
-	// Authoritative model.output always supersedes any cached local draft selection.
+	// Reconcile against authoritative model.output or streamed edits to model.questions.
 	R.useEffect?.(() => {
 		const rawOutput = (model.output ?? '').trim();
-		if (rawOutput === '') return;
-		questionSelectionCache.delete(cacheKey);
-		setSelectedMap(initialSelectionsFromOutput(questions, model.output));
-	}, [model.output, cacheKey]);
+		if (rawOutput !== '') {
+			questionSelectionCache.delete(cacheKey);
+			setSelectedMap(initialSelectionsFromOutput(questions, model.output));
+			return;
+		}
+		setSelectedMap((prev) => {
+			const pruned = pruneSelectionsForQuestions(prev, questions);
+			if (selectionMapsEqual(prev, pruned)) return prev;
+			if (hasAnySelection(pruned)) setCachedSelection(cacheKey, pruned);
+			else questionSelectionCache.delete(cacheKey);
+			return pruned;
+		});
+	}, [model.output, cacheKey, questionsSig]);
+
+	const liveSelectedMap = pruneSelectionsForQuestions(selectedMap, questions);
 
 	const scheduleReset = (setter: (v: boolean) => void, delayMs: number): void => {
 		const t = setTimeout(() => {
@@ -174,7 +236,7 @@ export function QuestionCardBody({ model, cardKey }: { model: MirrorCardModel; c
 	const buildAnswerPayload = (): string => {
 		const parts: string[] = [];
 		for (let i = 0; i < questions.length; i++) {
-			const sel = Array.from(selectedMap[i] ?? []);
+			const sel = Array.from(liveSelectedMap[i] ?? []);
 			if (sel.length > 0) {
 				parts.push(questions.length > 1 ? `${i + 1}. ${sel.join('; ')}` : sel.join('; '));
 			}
@@ -230,7 +292,7 @@ export function QuestionCardBody({ model, cardKey }: { model: MirrorCardModel; c
 		if (!q) continue;
 		const options = q.options ?? [];
 		const isMulti = q.is_multi_select === true;
-		const sel = selectedMap[i] ?? new Set();
+		const sel = liveSelectedMap[i] ?? new Set();
 
 		const optNodes = options.map((opt, oIdx) => {
 			const isChecked = sel.has(opt);
@@ -262,7 +324,7 @@ export function QuestionCardBody({ model, cardKey }: { model: MirrorCardModel; c
 		));
 	}
 
-	const hasSelection = hasAnySelection(selectedMap);
+	const hasSelection = hasAnySelection(liveSelectedMap);
 	const liveAnnouncement = submitted
 		? translateOr('question.submitted', '✓ Submitted')
 		: inserted

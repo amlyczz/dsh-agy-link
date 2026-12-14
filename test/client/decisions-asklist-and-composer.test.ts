@@ -716,3 +716,109 @@ test('mixed bracket and ordinary list reaches stable snapshot without repeated s
 	scanAndEnhanceDecisions();
 	assert.equal(md.querySelectorAll('.agy-asklist-bar').length, 0, 'collapsed mixed list must tear down action bar');
 });
+
+test('QuestionCardBody prunes stale streamed option text on update and remount', async () => {
+	clearQuestionSelectionCache();
+	const form = mountComposerForm();
+	const host = document.createElement('div');
+	document.body.appendChild(host);
+	const root = ReactDOMClient.createRoot(host);
+
+	const initialModel = {
+		title: 'Ask',
+		questions: [{ question: 'Pick one', options: ['Foo', 'Bar'] }],
+	};
+	await act(async () => {
+		root.render(createElement(QuestionCardBody, { model: initialModel, cardKey: 'stream-card-1' }));
+	});
+	await act(async () => {
+		(host.querySelectorAll('.agy-tv-q-opt')[0] as HTMLButtonElement).click();
+	});
+	assert.equal((host.querySelector('.agy-tv-q-submit-btn') as HTMLButtonElement).disabled, false);
+
+	// Streamed edit mutates "Foo" -> "Foo complete": stale selection must be pruned & Submit disabled.
+	const updatedModel = {
+		title: 'Ask',
+		questions: [{ question: 'Pick one', options: ['Foo complete', 'Bar'] }],
+	};
+	await act(async () => {
+		root.render(createElement(QuestionCardBody, { model: updatedModel, cardKey: 'stream-card-1' }));
+	});
+	const submitBtn = host.querySelector('.agy-tv-q-submit-btn') as HTMLButtonElement;
+	assert.equal(submitBtn.disabled, true, 'Submit must be disabled after selected option text mutates');
+	await act(async () => {
+		submitBtn.click();
+	});
+	await act(async () => {
+		await wait(120);
+	});
+	assert.deepEqual(form.getSubmittedValues(), [], 'stale option text must never be submitted');
+
+	// Remount with the same cardKey must not restore stale cached "Foo" against updated options.
+	await act(async () => {
+		root.unmount();
+	});
+	const host2 = document.createElement('div');
+	document.body.appendChild(host2);
+	const root2 = ReactDOMClient.createRoot(host2);
+	await act(async () => {
+		root2.render(createElement(QuestionCardBody, { model: updatedModel, cardKey: 'stream-card-1' }));
+	});
+	assert.equal((host2.querySelector('.agy-tv-q-submit-btn') as HTMLButtonElement).disabled, true);
+	await act(async () => {
+		root2.unmount();
+	});
+});
+
+test('composer submit never treats disabled or disconnected input as proof of submission and cancel notifies callback', async () => {
+	// 1) Handler disables composer without clearing text -> must report false
+	const form1 = document.createElement('form');
+	const ta1 = document.createElement('textarea');
+	ta1.setAttribute('data-composer-input', '1');
+	const btn1 = document.createElement('button');
+	btn1.type = 'submit';
+	btn1.textContent = 'Send';
+	btn1.addEventListener('click', (e) => {
+		e.preventDefault();
+		ta1.setAttribute('disabled', 'disabled');
+		ta1.setAttribute('aria-disabled', 'true');
+	});
+	form1.appendChild(ta1);
+	form1.appendChild(btn1);
+	document.body.appendChild(form1);
+
+	let resDisabled: boolean | undefined;
+	insertTextIntoChatComposer('Declined choice', {
+		replace: true,
+		autoSubmit: true,
+		onSubmitResult: (ok) => { resDisabled = ok; },
+	});
+	await wait(200);
+	assert.equal(resDisabled, false, 'disabled composer without cleared text must settle false');
+
+	// 2) Composer disconnects during the 60ms delay -> must report false
+	document.body.innerHTML = '';
+	const form2 = mountComposerForm('', { clearOnSubmit: false });
+	let resDetached: boolean | undefined;
+	insertTextIntoChatComposer('Detached choice', {
+		replace: true,
+		autoSubmit: true,
+		onSubmitResult: (ok) => { resDetached = ok; },
+	});
+	await wait(20);
+	form2.form.remove();
+	await wait(200);
+	assert.equal(resDetached, false, 'disconnected composer must settle false');
+
+	// 3) cancelPendingComposerSubmits invokes onSubmitResult(false) so callers do not stay latched
+	document.body.innerHTML = '';
+	mountComposerForm('', { clearOnSubmit: true });
+	let resCancelled: boolean | undefined;
+	insertTextIntoChatComposer('Cancelled choice', {
+		replace: true,
+		autoSubmit: true,
+		onSubmitResult: (ok) => { resCancelled = ok; },
+	});
+	cancelPendingComposerSubmits();
+	assert.equal(resCancelled, false, 'cancelling pending submit must notify callback with false');
+});
