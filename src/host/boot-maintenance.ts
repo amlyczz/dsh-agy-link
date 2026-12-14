@@ -14,6 +14,7 @@ import { readdirSync, readFileSync, rmSync, statSync } from 'node:fs'
 import { join } from 'node:path'
 import { spawn } from 'node:child_process'
 import type { ManagedAccount } from '../common/pool-types.ts'
+import { sweepDirAsync, type SweepRun } from '../common/dir-sweep.ts'
 import { parseCimDate, pidAlive, readProcessTable, readProcessTableAsync, type ProcessRow } from '../runtime/agy/process-table.ts'
 
 // Re-exported so existing diagnostics/scripts keep one import site for the
@@ -54,6 +55,14 @@ export function sweepStalePresenceLocks(accountDir: string, now = Date.now(), ma
     }
   }
   return removed
+}
+
+/** Non-blocking {@link sweepStalePresenceLocks} for the deferred pass; stops when `run` does. */
+export function sweepStalePresenceLocksAsync(accountDir: string, run: SweepRun, now = Date.now(), maxAgeMs = PRESENCE_LOCK_MAX_AGE_MS): Promise<number> {
+  return sweepDirAsync(presenceDirOf(accountDir), run, {
+    matches: (name) => name.endsWith('.lock'),
+    expired: (st) => st.isFile() && now - st.mtimeMs >= maxAgeMs,
+  })
 }
 
 /**
@@ -152,8 +161,11 @@ export interface MaintenanceDeps {
   accounts: () => readonly ManagedAccount[]
   sweepStaging: () => number
   sweepLogs: () => number
+  /** Used by the scheduled pass instead of the synchronous sweeps when present. */
+  sweepStagingAsync?: (run: SweepRun) => Promise<number>
+  sweepLogsAsync?: (run: SweepRun) => Promise<number>
   syncEcosystem?: () => void | Promise<unknown>
-  log: (msg: string) => void
+  log: (msg: string, level?: 'info' | 'warn') => void
   /** Opt-out for operators who do not want the plugin touching any process. */
   reapOrphans: boolean
   now?: () => number
@@ -227,12 +239,49 @@ export function runMaintenancePass(deps: MaintenanceDeps): { presence: number; s
   return result
 }
 
-/** Non-blocking maintenance pass that awaits async process reaping and ecosystem sync. */
+async function collectMaintenanceStepsAsync(
+  deps: MaintenanceDeps,
+  now: number,
+  run: SweepRun,
+): Promise<{ presence: number; staging: number; logs: number }> {
+  const warn = (err: unknown): void => {
+    if (!run.stopped) run.log('[agy-link] maintenance: ' + String(err), 'warn')
+  }
+  let accounts: readonly ManagedAccount[] = []
+  try {
+    accounts = deps.accounts()
+  } catch (err) {
+    warn(err)
+  }
+  let presence = 0
+  for (const acc of accounts) {
+    if (run.stopped) break
+    if (!acc.dir || acc.systemHome === true) continue
+    presence += await sweepStalePresenceLocksAsync(acc.dir, run, now)
+  }
+  let staging = 0
+  try {
+    if (!run.stopped) staging = await (deps.sweepStagingAsync?.(run) ?? deps.sweepStaging())
+  } catch (err) {
+    warn(err)
+  }
+  let logs = 0
+  try {
+    if (!run.stopped) logs = await (deps.sweepLogsAsync?.(run) ?? deps.sweepLogs())
+  } catch (err) {
+    warn(err)
+  }
+  return { presence, staging, logs }
+}
+
+/** Non-blocking maintenance pass: async file sweeps, process reaping and ecosystem sync. */
 export async function runMaintenancePassAsync(
   deps: MaintenanceDeps,
+  run: SweepRun = { stopped: false, log: deps.log },
 ): Promise<{ presence: number; staging: number; logs: number; reaped: number[] }> {
   const now = (deps.now ?? Date.now)()
-  const { presence, staging, logs } = collectMaintenanceSteps(deps, now)
+  const { presence, staging, logs } = await collectMaintenanceStepsAsync(deps, now, run)
+  if (run.stopped) return { presence, staging, logs, reaped: [] }
   let reaped: number[] = []
   if (deps.reapOrphans) {
     try {
@@ -254,33 +303,36 @@ export async function runMaintenancePassAsync(
 /**
  * Schedule the deferred pass. Runs once shortly after boot (after the boot
  * probe has had its idle window) and then on a long interval, always unref'd so
- * it can never hold DSH open.
+ * it can never hold DSH open. The returned stop function ends an in-flight pass
+ * between files and resolves once it has settled.
  */
 export function scheduleBootMaintenance(
   deps: MaintenanceDeps,
   options: { initialDelayMs?: number; intervalMs?: number } = {},
-): () => void {
+): () => Promise<void> {
   const initial = options.initialDelayMs ?? 12_000
   const interval = options.intervalMs ?? 30 * 60_000
-  let stopped = false
-  let running = false
+  const run: SweepRun = { stopped: false, log: deps.log }
+  let pending: Promise<unknown> | null = null
   const pass = (): void => {
-    if (stopped || running) return
-    running = true
-    void runMaintenancePassAsync(deps)
-      .catch(() => undefined)
+    if (run.stopped || pending !== null) return
+    pending = runMaintenancePassAsync(deps, run)
+      .catch((err: unknown) => {
+        if (!run.stopped) deps.log('[agy-link] maintenance: ' + String(err), 'warn')
+      })
       .finally(() => {
-        running = false
+        pending = null
       })
   }
   const first = setTimeout(pass, initial)
   first.unref?.()
   const timer = setInterval(pass, interval)
   timer.unref?.()
-  return () => {
-    stopped = true
+  return async () => {
+    run.stopped = true
     clearTimeout(first)
     clearInterval(timer)
+    await pending
   }
 }
 /**
