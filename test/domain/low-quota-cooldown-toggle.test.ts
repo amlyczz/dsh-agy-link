@@ -29,6 +29,7 @@ import { createImageAdapter } from '../../src/cli/image.ts'
 import { ModelCatalog } from '../../src/host/models.ts'
 import { AccountPoolManager } from '../../src/host/pool.ts'
 import { defaultConfig } from '../../src/common/types.ts'
+import { sandboxEnv } from '../helpers/sandbox-env.ts'
 
 const createElement = (React as { createElement: (type: unknown, props?: unknown, ...children: unknown[]) => unknown }).createElement
 
@@ -121,13 +122,17 @@ test('image CLI adapter uses its resolved config instead of another host policy'
   const cfg = { ...defaultConfig(), lowQuotaCooldown: false }
   const catalog = new ModelCatalog(async () => { throw new Error('discovery disabled') }, cfg.fallbackModels, 300_000)
   const pool = new AccountPoolManager(join(root, 'pool'))
+  const restoreEnv = sandboxEnv(root)
   try {
     createImageAdapter(cfg, undefined, catalog, pool)
     const account = lowQuotaAccount(Date.now())
     assert.equal(pool.isLowQuotaCooldownEnabled(), false)
     assert.equal(pool.isAccountEligible(account, 'google'), true)
     assert.deepEqual(freshlyExhaustedFamilies(account, account.quotas, Date.now(), pool.isLowQuotaCooldownEnabled()), [])
-  } finally { rmSync(root, { recursive: true, force: true }) }
+  } finally {
+    restoreEnv()
+    rmSync(root, { recursive: true, force: true })
+  }
 })
 
 test('lowQuotaCooldown validates as boolean and UI copy exists in all locales', () => {

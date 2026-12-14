@@ -1,6 +1,27 @@
 import test from 'node:test'
 import assert from 'node:assert/strict'
-import { resolveSessionGoal, resolveSessionPlanMode } from '../../src/host/dsh-session-bridge.ts'
+import { mkdtemp, rm, truncate, writeFile } from 'node:fs/promises'
+import { tmpdir } from 'node:os'
+import { join } from 'node:path'
+import { readSessionImage, resolveSessionGoal, resolveSessionPlanMode } from '../../src/host/dsh-session-bridge.ts'
+
+test('readSessionImage rejects oversized disk attachments before reading them', async () => {
+  const root = await mkdtemp(join(tmpdir(), 'agy-session-image-cap-'))
+  try {
+    const huge = join(root, 'huge.bin')
+    await writeFile(huge, '')
+    await truncate(huge, 21 * 1024 * 1024)
+    const ctx = { get: () => undefined } as never
+    assert.equal(await readSessionImage(ctx, root, { attachmentId: 'missing', mediaType: 'image/png', path: huge }), null)
+
+    const small = join(root, 'small.bin')
+    await writeFile(small, new Uint8Array([1, 2, 3]))
+    const smallData = await readSessionImage(ctx, root, { attachmentId: 'missing', mediaType: 'image/png', path: small })
+    assert.deepEqual(Array.from(smallData ?? []), [1, 2, 3])
+  } finally {
+    await rm(root, { recursive: true, force: true })
+  }
+})
 
 test('resolveSessionGoal tracks edit operations and resolveSessionPlanMode tracks plan state', () => {
   const goalEvents = [

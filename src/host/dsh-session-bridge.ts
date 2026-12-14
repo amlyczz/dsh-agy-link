@@ -1,7 +1,8 @@
 // DSH Cordis service bridges: session logs, goals, plan mode, model selection,
 // attachment fallback reads, host approvals, workspace cwds, and human steers.
 import type { Context } from '@deepseek-ai/cordis'
-import { existsSync, readFileSync, readdirSync } from 'node:fs'
+import { existsSync, readdirSync } from 'node:fs'
+import { readFile, stat } from 'node:fs/promises'
 import { join } from 'node:path'
 import { isAgyLinkNoticeSource } from '../common/agy-link-source.ts'
 import type { MediaRefLike } from '../common/media-types.ts'
@@ -228,22 +229,35 @@ async function tryAttachmentReader(
   }
 }
 
+const MAX_SESSION_IMAGE_BYTES = 20 * 1024 * 1024
+
+async function readBoundedImageFile(path: string): Promise<Uint8Array | null> {
+  try {
+    const info = await stat(path)
+    if (!info.isFile() || info.size <= 0 || info.size > MAX_SESSION_IMAGE_BYTES) return null
+    const data = await readFile(path)
+    return data.byteLength <= MAX_SESSION_IMAGE_BYTES ? data : null
+  } catch {
+    return null
+  }
+}
+
 export async function readSessionImage(ctx: Context, dshHomeDir: string, ref: MediaRefLike): Promise<Uint8Array | null> {
   const svc = optionalService<AttachmentsSvc>(ctx, 'attachments')
   if (svc) {
     for (const fn of [svc.readImage, svc.readAttachment, svc.read]) {
       const hit = await tryAttachmentReader(svc, fn as ((r: MediaRefLike) => Promise<{ data?: Uint8Array } | Uint8Array | null>) | undefined, ref)
-      if (hit !== null) return hit
+      if (hit !== null) return hit.byteLength <= MAX_SESSION_IMAGE_BYTES ? hit : null
     }
   }
   try {
     const id = ref.attachmentId
     if (id && typeof id === 'string') {
       const diskPath = join(dshHomeDir, 'attachments', 'v1', 'objects', id.slice(0, 2), id)
-      if (existsSync(diskPath)) return readFileSync(diskPath)
+      if (existsSync(diskPath)) return await readBoundedImageFile(diskPath)
     }
     if (typeof ref.path === 'string' && ref.path !== '' && existsSync(ref.path)) {
-      return readFileSync(ref.path)
+      return await readBoundedImageFile(ref.path)
     }
     return null
   } catch {

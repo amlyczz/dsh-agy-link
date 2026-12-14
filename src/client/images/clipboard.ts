@@ -14,7 +14,14 @@ export interface CopyImageResult {
   error?: string;
 }
 
+// A canvas stores at least 4 bytes per pixel before PNG encoding. Keep the
+// lightbox copy path bounded; oversized PNGs fall back to their raw payload.
+const MAX_RASTER_PIXELS = 32 * 1024 * 1024
+
 function canvasToPngBlob(source: CanvasImageSource, width: number, height: number): Promise<Blob> {
+  if (!Number.isFinite(width) || !Number.isFinite(height) || width <= 0 || height <= 0 || width * height > MAX_RASTER_PIXELS) {
+    return Promise.reject(new Error('Image too large to rasterize'));
+  }
   if (typeof document === 'undefined') {
     return Promise.reject(new Error('Document unavailable'));
   }

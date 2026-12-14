@@ -237,12 +237,15 @@ export type BridgeImageReader = (ref: MediaRefLike) => Promise<Uint8Array | null
 
 const MAX_BRIDGE_IMAGES = 8
 const MAX_BRIDGE_IMAGE_BYTES = 20 * 1024 * 1024
+// Failed/oversized refs do not increment imageCount, so cap read attempts too.
+const MAX_BRIDGE_IMAGE_READS = MAX_BRIDGE_IMAGES * 2
 
 interface ImageForwardState {
   blocks: BridgeContentBlock[]
   hasImage: boolean
   imageCount: number
   totalBytes: number
+  reads: number
   cache: Map<string, Uint8Array | null>
   reader?: BridgeImageReader
 }
@@ -280,8 +283,22 @@ async function appendBridgeBlocks(source: unknown, state: ImageForwardState): Pr
     }
     const ref = attachmentRef(block)
     if (!ref || !state.reader) continue
+    if (typeof ref.bytes === 'number' && Number.isFinite(ref.bytes) &&
+      (ref.bytes <= 0 || ref.bytes > MAX_BRIDGE_IMAGE_BYTES || state.totalBytes + ref.bytes > MAX_BRIDGE_IMAGE_BYTES)) {
+      continue
+    }
     if (!state.cache.has(ref.attachmentId)) {
-      try { state.cache.set(ref.attachmentId, await state.reader(ref)) } catch { state.cache.set(ref.attachmentId, null) }
+      if (state.reads >= MAX_BRIDGE_IMAGE_READS) {
+        continue
+      }
+      state.reads += 1
+      try {
+        const data = await state.reader(ref)
+        state.cache.set(ref.attachmentId,
+          data && data.byteLength > 0 && state.totalBytes + data.byteLength <= MAX_BRIDGE_IMAGE_BYTES ? data : null)
+      } catch {
+        state.cache.set(ref.attachmentId, null)
+      }
     }
     const data = state.cache.get(ref.attachmentId)
     if (!data || data.byteLength === 0 || state.totalBytes + data.byteLength > MAX_BRIDGE_IMAGE_BYTES) continue
@@ -299,7 +316,7 @@ export async function extractBridgeContentBlocks(
 ): Promise<BridgeContentBlock[] | undefined> {
   if (settled === null || settled === undefined) return undefined
   const result = settled as { content?: unknown; additionalContexts?: unknown }
-  const state: ImageForwardState = { blocks: [], hasImage: false, imageCount: 0, totalBytes: 0, cache: new Map(), reader }
+  const state: ImageForwardState = { blocks: [], hasImage: false, imageCount: 0, totalBytes: 0, reads: 0, cache: new Map(), reader }
   await appendBridgeBlocks(result.content, state)
   if (Array.isArray(result.additionalContexts)) {
     for (const context of result.additionalContexts) {

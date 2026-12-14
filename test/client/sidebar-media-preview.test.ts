@@ -178,6 +178,22 @@ test('issue #344: media link enhancement can be disabled so DSH native handling 
   assert.equal(click.defaultPrevented, false, 'the native DSH click flow must not be intercepted')
 })
 
+test('issue #344: disabling enhancement also releases already-enhanced link handlers', () => {
+  installDom('http://127.0.0.1:3000/')
+  const link = document.createElement('a')
+  link.setAttribute('href', 'file:///D:/work/demo.mp4')
+  link.textContent = 'demo.mp4'
+  document.body.appendChild(link)
+  setEnhanceMediaLinks(true)
+  scanAndEnhanceImages()
+  assert.equal(link.dataset.agyVideoEnhanced, 'true')
+
+  setEnhanceMediaLinks(false)
+  const click = new window.MouseEvent('click', { bubbles: true, cancelable: true })
+  link.dispatchEvent(click)
+  assert.equal(click.defaultPrevented, false, 'an already-bound handler must honor the live opt-out')
+})
+
 test('lightbox video: auto-retries with ?compat=1 on first error and displays real HTTP error on second failure', async () => {
   installDom('https://dsh.example.com/')
   setGlobal('fetch', async () => ({ ok: false, status: 403 }))

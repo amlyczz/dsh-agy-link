@@ -369,6 +369,7 @@ function enhanceImageLink(link: HTMLAnchorElement, rawHref: string, resolvedHref
 
   // Intercept clicking on the filename itself so local file preview opens in Lightbox
   link.addEventListener('click', (e) => {
+    if (!isMediaLinkEnhancementEnabled()) return;
     if ((e.target as HTMLElement)?.closest?.('.agy-image-link-chip')) return;
     e.preventDefault();
     e.stopPropagation();
@@ -384,12 +385,14 @@ function enhanceImageLink(link: HTMLAnchorElement, rawHref: string, resolvedHref
     badge.innerHTML = '<span class="agy-image-chip-icon"><svg width="12" height="12" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round" style="vertical-align:-1px;display:inline-block;"><path d="M1 8s3-5.5 7-5.5S15 8 15 8s-3 5.5-7 5.5S1 8 1 8z"/><circle cx="8" cy="8" r="2.5"/></svg></span><span class="agy-image-chip-text">' + translateOr('image.previewChip', 'Preview') + '</span>';
 
     badge.onclick = (e) => {
+      if (!isMediaLinkEnhancementEnabled()) return;
       e.preventDefault();
       e.stopPropagation();
       openLightbox(mediaUrl, linkText, pathToUse);
     };
 
     badge.onkeydown = (e) => {
+      if (!isMediaLinkEnhancementEnabled()) return;
       if (e.key === 'Enter' || e.key === ' ') {
         e.preventDefault();
         e.stopPropagation();
@@ -408,6 +411,7 @@ function enhanceVideoLink(link: HTMLAnchorElement, rawHref: string, resolvedHref
   const linkText = (link.textContent ?? 'Video').replace(/播放$/, '').trim();
 
   link.addEventListener('click', (e) => {
+    if (!isMediaLinkEnhancementEnabled()) return;
     if ((e.target as HTMLElement)?.closest?.('.agy-image-link-chip')) return;
     e.preventDefault();
     e.stopPropagation();
@@ -423,12 +427,14 @@ function enhanceVideoLink(link: HTMLAnchorElement, rawHref: string, resolvedHref
     badge.innerHTML = '<span class="agy-image-chip-icon"><svg width="10" height="10" viewBox="0 0 24 24" fill="currentColor"><polygon points="5 3 19 12 5 21 5 3"></polygon></svg></span><span class="agy-image-chip-text">' + translateOr('image.playChip', 'Play') + '</span>';
 
     badge.onclick = (e) => {
+      if (!isMediaLinkEnhancementEnabled()) return;
       e.preventDefault();
       e.stopPropagation();
       openLightbox(mediaUrl, linkText, pathToUse);
     };
 
     badge.onkeydown = (e) => {
+      if (!isMediaLinkEnhancementEnabled()) return;
       if (e.key === 'Enter' || e.key === ' ') {
         e.preventDefault();
         e.stopPropagation();
@@ -464,6 +470,7 @@ function enhanceFileLink(link: HTMLAnchorElement, rawHref: string, resolvedHref:
   // The link text is the affordance: clicking it opens the native right Sidebar
   // (no extra badge), falling back to the OS opener when no Sidebar can take it.
   link.addEventListener('click', (e) => {
+    if (!isMediaLinkEnhancementEnabled()) return;
     if ((e.target as HTMLElement)?.closest?.('.agy-image-link-chip')) return;
     e.preventDefault();
     e.stopPropagation();

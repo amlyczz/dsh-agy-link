@@ -1,5 +1,23 @@
 # Changelog
 
+## 0.6.168 (2026-12-14)
+
+### English
+
+- **Fix(MCP): bound `read_image` attachment reads end to end.** The bridge now skips known-oversized refs before I/O, caps candidate attachment reads at 16, and never retains rejected buffers in the per-call cache. The disk fallback uses asynchronous `stat`/`readFile` with a 20 MiB cap instead of blocking the host with `readFileSync`.
+- **Fix(client): cap lightbox clipboard rasterization at 32 megapixels.** Large decoded images no longer allocate unbounded canvases; PNGs fall back to raw fetch pass-through, while unsupported oversized conversions fail explicitly.
+- **Fix(client): `enhanceMediaLinks=false` now disables already-bound image/video/file/audio handlers.** Existing enhanced links honor the live opt-out instead of continuing to intercept clicks until reload.
+- **Docs:** align the MCP configuration guide with DSH 0.3 PTC behavior: raw `run_code` is intentionally hidden and rejected; use the native preset for individual DSH tools.
+- **Test:** isolate the low-quota image CLI test from the developer's real `DSH_HOME`.
+
+### 中文
+
+- **修复(MCP)：端到端限制 `read_image` 附件读取。** 桥接现在在 I/O 前跳过已知超限引用，将候选附件读取限制为 16 次，并确保被拒绝的缓冲区不留在单次调用缓存中。磁盘回退改用异步 `stat`/`readFile` 并设 20 MiB 上限，不再用 `readFileSync` 阻塞宿主。
+- **修复(客户端)：灯箱剪贴板栅格化限制为 32 兆像素。** 大图不再分配无界 canvas；PNG 回退到原始 fetch 透传，无法转换的超限格式明确报错。
+- **修复(客户端)：`enhanceMediaLinks=false` 同时禁用已绑定的图片/视频/文件/音频处理器。** 已增强链接实时遵守关闭开关，不再持续拦截点击直到刷新。
+- **文档：** 统一 MCP 配置指南与 DSH 0.3 PTC 行为：原始 `run_code` 被有意隐藏并拒绝；需要 AGY 单独调用 DSH 工具时使用 native preset。
+- **测试：** 将低额度图片 CLI 测试与开发者真实 `DSH_HOME` 隔离。
+
 ## 0.6.167 (2026-12-14)
 
 ### English

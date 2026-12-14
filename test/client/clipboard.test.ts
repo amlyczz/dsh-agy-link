@@ -136,6 +136,27 @@ test('clipboard: fast-path awaits decode(), preserves dimensions, and writes can
   }
 });
 
+test('clipboard: oversized decoded images skip canvas allocation and fall back to raw PNG fetch', async () => {
+  const env = stubClipboardEnv({});
+  try {
+    const mockImg = {
+      complete: true,
+      naturalWidth: 10_000,
+      naturalHeight: 10_000,
+      decode: () => Promise.resolve(),
+    } as unknown as HTMLImageElement;
+
+    const res = await copyImageToClipboard('/plugins/agy-link/media?path=huge.png', mockImg);
+    assert.equal(res.ok, true);
+    assert.equal(env.getCanvasCreates(), 0, 'must not allocate a 100MP canvas');
+    assert.equal(env.getFetchCalls(), 1);
+    assert.equal(env.getWriteCalls(), 1);
+    assert.equal(await env.writtenItems[0]!.items['image/png']!.text(), 'PNG_FROM_FETCH');
+  } finally {
+    env.restore();
+  }
+});
+
 test('clipboard: decode() rejection falls back cleanly to fetch', async () => {
   const env = stubClipboardEnv({});
   try {
