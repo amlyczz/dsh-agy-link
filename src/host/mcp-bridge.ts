@@ -18,7 +18,7 @@ import { basename, dirname, join } from 'node:path'
 import { randomBytes, randomUUID, timingSafeEqual } from 'node:crypto'
 import { readJsonBody } from './read-json-body.ts'
 import { AGY_MCP_EAGER_TOKEN_BUDGET, AGY_MCP_SAFE_TOKEN_BUDGET, prepareMcpTools, type McpToolReport } from './mcp-schema.ts'
-import { hostToolSchemas, registryGap, resolveStepSchemas, type PtcStepSchemas, type PtcToolsServiceView } from './mcp-ptc.ts'
+import { hostToolSchemas, registryGap, resolveStepSchemas, type BridgeImageReader, type PtcStepSchemas, type PtcToolsServiceView } from './mcp-ptc.ts'
 import { parseMcpEagerTools } from './mcp-toolbox.ts'
 import { executeBridgeToolCall } from './mcp-bridge-dispatch.ts'
 import { agyConfigHome, agyMcpConfigPath, applySchemaDoctor, BRIDGE_SERVER_KEY, fallbackMcpServerKey, invalidateToolStateCaches, makeRegistryRestore, matchesBridgeServerKey, mcpRegistryTargets, mcpServerKey, pruneBridgeToolStateCaches, sanitizeShimPath, syncStandaloneSchemaDoctor, writePrivateMcpFile } from './mcp-registry.ts'
@@ -106,7 +106,7 @@ function sendJson(res: ServerResponse, status: number, body: unknown): void {
 
 interface McpBridgeOptions {
   bridgeScript: string
-  tools: () => ToolsServiceLike | undefined
+  tools: () => ToolsServiceLike | undefined; readImage?: BridgeImageReader
   allowlist: () => string
   scope?: () => PluginConfig['mcpBridgeScope']
   alwaysLoadMaxBytes?: () => number
@@ -402,7 +402,7 @@ export function startMcpBridge(opts: McpBridgeOptions): Promise<McpBridge> {
             ...(opts.resolveStep ? { resolveBoundStep } : {}),
             callRebindWaitMs: opts.callRebindWaitMs ?? 1_500,
             ...(opts.ptcConflictRetryDelaysMs ? { ptcConflictRetryDelaysMs: opts.ptcConflictRetryDelaysMs } : {}),
-            audit,
+            audit, ...(opts.readImage ? { readImage: opts.readImage } : {}),
           })
           sendJson(res, out.status, out.body)
         } catch (e) {

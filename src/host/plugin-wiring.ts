@@ -353,6 +353,7 @@ export function mountMcpBridgeController(
         const bridge = await startMcpBridge({
           bridgeScript: bridgeScriptPath,
           tools: () => (ctx.get('tools') as ToolsServiceLike | undefined),
+          readImage: ref => services.readSessionImage(ref),
           allowlist: () => getConfig().mcpToolAllowlist,
           scope: () => getConfig().mcpBridgeScope,
           alwaysLoadMaxBytes: () => getConfig().mcpAlwaysLoadMaxBytes,

@@ -1,5 +1,15 @@
 # Changelog
 
+## 0.6.167 (2026-12-14)
+
+### English
+
+- **Fix(MCP): forward DSH 0.3 `read_image` attachment content to the model (issue #362).** DSH 0.3 returns image blocks as attachment references (`{ type:'image', attachment:{ attachmentId, mediaType, … } }`) rather than inline base64. The reverse bridge now resolves those references through the host attachment reader, converts them to native MCP `image` blocks, and preserves the accompanying text metadata. Direct content and `additionalContexts` are supported, legacy inline images still pass through, and forwarding is bounded to 8 images / 20 MiB per call with fail-closed text fallback when an image cannot be read.
+
+### 中文
+
+- **修复(MCP)：把 DSH 0.3 `read_image` 的附件图像内容传给模型（issue #362）。** DSH 0.3 的图片块使用附件引用（`{ type:'image', attachment:{ attachmentId, mediaType, … } }`），不再是内联 base64。反向桥现在通过宿主附件读取器解析引用，转换为原生 MCP `image` 块，并保留随附的文本元数据。支持直接 `content` 与 `additionalContexts`，旧版内联图片保持兼容；每次调用最多转发 8 张图片 / 20 MiB，读取失败时失败关闭为文本。
+
 ## 0.6.166 (2026-12-13)
 
 ### English

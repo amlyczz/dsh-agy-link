@@ -16,6 +16,7 @@ import {
   abortableSleep,
   DEFAULT_PTC_CONFLICT_RETRY_DELAYS_MS,
   extractBridgeContentBlocks,
+  type BridgeImageReader,
   hostToolSchemas,
   type PtcToolsServiceView,
   isPtcCollapsedSchemas,
@@ -48,6 +49,7 @@ export interface BridgeCallDispatchInput {
   callRebindWaitMs: number
   ptcConflictRetryDelaysMs?: readonly number[]
   audit: (outcome: string) => void
+  readImage?: BridgeImageReader
 }
 
 /** Best-effort extraction of readable text from an execution result. */
@@ -94,7 +96,7 @@ function stillAdmitted(step: BridgeStep | undefined, svc: DispatchToolsService, 
 export async function executeBridgeToolCall(
   opts: BridgeCallDispatchInput,
 ): Promise<{ status: number; body: Record<string, unknown> }> {
-  const { svc, dshName, args, callId, agent, isPtc, allows, res, clientSignal, toolChanges, resolveBoundStep, callRebindWaitMs, audit } = opts
+  const { svc, dshName, args, callId, agent, isPtc, allows, res, clientSignal, toolChanges, resolveBoundStep, callRebindWaitMs, audit, readImage } = opts
   const conflictDelays = opts.ptcConflictRetryDelaysMs ?? DEFAULT_PTC_CONFLICT_RETRY_DELAYS_MS
   let step = opts.initialStep
 
@@ -241,7 +243,7 @@ export async function executeBridgeToolCall(
         return { status: 422, body: { ok: false, error: retryErr } }
       }
       audit('deferred-retried caller=' + (agent === undefined ? 'none' : 'agent'))
-      const rawContent = extractBridgeContentBlocks(retried.settled)
+      const rawContent = await extractBridgeContentBlocks(retried.settled, readImage)
       const annotated = annotateDeferredRetry(resultText(retried.settled), rawContent, dshName)
       return {
         status: 200,
@@ -258,7 +260,7 @@ export async function executeBridgeToolCall(
   }
 
   audit('ok caller=' + (agent === undefined ? 'none' : 'agent'))
-  const content = extractBridgeContentBlocks(first.settled)
+  const content = await extractBridgeContentBlocks(first.settled, readImage)
   return {
     status: 200,
     body: {
