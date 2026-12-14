@@ -1,8 +1,11 @@
 // File-inlining, safe cwd resolution, and JSON-schema temp-file helpers used by the one-shot runner.
-import { realpathSync, statSync } from 'node:fs'
-import { mkdtemp, readFile, realpath, rm, writeFile } from 'node:fs/promises'
+import { realpath as fsRealpath, realpathSync, statSync } from 'node:fs'
+import { mkdtemp, readFile, rm, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { isAbsolute, join, relative, resolve } from 'node:path'
+import { promisify } from 'node:util'
+
+const realpathNative = promisify(fsRealpath.native)
 
 /** Per-file inline cap; larger files are truncated. */
 const INLINE_MAX_BYTES = 256 * 1024
@@ -52,9 +55,9 @@ export async function inlineFiles(
   if (paths.length === 0) return prompt
   let rootReal: string | null = null
   try {
-    // Canonicalize cwd directly without lexical path.resolve() first so
-    // symlink + ".." segments resolve physically to match OS chdir/stat.
-    rootReal = await realpath(cwd)
+    // Use native OS realpath directly so symlink + ".." segments resolve physically
+    // to match OS chdir/stat (avoiding JS wrapper lexical path.resolve() collapse).
+    rootReal = await realpathNative(cwd)
   } catch {
     rootReal = null
   }
@@ -68,7 +71,7 @@ export async function inlineFiles(
     let note = ''
     let body = ''
     try {
-      const targetReal = await realpath(candidate)
+      const targetReal = await realpathNative(candidate)
       const rel = relative(rootReal, targetReal)
       if (rel.startsWith('..') || isAbsolute(rel) || SENSITIVE_INLINE_RE.test(targetReal)) {
         note = '(skipped: outside workspace boundary - ' + raw + ')'
@@ -210,4 +213,28 @@ export function resolveDirectoryChain(candidates: readonly unknown[]): string | 
     return probe.path
   }
   return firstMissing
+}
+
+export type OneShotCwdPromptPrep =
+  | { ok: true; cwd: string | undefined; prompt: string }
+  | { ok: false; error: string }
+
+/**
+ * Pre-flight cwd validation + optional file inlining for one-shot runs.
+ * Fails closed before inlining or spawning whenever an explicit cwd or
+ * configured fallback workspaceRoot is invalid.
+ */
+export async function prepareOneShotCwdAndPrompt(
+  rawPrompt: string,
+  reqCwd: string | undefined,
+  workspaceRoot: string | undefined,
+  readPaths: readonly string[] | undefined,
+): Promise<OneShotCwdPromptPrep> {
+  const cwdRes = resolveSpawnCwd(reqCwd, workspaceRoot)
+  if (!cwdRes.ok) return cwdRes
+  let prompt = rawPrompt
+  if (readPaths && readPaths.length > 0) {
+    prompt = await inlineFiles(prompt, readPaths, cwdRes.cwd ?? process.cwd())
+  }
+  return { ok: true, cwd: cwdRes.cwd, prompt }
 }

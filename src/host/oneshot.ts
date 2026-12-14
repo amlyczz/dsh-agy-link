@@ -44,7 +44,7 @@ import {
 } from './run-settlement.ts'
 import { resolveEffectiveAgySettings } from '../provider/attempt-settings.ts'
 import { parsePrintTimeoutMinutes } from '../common/config.ts'
-import { inlineFiles, resolveDirectoryChain, resolveSpawnCwd, schemaArgs } from './oneshot-files.ts'
+import { prepareOneShotCwdAndPrompt, schemaArgs } from './oneshot-files.ts'
 
 export { inlineFiles, resolveDirectoryChain, resolveSpawnCwd, schemaArgs } from './oneshot-files.ts'
 export type { OneShotResult } from './run-settlement.ts'
@@ -366,18 +366,10 @@ export async function runAgyOnce(
     if (learned.some((m) => m !== '' && sameModelId(m, effectiveModel))) activeEffort = ''
   }
 
-  const cwdRes = resolveSpawnCwd(req.cwd, cfg.workspaceRoot)
-  if (!cwdRes.ok) {
-    return { ok: false, text: '', conversationId: null, error: cwdRes.error, durationMs: 0 }
-  }
-  const effectiveCwd = cwdRes.cwd
-
-  let prompt = req.prompt
-  if (req.readPaths && req.readPaths.length > 0) {
-    const workDir = effectiveCwd ?? process.cwd()
-    prompt = await inlineFiles(prompt, req.readPaths, workDir)
-  }
-  prompt = stripNulBytes(prompt)
+  const prepared = await prepareOneShotCwdAndPrompt(req.prompt, req.cwd, cfg.workspaceRoot, req.readPaths)
+  if (!prepared.ok) return { ok: false, text: '', conversationId: null, error: prepared.error, durationMs: 0 }
+  const effectiveCwd = prepared.cwd
+  const prompt = stripNulBytes(prepared.prompt)
 
   if (cfg.authMode === 'gemini_api_key' && !isGeminiApiKeyCompatibleModel(effectiveModel)) {
     return {
