@@ -25,13 +25,14 @@ import {
   readPrimaryCredentialAt,
   readTokenFileRaw,
   sameCredentialGrant,
+  type InstalledCredentialKind,
   type PrimaryCredential,
 } from './docs.ts'
 import { installSlotTracked, isExternalSlotSignIn } from './external-guard.ts'
 import { acquireCrossProcessSlotLock } from './lock.ts'
 import { credentialSlotMutex } from './mutex.ts'
 import type { CredentialPlatform } from './platform.ts'
-import { resolvePrimaryCredentialAt, type AccountPoolLike } from './resolve.ts'
+import { canUseStoredPrimaryCredential, resolvePrimaryCredentialAt, type AccountPoolLike } from './resolve.ts'
 import { fastPathRunCount, isSlotSwitchPending } from './switch-state.ts'
 
 // ---- resolved inputs -------------------------------------------------------
@@ -117,6 +118,7 @@ export function reinstallAccountCredentialAt(
   accountRaw: string,
   input: AcquireInput,
   label = 'primary',
+  kind: InstalledCredentialKind = 'primary',
 ): boolean {
   const live = (input.platform.readSlotFresh ?? input.platform.readSlot)()
   if (isProtectedNonConsumerCredential(live, accountRaw)) {
@@ -129,7 +131,7 @@ export function reinstallAccountCredentialAt(
     return false
   }
   try {
-    installSlotTracked(input.platform, accountRaw, input.baseDir, input.log, label)
+    installSlotTracked(input.platform, accountRaw, input.baseDir, input.log, label, kind)
     return true
   } catch {
     return false
@@ -214,6 +216,8 @@ export async function recoverPrimarySlotAt(
       return { restored: false, reason: 'busy' }
     }
     if (fastPathRunCount() > 0 || isSlotSwitchPending()) return { restored: false, reason: 'busy' }
+    // The primary can be rejected while the lock is awaited; check again before installing.
+    if (input.force !== true && !canUseStoredPrimaryCredential(pool)) return { restored: false, reason: 'unverifiable' }
     const live = (io.readSlotFresh ?? io.readSlot)()
     if (!live || live.trim() === '') return { restored: false, reason: 'external' }
     if (isProtectedNonConsumerCredential(live, primary.raw)) {

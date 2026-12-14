@@ -157,7 +157,7 @@ export function reinstallAccountCredentialSlot(opts: {
   if (raw === null || raw === '') return false
   const ok = reinstallCredential(
     raw,
-    { baseDir: pool.dir, log, syncPrimaryDisk: isPrimary, respectExternalSignIn: opts.getConfig().respectExternalSignIn },
+    { pool, baseDir: pool.dir, log, primary: isPrimary, syncPrimaryDisk: isPrimary, respectExternalSignIn: opts.getConfig().respectExternalSignIn },
     account.alias || account.id,
   )
   if (ok) acpPool.noteSlotOverwrite()
@@ -229,7 +229,7 @@ export function createAgyAdapterForHost(opts: {
     onAccountUsed: (accountId) => { if (!isGeminiKeyAccountId(accountId)) opts.quotaRefresher.trigger(accountId) },
     ensureFreshToken: (acc) => isGeminiKeyAccountId(acc.id)
       ? Promise.resolve(true)
-      : prepareAccountTokenForSpawn({ account: acc, quota, poolDir: pool.dir, log, respectExternalSignIn: getConfig().respectExternalSignIn }),
+      : prepareAccountTokenForSpawn({ pool, account: acc, quota, poolDir: pool.dir, log, respectExternalSignIn: getConfig().respectExternalSignIn }),
     refreshQuota: async () => {
       await quota.refreshAllQuotas(false).catch(() => undefined)
       await catalog.forceRefreshAndNotify().catch(() => undefined)

@@ -43,13 +43,15 @@ export function installSlotBestEffort(
   raw: string,
   log: (msg: string) => void,
   label: string,
-): void {
+): boolean {
   try {
     installSlotOrThrow(io, raw, log, label)
+    return true
   } catch (err) {
     log(
       '[agy-link] WARNING: could not restore the ' + label + ' credential into the slot (' +
       (err instanceof Error ? err.message : String(err)) + ') — the next run re-installs it',
     )
+    return false
   }
 }
