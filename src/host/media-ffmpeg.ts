@@ -29,6 +29,7 @@ const KILL_SETTLE_GUARD_MS = 3_000
 
 let cachedBins: MediaBinaries | null = null
 let cachedBinsPromise: Promise<MediaBinaries> | null = null
+let discoveryGeneration = 0
 const cachedVideoToolbox = new Map<string, Promise<boolean>>()
 
 function tryKillChild(child: ReturnType<typeof spawn>, signal: NodeJS.Signals): boolean {
@@ -67,10 +68,12 @@ export function runCommandAsync(
   bin: string,
   args: readonly string[],
   timeoutMs: number,
-  opts: { maxStdout?: number; maxStderr?: number } = {},
+  opts: { maxStdout?: number; maxStderr?: number; killEscalationMs?: number; killSettleGuardMs?: number } = {},
 ): Promise<CommandResult> {
   const maxStdout = opts.maxStdout ?? 0
   const maxStderr = opts.maxStderr ?? 0
+  const killEscalationMs = opts.killEscalationMs ?? KILL_ESCALATION_MS
+  const killSettleGuardMs = opts.killSettleGuardMs ?? KILL_SETTLE_GUARD_MS
   return new Promise((resolve) => {
     let stdout = ''
     let stderr = ''
@@ -110,9 +113,9 @@ export function runCommandAsync(
       tryKillChild(child, 'SIGTERM')
       killTimer = setTimeout(() => {
         tryKillChild(child, 'SIGKILL')
-        guardTimer = setTimeout(() => done(null), KILL_SETTLE_GUARD_MS)
+        guardTimer = setTimeout(() => done(null), killSettleGuardMs)
         guardTimer.unref?.()
-      }, KILL_ESCALATION_MS)
+      }, killEscalationMs)
       killTimer.unref?.()
     }, Math.max(50, timeoutMs))
     timer.unref?.()
@@ -230,12 +233,17 @@ export function detectVideoToolboxSupport(
 export function findFfmpegBinariesAsync(): Promise<MediaBinaries> {
   if (cachedBins !== null) return Promise.resolve(cachedBins)
   if (cachedBinsPromise !== null) return cachedBinsPromise
-  cachedBinsPromise = Promise.all([findBinaryAsync('ffmpeg'), findBinaryAsync('ffprobe')])
+  const gen = discoveryGeneration
+  const pending = Promise.all([findBinaryAsync('ffmpeg'), findBinaryAsync('ffprobe')])
     .then(([ffmpeg, ffprobe]) => {
-      cachedBins = { ffmpeg, ffprobe }
-      return cachedBins
+      const result: MediaBinaries = { ffmpeg, ffprobe }
+      if (gen === discoveryGeneration) {
+        cachedBins = result
+      }
+      return result
     })
-  return cachedBinsPromise
+  cachedBinsPromise = pending
+  return pending
 }
 
 export function findFfmpegBinaries(): MediaBinaries {
@@ -251,6 +259,7 @@ export function findFfmpegBinaries(): MediaBinaries {
 }
 
 export function clearFfmpegDiscoveryCaches(): void {
+  discoveryGeneration++
   cachedBins = null
   cachedBinsPromise = null
   cachedVideoToolbox.clear()
