@@ -12,7 +12,7 @@ import {
 	cancelPendingComposerSubmits,
 	triggerChatComposerSubmit,
 } from '../../src/client/decisions-composer.ts';
-import { clearAskListTimers } from '../../src/client/decisions-asklist.ts';
+import { clearAskListTimers, needsAskListRefresh } from '../../src/client/decisions-asklist.ts';
 import {
 	QuestionCardBody,
 	clearQuestionSelectionCache,
@@ -682,4 +682,37 @@ test('REGRESSION (#339 blockers 1-4 + a11y/refs/links): no false Submitted, fres
 	assert.ok(md4.querySelector('#tail-img'), 'textless tail <img> must be preserved');
 	assert.equal(md4.querySelectorAll('ul.agy-asklist').length, 1, 'only the question block should be enhanced');
 	assert.equal(md4.querySelector('#ref-ul')!.classList.contains('agy-asklist'), false, 'semantic References list must stay untouched');
+});
+
+test('mixed bracket and ordinary list reaches stable snapshot without repeated scans', () => {
+	const md = document.createElement('div');
+	md.className = '_markdown_mixed';
+	md.innerHTML = '<p>Please choose:</p><ul><li>[1] Option A</li><li>ordinary note</li><li>[2] Option B</li></ul>';
+	document.body.appendChild(md);
+
+	scanAndEnhanceDecisions();
+
+	const items = md.querySelectorAll<HTMLElement>('ul > li');
+	assert.equal(items[0]!.dataset.agyAskItemEnhanced, 'true');
+	assert.equal(items[1]!.dataset.agyAskItemEnhanced, undefined, 'ordinary note item must stay unenhanced');
+	assert.equal(items[2]!.dataset.agyAskItemEnhanced, 'true');
+	assert.equal(needsAskListRefresh(md), false, 'mixed list must reach stable snapshot immediately');
+
+	// Verify subsequent rescans take the stable fingerprint fast path with zero DOM mutations.
+	const bar = md.querySelector('.agy-asklist-bar')!;
+	const status = bar.querySelector('.agy-asklist-status')!;
+	let mutations = 0;
+	const observer = new MutationObserver((records) => { mutations += records.length; });
+	observer.observe(md, { childList: true, subtree: true, attributes: true, characterData: true });
+	scanAndEnhanceDecisions();
+	scanAndEnhanceDecisions();
+	observer.disconnect();
+	assert.equal(mutations, 0, 'stable mixed list must not churn DOM on subsequent scans');
+	assert.equal(md.querySelector('.agy-asklist-status'), status);
+
+	// If a previously enhanced option mutates into an ordinary item, refresh must still trigger teardown.
+	items[2]!.textContent = 'no longer an option';
+	assert.equal(needsAskListRefresh(md), true, 'tracked item turning ordinary must trigger refresh');
+	scanAndEnhanceDecisions();
+	assert.equal(md.querySelectorAll('.agy-asklist-bar').length, 0, 'collapsed mixed list must tear down action bar');
 });

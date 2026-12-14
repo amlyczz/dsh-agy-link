@@ -173,6 +173,12 @@ export function needsAskListRefresh(container: HTMLElement): boolean {
   for (const list of snap.lists) {
     if (!list.isConnected) return true;
     for (const li of directListItems(list)) {
+      if (parseAskItemFromLi(li) === null) {
+        // Ordinary non-option items in a mixed list are intentionally not enhanced;
+        // only trigger refresh if an item was previously tracked/enhanced and turned ordinary.
+        if (snap.liNodes.has(li) || li.dataset.agyAskItemEnhanced === 'true') return true;
+        continue;
+      }
       if (!snap.liNodes.has(li) || li.dataset.agyAskItemEnhanced !== 'true') return true;
       if (snap.liTexts.get(li) !== (li.textContent ?? '')) return true;
     }
