@@ -69,6 +69,7 @@ test('console dictionary keys exist in every shipped language', () => {
     'config.showOrchestration', 'config.showOrchestrationDesc',
     'config.nativeSubagents', 'config.nativeSubagentsDesc',
     'config.translateDisplay', 'config.translateDisplayDesc', 'config.translateDisplayCard', 'config.translateDisplayReplace',
+    'config.translateStyle', 'config.translateStyleDesc', 'config.translateStyleDefault', 'config.translateStyleSpoken', 'config.translateStyleStructured',
     'tsl.showTranslation',
     'config.poolWideCatalog', 'config.poolWideCatalogDesc',
   ];

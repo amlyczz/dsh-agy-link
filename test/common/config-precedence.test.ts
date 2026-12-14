@@ -153,6 +153,14 @@ test('translateDisplay defaults to card; every layer can choose replace; junk ke
   assert.equal(resolveConfig({ translateDisplay: 'inline' }, { DSH_AGY_TRANSLATE_DISPLAY: 'nope' }, {}).translateDisplay, 'card')
 })
 
+test('translateStyle defaults to the built-in prompt; every layer can choose a plain-reader style; junk keeps the default', () => {
+  assert.equal(defaultConfig().translateStyle, 'default')
+  assert.equal(resolveConfig({ translateStyle: 'structured' }, {}, {}).translateStyle, 'structured')
+  assert.equal(resolveConfig({}, {}, { translateStyle: 'spoken' }).translateStyle, 'spoken')
+  assert.equal(resolveConfig({ translateStyle: 'spoken' }, { DSH_AGY_TRANSLATE_STYLE: ' STRUCTURED ' }, {}).translateStyle, 'structured', 'env wins last')
+  assert.equal(resolveConfig({ translateStyle: 'fancy' }, { DSH_AGY_TRANSLATE_STYLE: 'nope' }, {}).translateStyle, 'default')
+})
+
 test('issue #107: poolWideCatalog is opt-in and every layer can enable it', () => {
   assert.equal(defaultConfig().poolWideCatalog, false, 'strict single-account isolation stays the default')
   assert.equal(resolveConfig({ poolWideCatalog: true }, {}, {}).poolWideCatalog, true)

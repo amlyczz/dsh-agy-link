@@ -1,6 +1,6 @@
 // Pure enum and scalar coercers shared by config resolution and env overrides.
 import type { AuthMode, PoolFallbackOrder, PoolSelectionPolicy } from './routing-types.ts'
-import type { AgyTransportMode, PermissionMode, TranslateDisplayMode, WarmupWindowMode } from './types/config.ts'
+import type { AgyTransportMode, PermissionMode, TranslateDisplayMode, TranslateStyle, WarmupWindowMode } from './types/config.ts'
 import { validateHttpBaseUrl } from './proxy-validate.ts'
 
 const PERMISSION_MODES: readonly PermissionMode[] = ['skip', 'auto', 'plan', 'accept-edits']
@@ -15,6 +15,12 @@ export function asTransport(v: unknown): AgyTransportMode | undefined {
   if (typeof v !== 'string') return undefined
   const s = v.trim().toLowerCase()
   return s === 'cli' || s === 'acp' ? s : undefined
+}
+
+export function asTranslateStyle(v: unknown): TranslateStyle | undefined {
+  if (typeof v !== 'string') return undefined
+  const s = v.trim().toLowerCase()
+  return s === 'default' || s === 'spoken' || s === 'structured' ? s : undefined
 }
 
 export function asTranslateDisplay(v: unknown): TranslateDisplayMode | undefined {

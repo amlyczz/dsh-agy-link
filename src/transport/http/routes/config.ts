@@ -114,6 +114,7 @@ export function validateConfigValue(key: string, value: unknown): string | null 
   if (key === 'mcpBridgeScope') return value === 'all' || value === 'host-only' ? null : 'mcpBridgeScope must be all or host-only'
   if (key === 'mcpConfigScope') return value === 'global' || value === 'workspace' || value === 'both' || value === 'acp' ? null : 'mcpConfigScope must be global, workspace, both, or acp'
   if (key === 'transport') return typeof value === 'string' && TRANSPORTS.has(value) ? null : 'transport must be cli or acp'
+  if (key === 'translateStyle') return value === 'default' || value === 'spoken' || value === 'structured' ? null : 'translateStyle must be default, spoken, or structured'
   if (key === 'translateDisplay') return typeof value === 'string' && TRANSLATE_DISPLAYS.has(value) ? null : 'translateDisplay must be card or replace'
   if (key === 'warmupWindows') return typeof value === 'string' && WARMUP_WINDOWS.has(value) ? null : 'warmupWindows must be weekly, 5h, or both'
   if (key === 'warmupDailyTime') {
@@ -162,7 +163,7 @@ function handleConfig(services: HostServices, req: unknown, res: unknown): void 
           'orchestratorPlannerModel', 'orchestratorPlannerEffort', 'orchestratorExecutorModel', 'orchestratorExecutorEffort',
           'askTool', 'workspaceRoot', 'addDirs', 'hiddenModels',
           'autoWarmup', 'warmupModels', 'warmupWindows', 'warmupDailyTime', 'warmupTimezone', 'warmupIntervalHours', 'warmupMaxProbesPerRun',
-          'autoTranslate', 'translateDisplay', 'translateModel', 'translateEffort', 'translateTargetLanguage', 'translateMaxChars', 'translateSkipSameModel', 'translateBindConversation', 'translateMinIntervalMs',
+          'autoTranslate', 'translateDisplay', 'translateStyle', 'translateModel', 'translateEffort', 'translateTargetLanguage', 'translateMaxChars', 'translateSkipSameModel', 'translateBindConversation', 'translateMinIntervalMs',
           'imageModel', 'imageEffort', 'imageTimeoutMs', 'imageMaxBytes', 'imageOutputDir', 'imageRetries',
           'btwModel', 'btwEffort',
           'showHeaderBadge', 'showTranslateAction', 'showOrchestration', 'nativeSubagents', 'poolWideCatalog', 'selectedModels',

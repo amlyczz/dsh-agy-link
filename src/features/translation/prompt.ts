@@ -1,5 +1,7 @@
 // Persona, prompt and chunk building for translations. Pure string assembly;
 // no I/O and no service state.
+import type { TranslateStyle } from '../../common/types.ts'
+import { buildPlainReaderPrompt, buildPlainReaderRequest, plainReaderSetupRules } from './plain-reader.ts'
 import { MIN_TEXT_LIMIT, type TranslationSetupInput } from './types.ts'
 
 /**
@@ -28,6 +30,10 @@ export function buildTranslationSetup(input: TranslationSetupInput): string {
       '没有 jq 就用 python3 逐行 json.loads 过滤；不要修改这些文件。',
     )
   }
+  if (input.style !== undefined && input.style !== 'default') {
+    lines.push('', '规则：', ...plainReaderSetupRules(lang, input.style))
+    return lines.join('\n')
+  }
   lines.push(
     '',
     '规则：',
@@ -45,7 +51,7 @@ export function buildTranslationSetup(input: TranslationSetupInput): string {
  * explicit about "never invent facts": a cheerful paraphrase that adds a
  * promise the agent never made is worse than no translation at all.
  */
-export function buildTranslationPrompt(text: string, targetLanguage: string, maxChars: number, sessionId?: string): string {
+export function buildTranslationPrompt(text: string, targetLanguage: string, maxChars: number, sessionId?: string, style: TranslateStyle = 'default'): string {
   const lang = targetLanguage.trim() === '' ? '中文（简体）' : targetLanguage.trim()
   const limit = Math.max(MIN_TEXT_LIMIT, Math.round(maxChars))
   // Deliberately a short instruction with NO format mandate. The earlier rule
@@ -58,6 +64,7 @@ export function buildTranslationPrompt(text: string, targetLanguage: string, max
   // bullet conclusions.
   const long = text.length > Math.min(2_000, Math.floor(limit / 4))
   const where = sessionId === undefined || sessionId.trim() === '' ? '' : '（DSH 会话 ' + sessionId.trim() + '）'
+  if (style !== 'default') return buildPlainReaderPrompt(text, lang, maxChars, where, style)
   const lines = [
     '把下面这段「当前这一条 AI 回复」的原文，用' + lang + '讲成大白话，就像当面跟同事解释：',
     '说人话、用短句，怎么顺口怎么来；别用行话、缩写和「首先 / 其次 / 综上 / 因此」这类书面词，遇到术语先用日常说法讲清它大概是干什么的。',
@@ -81,8 +88,9 @@ export function buildTranslationPrompt(text: string, targetLanguage: string, max
  * request on every turn is what pins the model to the reply it is looking at now
  * instead of translating something it remembers from an earlier turn.
  */
-export function buildTranslationRequest(text: string, targetLanguage: string, maxChars: number): string {
+export function buildTranslationRequest(text: string, targetLanguage: string, maxChars: number, style: TranslateStyle = 'default'): string {
   const lang = targetLanguage.trim() === '' ? '中文（简体）' : targetLanguage.trim()
+  if (style !== 'default') return buildPlainReaderRequest(text, lang, maxChars, style)
   const long = text.length > Math.min(2_000, Math.floor(Math.max(MIN_TEXT_LIMIT, Math.round(maxChars)) / 4))
   return [
     '把「当前这一条 AI 回复」的下面这段原文，用' + lang + '讲成大白话：说人话、短句，别用行话和书面腔（不要「首先 / 其次 / 综上 / 因此」），术语先用日常说法解释。',

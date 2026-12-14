@@ -163,6 +163,7 @@ In non-interactive `plan` or `accept-edits` mode, directory or file reads outsid
 | `translateEffort` | `DSH_AGY_TRANSLATE_EFFORT` | `low` | Reasoning effort for the translate model (`low` faster, `medium` / `high` more rigorous) |
 | `translateTargetLanguage` | `DSH_AGY_TRANSLATE_LANG` | `中文（简体）` | Target language wording in the prompt |
 | `translateDisplay` | `DSH_AGY_TRANSLATE_DISPLAY` | `'card'` | Translation presentation mode (`card` below reply or `replace`) |
+| `translateStyle` | `DSH_AGY_TRANSLATE_STYLE` | `'default'` | Translation prompt style: `default` keeps the built-in conversational rewrite; `spoken` writes for readers without a technical background (jargon explained in passing, technical details condensed, no headings or lists); `structured` uses the same wording laid out with a bold one-line conclusion, subheadings and lists. Each style has its own cache entries and bound translator conversation |
 | `translateMaxChars` | `—` | `8000` | Source truncation limit |
 | `translateMaxTokens` | `—` | `4096` | Output token cap |
 | `translateTimeoutMs` | `—` | `120000` | Per-translation timeout |

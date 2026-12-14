@@ -64,6 +64,33 @@ function translateDisplayRow(o: {
 	});
 }
 
+type TranslateStyle = 'default' | 'spoken' | 'structured';
+const TRANSLATE_STYLES: readonly TranslateStyle[] = ['default', 'spoken', 'structured'];
+const TRANSLATE_STYLE_LABELS = {
+	default: 'config.translateStyleDefault',
+	spoken: 'config.translateStyleSpoken',
+	structured: 'config.translateStyleStructured',
+} as const;
+
+/** Translation prompt style; `default` keeps the built-in rewrite. */
+function translateStyleRow(o: {
+	t: Translator;
+	mode: TranslateStyle;
+	loadingAction: string | null;
+	setCfg: (key: string, value: unknown) => Promise<void>;
+}): unknown {
+	const busy = o.loadingAction === 'config:translateStyle';
+	return h(Row, {
+		key: 'vis-translateStyle',
+		left: rowCaption(o.t('config.translateStyle'), o.t('config.translateStyleDesc')),
+		right: segGroup(TRANSLATE_STYLES.map((style) => h(Button, {
+			variant: o.mode === style ? 'segActive' : 'seg',
+			disabled: busy,
+			onClick: () => void o.setCfg('translateStyle', style),
+		}, o.t(TRANSLATE_STYLE_LABELS[style])))),
+	});
+}
+
 /** Translation action button + card/replace display mode rows. */
 export function renderTranslateVisibilityRows(args: {
 	t: Translator;
@@ -81,6 +108,7 @@ export function renderTranslateVisibilityRows(args: {
 			visible: args.status.showTranslateAction !== false,
 		}),
 		translateDisplayRow({ ...common, mode: args.status.translateDisplay === 'replace' ? 'replace' : 'card' }),
+		translateStyleRow({ ...common, mode: args.status.translateStyle ?? 'default' }),
 	];
 }
 

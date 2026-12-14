@@ -119,6 +119,7 @@ export interface StatusPayload {
 	warmupMaxProbesPerRun?: number;
 	autoTranslate?: boolean;
 	translateDisplay?: 'card' | 'replace';
+	translateStyle?: 'default' | 'spoken' | 'structured';
 	translateModel?: string;
 	translateEffort?: string;
 	showHeaderBadge?: boolean;
