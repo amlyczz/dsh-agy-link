@@ -90,6 +90,7 @@ Resolution order (highest first): `DSH_AGY_*` environment variable → runtime o
 | Key | Environment | Default | Description |
 | --- | --- | --- | --- |
 | `askTool` | `—` | `false` | Expose the `agy_ask` delegation tool |
+| `askDefaultEffort` | `DSH_AGY_ASK_DEFAULT_EFFORT` | `''` | Effort for `agy_ask` calls that name no level in `effort` or the model word (for example `low`). Applied only when the model offers that level; empty uses `defaultEffort` |
 | `mcpBridge` | `DSH_AGY_MCP_BRIDGE` | `false` | Expose the current DSH model step’s tools to agy. Requires a host that supplies the 0.2.2 step tool set. Without a bound step the bridge advertises no tools. |
 | `mcpSchemaDoctor` | `DSH_AGY_MCP_SCHEMA_DOCTOR` | `true` | Auto-wrap third-party `stdio` MCP servers in `agy`'s registry to repair array declarations missing `items` (independent of `mcpBridge`) |
 | `mcpBridgeScope` | `DSH_AGY_MCP_BRIDGE_SCOPE` | `all` | `all` exposes the admitted tools. `host-only` omits basic file and terminal tools such as `read`, `edit` and `bash`. Both respect `mcpToolAllowlist`. DSH 0.3 PTC intentionally hides and rejects raw `run_code`; use the native preset to expose individual DSH tools to AGY. Set the scope in Settings → Runtime controls or the plugin config. |

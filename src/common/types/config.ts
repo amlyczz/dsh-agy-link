@@ -200,6 +200,11 @@ export interface PluginConfig {
    */
   selectedModels: readonly string[]
   askTool: boolean
+  /**
+   * Default effort for `agy_ask` calls that name no level (argument or model
+   * word). Empty = use `defaultEffort` like every other call.
+   */
+  askDefaultEffort: string
   /** Directory where inbound images are staged for agy (path-based multimodal). */
   mediaDir: string
   /** Images older than this are swept from mediaDir. */

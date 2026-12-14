@@ -205,7 +205,7 @@ export function resolveConfig(
       : base.fallbackModels,
     hiddenModels: asStringArray(get('hiddenModels')) ?? base.hiddenModels,
     selectedModels: asStringArray(get('selectedModels')) ?? base.selectedModels,
-    askTool: asBool(get('askTool')) ?? base.askTool,
+    askTool: asBool(get('askTool')) ?? base.askTool, askDefaultEffort: asString(get('askDefaultEffort')) ?? base.askDefaultEffort,
     mediaDir: asString(get('mediaDir')) ?? base.mediaDir,
     mediaTtlMs: asNum(get('mediaTtlMs')) ?? base.mediaTtlMs,
     mediaMaxBytes: asNum(get('mediaMaxBytes')) ?? base.mediaMaxBytes,
@@ -404,7 +404,7 @@ export function resolveConfig(
     if (sd !== undefined) cfg.mcpSchemaDoctor = sd
   }
   if (env.DSH_AGY_MCP_TOOL_ALLOWLIST) cfg.mcpToolAllowlist = env.DSH_AGY_MCP_TOOL_ALLOWLIST; if (env.DSH_AGY_MCP_EAGER_TOOLS !== undefined) cfg.mcpEagerTools = env.DSH_AGY_MCP_EAGER_TOOLS; if (env.DSH_AGY_BOOT_PROBE_ENABLED !== undefined) cfg.bootProbeEnabled = asBool(env.DSH_AGY_BOOT_PROBE_ENABLED) ?? cfg.bootProbeEnabled
-  if (env.DSH_AGY_ASK_QUESTION_BRIDGE !== undefined) {
+  if (env.DSH_AGY_ASK_DEFAULT_EFFORT !== undefined) cfg.askDefaultEffort = env.DSH_AGY_ASK_DEFAULT_EFFORT; if (env.DSH_AGY_ASK_QUESTION_BRIDGE !== undefined) {
     const ab = asBool(env.DSH_AGY_ASK_QUESTION_BRIDGE)
     if (ab !== undefined) cfg.askQuestionBridge = ab
   }

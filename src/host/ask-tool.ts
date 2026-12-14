@@ -167,14 +167,16 @@ export function defineAgyAskTool(deps: OneShotDeps & { catalog: () => Catalog })
       const readPaths = typeof args.readPaths === 'string' && args.readPaths.trim() !== ''
         ? args.readPaths.split(/[ ,]+/).filter(Boolean)
         : []
-      // Effort defaults to the bridge default (high-first) for effort models.
+      // Effort defaults to `askDefaultEffort` when set, else the bridge default
+      // (`defaultEffort`, high-first) for effort models.
       // A model agy has already refused `--effort` for (issue #67) is asked
       // without the flag — the catalog is advisory, the refusal is the truth.
       const entry = findEntry(deps.catalog(), model)
       // A level written into the model word ("hydrogen extra") wins over the
       // model default; an explicit `effort` argument wins over both.
       const askedEffort = resolveAskEffort(args.model ?? '')
-      const wanted = args.effort ?? askedEffort ?? (entry?.efforts ? defaultEffortFor(entry, cfg) : undefined)
+      const askDefault = entry?.efforts?.includes(cfg.askDefaultEffort) === true ? cfg.askDefaultEffort : undefined
+      const wanted = args.effort ?? askedEffort ?? askDefault ?? (entry?.efforts ? defaultEffortFor(entry, cfg) : undefined)
       const learned = deps.effortUnsupported?.() ?? []
       const refusedBefore = wanted !== undefined && learned.some((m) => m !== '' && (m === model || m === entry?.id))
       const call = (effort: string | undefined) =>
