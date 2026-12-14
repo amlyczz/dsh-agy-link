@@ -49,9 +49,9 @@ test('resolveSpawnCwd distinguishes absent from invalid and preserves trailing-s
     assert.deepEqual(resolveSpawnCwd(undefined, ''), { ok: true, cwd: undefined })
     assert.deepEqual(resolveSpawnCwd('   ', '  '), { ok: true, cwd: undefined })
 
-    // Exact trailing-space directory preserved; accidental extra space falls back on ENOENT
-    assert.deepEqual(resolveSpawnCwd(trailingSpaceDir, normalDir), { ok: true, cwd: trailingSpaceDir })
-    assert.deepEqual(resolveSpawnCwd(`${normalDir} `, undefined), { ok: true, cwd: normalDir })
+    // Exact trailing-space directory preserved (canonicalized); accidental extra space falls back on ENOENT
+    assert.deepEqual(resolveSpawnCwd(trailingSpaceDir, normalDir), { ok: true, cwd: realpathSync(trailingSpaceDir) })
+    assert.deepEqual(resolveSpawnCwd(`${normalDir} `, undefined), { ok: true, cwd: realpathSync(normalDir) })
 
     // Invalid explicit cwd MUST fail closed (never fall back to fallbackWorkspaceRoot or host cwd)
     const missingRes = resolveSpawnCwd(missingDir, normalDir)
@@ -91,12 +91,12 @@ test('resolveSessionWorkspace falls through stale configured workspaceRoot to va
         },
       }) as unknown as CommandContext
 
-    // Stale config (/gone) + valid trailing-space session cwd -> picks valid session cwd
+    // Stale config (/gone) + valid trailing-space session cwd -> picks canonical valid session cwd
     const depsStaleCfg = {
       cfg: () => ({ workspaceRoot: staleDir }),
       sessions: () => undefined,
     } as unknown as CommandDeps
-    assert.equal(resolveSessionWorkspace(depsStaleCfg, makeCtx(validSessionDir)), validSessionDir)
+    assert.equal(resolveSessionWorkspace(depsStaleCfg, makeCtx(validSessionDir)), realpathSync(validSessionDir))
 
     // Both stale -> retains invalid candidate so downstream runner fails closed instead of using host cwd
     const bothStale = resolveSessionContext(depsStaleCfg, makeCtx(join(base, 'also-gone')))
@@ -185,6 +185,67 @@ test('runAgyOnce integration: actual spawn uses trailing-space cwd and fails clo
     assert.match(inlined, /safe content/)
     assert.match(inlined, /outside workspace boundary/)
     assert.doesNotMatch(inlined, /outside secret/)
+  } finally {
+    rmSync(base, { recursive: true, force: true })
+  }
+})
+
+test('symlink + ".." cwd canonicalizes physically so inlineFiles matches spawned cwd confinement', async () => {
+  const base = mkdtempSync(join(tmpdir(), 'agy-symlink-dotdot-'))
+  try {
+    // Physical layout:
+    //   base/real-parent/deep/dir
+    //   base/real-parent/real-inside.txt
+    //   base/lexical-parent/sub/link -> base/real-parent/deep/dir
+    //   base/lexical-parent/lexical-secret.txt
+    // Lexical path.resolve(".../lexical-parent/sub/link/../..") collapses to ".../lexical-parent",
+    // whereas OS chdir/realpath resolves to ".../real-parent".
+    const realParent = join(base, 'real-parent')
+    const deepDir = join(realParent, 'deep', 'dir')
+    const lexicalParent = join(base, 'lexical-parent')
+    const lexicalSub = join(lexicalParent, 'sub')
+    const linkPath = join(lexicalSub, 'link')
+    mkdirSync(deepDir, { recursive: true })
+    mkdirSync(lexicalSub, { recursive: true })
+    writeFileSync(join(realParent, 'real-inside.txt'), 'real workspace content', 'utf8')
+    writeFileSync(join(lexicalParent, 'lexical-secret.txt'), 'lexical parent secret', 'utf8')
+    symlinkSync(deepDir, linkPath)
+
+    const symlinkDotDotCwd = `${linkPath}/../..`
+    const canonicalRealParent = realpathSync(realParent)
+
+    // 1) resolveSpawnCwd returns the physical canonical directory
+    assert.deepEqual(resolveSpawnCwd(symlinkDotDotCwd, undefined), {
+      ok: true,
+      cwd: canonicalRealParent,
+    })
+
+    // 2) runAgyOnce spawns in canonicalRealParent and rejects files from lexicalParent
+    const fakeBin = createFakeAgyBinary(base)
+    const deps = {
+      cfg: () => ({ ...defaultConfig(), workspaceRoot: '', permissionMode: 'skip' as const, timeoutMs: 10_000 }),
+      bin: () => fakeBin,
+    }
+    const res = await runAgyOnce(deps, {
+      prompt: 'check confinement',
+      cwd: symlinkDotDotCwd,
+      readPaths: ['real-inside.txt', 'lexical-secret.txt', join(lexicalParent, 'lexical-secret.txt')],
+    })
+    assert.equal(res.ok, true, res.error)
+    const parsed = JSON.parse(res.text) as { cwd: string; prompt: string }
+    assert.equal(realpathSync(parsed.cwd), canonicalRealParent)
+    assert.match(parsed.prompt, /real workspace content/)
+    assert.doesNotMatch(parsed.prompt, /lexical parent secret/)
+
+    // 3) Direct inlineFiles() with raw symlink + ".." cwd also confines to physical realParent
+    const direct = await inlineFiles(
+      'direct',
+      ['real-inside.txt', 'lexical-secret.txt', join(lexicalParent, 'lexical-secret.txt')],
+      symlinkDotDotCwd,
+    )
+    assert.match(direct, /real workspace content/)
+    assert.doesNotMatch(direct, /lexical parent secret/)
+    assert.match(direct, /outside workspace boundary/)
   } finally {
     rmSync(base, { recursive: true, force: true })
   }

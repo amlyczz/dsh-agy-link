@@ -1,5 +1,5 @@
 // File-inlining, safe cwd resolution, and JSON-schema temp-file helpers used by the one-shot runner.
-import { statSync } from 'node:fs'
+import { realpathSync, statSync } from 'node:fs'
 import { mkdtemp, readFile, realpath, rm, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { isAbsolute, join, relative, resolve } from 'node:path'
@@ -50,10 +50,21 @@ export async function inlineFiles(
   cwd: string,
 ): Promise<string> {
   if (paths.length === 0) return prompt
-  const rootReal = await realpath(resolve(cwd)).catch(() => resolve(cwd))
+  let rootReal: string | null = null
+  try {
+    // Canonicalize cwd directly without lexical path.resolve() first so
+    // symlink + ".." segments resolve physically to match OS chdir/stat.
+    rootReal = await realpath(cwd)
+  } catch {
+    rootReal = null
+  }
   const sections: string[] = []
   for (const raw of paths) {
-    const candidate = isAbsolute(raw) ? resolve(raw) : resolve(cwd, raw)
+    if (rootReal === null) {
+      sections.push('--- file: ' + raw + ' (skipped: invalid workspace root - ' + raw + ') ---\n')
+      continue
+    }
+    const candidate = isAbsolute(raw) ? resolve(raw) : resolve(rootReal, raw)
     let note = ''
     let body = ''
     try {
@@ -97,14 +108,18 @@ export type DirectoryProbe =
   | { kind: 'error'; path: string; code?: string; message: string }
 
 type StatDirResult =
-  | 'dir'
+  | { dir: string }
   | 'not_dir'
   | { missing: 'ENOENT' | 'ENOTDIR' }
   | { error: { code?: string; message: string } }
 
 function statDirectory(target: string): StatDirResult {
   try {
-    return statSync(target).isDirectory() ? 'dir' : 'not_dir'
+    if (!statSync(target).isDirectory()) return 'not_dir'
+    // Canonicalize once via native OS realpath so spawn cwd and inlineFiles() agree on
+    // the physical directory (Node's JS realpathSync() lexically collapses ".." before
+    // resolving symlinks, whereas realpathSync.native() matches OS stat/chdir).
+    return { dir: realpathSync.native(target) }
   } catch (err) {
     const e = err as NodeJS.ErrnoException
     if (e.code === 'ENOENT' || e.code === 'ENOTDIR') return { missing: e.code }
@@ -113,22 +128,22 @@ function statDirectory(target: string): StatDirResult {
 }
 
 /**
- * Probe a workspace candidate using `statSync(...).isDirectory()`.
- * Preserves exact existing directory paths (including trailing spaces) and only
- * tries the trimmed path on ENOENT/ENOTDIR.
+ * Probe a workspace candidate using `statSync(...).isDirectory()` and canonicalize
+ * valid directories with `realpathSync()`. Preserves exact existing directory paths
+ * (including trailing spaces) and only tries the trimmed path on ENOENT/ENOTDIR.
  */
 export function probeDirectoryCandidate(raw: unknown): DirectoryProbe {
   if (typeof raw !== 'string' || raw.trim() === '') return { kind: 'absent' }
   const first = statDirectory(raw)
-  if (first === 'dir') return { kind: 'dir', path: raw }
   if (first === 'not_dir') return { kind: 'not_dir', path: raw }
+  if ('dir' in first) return { kind: 'dir', path: first.dir }
   if ('error' in first) return { kind: 'error', path: raw, ...first.error }
 
   const trimmed = raw.trim()
   if (trimmed !== raw) {
     const second = statDirectory(trimmed)
-    if (second === 'dir') return { kind: 'dir', path: trimmed }
     if (second === 'not_dir') return { kind: 'not_dir', path: trimmed }
+    if ('dir' in second) return { kind: 'dir', path: second.dir }
     if ('error' in second) return { kind: 'error', path: trimmed, ...second.error }
   }
   return { kind: 'missing', path: raw, code: first.missing }
@@ -176,9 +191,11 @@ export function resolveSpawnCwd(
 
 /**
  * Directory-aware candidate chain (e.g. `[cfg.workspaceRoot, session.header.cwd]`).
- * Returns the first valid directory, falling through only on absent or ENOENT/ENOTDIR.
- * If all non-empty candidates are missing, returns the first invalid candidate so
- * downstream callers fail closed instead of inheriting host `process.cwd()`.
+ * Returns the first valid canonical directory, falling through only on absent or ENOENT/ENOTDIR.
+ * Intentional fail-closed behavior: non-missing errors (such as a configured regular file or
+ * EACCES) terminate the chain immediately so misconfigurations surface instead of being masked
+ * by a later candidate. If all non-empty candidates are missing, returns the first invalid
+ * candidate so downstream callers fail closed instead of inheriting host `process.cwd()`.
  */
 export function resolveDirectoryChain(candidates: readonly unknown[]): string | undefined {
   let firstMissing: string | undefined
