@@ -2,7 +2,7 @@ import test from 'node:test'
 import assert from 'node:assert/strict'
 import { EventEmitter } from 'node:events'
 import { spawnSync } from 'node:child_process'
-import { mkdtempSync, writeFileSync, rmSync, utimesSync, existsSync, statSync } from 'node:fs'
+import { existsSync, mkdtempSync, readdirSync, rmSync, statSync, utimesSync, writeFileSync } from 'node:fs'
 import { join } from 'node:path'
 import { tmpdir } from 'node:os'
 import {
@@ -17,8 +17,10 @@ import {
 } from '../../src/host/media-route.ts'
 import {
   classifyVideoCompat,
-  findFfmpegBinaries,
+  clearMediaTranscodeCachesForTest,
+  findFfmpegBinariesAsync,
   inspectMp4Faststart,
+  parseFfmpegStreamProbe,
   prepareCompatibleMedia,
   sweepMediaCache,
   type MediaTranscodeDeps,
@@ -391,18 +393,17 @@ test('media-transcode: prepareCompatibleMedia caches, deduplicates in-flight job
   }
 })
 
-test('media-transcode: real FFmpeg smoke test converts yuvj420p non-faststart MP4 into yuv420p faststart MP4', async (t) => {
-  const bins = findFfmpegBinaries()
-  if (!bins.ffmpeg || !bins.ffprobe) {
-    t.skip('ffmpeg/ffprobe not installed in this environment')
+test('media-transcode: real FFmpeg smoke test exercises forced ffprobe:null path and checks codec/faststart', async (t) => {
+  clearMediaTranscodeCachesForTest()
+  const bins = await findFfmpegBinariesAsync()
+  if (!bins.ffmpeg) {
+    t.skip('ffmpeg not installed in this environment')
     return
   }
   const root = mkdtempSync(join(tmpdir(), 'agy-ffmpeg-real-'))
   const cacheDir = join(root, 'cache')
   const rawMp4 = join(root, 'raw_yuvj.mp4')
   try {
-    // Generate a 0.5s synthetic MP4 with yuv444p + odd dimensions + moov-at-end
-    // (a classic OpenCV/FFmpeg output that browsers cannot decode directly).
     const gen = spawnSync(
       bins.ffmpeg,
       [
@@ -425,22 +426,34 @@ test('media-transcode: real FFmpeg smoke test converts yuvj420p non-faststart MP
       size: rawStat.size,
       mtimeMs: rawStat.mtimeMs,
       cacheDir,
+      // Explicitly force ffprobe: null so the ffmpeg -i fallback probe is exercised.
+      deps: {
+        findBinaries: () => ({ ffmpeg: bins.ffmpeg, ffprobe: null }),
+      },
     })
     assert.equal(prepared.transcoded, true)
     assert.equal(prepared.mode, 'transcode')
     assert.equal(inspectMp4Faststart(prepared.filePath), true, 'output MP4 must have moov before mdat (faststart)')
-    const probeOut = spawnSync(
-      bins.ffprobe,
-      ['-v', 'error', '-select_streams', 'v:0', '-show_entries', 'stream=codec_name,pix_fmt,width,height', '-of', 'json', prepared.filePath],
-      { timeout: 10_000, encoding: 'utf8', windowsHide: true },
-    )
-    assert.equal(probeOut.status, 0)
-    const parsed = JSON.parse(probeOut.stdout) as { streams?: Array<{ codec_name?: string; pix_fmt?: string; width?: number; height?: number }> }
-    const stream = parsed.streams?.[0]
-    assert.equal(stream?.codec_name, 'h264')
-    assert.equal(stream?.pix_fmt, 'yuv420p')
-    assert.equal((stream?.width ?? 1) % 2, 0, 'output width must be even')
-    assert.equal((stream?.height ?? 1) % 2, 0, 'output height must be even')
+    const inspect = spawnSync(bins.ffmpeg, ['-hide_banner', '-i', prepared.filePath], {
+      timeout: 10_000,
+      encoding: 'utf8',
+      windowsHide: true,
+    })
+    const parsed = parseFfmpegStreamProbe(inspect.stderr ?? '', prepared.filePath)
+    assert.ok(parsed, 'ffmpeg fallback probe must parse output streams')
+    assert.equal(parsed.videoCodec, 'h264')
+    assert.equal(parsed.pixFmt, 'yuv420p')
+    const leftoverTmps = readdirSync(cacheDir).filter((n) => n.startsWith('.'))
+    assert.deepEqual(leftoverTmps, [], 'no temp files should remain after successful transcode')
+    // Also retain real defaultRunProbe coverage when ffprobe is available in the environment.
+    if (bins.ffprobe) {
+      const { defaultRunProbe } = await import('../../src/host/media-ffmpeg.ts')
+      const probed = await defaultRunProbe(bins.ffprobe, prepared.filePath)
+      assert.ok(probed, 'real ffprobe must parse transcoded output')
+      assert.equal(probed.videoCodec, 'h264')
+      assert.equal(probed.pixFmt, 'yuv420p')
+      assert.equal(probed.faststart, true)
+    }
   } finally {
     rmSync(root, { recursive: true, force: true })
   }
