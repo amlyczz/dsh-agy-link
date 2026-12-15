@@ -7,6 +7,7 @@ import { enhanceAudioLink } from './audio.ts';
 import { openLightbox, setLightboxSidebarOpener, showToast } from './lightbox.ts';
 import { hasRelevantMutation } from './mutation-filter.ts';
 import { injectStyles } from './styles.ts';
+import { localImageMatches, pickLocalImage } from './alt-span-match.ts';
 
 /**
  * Cached client context. `installImageEnhancer` receives it from `apply(ctx)` so
@@ -99,10 +100,10 @@ function sessionFileAddress(sessionId: string, filePath: string): string {
  */
 export function normalizeLocalPath(raw: string): string {
   let p = raw.trim()
-  if (p.startsWith('file://')) {
-    p = p.slice(7)
-    if (/^\/[A-Za-z]:/.test(p)) p = p.slice(1)
-  }
+  if (p.startsWith('file://')) p = p.slice(7)
+  // Windows drive paths may arrive with leading slashes even without file://
+  // (issue #369); POSIX absolute paths are untouched because they lack a drive.
+  p = p.replace(/^\/+([A-Za-z]:)/, '$1')
   const [pathPart] = p.split(/[?#]/)
   return decodePercent(pathPart ?? '').replace(/\\/g, '/').replace(/^(?:\.\/)+/, '')
 }
@@ -292,12 +293,7 @@ function enhanceAltSpans(): void {
     container.setAttribute(ALT_MD_ATTR, altFingerprint(mdText));
     if (!mdText) continue;
 
-    const imgMatches: Array<{ alt: string; target: string }> = [];
-    const re = /!\[(.*?)\]\((file:\/\/\/[^\s)]+|file:\/\/[^\s)]+|[A-Za-z]:[\\/][^\s)]+|\/home\/[^\s)]+|\/mnt\/[a-zA-Z]\/[^\s)]+|\\\\wsl\.localhost\\[^\s)]+)\)/g;
-    let m: RegExpExecArray | null;
-    while ((m = re.exec(mdText)) !== null) {
-      imgMatches.push({ alt: m[1] ?? '', target: m[2] ?? '' });
-    }
+    const imgMatches = localImageMatches(mdText);
     if (imgMatches.length === 0) {
       for (let j = 0; j < allSpans.length; j++) {
         const span = allSpans[j];
@@ -311,12 +307,14 @@ function enhanceAltSpans(): void {
       if (!span || span.dataset.agyEnhanced === 'true') continue;
       span.dataset.agyAltScanned = 'true';
 
-      const altText = (span.textContent ?? '').trim();
-      const match = imgMatches.find((im) => im.alt.trim() === altText) ?? imgMatches[j];
+      const rawAltText = (span.textContent ?? '').trim();
+      const match = pickLocalImage(imgMatches, rawAltText, j);
       if (!match) continue;
+      const altText = match.alt.trim() || rawAltText;
 
       span.dataset.agyEnhanced = 'true';
-      const mediaUrl = buildMediaUrl(match.target);
+      const target = normalizeLocalPath(match.target);
+      const mediaUrl = buildMediaUrl(target);
 
       const card = document.createElement('div');
       card.className = 'agy-image-card';
@@ -348,7 +346,7 @@ function enhanceAltSpans(): void {
 
       thumbWrap.onclick = (e) => {
         e.stopPropagation();
-        openLightbox(mediaUrl, altText || 'Image Preview', match.target);
+        openLightbox(mediaUrl, altText || 'Image Preview', target);
       };
 
       span.style.display = 'none';
