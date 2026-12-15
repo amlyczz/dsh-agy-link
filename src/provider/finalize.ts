@@ -28,6 +28,7 @@ import {
   isThirdPartyQuotaError,
   isTransientBurstRateLimit,
   looksLikeAiCreditsLow,
+  looksLikeGatewayAuthError,
   looksLikeHardRateLimit,
   looksLikeInvalidGeminiApiKey,
   looksLikePrepaidBalanceEmpty,
@@ -36,7 +37,8 @@ import {
   shouldMarkAuthRequired,
   type RawUsage,
 } from '../common/types.ts'
-import { effectiveFamilyQuota, isGeminiKeyAccountId, type ManagedAccount, type ModelFamily, type RouteTier } from '../common/pool-types.ts'
+import type { GatewayPoolLike } from '../common/gateway.ts'
+import { effectiveFamilyQuota, isGatewayAccountId, isGeminiKeyAccountId, type ManagedAccount, type ModelFamily, type RouteTier } from '../common/pool-types.ts'
 import type { AccountPoolManager } from '../host/pool.ts'
 import type { GeminiKeyPoolManager } from '../host/gemini-key-pool.ts'
 import { SENT_IMAGE_IDS_MAX } from '../common/media-types.ts'
@@ -74,6 +76,7 @@ export interface FinalizeInput {
   store: SessionStore
   pool?: AccountPoolManager
   geminiKeys?: GeminiKeyPoolManager
+  gateway?: GatewayPoolLike
   account?: ManagedAccount
   family: ModelFamily
   routeTier?: RouteTier
@@ -152,7 +155,9 @@ export async function finalizeAttempt(input: FinalizeInput): Promise<void> {
 
 function applySuccess(input: FinalizeInput): void {
   if (input.account) {
-    if (input.routeTier === 'gemini_api_key' || isGeminiKeyAccountId(input.account.id)) {
+    if (input.routeTier === 'llm_gateway' || isGatewayAccountId(input.account.id)) {
+      input.gateway?.recordSuccess()
+    } else if (input.routeTier === 'gemini_api_key' || isGeminiKeyAccountId(input.account.id)) {
       input.geminiKeys?.recordSuccess(input.account.id)
     } else if (input.routeTier === 'pool_credits') {
       input.pool?.recordCreditsSuccess?.(input.account.id)
@@ -224,6 +229,39 @@ function writeSuccessBinding(input: FinalizeInput): void {
 function applyFailure(input: FinalizeInput, failure: AttemptFailure): void {
   rotateOnFailure(input, failure)
   persistFailureBinding(input, failure)
+}
+
+function rotateGatewayOnFailure(input: FinalizeInput, failure: AttemptFailure): void {
+  const { gateway, outcome } = input
+  if (!gateway || outcome.aborted) return
+  const qf = input.quotaFailover
+  const resetMs = parseResetDurationMs(input.rawErrText) ?? parseResetDurationMs(failure.message)
+  const serverResetTime = qf?.resetTime ?? (resetMs && resetMs > 0 ? new Date(Date.now() + resetMs).toISOString() : undefined)
+  const authBad =
+    failure.code === Err.AUTH ||
+    looksLikeGatewayAuthError(input.rawErrText) ||
+    looksLikeGatewayAuthError(failure.message)
+  if (authBad) {
+    gateway.markAuthInvalid(failure.message || input.rawErrText || 'Gateway authentication failed')
+    return
+  }
+  const unrecog = parseModelNotRecognized(input.rawErrText) ?? parseModelNotRecognized(failure.message)
+  if (unrecog !== null || /model_not_found|no available channel for model/i.test(input.rawErrText + ' ' + failure.message)) {
+    gateway.recordModelUnsupported(unrecog ?? input.activeModel)
+    return
+  }
+  const transientBurst = !qf && isTransientBurstRateLimit(input.rawErrText)
+  const isQuotaOrRateLimit =
+    looksLikeHardRateLimit(input.rawErrText) ||
+    looksLikeHardRateLimit(failure.message) ||
+    looksLikePrepaidBalanceEmpty(input.rawErrText) ||
+    looksLikePrepaidBalanceEmpty(failure.message) ||
+    failure.code === Err.RATE_LIMIT ||
+    failure.code === Err.QUOTA ||
+    Boolean(qf)
+  if (!qf?.cooledInLive && !transientBurst && isQuotaOrRateLimit) {
+    gateway.recordFailure(failure.message || input.rawErrText, serverResetTime)
+  }
 }
 
 function rotateGeminiKeyOnFailure(input: FinalizeInput, failure: AttemptFailure): void {
@@ -304,14 +342,9 @@ function rotateCreditsOnFailure(input: FinalizeInput, failure: AttemptFailure): 
  */
 function rotateOnFailure(input: FinalizeInput, failure: AttemptFailure): void {
   const { account, pool, family, outcome } = input
-  if (account && (input.routeTier === 'gemini_api_key' || isGeminiKeyAccountId(account.id))) {
-    rotateGeminiKeyOnFailure(input, failure)
-    return
-  }
-  if (account && input.routeTier === 'pool_credits') {
-    rotateCreditsOnFailure(input, failure)
-    return
-  }
+  if (account && (input.routeTier === 'llm_gateway' || isGatewayAccountId(account.id))) { rotateGatewayOnFailure(input, failure); return }
+  if (account && (input.routeTier === 'gemini_api_key' || isGeminiKeyAccountId(account.id))) { rotateGeminiKeyOnFailure(input, failure); return }
+  if (account && input.routeTier === 'pool_credits') { rotateCreditsOnFailure(input, failure); return }
   // Cooldown is a costly local penalty (account leaves rotation): only
   // HARD server-issued signatures may trigger it. Soft signals (model
   // overloaded) shape the message above but never cool the account.

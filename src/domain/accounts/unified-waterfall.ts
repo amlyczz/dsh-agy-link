@@ -4,13 +4,16 @@
 // `credentialOrder` (skipping API Keys on non-Gemini models without silent
 // downgrade) and falls back to L2 AI Credits only after primary slots exhaust.
 import { resolveUnifiedCredentialOrder } from '../../common/credential-order.ts'
+import type { GatewayStateSnapshot, ResolvedGatewayConfig } from '../../common/gateway.ts'
 import type { AccountPoolData, ManagedAccount, ModelFamily } from '../../common/pool-types.ts'
 import {
+  isGatewayAccountId,
   isGeminiApiKeyCompatibleModel,
   type AuthMode,
   type PoolFallbackOrder,
   type PoolSelectionPolicy,
 } from '../../common/routing-types.ts'
+import { explainGatewayIneligibility, type GatewayIneligibilityReason } from '../gateway/selection.ts'
 import {
   isGeminiKeyEligible,
   isKeyAvoided,
@@ -59,6 +62,9 @@ export interface WaterfallRouteInput {
   }) | null
   keyPool?: StoredGeminiKeyPool
   keyCatalog?: readonly { id: string }[]
+  gatewayState?: GatewayStateSnapshot
+  gatewayConfig?: ResolvedGatewayConfig
+  gatewayCatalog?: readonly { id: string }[]
   family: ModelFamily
   model: string
   quotaModel?: string
@@ -88,12 +94,24 @@ export type WaterfallRouteDecision =
       bankedResetHints: BankedResetHint[]
     }
   | {
+      kind: 'selected'
+      tier: 'llm_gateway'
+      account: ManagedAccount
+      fallback: boolean
+      bankedResetHints: BankedResetHint[]
+    }
+  | {
       kind: 'unavailable'
       l1Reasons: Array<string | null>
       l2Reasons: CreditsIneligibilityReason[]
       l3Blocked: boolean
       l3SkippedIncompatibleModel: boolean
       l3Empty: boolean
+      gatewayBlocked?: boolean
+      gatewayNotConfigured?: boolean
+      gatewaySkippedIncompatibleModel?: boolean
+      gatewayAuthInvalid?: boolean
+      gatewayReason?: GatewayIneligibilityReason | null
       earliestUnblockMs: number | null
       resetCanUnblock: boolean
       bankedResetHints: BankedResetHint[]
@@ -187,24 +205,47 @@ export function resolveUnifiedManualRoute(
     return null
   }
 
+  const includeGateway = Boolean(
+    input.gatewayConfig?.configured
+    && (input.cfg.authMode === 'gateway_fallback' || (input.cfg.credentialOrder ?? []).some((t) => isGatewayAccountId(t.trim()))),
+  )
   const order = resolveUnifiedCredentialOrder(
     oauthAccounts.map((a) => a.id),
     keys.map((k) => k.id),
     input.cfg.credentialOrder,
+    includeGateway,
   )
   let sawOAuthAhead = false
+  let sawGatewayAhead = false
   for (const ref of order) {
+    if (ref.kind === 'gateway') {
+      sawGatewayAhead = true
+      if (explainGatewayIneligibility(input.gatewayState, input.gatewayConfig, input.model, now, input.avoidAccountIds, input.gatewayCatalog) === null) {
+        const gwAcc: ManagedAccount = {
+          id: 'llm_gateway',
+          alias: input.gatewayState?.alias || 'LLM Gateway',
+          dir: '',
+          enabled: true,
+          systemHome: false,
+          quotas: {},
+          cooldowns: {},
+          createdAt: 0,
+        }
+        return { kind: 'selected', tier: 'llm_gateway', account: gwAcc, fallback: sawOAuthAhead, bankedResetHints: hints }
+      }
+      continue
+    }
     if (ref.kind === 'oauth') {
       sawOAuthAhead = true
       const acc = oauthMap.get(ref.id)
       if (acc && isUnifiedOAuthEligible(input, acc, skip, quotaModel, now)) {
-        return { kind: 'selected', tier: 'pool_free', account: acc, fallback: false, bankedResetHints: hints }
+        return { kind: 'selected', tier: 'pool_free', account: acc, fallback: sawGatewayAhead, bankedResetHints: hints }
       }
       continue
     }
     const key = keyMap.get(ref.id)
     if (key && isKeyOk(key)) {
-      return { kind: 'selected', tier: 'gemini_api_key', key, fallback: sawOAuthAhead, bankedResetHints: hints }
+      return { kind: 'selected', tier: 'gemini_api_key', key, fallback: sawOAuthAhead || sawGatewayAhead, bankedResetHints: hints }
     }
   }
 

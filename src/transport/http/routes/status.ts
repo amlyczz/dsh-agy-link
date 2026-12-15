@@ -2,10 +2,13 @@ import type { HostServices } from '../../../host/services.ts'
 import { runRoute, sendJsonWithEtag, type RawRes, type RouteRegistrar } from '../respond.ts'
 import { sanitizeCatalogEntries } from '../../../host/models.ts'
 import { mergeCatalogWithQuotaModels, quotaCatalogForAccount } from '../../../domain/models/quota-catalog.ts'
-import { GEMINI_KEY_ACCOUNT_ID, geminiKeyAccountId, type ManagedAccount } from '../../../common/pool-types.ts'
+import { GEMINI_KEY_ACCOUNT_ID, geminiKeyAccountId, LLM_GATEWAY_ACCOUNT_ID, type ManagedAccount } from '../../../common/pool-types.ts'
+import { parseGatewayModelsList, resolveGatewayConfig } from '../../../common/gateway.ts'
 import { isGeminiApiKeyCompatibleModel } from '../../../common/routing-types.ts'
 import { maskHttpUrl, maskPoolProxyCredentials } from '../../../common/proxy-validate.ts'
 import { isOrchestratorModel } from '../../../common/orchestrator.ts'
+import { buildGatewayPublicView, defaultGatewayState } from '../../../domain/gateway/selection.ts'
+import { maskGatewayApiKey } from '../../../host/gateway-store.ts'
 import { hasGeminiApiKey, maskGeminiApiKey, readGeminiApiKey } from '../../../host/gemini-key-store.ts'
 import { buildGeminiKeyPoolView } from '../../../domain/keys/selection.ts'
 import { readGeminiKeyPoolSnapshot } from '../../../host/gemini-key-pool.ts'
@@ -77,12 +80,22 @@ function resolveStatusCatalogView(
   const allAccounts = typeof pool?.getAccounts === 'function' ? pool.getAccounts() : []
   const enabledPoolCount = allAccounts.filter((a) => a.enabled).length
   const hasEnabledKeys = services.geminiKeys ? services.geminiKeys.hasEnabledKey() : hasGeminiApiKey()
-  const isGeminiKeyMode = cfg.authMode === 'gemini_api_key' || (cfg.authMode === 'pool_fallback' && enabledPoolCount === 0 && hasEnabledKeys)
+  const gwCfg = services.gateway ? services.gateway.resolveConfig(cfg) : resolveGatewayConfig(cfg)
+  const isGatewayOnly = cfg.authMode === 'llm_gateway' || (cfg.authMode === 'gateway_fallback' && enabledPoolCount === 0 && gwCfg.configured)
+  const isGeminiKeyMode = !isGatewayOnly && (cfg.authMode === 'gemini_api_key' || (cfg.authMode === 'pool_fallback' && enabledPoolCount === 0 && hasEnabledKeys))
   const keyPoolSnapshot = isGeminiKeyMode ? (services.geminiKeys ? services.geminiKeys.getPublicView() : undefined) : undefined
   const activeKeyCatId = keyPoolSnapshot?.activeKeyId ?? keyPoolSnapshot?.resolvedActiveKeyId ?? keyPoolSnapshot?.keys.find((k) => k.enabled)?.id
   const keyCatalogAccountId = activeKeyCatId ? geminiKeyAccountId(activeKeyCatId) : GEMINI_KEY_ACCOUNT_ID
   let supportedModels: ReturnType<typeof catalog.getModelsForAccount>
-  if (isGeminiKeyMode) {
+  if (isGatewayOnly) {
+    const gwCat = typeof catalog.getAccountCatalog === 'function' ? catalog.getAccountCatalog(LLM_GATEWAY_ACCOUNT_ID) : undefined
+    const configuredIds = parseGatewayModelsList(gwCfg.models)
+    supportedModels = gwCat && gwCat.source === 'discovered' && gwCat.models.length > 0
+      ? gwCat.models
+      : configuredIds.length > 0
+        ? configuredIds.map((id) => ({ id, name: id, efforts: [] }))
+        : (catalog.get().models ?? [])
+  } else if (isGeminiKeyMode) {
     const keyCat = typeof catalog.getAccountCatalog === 'function'
       ? (catalog.getAccountCatalog(keyCatalogAccountId) ?? catalog.getAccountCatalog(GEMINI_KEY_ACCOUNT_ID))
       : undefined
@@ -98,14 +111,16 @@ function resolveStatusCatalogView(
   } else {
     supportedModels = catalog.getModelsForAccount(activeAcc, pool)
   }
-  const quotaScope = isGeminiKeyMode
+  const quotaScope = (isGeminiKeyMode || isGatewayOnly)
     ? []
     : (cfg.poolWideCatalog ? allAccounts : (activeAcc ? [activeAcc] : allAccounts.slice(0, 1)))
   const rawCatalogModels = selectableModels(supportedModels, quotaScope)
   const sanitizedCatalogModels = cfg.showOrchestration
     ? rawCatalogModels
     : rawCatalogModels.filter((m) => !isOrchestratorModel(m.id))
-  const activeCat = isGeminiKeyMode && typeof catalog.getAccountCatalog === 'function'
+  const activeCat = isGatewayOnly && typeof catalog.getAccountCatalog === 'function'
+    ? (catalog.getAccountCatalog(LLM_GATEWAY_ACCOUNT_ID) ?? cat)
+    : isGeminiKeyMode && typeof catalog.getAccountCatalog === 'function'
     ? (catalog.getAccountCatalog(keyCatalogAccountId) ?? catalog.getAccountCatalog(GEMINI_KEY_ACCOUNT_ID) ?? cat)
     : ((!cfg.poolWideCatalog && activeAcc && typeof catalog.getAccountCatalog === 'function')
         ? (catalog.getAccountCatalog(activeAcc.id) ?? cat)
@@ -140,6 +155,9 @@ function handleStatus(services: HostServices, req: unknown, res: unknown): void 
           : buildGeminiKeyPoolView(readGeminiKeyPoolSnapshot(), maskGeminiApiKey)
         const safeGeminiBaseUrl = cfg.geminiBaseUrl ? (maskHttpUrl(cfg.geminiBaseUrl) ?? cfg.geminiBaseUrl) : cfg.geminiBaseUrl
         const activeKeySummary = geminiKeyPool.keys.find((k) => k.id === (geminiKeyPool.activeKeyId ?? geminiKeyPool.resolvedActiveKeyId)) ?? geminiKeyPool.keys[0]
+        const llmGateway = services.gateway
+          ? services.gateway.getPublicView(cfg)
+          : buildGatewayPublicView(defaultGatewayState(), resolveGatewayConfig(cfg), maskGatewayApiKey)
         sendJsonWithEtag(req, res as RawRes, 200, {
           plugin: 'dsh-agy-link',
           bin: bin(),
@@ -163,6 +181,7 @@ function handleStatus(services: HostServices, req: unknown, res: unknown): void 
             baseUrl: safeGeminiBaseUrl,
           },
           geminiKeyPool,
+          llmGateway,
           permissionMode: cfg.permissionMode,
           sandbox: cfg.sandbox,
           agent: cfg.agent,

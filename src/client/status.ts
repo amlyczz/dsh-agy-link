@@ -4,7 +4,7 @@
 // no overlap guard, and let a slow stale response overwrite a newer one.
 
 import type { AccountPoolData } from '../common/pool-types.ts';
-import type { AuthMode, GeminiKeyPoolView, PoolFallbackOrder, PoolSelectionPolicy } from '../common/routing-types.ts';
+import type { AuthMode, GeminiKeyPoolView, LlmGatewaySummary, PoolFallbackOrder, PoolSelectionPolicy } from '../common/routing-types.ts';
 import type { WarmupStatusSnapshot } from '../common/warmup-types.ts';
 import { base, win, timedSignal, STATUS_TIMEOUT_MS } from './api.ts';
 import { useEffect, useRef, useState } from './react.ts';
@@ -33,6 +33,7 @@ export interface StatusPayload {
 	geminiBaseUrl?: string;
 	geminiApiKey?: { configured: boolean; masked: string; baseUrl: string };
 	geminiKeyPool?: GeminiKeyPoolView;
+	llmGateway?: LlmGatewaySummary;
 	permissionMode?: string;
 	sandbox?: boolean;
 	agent?: string;

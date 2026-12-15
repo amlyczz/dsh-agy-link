@@ -5,7 +5,7 @@
 // first-event hand-off are one concern, and they own the "give the slot back"
 // path for spawn failures.
 import { LlmError } from '@deepseek-ai/dsh-llm'
-import { isGeminiKeyAccountId } from '../common/pool-types.ts'
+import { isVirtualNonOAuthAccountId } from '../common/pool-types.ts'
 import { Err } from '../common/types.ts'
 import { ensureIsolatedKeychain } from '../runtime/agy/keychain.ts'
 import { startAgyProcess, type RunningProcess } from '../runtime/agy/process.ts'
@@ -46,7 +46,7 @@ function brief(s: string): string {
 function prepareIsolatedAccountHome(account: AttemptInput['account'], log?: (msg: string) => void): void {
   if (!account?.dir) return
   ensureIsolatedKeychain(account.dir)
-  if (!account.systemHome && !isGeminiKeyAccountId(account.id)) readAccountCredential(accountTokenFilePath(account, account.dir), log)
+  if (!account.systemHome && !isVirtualNonOAuthAccountId(account.id)) readAccountCredential(accountTokenFilePath(account, account.dir), log)
 }
 
 function stampAttemptBridgeEnv(env: NodeJS.ProcessEnv, input: AttemptInput): void {

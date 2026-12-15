@@ -247,6 +247,7 @@ export function buildAttemptDispatch(opts: {
     pool: deps.pool, runs: deps.runs, store: deps.store, log: deps.log,
     onParser: deps.onParser, onRun: deps.onRun,
     ...(deps.geminiKeys === undefined ? {} : { geminiKeys: deps.geminiKeys }),
+    ...(deps.gateway === undefined ? {} : { gateway: deps.gateway }),
     ...(deps.onAccountUsed === undefined ? {} : { onAccountUsed: deps.onAccountUsed }),
     ...(deps.ensureFreshToken === undefined ? {} : { ensureFreshToken: deps.ensureFreshToken }),
     clearInFlightPrompt: opts.clearInFlightPrompt,

@@ -10,7 +10,7 @@ import type { StatusPayload } from '../status.ts';
 import type { ShowToast } from '../ui/Toast.ts';
 import type { Translator } from './useTranslation.ts';
 import { accountDisplayAlias, type AliasTranslator } from '../sections/account-alias.ts';
-import type { GeminiKeySavePayload } from '../../common/routing-types.ts';
+import type { GeminiKeySavePayload, LlmGatewaySavePayload } from '../../common/routing-types.ts';
 
 export interface AccountsDeps {
 	status: StatusPayload | null;
@@ -42,6 +42,7 @@ export interface AccountActions {
 	setAccountCreditsOverride: (id: string, useG1Credits: boolean | null) => Promise<void>;
 	refreshAccountCredits: (id: string) => Promise<void>;
 	saveGeminiKey: (payload: GeminiKeySavePayload) => Promise<boolean>;
+	saveGateway: (payload: LlmGatewaySavePayload) => Promise<boolean>;
 }
 
 export function useAccounts(deps: AccountsDeps): AccountActions {
@@ -293,7 +294,7 @@ function quotaActions(
 function extrasActions(
 	deps: AccountsDeps,
 	actionFailed: () => void,
-): Pick<AccountActions, 'claimResetCard' | 'setAccountCreditsOverride' | 'refreshAccountCredits' | 'saveGeminiKey'> {
+): Pick<AccountActions, 'claimResetCard' | 'setAccountCreditsOverride' | 'refreshAccountCredits' | 'saveGeminiKey' | 'saveGateway'> {
 	const { refresh, showToast, setLoadingAction, t } = deps;
 
 	const claimResetCard = async (id: string, resetId: string): Promise<void> => {
@@ -371,5 +372,26 @@ function extrasActions(
 		}
 	};
 
-	return { claimResetCard, setAccountCreditsOverride, refreshAccountCredits, saveGeminiKey };
+	const saveGateway = async (payload: LlmGatewaySavePayload): Promise<boolean> => {
+		setLoadingAction('config:gateway');
+		try {
+			const res = await postJson('/plugins/agy-link/config/gateway', payload as Record<string, unknown>);
+			if (res === null || res?.ok === false) {
+				showToast(typeof res?.error === 'string' && res.error ? res.error : t('api.genericError'), 'error');
+				return false;
+			}
+			await refresh();
+			const msg = payload.action === 'clear-cooldown'
+				? t('gateway.cooldownCleared')
+				: payload.action === 'clear'
+					? t('gateway.cleared')
+					: t('gateway.saved');
+			showToast(msg, 'success');
+			return true;
+		} finally {
+			setLoadingAction(null);
+		}
+	};
+
+	return { claimResetCard, setAccountCreditsOverride, refreshAccountCredits, saveGeminiKey, saveGateway };
 }

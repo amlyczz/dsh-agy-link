@@ -19,7 +19,7 @@ import { supportsSshIsolation } from '../../runtime/agy/env.ts'
 import { buildAgyEnv } from '../../runtime/net/account-env.ts'
 import { prepareOrchestratorSettingsForAcp } from './orchestrator-prep.ts'
 import { createAttemptRecorder, type AttemptDeps, type AttemptInput, type AttemptSlot } from '../../provider/attempt.ts'
-import { isGeminiKeyAccountId } from '../../common/pool-types.ts'
+import { isVirtualNonOAuthAccountId } from '../../common/pool-types.ts'
 import { createLiveQuotaController, reportDirectToolQuota } from '../../provider/quota-failover.ts'
 import { SubagentTracker } from '../subagent/tracker.ts'
 import { beginOrchestrationTurn, instrumentTurn } from '../orchestration/instrument.ts'
@@ -83,7 +83,7 @@ async function runAcpPrompt(opts: {
   let releaseHoldPin: (() => void) | undefined
   const quotaCtrl = createLiveQuotaController({
     pool: deps.pool,
-    geminiKeys: deps.geminiKeys,
+    geminiKeys: deps.geminiKeys, ...(deps.gateway === undefined ? {} : { gateway: deps.gateway }),
     account,
     inputFamily: input.family,
     routeTier: input.routeTier,
@@ -410,7 +410,7 @@ export async function runAcpAttempt(
   }
   if (account && account.dir) {
     ensureIsolatedKeychain(account.dir)
-    if (!account.systemHome && !isGeminiKeyAccountId(account.id)) readAccountCredential(accountTokenFilePath(account, account.dir), deps.log)
+    if (!account.systemHome && !isVirtualNonOAuthAccountId(account.id)) readAccountCredential(accountTokenFilePath(account, account.dir), deps.log)
   }
   const env = buildAgyEnv({
     ...(account === undefined ? {} : { account }),
@@ -445,7 +445,7 @@ export async function runAcpAttempt(
     agyVer = await raceAbort(deps.resolveAgyVersion(), input.signal, 'aborted').catch(() => null)
   }
   const usesSharedSlot =
-    !isGeminiKeyAccountId(account?.id)
+    !isVirtualNonOAuthAccountId(account?.id)
     && process.platform === 'win32'
     && !(account?.dir && !account.systemHome && supportsSshIsolation(agyVer))
   // Gate 2 allows one self-heal on wrong-account mismatch, plus one retry after pre-stream auth refresh.
@@ -465,7 +465,7 @@ export async function runAcpAttempt(
         ...(procAddDirs.length > 0 ? { addDirs: procAddDirs } : {}),
         preemptAutoUpdate: cfg.suppressAgyAutoUpdate,
         ...(account?.email ? { expectedEmail: account.email } : {}),
-        ...(account?.dir && !account.systemHome && !isGeminiKeyAccountId(account.id) ? { expectedIsolated: true } : {}),
+        ...(account?.dir && !account.systemHome && !isVirtualNonOAuthAccountId(account.id) ? { expectedIsolated: true } : {}),
         ...(settingsTag === undefined ? {} : { settingsTag }),
         usesSharedSlot,
       })

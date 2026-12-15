@@ -454,6 +454,14 @@ export interface PluginConfig {
   credentialOrder: readonly string[]
   /** Optional `GOOGLE_GEMINI_BASE_URL` used when `authMode === 'gemini_api_key'` or on L3 fallback. */
   geminiBaseUrl: string
+  /** Optional `AGY_LLM_GATEWAY_URL` override (empty = inherit `process.env.AGY_LLM_GATEWAY_URL`). */
+  gatewayUrl: string
+  /** Optional `AGY_LLM_GATEWAY_WIRE_PROTOCOL` override (e.g. `openai`, `anthropic`, `gemini`). */
+  gatewayWireProtocol: string
+  /** Optional comma-separated `AGY_LLM_GATEWAY_MODELS` override. */
+  gatewayModels: string
+  /** Optional `AGY_LLM_GATEWAY_PROXY_URL` override dedicated to gateway traffic. */
+  gatewayProxyUrl: string
 }
 
 // The offline/signed-out lineup lives in `common/model-lineup.ts` — the single

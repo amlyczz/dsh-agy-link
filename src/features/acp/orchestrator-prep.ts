@@ -6,11 +6,11 @@
 // caller must fall back to the CLI path (where `--settings` is passed inline).
 import { existsSync, readFileSync } from 'node:fs'
 import type { PluginConfig } from '../../common/types.ts'
-import { isGeminiKeyAccountId, type RouteTier } from '../../common/routing-types.ts'
+import { isGatewayAccountId, isGeminiKeyAccountId, type RouteTier } from '../../common/routing-types.ts'
 import { buildOrchestratorSettingsObject, isOrchestratorModel } from '../../common/orchestrator.ts'
 import { resolveModelSlug } from '../../domain/models/parse.ts'
 import { agySettingsFilePath, syncAccountSettingsFileAt } from '../../runtime/agy/settings-sync.ts'
-import { accountHome, readGeminiKeyFingerprint, resolveProxy, type AccountEnvRef } from '../../runtime/net/account-env.ts'
+import { accountHome, readGatewayFingerprint, readGeminiKeyFingerprint, resolveProxy, type AccountEnvRef } from '../../runtime/net/account-env.ts'
 
 export type OrchestratorPrep =
   | { ok: true; settingsTag?: string }
@@ -39,6 +39,10 @@ export function prepareOrchestratorSettingsForAcp(input: {
   skipOrchestrator?: boolean
   log?: (msg: string) => void
 }): OrchestratorPrep {
+  if (isGatewayAccountId(input.account?.id)) {
+    const fp = readGatewayFingerprint(input.cfg) ?? 'default'
+    return { ok: true, settingsTag: `gw:${fp}` }
+  }
   if (isGeminiKeyAccountId(input.account?.id)) {
     const fp = readGeminiKeyFingerprint(input.account?.id, input.cfg.geminiBaseUrl, resolveProxy(input.account, input.cfg) ?? '') ?? 'default'
     return { ok: true, settingsTag: `gkey:${fp}` }

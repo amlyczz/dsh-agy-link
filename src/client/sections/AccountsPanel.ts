@@ -9,7 +9,7 @@ import { resolveAccountVerificationUrl } from '../../common/action-url.ts';
 import { accountHasFamilyAccess, buildAccountModelRows, type AccountModelDisplayItem } from '../../common/account-models.ts';
 import { resolveUnifiedCredentialOrder } from '../../common/credential-order.ts';
 import { accountHasArgon, argonSharesGoogleGroup, type AccountPlanTier, type AccountPoolData, type ManagedAccount } from '../../common/pool-types.ts';
-import type { AuthMode, GeminiKeySavePayload, GeminiKeySummary, PoolSelectionPolicy } from '../../common/routing-types.ts';
+import type { AuthMode, GeminiKeySavePayload, GeminiKeySummary, LlmGatewaySavePayload, LlmGatewaySummary, PoolSelectionPolicy } from '../../common/routing-types.ts';
 import { renderDuplicateBadge } from './duplicate-badge.ts';
 import { resolveFamilyActiveIds, resolveFamilyPinnedIds } from './active-account-ids.ts';
 import { accountDisplayAlias as aliasOf, type AliasTranslator } from './account-alias.ts';
@@ -41,6 +41,7 @@ import {
 	type AccountsPanelHandlers,
 } from './AccountCardParts.ts';
 import { GeminiKeyCard } from './GeminiKeyCard.ts';
+import { GatewayCard } from './GatewayCard.ts';
 
 export type { AccountsPanelHandlers };
 
@@ -68,6 +69,7 @@ export interface AccountsPanelProps {
 	optimisticActiveId?: string | null;
 	optimisticActiveByFamily?: Partial<Record<QuotaFamily, string>>;
 	geminiKeys?: readonly GeminiKeySummary[];
+	llmGateway?: LlmGatewaySummary;
 	activeGeminiKeyId?: string;
 	pinnedGeminiKeyId?: string;
 	geminiKeyManualPinAt?: number;
@@ -255,15 +257,21 @@ export function AccountsPanel(props: AccountsPanelProps): unknown {
 	}
 	const hasReadyOAuth = accounts.some((a) => a.enabled && accountAuthState(a) === 'healthy' && !isFamilyCooling(a, 'google', now, props.lowQuotaCooldown !== false));
 	const unifiedTotal = unified.length;
-	const isOAuthInactive = authMode === 'gemini_api_key';
-	const isKeyInactive = authMode === undefined || authMode === 'google_pool';
+	const isOAuthInactive = authMode === 'gemini_api_key' || authMode === 'llm_gateway';
+	const isKeyInactive = authMode === undefined || authMode === 'google_pool' || authMode === 'llm_gateway';
+	const showGatewayCard = Boolean(props.llmGateway && (props.llmGateway.configured || authMode === 'llm_gateway' || authMode === 'gateway_fallback'));
+	const gwInactive = authMode !== 'llm_gateway' && authMode !== 'gateway_fallback';
+	const saveGw = (payload: LlmGatewaySavePayload): Promise<unknown> => (handlers.saveGateway ? handlers.saveGateway(payload) : Promise.resolve(false));
+	const gatewayCardNode = showGatewayCard && props.llmGateway
+		? h(GatewayCard, { key: 'llm_gateway', t, gateway: props.llmGateway, isPrimaryTier: authMode === 'llm_gateway' || authMode === 'gateway_fallback', inactiveInStrategy: gwInactive, busy: loadingAction === 'config:gateway', onSave: saveGw })
+		: null;
 	const keyBusy = loadingAction === 'config:geminiKey';
 	const reorderBusy = loadingAction === 'pool:reorder';
 	const saveKey = (payload: GeminiKeySavePayload): Promise<unknown> =>
 		handlers.saveGeminiKey ? handlers.saveGeminiKey(payload) : Promise.resolve(false);
 	const moveKey = handlers.moveCredential;
 
-	return h('div', { className: 'agy-account-grid' }, ...unified.map((ref, unifiedIndex) => {
+	return h('div', { className: 'agy-account-grid' }, gatewayCardNode, ...unified.map((ref, unifiedIndex) => {
 		if (ref.kind === 'gemini_key') {
 			const entry = keyMap.get(ref.id);
 			if (!entry) return null;

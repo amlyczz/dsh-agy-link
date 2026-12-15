@@ -134,7 +134,8 @@ export function renderRoutingScheduleRows(p: RoutingScheduleRowsProps): unknown[
 	const { t, status, curMode, loadingAction, setCfg, showToast, onOpenAddApiKey, onSaveGeminiKey } = p;
 	const geminiKeys = status.geminiKeyPool?.keys ?? [];
 	const hasAnyKey = geminiKeys.length > 0 || Boolean(status.geminiApiKey?.configured);
-	const showGlobalBase = hasAnyKey || curMode !== 'google_pool';
+	const hasGateway = Boolean(status.llmGateway?.configured);
+	const showGlobalBase = hasAnyKey || curMode === 'pool_fallback' || curMode === 'gemini_api_key';
 	return [
 		h(Row, {
 			key: 'authMode',
@@ -155,11 +156,22 @@ export function renderRoutingScheduleRows(p: RoutingScheduleRowsProps): unknown[
 				},
 				options: [
 					{ value: 'google_pool', label: t('authMode.googlePool') },
+					{ value: 'gateway_fallback', label: t('authMode.gatewayFallback') },
+					{ value: 'llm_gateway', label: t('authMode.llmGateway') },
 					{ value: 'pool_fallback', label: t('authMode.poolFallback') },
 					{ value: 'gemini_api_key', label: t('authMode.geminiKey') },
 				],
 			}),
 		}),
+		((curMode === 'llm_gateway' || curMode === 'gateway_fallback') && !hasGateway) ? h('div', {
+			key: 'gateway-no-url-hint',
+			style: {
+				display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: '8px', flexWrap: 'wrap',
+				padding: '6px 9px', borderRadius: '6px',
+				background: 'var(--agy-warn-bg)', color: 'var(--agy-warn-text)',
+				border: '1px solid var(--agy-warn-border)', fontSize: '11.5px', fontWeight: 600,
+			},
+		}, h('span', null, t('authMode.gatewayNoUrlHint'))) : null,
 		(curMode === 'pool_fallback' && !hasAnyKey) ? h('div', {
 			key: 'pool-fallback-no-key-hint',
 			style: {
@@ -175,7 +187,7 @@ export function renderRoutingScheduleRows(p: RoutingScheduleRowsProps): unknown[
 				onClick: onOpenAddApiKey,
 			}, uiIcon('plus', 11), ` ${t('geminiKey.addBtn')}`) : null,
 		) : null,
-		...(curMode !== 'gemini_api_key' ? [
+		...(curMode !== 'gemini_api_key' && curMode !== 'llm_gateway' ? [
 			...renderPolicyAndFallbackRows(p),
 			renderBoolConfigRow({
 				t,

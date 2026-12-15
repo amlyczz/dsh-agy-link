@@ -27,6 +27,19 @@ function formatFallbackNotes(
     if (coolingCredits > 0) sub.push(`${coolingCredits} AI Credits cooling`)
     parts.push(`AI Credits fallback unavailable (${sub.join(', ')})`)
   }
+  if (cfg.authMode === 'gateway_fallback' && decision.gatewayBlocked) {
+    if (decision.gatewayNotConfigured) {
+      parts.push('LLM Gateway is not configured (set AGY_LLM_GATEWAY_URL or configure in settings)')
+    } else if (decision.gatewaySkippedIncompatibleModel) {
+      parts.push(`LLM Gateway skipped: model "${model}" is not enabled on the gateway`)
+    } else if (decision.gatewayAuthInvalid) {
+      parts.push('LLM Gateway authentication failed (check AGY_LLM_GATEWAY_API_KEY)')
+    } else if (decision.gatewayReason === 'disabled') {
+      parts.push('LLM Gateway is disabled')
+    } else {
+      parts.push('LLM Gateway is currently cooling down')
+    }
+  }
   if (cfg.authMode === 'pool_fallback') {
     if (decision.l3SkippedIncompatibleModel) {
       parts.push(`Gemini API Key fallback skipped: model "${model}" is not Gemini-compatible (no silent downgrade)`)
@@ -37,6 +50,46 @@ function formatFallbackNotes(
     }
   }
   return parts.length > 0 ? ` ${parts.join('. ')}.` : ''
+}
+
+export function buildGatewayOnlyUnavailableError(
+  model: string,
+  decision: UnavailableDecision,
+  waitCapMs: number,
+): LlmError {
+  if (decision.gatewayNotConfigured) {
+    return new LlmError(
+      'LLM Gateway mode is enabled, but AGY_LLM_GATEWAY_URL is not configured. Export AGY_LLM_GATEWAY_URL (and AGY_LLM_GATEWAY_API_KEY) or configure the gateway in the console.',
+      Err.AUTH,
+    )
+  }
+  if (decision.gatewaySkippedIncompatibleModel) {
+    return new LlmError(
+      `Model "${model}" is not available on the configured LLM Gateway. Add it to AGY_LLM_GATEWAY_MODELS, switch to Gateway + Google Fallback mode, or choose a supported model.`,
+      Err.AGY_ERROR,
+    )
+  }
+  if (decision.gatewayAuthInvalid) {
+    return new LlmError(
+      'LLM Gateway authentication failed (invalid or missing API key). Update AGY_LLM_GATEWAY_API_KEY or configure the gateway key in the console.',
+      Err.AUTH,
+    )
+  }
+  if (decision.gatewayReason === 'disabled') {
+    return new LlmError(
+      'LLM Gateway is disabled. Enable it in the console or switch authMode.',
+      Err.AGY_ERROR,
+    )
+  }
+  const countdown = decision.earliestUnblockMs
+  const waitStr = countdown !== null && countdown > 0 ? ` (reset in ${Math.ceil(countdown / 1000)}s)` : ''
+  const capHint = waitCapMs > 0 && countdown !== null && countdown > waitCapMs
+    ? ` The reset is beyond the ${Math.ceil(waitCapMs / 1000)}s wait cap (poolResetWaitMs); raise the cap or clear gateway cooldown in the console.`
+    : ''
+  return new LlmError(
+    `LLM Gateway is currently cooling down${waitStr}. Wait for reset, clear gateway cooldown in the console, or switch to Gateway + Google Fallback mode.${capHint}`,
+    Err.AGY_ERROR,
+  )
 }
 
 export function buildKeyOnlyUnavailableError(

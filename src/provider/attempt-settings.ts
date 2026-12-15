@@ -42,7 +42,7 @@ export function resolveEffectiveAgySettings(
   }
   const wantG1 = input.routeTier === 'pool_credits'
     ? true
-    : input.routeTier === 'pool_free' || input.routeTier === 'gemini_api_key'
+    : input.routeTier === 'pool_free' || input.routeTier === 'gemini_api_key' || input.routeTier === 'llm_gateway'
       ? false
       : effectiveUseG1CreditsFor(input.cfg, input.account)
   if (wantG1) {
@@ -75,7 +75,7 @@ export function orchestratorSettingsCoveredByAcp(
     && buildOrchestratorSettingsObject(input.cfg) !== undefined
   const wantG1 = input.routeTier === 'pool_credits'
     ? true
-    : input.routeTier === 'pool_free' || input.routeTier === 'gemini_api_key'
+    : input.routeTier === 'pool_free' || input.routeTier === 'gemini_api_key' || input.routeTier === 'llm_gateway'
       ? false
       : effectiveUseG1CreditsFor(input.cfg, input.account)
   const hasG1 = wantG1 || input.account?.useG1Credits === false || (input.routeTier === 'pool_free' && effectiveUseG1CreditsFor(input.cfg, input.account))

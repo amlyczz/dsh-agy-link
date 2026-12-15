@@ -142,7 +142,7 @@ export function isModelScopedQuotaFailure(text?: string): boolean {
 export function looksLikeHardRateLimit(text?: string): boolean {
   if (!text) return false
   if (looksLikeAiCreditsLow(text)) return true
-  return /RESOURCE_EXHAUSTED|\bQUOTA_EXHAUSTED\b|"?code"?\s*[:=]\s*429\b|"?status"?\s*[:=]\s*429\b|HTTP(?:\/[\d.]+)?[ :]?429\b|too many requests|individual quota reached|quota (?:exceeded|reached|exhausted|limit)|rate[ -]?limit(?:ed)? (?:exceeded|reached|hit)?|exceeded (?:your |the )?quota|has been exhausted|exhausted your (?:quota|capacity)|out of quota|check quota|insufficient quota|usage limit reached/i.test(
+  return /RESOURCE_EXHAUSTED|\bQUOTA_EXHAUSTED\b|"?code"?\s*[:=]\s*429\b|\(code 429\)|\bError code:\s*429\b|"?status"?\s*[:=]\s*429\b|HTTP(?:\/[\d.]+)?[ :]?429\b|too many requests|individual quota reached|quota (?:exceeded|reached|exhausted|limit)|insufficient(?:_user)?_quota|quota_not_enough|concurrency\/rpm cap reached|\brpm cap reached\b|rate[ -]?limit(?:ed)? (?:exceeded|reached|hit)?|exceeded (?:your |the )?(?:current )?quota|has been exhausted|exhausted your (?:quota|capacity)|out of quota|check quota|insufficient quota|usage limit reached|budget exceeded|额度不足|余额不足|额度已用尽/i.test(
     text,
   )
 }
@@ -151,6 +151,13 @@ export function looksLikeHardRateLimit(text?: string): boolean {
 export function looksLikeInvalidGeminiApiKey(text?: string): boolean {
   if (!text) return false
   return /\bAPI_KEY_INVALID\b|api key not valid|invalid api key|api key expired|api_key_invalid|invalid_api_key/i.test(text)
+}
+
+/** Missing, invalid, or rejected API key / auth header from an LLM Gateway (`AGY_LLM_GATEWAY_*`). */
+export function looksLikeGatewayAuthError(text?: string): boolean {
+  if (!text) return false
+  return looksLikeInvalidGeminiApiKey(text)
+    || /missing authorization header|please provide your api key|incorrect api key|invalid (?:access )?token|\(code 401\)|\bError code:\s*401\b|HTTP(?:\/[\d.]+)?[ :]?401\b|\bunauthorized\b/i.test(text)
 }
 
 /**

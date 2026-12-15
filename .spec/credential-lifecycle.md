@@ -131,3 +131,11 @@
 - **密钥隔离落盘**：明文密钥通过 `writeGeminiApiKey()` 原子写入 `stateDir()/gemini-api-key.secret`（权限 `0o600`），与 `settings.json` / `runtime-overrides.json` 及各 OAuth 账号目录完全隔离；HTTP `/status`、`/config/gemini-key`、`/agy gemini-key` 等所有出站响应仅允许暴露 `{ configured, masked, baseUrl }`，**严禁**回显原始密钥。
 - **专属 HOME 与环境变量注入**：`ensureGeminiKeyHome()` 在 `stateDir()/gemini-key-home/.gemini/antigravity-cli/settings.json` 原地维护 `"modelProvider": "gemini"`；仅当 `cfg.authMode === 'gemini_api_key'` 且密钥存在时，`buildAgyEnv()` 注入 `GEMINI_API_KEY`（及非空 `cfg.geminiBaseUrl` 对应的 `GOOGLE_GEMINI_BASE_URL`）。
 - **调度与槽位绕过**：`selectSessionAccount()` 在 `gemini_api_key` 模式下直选 `buildGeminiKeyAccount()`（`GEMINI_KEY_ACCOUNT_ID`，缺失密钥即抛 `Err.AUTH`），所有 `isGeminiKeyAccountId(id)` 路径均跳过 Windows 凭据槽、`ensureFreshToken` 与 OAuth 令牌校验。锚点：`test/host/gemini-key-mode.test.ts`。
+
+## 7. 内部 LLM 中转站与混合回退模式（`authMode: 'llm_gateway' | 'gateway_fallback'`）
+
+- **零配置环境变量继承与可选面板覆写**：`resolveGatewayConfig()`（`src/common/gateway.ts`）合并面板配置（`gatewayUrl` / `gatewayWireProtocol` / `gatewayModels` / `gatewayProxyUrl` + `0o600` 密钥文件 `<stateDir>/gateway-api-key.secret`）与宿主环境变量 `AGY_LLM_GATEWAY_*`（完整覆盖 13 个 `agy` 识别的网关变量）。当宿主环境导出 `AGY_LLM_GATEWAY_URL` 且未显式指定 `authMode` 时，`resolveConfig()` 自动默认 `gateway_fallback`（中转站优先、额度耗尽自动回退 Google OAuth）。
+- **中转站 ↔ Google OAuth 双向环境隔离**：
+  - 路由至 `llm_gateway` 虚拟账号（`LLM_GATEWAY_ACCOUNT_ID`）时：使用独立 `<stateDir>/gateway-home`，注入全部 `AGY_LLM_GATEWAY_*`，剥离 `GEMINI_API_KEY` / `GOOGLE_GEMINI_BASE_URL`，且**不**继承 Google 专用全局 `proxyUrl`（除非显式设置 `gatewayProxyUrl` / `AGY_LLM_GATEWAY_PROXY_URL`），避免内网中转站被外网代理劫持；全链路跳过 Windows 凭据槽、`ensureFreshToken`、Google OAuth 续期与 `/usage` 轮询。
+  - 路由至 Google OAuth / Gemini API Key / 配额探针 / 交互登录（`AuthHelper`）时：`stripGatewayEnv()` 剥离全部 `AGY_LLM_GATEWAY_*`；若未配置显式 `cloudCodeUrl` 且继承的 `CLOUD_CODE_URL` 与网关地址同源，则同步剥离 `CLOUD_CODE_URL`（独立 `CLOUD_CODE_URL` 的 issue #265 语义保持不变），确保 shell 导出网关变量时仍可直接走 Google Auth。
+- **混合回退与冷却自愈**：`gateway_fallback` 模式下优先走 `llm_gateway`；遇到中转站 429 / 限流 / 余额不足（`looksLikeHardRateLimit` / `looksLikePrepaidBalanceEmpty`）、鉴权失败（`looksLikeGatewayAuthError`）或模型不在 `AGY_LLM_GATEWAY_MODELS` 白名单/被拒时，`LlmGatewayManager` 写入冷却或标记模型不支持，瀑布流自动切入 Google OAuth 号池（及可选 AI Credits / Gemini Key），冷却期满或手动清除后自动切回中转站。锚点：`test/host/llm-gateway-mode.test.ts`。

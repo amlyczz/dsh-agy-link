@@ -32,7 +32,9 @@ export function asWarmupWindows(v: unknown): WarmupWindowMode | undefined {
 export function asAuthMode(v: unknown): AuthMode | undefined {
   if (typeof v !== 'string') return undefined
   const s = v.trim().toLowerCase()
-  return s === 'google_pool' || s === 'pool_fallback' || s === 'gemini_api_key' ? s : undefined
+  return s === 'google_pool' || s === 'pool_fallback' || s === 'gemini_api_key' || s === 'llm_gateway' || s === 'gateway_fallback'
+    ? s
+    : undefined
 }
 
 export function asPoolFallbackOrder(v: unknown): PoolFallbackOrder | undefined {
@@ -62,4 +64,10 @@ export function asGeminiBaseUrl(v: unknown): string | undefined {
   if (typeof v !== 'string') return undefined
   const t = v.trim()
   return validateHttpBaseUrl(t, 'geminiBaseUrl') === null ? t : undefined
+}
+
+export function asGatewayUrl(v: unknown): string | undefined {
+  if (typeof v !== 'string') return undefined
+  const t = v.trim()
+  return validateHttpBaseUrl(t, 'gatewayUrl') === null ? t : undefined
 }

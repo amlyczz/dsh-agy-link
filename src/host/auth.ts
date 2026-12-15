@@ -3,6 +3,7 @@
 // waits on stdin for the pasted authorization code; we surface the URL to
 // the client panel and pipe the code back. We never read, write, copy, or
 // move the OAuth token file itself — the official binary owns credentials.
+import { stripGatewayEnv } from '../common/gateway.ts'
 import { extractAuthUrl, looksLikeAuthFailure } from '../common/types.ts'
 import { consoleOutputEncoding, makeLineDecoder } from '../runtime/agy/console.ts'
 import { openBrowser } from './oauth.ts'
@@ -69,7 +70,7 @@ export class AuthHelper {
     const runner = async () => {
       let value: boolean | null = null
       try {
-        const env = homeDir ? { ...process.env, HOME: homeDir } : process.env
+        const env = stripGatewayEnv(homeDir ? { ...process.env, HOME: homeDir } : { ...process.env })
         const out = await probeProcess(bin, ['models'], 15_000, undefined, env, this.preemptAutoUpdate())
         const tail = out.stderrTail + '\n' + out.stdout.slice(0, 2000)
         if (out.code === 0 && !looksLikeAuthFailure(out.stdout)) value = true
@@ -104,11 +105,11 @@ export class AuthHelper {
     this.cancel();
     this.capturedUrl = null;
     if (homeDir) ensureIsolatedKeychain(homeDir)
-    const env = {
+    const env = stripGatewayEnv({
       ...process.env,
       ...(homeDir ? isolatedHomeEnv(homeDir) : {}),
       ...proxyEnvFor(proxyUrl || detectSystemProxy()),
-    }
+    })
     const proc = startAgyProcess({
       bin,
       args: ['-p', 'ping', '--output-format', 'stream-json', '--print-timeout', '4m'],

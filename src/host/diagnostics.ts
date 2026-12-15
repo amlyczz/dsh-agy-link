@@ -109,6 +109,12 @@ export function writeDoctorReport(deps: DoctorDeps): string {
   if (typeof cfgDump.geminiBaseUrl === 'string' && cfgDump.geminiBaseUrl !== '') {
     cfgDump.geminiBaseUrl = redactLine(maskHttpUrl(cfgDump.geminiBaseUrl as string) ?? '')
   }
+  if (typeof cfgDump.gatewayUrl === 'string' && cfgDump.gatewayUrl !== '') {
+    cfgDump.gatewayUrl = redactLine(maskHttpUrl(cfgDump.gatewayUrl as string) ?? '')
+  }
+  if (typeof cfgDump.gatewayProxyUrl === 'string' && cfgDump.gatewayProxyUrl !== '') {
+    cfgDump.gatewayProxyUrl = redactProxyUrl(cfgDump.gatewayProxyUrl as string)
+  }
   if (typeof cfgDump.agySettings === 'string' && cfgDump.agySettings !== '') {
     cfgDump.agySettings = redactLine(cfgDump.agySettings)
   }

@@ -5,6 +5,7 @@
 // AgyAdapterDeps } from '.../adapter.ts'` keeps working for hosts and tests.
 import type { AgyGenerateOptions, BridgeLease } from '../common/protocol.ts'
 import type { BackgroundTurnObserver } from '../common/background-types.ts'
+import type { GatewayPoolLike } from '../common/gateway.ts'
 import type { ManagedAccount } from '../common/pool-types.ts'
 import type { PluginConfig } from '../common/types.ts'
 import type { ModelCatalog } from '../host/models.ts'
@@ -31,6 +32,7 @@ export interface AgyAdapterDeps {
   store: SessionStore
   pool?: AccountPoolManager
   geminiKeys?: GeminiKeyPoolManager
+  gateway?: GatewayPoolLike
   routingBus?: RoutingChangeBus
   bin: () => string | null
   /** Shared semaphore for cross-session concurrency (ADR-12). */

@@ -5,14 +5,14 @@ import { writeFileAtomicSync } from '../common/atomic-write.ts'
 import { dshHome, overridesPath, readOverrides, resolveConfig, stateDir } from '../common/config.ts'
 import { RoutingChangeBus } from '../common/routing-bus.ts'
 import { Semaphore } from '../common/semaphore.ts'
-import { geminiKeyAccountId, isGeminiKeyAccountId, type ManagedAccount } from '../common/pool-types.ts'
+import { geminiKeyAccountId, isVirtualNonOAuthAccountId, LLM_GATEWAY_ACCOUNT_ID, type ManagedAccount } from '../common/pool-types.ts'
 import { PROVIDER_ID, type PluginConfig } from '../common/types.ts'
 import { AcpSessionPool } from '../features/acp/index.ts'
 import { BackgroundWakeWatcher } from '../features/background/watcher.ts'
 import { EcosystemService } from '../features/ecosystem/index.ts'
 import { AccountQuotaRefresher } from '../features/quota/freshness.ts'
 import { supportsSshIsolation } from '../runtime/agy/env.ts'
-import { buildAgyEnv, setGeminiApiKeyReader, setGeminiKeyCredentialsReader } from '../runtime/net/account-env.ts'
+import { buildAgyEnv, setGatewayCredentialsReader, setGeminiApiKeyReader, setGeminiKeyCredentialsReader } from '../runtime/net/account-env.ts'
 import type { AgyAdapter } from './adapter.ts'
 import { AuthHelper } from './auth.ts'
 import { BridgeSteps } from './bridge-steps.ts'
@@ -20,6 +20,7 @@ import { createCachedConfigResolver } from './config-cache.ts'
 import { readAccountCredential } from './credential-backup.ts'
 import { collectSessionCwds, readSessionImage, resolveSessionGoal } from './dsh-session-bridge.ts'
 import { createEffortUnsupportedStore } from './effort-unsupported-store.ts'
+import { LlmGatewayManager } from './gateway-store.ts'
 import { GeminiKeyPoolManager } from './gemini-key-pool.ts'
 import { createCatalogDiscoverFn, readGeminiApiKey } from './gemini-key-store.ts'
 import { createForcedPlanGuard } from './host-aux-runners.ts'
@@ -137,12 +138,15 @@ function wirePoolAndAccountRuntime(opts: {
   const routingBus = new RoutingChangeBus()
   const pool = new AccountPoolManager()
   const geminiKeys = new GeminiKeyPoolManager()
+  const gateway = new LlmGatewayManager()
   pool.setPolicyGetter(() => getConfig().poolSelectionPolicy)
   pool.setLowQuotaCooldownGetter(() => getConfig().lowQuotaCooldown)
   pool.onChange = () => routingBus.notify()
   geminiKeys.onChange = () => routingBus.notify()
+  gateway.onChange = () => routingBus.notify()
   setGeminiApiKeyReader(readGeminiApiKey)
   setGeminiKeyCredentialsReader((accountId) => geminiKeys.resolveCredentials(accountId, getConfig().geminiBaseUrl))
+  setGatewayCredentialsReader((cfgArg, baseEnv) => gateway.resolveConfig(cfgArg ?? getConfig(), baseEnv))
   for (const account of pool.getAccounts()) {
     if (account.dir && !account.systemHome) {
       readAccountCredential(join(account.dir, '.gemini', 'antigravity-cli', 'antigravity-oauth-token'), log)
@@ -158,7 +162,7 @@ function wirePoolAndAccountRuntime(opts: {
   const getDiscoveryEnv = (account?: ManagedAccount): NodeJS.ProcessEnv => {
     const cfg = getConfig()
     const env = buildAgyEnv({ ...(account === undefined ? {} : { account }), cfg, telemetryFlags: true })
-    if (cfg.authMode !== 'gemini_api_key' && !isGeminiKeyAccountId(account?.id)) {
+    if (cfg.authMode !== 'gemini_api_key' && !isVirtualNonOAuthAccountId(account?.id)) {
       delete env.GEMINI_API_KEY
       delete env.GOOGLE_API_KEY
       delete env.GOOGLE_GEMINI_BASE_URL
@@ -166,7 +170,7 @@ function wirePoolAndAccountRuntime(opts: {
     return env
   }
   const catalog = new ModelCatalog(
-    createCatalogDiscoverFn({ bin, version, pool, geminiKeys, getConfig, getDiscoveryEnv, log }),
+    createCatalogDiscoverFn({ bin, version, pool, geminiKeys, gateway, getConfig, getDiscoveryEnv, log }),
     getConfig().fallbackModels, getConfig().modelsCacheTtlMs, notifyPicker,
     { cacheFile: join(stateDir(), 'model-catalog.json'), agyVersion: version },
   )
@@ -195,6 +199,7 @@ function wirePoolAndAccountRuntime(opts: {
   acpPoolRef = acpPool
   geminiKeys.onKeyChanged = (keyId) => { acpPool.evictAccount(geminiKeyAccountId(keyId), false); routingBus.notify() }
   geminiKeys.onKeyRemoved = (keyId) => { acpPool.evictAccount(geminiKeyAccountId(keyId), true); routingBus.notify() }
+  gateway.onConfigChanged = () => { acpPool.evictAccount(LLM_GATEWAY_ACCOUNT_ID, false); routingBus.notify() }
   const poolAuth = new PoolAuthFlow(pool, quota, log, {
     onUpdate: () => { notifyPicker(); const activeId = pool.getActiveAccountId('google'); if (activeId) void catalog.forceRefreshAndNotify(activeId).catch(() => undefined) },
     onAccountReauthenticated: (id) => { acpPool.evictAccount(id) },
@@ -210,7 +215,7 @@ function wirePoolAndAccountRuntime(opts: {
     },
   })
   return {
-    store, routingBus, pool, geminiKeys, quota, catalog, sessionsSvc, appendRecordTo, appendPluginRecordTo,
+    store, routingBus, pool, geminiKeys, gateway, quota, catalog, sessionsSvc, appendRecordTo, appendPluginRecordTo,
     appendAcpNotice, bridgeState, askBridgeState, ecosystem, acpPool, poolAuth, isArchived,
   }
 }
@@ -220,7 +225,7 @@ export function createHostServices(ctx: Context, entryConfig: Record<string, unk
     core.bridgeState.bridge?.noteToolsChanged()
   })
   const core = wirePoolAndAccountRuntime({ ctx, getConfig, bin, version, log, notifyPicker })
-  const { store, routingBus, pool, geminiKeys, quota, catalog, sessionsSvc, appendRecordTo, appendPluginRecordTo, appendAcpNotice, bridgeState, askBridgeState, ecosystem, acpPool, poolAuth, isArchived } = core
+  const { store, routingBus, pool, geminiKeys, gateway, quota, catalog, sessionsSvc, appendRecordTo, appendPluginRecordTo, appendAcpNotice, bridgeState, askBridgeState, ecosystem, acpPool, poolAuth, isArchived } = core
 
   let adapterRef: AgyAdapter | null = null
   const quotaRefresher = new AccountQuotaRefresher(
@@ -274,7 +279,7 @@ export function createHostServices(ctx: Context, entryConfig: Record<string, unk
   })
   let mirrorToolCheck: ((sessionId?: string) => boolean) | undefined = undefined
   const adapter = createAgyAdapterForHost({
-    ctx, getConfig, bin, version, resolveVersion, log, catalog, store, pool, geminiKeys, routingBus,
+    ctx, getConfig, bin, version, resolveVersion, log, catalog, store, pool, geminiKeys, gateway, routingBus,
     quota, quotaRefresher, semaphore, runs, acpPool, backgroundWakeup, bridgeState, askBridgeState,
     bridgeSteps, webServerPort, effortUnsupported: () => effortStore.read(), onEffortUnsupported: rememberEffortGuarded,
     sessionWorkspace, consumeForcedPlanMode: forcedPlan.consume, appendAcpNotice,
@@ -283,7 +288,7 @@ export function createHostServices(ctx: Context, entryConfig: Record<string, unk
   })
   adapterRef = adapter
   const aux = createAuxFeatureServices({
-    ctx, getConfig, bin, version, resolveVersion, log, pool, geminiKeys, catalog, semaphore, store, adapter,
+    ctx, getConfig, bin, version, resolveVersion, log, pool, geminiKeys, gateway, catalog, semaphore, store, adapter,
     effortUnsupported: () => effortStore.read(), rememberEffortUnsupported: rememberEffortGuarded,
     sessionsSvc, sessionAuto, sessionWorkspace, appendRecordTo,
   })
@@ -296,7 +301,7 @@ export function createHostServices(ctx: Context, entryConfig: Record<string, unk
     try { writeFileAtomicSync(file, JSON.stringify(current, null, 2)); getConfig.invalidate() } catch (e) { log('failed to persist override: ' + String(e)) }
   }
   return {
-    getConfig, log, notifyPicker, bin, version, resolveVersion, status, store, pool, geminiKeys, routingBus,
+    getConfig, log, notifyPicker, bin, version, resolveVersion, status, store, pool, geminiKeys, gateway, routingBus,
     quota, quotaRefresher, warmup, semaphore, catalog, auth, poolAuth, runs, adapter, acpPool, backgroundWakeup,
     ecosystem, imageService: aux.imageService, translation: aux.translation, translationWorkers: aux.translationWorkers,
     btw: aux.btw, setOverride, armForcedPlan: forcedPlan.arm, clearForcedPlan: forcedPlan.clear,

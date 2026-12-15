@@ -6,13 +6,17 @@ import { tryWriteFileAtomic, writeFileAtomicSync } from '../common/atomic-write.
 import { stateDir } from '../common/config.ts'
 import {
   GEMINI_KEY_ACCOUNT_ID,
+  LLM_GATEWAY_ACCOUNT_ID,
   extractGeminiKeyId,
   geminiKeyAccountId,
+  isGatewayAccountId,
   isGeminiKeyAccountId,
   type ManagedAccount,
 } from '../common/pool-types.ts'
+import type { GatewayPoolLike } from '../common/gateway.ts'
 import type { PluginConfig } from '../common/types.ts'
 import type { AccountPoolManager } from './pool.ts'
+import { buildGatewayAccount } from './gateway-store.ts'
 
 export interface GeminiKeyPoolCatalogSource {
   hasEnabledKey(): boolean
@@ -168,11 +172,31 @@ export function buildGeminiKeyAccount(
   }
 }
 
+async function probeGatewayCatalogModels(
+  deps: {
+    gateway?: GatewayPoolLike
+    getDiscoveryEnv: (account?: ManagedAccount) => NodeJS.ProcessEnv
+  },
+  bin: string,
+  cfg: PluginConfig,
+  signal?: AbortSignal,
+) {
+  const gwCfg = deps.gateway ? deps.gateway.resolveConfig(cfg) : undefined
+  if (gwCfg && !gwCfg.configured) throw new Error('AGY_LLM_GATEWAY_URL is not configured')
+  const gwAcc = deps.gateway ? deps.gateway.buildAccount(cfg) : buildGatewayAccount(cfg)
+  const out = await probeProcess(bin, ['models'], 30_000, signal, deps.getDiscoveryEnv(gwAcc), cfg.suppressAgyAutoUpdate)
+  if (out.code !== 0 && out.stdout.trim() === '') {
+    throw new Error('agy models failed (gateway): ' + (out.stderrTail.trim() !== '' ? out.stderrTail.trim().slice(-200) : 'exit ' + String(out.code)))
+  }
+  return { stdout: out.stdout, stderr: out.stderrTail, accountId: LLM_GATEWAY_ACCOUNT_ID }
+}
+
 export function createCatalogDiscoverFn(deps: {
   bin: () => string | null
   version: () => string | null
   pool: AccountPoolManager
   geminiKeys?: GeminiKeyPoolCatalogSource
+  gateway?: GatewayPoolLike
   getConfig: () => PluginConfig
   getDiscoveryEnv: (account?: ManagedAccount) => NodeJS.ProcessEnv
   log: (msg: string, level?: 'info' | 'warn') => void
@@ -181,6 +205,13 @@ export function createCatalogDiscoverFn(deps: {
     const b = deps.bin()
     if (!b) throw new Error('agy binary not found')
     const cfg = deps.getConfig()
+
+    if (cfg.authMode === 'llm_gateway' || isGatewayAccountId(accountId)) {
+      return probeGatewayCatalogModels(deps, b, cfg, signal)
+    }
+    if (cfg.authMode === 'gateway_fallback' && !accountId && deps.gateway?.resolveConfig(cfg).configured && !deps.pool.getAccounts().some((a) => a.enabled && !a.authRequired)) {
+      return probeGatewayCatalogModels(deps, b, cfg, signal)
+    }
 
     if (cfg.authMode === 'gemini_api_key' || isGeminiKeyAccountId(accountId)) {
       const hasKey = deps.geminiKeys ? deps.geminiKeys.hasEnabledKey() : hasGeminiApiKey()

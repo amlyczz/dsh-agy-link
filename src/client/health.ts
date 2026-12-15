@@ -3,7 +3,7 @@
 // both surfaces always agree on ready / warning / error / unauthenticated state.
 import { isAccountCriticalAuth, isAccountFullyCooling } from '../common/quota-bench.ts';
 import type { ManagedAccount } from '../common/pool-types.ts';
-import type { GeminiKeySummary } from '../common/routing-types.ts';
+import type { GeminiKeySummary, LlmGatewaySummary } from '../common/routing-types.ts';
 import type { StatusPayload } from './status.ts';
 
 export type ConsoleHealthState = 'loading' | 'ready' | 'warn' | 'error' | 'needsAuth';
@@ -17,6 +17,11 @@ export interface ConsoleHealth {
 function isKeyHealthy(key: GeminiKeySummary, now: number): boolean {
 	if (!key.enabled || key.authInvalid === true) return false;
 	return !(typeof key.cooldownUntil === 'number' && key.cooldownUntil > now);
+}
+
+function isGatewayHealthy(gw: LlmGatewaySummary | undefined, now: number): boolean {
+	if (!gw || !gw.configured || !gw.enabled || gw.authInvalid === true) return false;
+	return !(typeof gw.cooldownUntil === 'number' && gw.cooldownUntil > now);
 }
 
 function isAccountCreditsAvailable(acc: ManagedAccount, globalCredits: boolean, now: number): boolean {
@@ -40,6 +45,22 @@ export function resolveConsoleHealth(status: StatusPayload | null, now = Date.no
 	}
 	if (status.dormantReason) {
 		return { state: 'warn', color: '#f59e0b', isReady: false };
+	}
+	if (status.authMode === 'llm_gateway') {
+		const gw = status.llmGateway;
+		if (isGatewayHealthy(gw, now)) {
+			return { state: 'ready', color: '#10b981', isReady: true };
+		}
+		if (!gw || !gw.configured) {
+			return { state: 'needsAuth', color: '#f59e0b', isReady: false };
+		}
+		if (gw.authInvalid === true) {
+			return { state: 'error', color: '#ef4444', isReady: false };
+		}
+		return { state: 'warn', color: '#f59e0b', isReady: false };
+	}
+	if (status.authMode === 'gateway_fallback' && isGatewayHealthy(status.llmGateway, now)) {
+		return { state: 'ready', color: '#10b981', isReady: true };
 	}
 	const keys = status.geminiKeyPool?.keys;
 	if (status.authMode === 'gemini_api_key') {
@@ -68,7 +89,7 @@ export function resolveConsoleHealth(status: StatusPayload | null, now = Date.no
 	if (enabled.some((a) => isAccountCreditsAvailable(a, globalCredits, now))) {
 		return { state: 'ready', color: '#10b981', isReady: true };
 	}
-	if (status.authMode === 'pool_fallback' && hasHealthyFallbackKey(status, now)) {
+	if ((status.authMode === 'pool_fallback' || status.authMode === 'gateway_fallback') && hasHealthyFallbackKey(status, now)) {
 		return { state: 'ready', color: '#10b981', isReady: true };
 	}
 	if (accounts.length === 0 && status.auth?.phase === 'ok') {

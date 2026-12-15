@@ -15,7 +15,8 @@ import {
   type AgyEvent,
 } from '../common/types.ts'
 import { PREFERRED_IMAGE_QUOTA_MODEL } from '../common/model-lineup.ts'
-import { isGeminiKeyAccountId, modelFamilyOf, sharedArgonPeerFamily, type ManagedAccount, type ModelFamily, type RouteTier } from '../common/pool-types.ts'
+import type { GatewayPoolLike } from '../common/gateway.ts'
+import { isGatewayAccountId, isGeminiKeyAccountId, modelFamilyOf, sharedArgonPeerFamily, type ManagedAccount, type ModelFamily, type RouteTier } from '../common/pool-types.ts'
 import { isGeminiApiKeyCompatibleModel, type AuthMode } from '../common/routing-types.ts'
 import type { AccountPoolManager } from '../host/pool.ts'
 import type { GeminiKeyPoolManager } from '../host/gemini-key-pool.ts'
@@ -90,6 +91,7 @@ export function findAlternativeAccount(
 export interface LiveQuotaContext {
   pool?: AccountPoolManager
   geminiKeys?: GeminiKeyPoolManager
+  gateway?: GatewayPoolLike
   account?: ManagedAccount
   inputFamily: ModelFamily
   activeModel: string
@@ -111,10 +113,27 @@ function findLiveFailoverAlternative(
   targetFamily: ModelFamily,
   now: number,
 ): ManagedAccount | undefined {
+  const isGateway = ctx.routeTier === 'llm_gateway' || isGatewayAccountId(ctx.account?.id)
+  if (isGateway) {
+    if (ctx.authMode !== 'gateway_fallback' && ctx.authMode !== 'pool_fallback') return undefined
+    let alt: ManagedAccount | undefined = ctx.pool
+      ? findAlternativeAccount(ctx.pool, ctx.account?.id ?? '', ctx.inputFamily, ctx.activeModel, targetFamily)
+      : undefined
+    if (!alt && ctx.pool && typeof ctx.pool.isAccountCreditsEligible === 'function') {
+      alt = ctx.pool.getAccounts().find((cand) =>
+        ctx.pool!.isAccountCreditsEligible(cand, ctx.inputFamily, ctx.useG1Credits === true, ctx.activeModel, now),
+      )
+    }
+    if (!alt && ctx.geminiKeys && isGeminiApiKeyCompatibleModel(ctx.activeModel)) {
+      const nextKey = ctx.geminiKeys.selectKey(now)
+      if (nextKey) alt = ctx.geminiKeys.buildAccountForKey(nextKey)
+    }
+    return alt
+  }
   let alt: ManagedAccount | undefined = ctx.account && ctx.pool && ctx.routeTier !== 'gemini_api_key'
     ? findAlternativeAccount(ctx.pool, ctx.account.id, ctx.inputFamily, ctx.activeModel, targetFamily)
     : undefined
-  if (!alt && ctx.pool && ctx.routeTier !== 'gemini_api_key' && ctx.authMode !== 'gemini_api_key' && typeof ctx.pool.isAccountCreditsEligible === 'function') {
+  if (!alt && ctx.pool && ctx.routeTier !== 'gemini_api_key' && ctx.authMode !== 'gemini_api_key' && ctx.authMode !== 'llm_gateway' && typeof ctx.pool.isAccountCreditsEligible === 'function') {
     alt = ctx.pool.getAccounts().find((cand) => {
       if (ctx.account && ctx.routeTier === 'pool_credits' && cand.id === ctx.account.id) return false
       return ctx.pool!.isAccountCreditsEligible(cand, ctx.inputFamily, ctx.useG1Credits === true, ctx.activeModel, now)
@@ -123,13 +142,54 @@ function findLiveFailoverAlternative(
   if (
     !alt &&
     ctx.geminiKeys &&
-    (ctx.routeTier === 'gemini_api_key' || ctx.authMode === 'pool_fallback') &&
+    (ctx.routeTier === 'gemini_api_key' || ctx.authMode === 'pool_fallback' || ctx.authMode === 'gateway_fallback') &&
     isGeminiApiKeyCompatibleModel(ctx.activeModel)
   ) {
     const nextKey = ctx.geminiKeys.selectKey(now, ctx.account ? [ctx.account.id] : undefined)
     if (nextKey) alt = ctx.geminiKeys.buildAccountForKey(nextKey)
   }
   return alt
+}
+
+function recordLiveQuotaCooldown(
+  ctx: LiveQuotaContext,
+  cooled: Set<ModelFamily>,
+  targetFamily: ModelFamily,
+  raw: string,
+  resetTime: string | undefined,
+): boolean {
+  const account = ctx.account
+  if (!account || cooled.has(targetFamily)) return false
+  if (ctx.routeTier === 'llm_gateway' || isGatewayAccountId(account.id)) {
+    if (!ctx.gateway) return false
+    cooled.add(targetFamily)
+    ctx.gateway.recordFailure(raw, resetTime)
+    return true
+  }
+  if (ctx.routeTier === 'gemini_api_key' || isGeminiKeyAccountId(account.id)) {
+    if (!ctx.geminiKeys) return false
+    cooled.add(targetFamily)
+    ctx.geminiKeys.recordFailure(account.id, raw, resetTime)
+    return true
+  }
+  if (ctx.routeTier === 'pool_credits') {
+    if (!ctx.pool) return false
+    cooled.add(targetFamily)
+    const depleted = looksLikeAiCreditsLow(raw) || looksLikePrepaidBalanceEmpty(raw)
+    ctx.pool.recordCreditsFailure?.(account.id, raw, {
+      depleted,
+      ...(resetTime ? { serverResetTime: resetTime } : {}),
+      ...(ctx.useG1Credits !== undefined ? { useG1CreditsGlobal: ctx.useG1Credits } : {}),
+      family: targetFamily,
+    })
+    return true
+  }
+  if (!ctx.pool) return false
+  cooled.add(targetFamily)
+  const peer = sharedArgonPeerFamily(account, targetFamily)
+  if (peer) cooled.add(peer)
+  ctx.pool.recordFailure(account.id, targetFamily, raw, resetTime)
+  return true
 }
 
 export function createLiveQuotaController(ctx: LiveQuotaContext): LiveQuotaController {
@@ -172,34 +232,7 @@ export function createLiveQuotaController(ctx: LiveQuotaContext): LiveQuotaContr
       return
     }
 
-    let cooledNow = false
-    if (ctx.account) {
-      if (ctx.routeTier === 'gemini_api_key' || isGeminiKeyAccountId(ctx.account.id)) {
-        if (ctx.geminiKeys && !cooled.has(targetFamily)) {
-          cooled.add(targetFamily)
-          ctx.geminiKeys.recordFailure(ctx.account.id, raw, resetTime)
-          cooledNow = true
-        }
-      } else if (ctx.routeTier === 'pool_credits') {
-        if (ctx.pool && !cooled.has(targetFamily)) {
-          cooled.add(targetFamily)
-          const depleted = looksLikeAiCreditsLow(raw) || looksLikePrepaidBalanceEmpty(raw)
-          ctx.pool.recordCreditsFailure?.(ctx.account.id, raw, {
-            depleted,
-            ...(resetTime ? { serverResetTime: resetTime } : {}),
-            ...(ctx.useG1Credits !== undefined ? { useG1CreditsGlobal: ctx.useG1Credits } : {}),
-            family: targetFamily,
-          })
-          cooledNow = true
-        }
-      } else if (ctx.pool && !cooled.has(targetFamily)) {
-        cooled.add(targetFamily)
-        const peer = sharedArgonPeerFamily(ctx.account, targetFamily)
-        if (peer) cooled.add(peer)
-        ctx.pool.recordFailure(ctx.account.id, targetFamily, raw, resetTime)
-        cooledNow = true
-      }
-    }
+    const cooledNow = recordLiveQuotaCooldown(ctx, cooled, targetFamily, raw, resetTime)
 
     const cooledInLive = modelScoped ? false : (cooledNow || cooled.has(targetFamily))
     const alt = findLiveFailoverAlternative(ctx, targetFamily, Date.now())

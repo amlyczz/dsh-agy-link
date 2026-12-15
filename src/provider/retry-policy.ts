@@ -4,6 +4,7 @@
 // The adapter keeps the public overrides as thin delegates so behaviour and
 // signatures are unchanged.
 import type { StreamChunk } from '@deepseek-ai/dsh-llm'
+import { resolveGatewayConfig, type GatewayPoolLike } from '../common/gateway.ts'
 import { modelFamilyOf } from '../common/pool-types.ts'
 import type { AgyGenerateOptions } from '../common/protocol.ts'
 import { isGeminiApiKeyCompatibleModel } from '../common/routing-types.ts'
@@ -11,18 +12,24 @@ import { Err, looksLikeTosViolation, NETWORK_RETRY_DELAYS_MS, type PluginConfig 
 import type { AccountPoolManager } from '../host/pool.ts'
 import type { GeminiKeyPoolManager } from '../host/gemini-key-pool.ts'
 import { effectiveAccountCreditsAllowed, selectCreditsCandidate } from '../domain/accounts/waterfall.ts'
+import { defaultGatewayState, explainGatewayIneligibility } from '../domain/gateway/selection.ts'
 import { pickAuxFallbackCandidate } from './account-selection.ts'
 import { parseEffortUnsupported, parseModelNotRecognized } from './effort-policy.ts'
 
-/** Count distinct routing slots (OAuth pool + L2 credits overage + L3 Gemini keys) capped at 16. */
+/** Count distinct routing slots (LLM Gateway + OAuth pool + L2 credits overage + L3 Gemini keys) capped at 16. */
 export function countRoutingSlots(
   pool: AccountPoolManager | undefined,
   geminiKeys: GeminiKeyPoolManager | undefined,
-  cfg?: Pick<PluginConfig, 'authMode' | 'useG1Credits'>,
+  cfg?: Pick<PluginConfig, 'authMode' | 'useG1Credits' | 'gatewayUrl' | 'gatewayWireProtocol' | 'gatewayModels' | 'gatewayProxyUrl'>,
+  gateway?: GatewayPoolLike,
 ): number {
   const accounts = pool?.getAccounts() ?? []
   const oauthEnabled = accounts.filter((a) => a.enabled).length
-  const hasCreditsFallback = (cfg?.authMode === 'pool_fallback' || cfg?.authMode === 'google_pool')
+  const gwState = gateway ? gateway.getState() : defaultGatewayState()
+  const gwCfg = cfg ? (gateway ? gateway.resolveConfig(cfg) : resolveGatewayConfig(cfg)) : undefined
+  const gwSlot = gwState.enabled && Boolean(gwCfg?.configured) ? 1 : 0
+  if (cfg?.authMode === 'llm_gateway') return 1
+  const hasCreditsFallback = (cfg?.authMode === 'pool_fallback' || cfg?.authMode === 'google_pool' || cfg?.authMode === 'gateway_fallback')
     && accounts.some((a) =>
       a.enabled
       && effectiveAccountCreditsAllowed({ useG1Credits: Boolean(cfg?.useG1Credits) }, a)
@@ -30,8 +37,11 @@ export function countRoutingSlots(
     )
   const keyEnabled = geminiKeys ? geminiKeys.getPool().keys.filter((k) => k.enabled && k.apiKey.trim() !== '').length : 0
   if (cfg?.authMode === 'gemini_api_key') return Math.max(1, Math.min(keyEnabled, 16))
+  if (cfg?.authMode === 'gateway_fallback') {
+    return Math.min(Math.max(1, gwSlot + oauthEnabled + (hasCreditsFallback ? 1 : 0) + keyEnabled), 16)
+  }
   if (cfg?.authMode === 'pool_fallback') {
-    return Math.min(Math.max(1, oauthEnabled + (hasCreditsFallback ? 1 : 0) + keyEnabled), 16)
+    return Math.min(Math.max(1, gwSlot + oauthEnabled + (hasCreditsFallback ? 1 : 0) + keyEnabled), 16)
   }
   return Math.max(1, oauthEnabled)
 }
@@ -55,9 +65,10 @@ export function countRoutingSlots(
 export function providerRetryPolicyFor(
   pool: AccountPoolManager | undefined,
   geminiKeys?: GeminiKeyPoolManager,
-  cfg?: Pick<PluginConfig, 'authMode' | 'useG1Credits'>,
+  cfg?: Pick<PluginConfig, 'authMode' | 'useG1Credits' | 'gatewayUrl' | 'gatewayWireProtocol' | 'gatewayModels' | 'gatewayProxyUrl'>,
+  gateway?: GatewayPoolLike,
 ) {
-  const totalSlots = countRoutingSlots(pool, geminiKeys, cfg)
+  const totalSlots = countRoutingSlots(pool, geminiKeys, cfg, gateway)
   const retryableCodes: string[] = [
     Err.TIMEOUT,
     Err.PROCESS_EXIT,
@@ -103,6 +114,7 @@ export interface EffortRetryDeps {
   onModelUnsupported?: (model: string) => void
   pool?: AccountPoolManager
   geminiKeys?: GeminiKeyPoolManager
+  gateway?: GatewayPoolLike
   getConfig?: () => PluginConfig
   defaultModel?: () => string
 }
@@ -128,7 +140,7 @@ function canFallbackAuxModel(
   if (auxModelFallbacksUsed >= 2 || finish.reason.kind !== 'error' || looksLikeTosViolation(rawMsg)) return null
   const code = (finish.reason as { failure?: { code?: string } }).failure?.code
   if (code !== Err.RATE_LIMIT && code !== Err.ELIGIBILITY && code !== Err.AUTH && code !== Err.OVERLOADED) return null
-  if (!deps.pool || deps.getConfig?.()?.authMode === 'gemini_api_key') return null
+  if (!deps.pool || deps.getConfig?.()?.authMode === 'gemini_api_key' || deps.getConfig?.()?.authMode === 'llm_gateway') return null
   const model = options.model || deps.defaultModel?.() || 'gemini'
   const fb = pickAuxFallbackCandidate(deps.pool, modelFamilyOf(model), model)
   return fb ? { activeModel: fb.activeModel } : null
@@ -149,15 +161,20 @@ function canRetryAuxQuota(
   if (code !== Err.RATE_LIMIT && code !== Err.QUOTA && code !== Err.ELIGIBILITY && code !== Err.AUTH) return false
   const curCfg = deps.getConfig?.()
   const mode = curCfg?.authMode ?? 'google_pool'
-  const totalSlots = countRoutingSlots(deps.pool, deps.geminiKeys, curCfg)
+  const totalSlots = countRoutingSlots(deps.pool, deps.geminiKeys, curCfg, deps.gateway)
   const maxHops = Math.min(Math.max(0, totalSlots - 1), 16)
   if (quotaHops >= maxHops) return false
   const model = options.model || deps.defaultModel?.() || 'gemini'
   const fam = modelFamilyOf(model)
-  if (mode !== 'gemini_api_key' && deps.pool) {
+  if ((mode === 'llm_gateway' || mode === 'gateway_fallback') && curCfg) {
+    const gwState = deps.gateway ? deps.gateway.getState() : defaultGatewayState()
+    const gwCfg = deps.gateway ? deps.gateway.resolveConfig(curCfg) : resolveGatewayConfig(curCfg)
+    if (explainGatewayIneligibility(gwState, gwCfg, model, Date.now()) === null) return true
+  }
+  if (mode !== 'gemini_api_key' && mode !== 'llm_gateway' && deps.pool) {
     const picked = deps.pool.selectAccount(fam, model)
     if (picked !== null && picked !== undefined) return true
-    if (mode === 'pool_fallback' && curCfg) {
+    if ((mode === 'pool_fallback' || mode === 'gateway_fallback') && curCfg) {
       const creditsCandidate = selectCreditsCandidate(deps.pool.getPoolData(), deps.pool, curCfg, {
         family: fam,
         model,
@@ -166,7 +183,7 @@ function canRetryAuxQuota(
       if (creditsCandidate !== null) return true
     }
   }
-  if ((mode === 'pool_fallback' || mode === 'gemini_api_key') && isGeminiApiKeyCompatibleModel(model) && deps.geminiKeys?.selectKey()) return true
+  if ((mode === 'pool_fallback' || mode === 'gemini_api_key' || mode === 'gateway_fallback') && isGeminiApiKeyCompatibleModel(model) && deps.geminiKeys?.selectKey()) return true
   return false
 }
 
@@ -196,7 +213,7 @@ export async function* streamWithEffortRetry(
   let auxModelFallbacksUsed = 0
   let currentOptions = options
   const isAux = isAuxCall(options)
-  const totalSlots = countRoutingSlots(deps.pool, deps.geminiKeys, deps.getConfig?.())
+  const totalSlots = countRoutingSlots(deps.pool, deps.geminiKeys, deps.getConfig?.(), deps.gateway)
   const maxAuxHops = Math.min(Math.max(0, totalSlots - 1), 16)
   for (;;) {
     // A refused attempt emits a bare `usage` chunk before its error finish

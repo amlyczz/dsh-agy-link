@@ -144,7 +144,7 @@ export const HELP = [
   '- `/agy reset-card [id|alias] [claim <resetId>]` — inspect or redeem banked quota reset cards',
   '- `/agy auth [id|alias|email]` — login to the primary or reauthenticate an existing account',
   '- `/agy auth-status` — check the current or most recent login result',
-  '- `/agy auth-mode <google_pool|pool_fallback|gemini_api_key>` — switch Google pool, pool + key waterfall fallback, or standalone Gemini API Key mode',
+  '- `/agy auth-mode <google_pool|gateway_fallback|llm_gateway|pool_fallback|gemini_api_key>` — switch auth backend (Google pool, Gateway + Google fallback, Gateway only, Pool + Key fallback, or Gemini API Key only)',
   '- `/agy fallback-order <credits_then_key|key_then_credits>` — set L2 AI Credits vs L3 Gemini Key fallback order',
   '- `/agy pool-policy <expiry_first|manual_order>` — select expiry-first vs manual account ordering',
   '- `/agy gemini-key [status|list|add <key> [alias]|set <key>|use <id|alias>|enable|disable|rm|clear-cooldown|clear]` — manage `GEMINI_API_KEY` pool',

@@ -214,14 +214,18 @@ function renderAccountsToolbar(p: ConsoleTabsProps): unknown {
 
 function renderAccountsTab(p: ConsoleTabsProps): unknown {
 	const { t, status, pool, accounts, loadingAction, setCfg } = p;
-	const curMode: AuthMode = status.authMode === 'gemini_api_key'
-		? 'gemini_api_key'
-		: (status.authMode === 'pool_fallback' ? 'pool_fallback' : 'google_pool');
+	const curMode: AuthMode =
+		status.authMode === 'gemini_api_key'
+		|| status.authMode === 'pool_fallback'
+		|| status.authMode === 'llm_gateway'
+		|| status.authMode === 'gateway_fallback'
+			? status.authMode
+			: 'google_pool';
 	const geminiKeys = status.geminiKeyPool?.keys ?? [];
 	const activeGeminiKeyId = status.geminiKeyPool?.activeKeyId ?? status.geminiKeyPool?.resolvedActiveKeyId;
 	const pinnedGeminiKeyId = status.geminiKeyPool?.activeKeyId;
 	const geminiKeyManualPinAt = status.geminiKeyPool?.manualPinAt;
-	const totalCredentials = accounts.length + geminiKeys.length;
+	const totalCredentials = accounts.length + geminiKeys.length + (status.llmGateway?.configured ? 1 : 0);
 
 	return h('div', { style: { display: 'flex', flexDirection: 'column', gap: '10px' } },
 		renderAccountsToolbar(p),
@@ -243,6 +247,7 @@ function renderAccountsTab(p: ConsoleTabsProps): unknown {
 			expandedModels: p.expandedModels, toggleExpand: p.toggleExpand,
 			optimisticActiveByFamily: p.optimisticActiveByFamily,
 			geminiKeys,
+			...(status.llmGateway !== undefined ? { llmGateway: status.llmGateway } : {}),
 			...(activeGeminiKeyId !== undefined ? { activeGeminiKeyId } : {}),
 			...(pinnedGeminiKeyId !== undefined ? { pinnedGeminiKeyId } : {}),
 			...(geminiKeyManualPinAt !== undefined ? { geminiKeyManualPinAt } : {}),

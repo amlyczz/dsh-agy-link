@@ -1,6 +1,8 @@
 // /agy auth-mode, fallback-order, pool-policy, and /agy gemini-key handlers.
 import type { CommandResult } from '@deepseek-ai/dsh-commands'
-import { GEMINI_KEY_ACCOUNT_ID, geminiKeyAccountId } from '../../common/pool-types.ts'
+import { asAuthMode } from '../../common/config-coercers.ts'
+import { GEMINI_KEY_ACCOUNT_ID, geminiKeyAccountId, LLM_GATEWAY_ACCOUNT_ID } from '../../common/pool-types.ts'
+import { ensureGatewayHome } from '../gateway-store.ts'
 import { buildGeminiKeyPoolView } from '../../domain/keys/selection.ts'
 import { readGeminiKeyPoolSnapshot } from '../gemini-key-pool.ts'
 import {
@@ -137,19 +139,24 @@ export function handleAuthModeAndGeminiKey(deps: CommandDeps, ctx: CommandContex
   if (sub === 'auth-mode') {
     const val = arg.trim().toLowerCase()
     const cur = deps.cfg().authMode
-    if (val === '') return ok(`Current auth mode: **${cur}** (usage: /agy auth-mode <google_pool|pool_fallback|gemini_api_key>)`)
-    if (val !== 'google_pool' && val !== 'pool_fallback' && val !== 'gemini_api_key') {
-      return err('usage: /agy auth-mode <google_pool|pool_fallback|gemini_api_key>')
+    const usage = 'usage: /agy auth-mode <google_pool|gateway_fallback|llm_gateway|pool_fallback|gemini_api_key>'
+    if (val === '') return ok(`Current auth mode: **${cur}** (${usage})`)
+    const parsed = asAuthMode(val)
+    if (parsed === undefined) {
+      return err(usage)
     }
-    if (val === 'gemini_api_key' || val === 'pool_fallback') ensureGeminiKeyHome()
-    deps.setOverride('authMode', val)
-    deps.onConfigWritten?.('authMode', val)
+    if (parsed === 'gemini_api_key' || parsed === 'pool_fallback') ensureGeminiKeyHome()
+    if (parsed === 'llm_gateway' || parsed === 'gateway_fallback') ensureGatewayHome()
+    deps.setOverride('authMode', parsed)
+    deps.onConfigWritten?.('authMode', parsed)
     deps.notifyPicker?.()
     deps.routingBus?.()?.notify()
-    if (val === 'gemini_api_key' && (deps.geminiKeys?.()?.hasConfiguredKey() ?? hasGeminiApiKey())) {
+    if (parsed === 'gemini_api_key' && (deps.geminiKeys?.()?.hasConfiguredKey() ?? hasGeminiApiKey())) {
       void deps.catalog().forceRefreshAndNotify?.(GEMINI_KEY_ACCOUNT_ID).catch(() => undefined)
+    } else if (parsed === 'llm_gateway' || parsed === 'gateway_fallback') {
+      void deps.catalog().forceRefreshAndNotify?.(LLM_GATEWAY_ACCOUNT_ID).catch(() => undefined)
     }
-    return ok(`Auth mode set to **${val}** — effective immediately.`)
+    return ok(`Auth mode set to **${parsed}** — effective immediately.`)
   }
   if (sub === 'fallback-order') {
     const val = arg.trim().toLowerCase()

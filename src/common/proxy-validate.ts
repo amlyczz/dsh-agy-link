@@ -101,7 +101,7 @@ export function redactSecretsInText(text: string): string {
     .replace(/Bearer\s+\S+/gi, 'Bearer <redacted>')
     .replace(/\bAIza[0-9A-Za-z_-]{20,}\b/g, '<api-key-redacted>')
     .replace(/\b((?:proxy-)?authorization|cookie|set-cookie|x-goog-api-key|x-api-key)\s*[:=]\s*[^\r\n,;]+/gi, '$1: <redacted>')
-    .replace(/\b(GEMINI_API_KEY|GOOGLE_API_KEY)\s*[:=]\s*[^\r\n\s,;]+/gi, '$1=<redacted>')
+    .replace(/\b(GEMINI_API_KEY|GOOGLE_API_KEY|AGY_LLM_GATEWAY_API_KEY|AGY_LLM_GATEWAY_HEADERS)\s*[:=]\s*[^\r\n\s,;]+/gi, '$1=<redacted>')
     .replace(/([?&](?:access_token|refresh_token|id_token|token|api_key|apikey|client_secret|secret|password|auth|key)=)[^&\s#]+/gi, '$1<redacted>')
     .replace(/:\/\/([^:@/\s]+):([^@/\s]+)@/g, '://$1:***@')
 }

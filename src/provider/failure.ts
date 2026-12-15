@@ -14,6 +14,7 @@ import {
   looksLikeAiCreditsLow,
   looksLikeContextWindowExceeded,
   looksLikeEligibilityFailure,
+  looksLikeGatewayAuthError,
   looksLikeHardRateLimit,
   looksLikeHeadlessPermissionDenial,
   looksLikeInvalidGeminiApiKey,
@@ -21,7 +22,7 @@ import {
   looksLikeTosViolation,
   looksLikeValidationRequired,
 } from '../common/types.ts'
-import type { PluginConfig } from '../common/types.ts'
+import type { PluginConfig, RouteTier } from '../common/types.ts'
 
 function brief(s: string): string {
   const flat = s.trim().replace(/\s+/g, ' ')
@@ -60,6 +61,7 @@ export interface FailureContext {
   isRateLimit: boolean
   silentTimeout: boolean
   failureBanner?: string
+  routeTier?: RouteTier
 }
 
 function detailText(c: FailureContext, fallback = ''): string {
@@ -107,6 +109,14 @@ function classifyPolicyOrQuota(c: FailureContext): AttemptFailure | null {
       kind: 'error',
       code: Err.AUTH,
       message: 'Gemini API Key is invalid or expired' + (detail !== '' ? ': ' + detail : ''),
+    }
+  }
+  if (c.routeTier === 'llm_gateway' && !c.transportFailure && (looksLikeGatewayAuthError(c.rawErrText) || looksLikeGatewayAuthError(resultErr))) {
+    const detail = detailText(c, brief(c.rawErrText))
+    return {
+      kind: 'error',
+      code: Err.AUTH,
+      message: 'LLM Gateway authentication failed' + (detail !== '' ? ': ' + detail : ''),
     }
   }
   if (looksLikeContextWindowExceeded(c.rawErrText) || looksLikeContextWindowExceeded(resultErr)) {
