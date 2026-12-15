@@ -6,6 +6,9 @@ import { isAgyLinkNoticeSource } from '../../common/agy-link-source.ts'
 import { pick, unwrapMcpTool } from '../../provider/mirror/args.ts'
 import { parseBackgroundHandoff } from './handoff-parse.ts'
 
+/** Defensive upper bound for model-provided one-shot schedule delays. */
+export const MAX_SCHEDULE_DELAY_MS = 366 * 24 * 60 * 60 * 1000
+
 const BACKGROUND_TOOL_NAMES = new Set([
   'run_command',
   'bash',
@@ -265,7 +268,7 @@ export function extractAttemptBackgroundSignals(
           ts: evTs,
           item: {
             stepKey: ev.stepKey,
-            delayMs: Math.max(500, Math.round(duration * 1000)),
+            delayMs: Math.max(500, Math.min(MAX_SCHEDULE_DELAY_MS, Math.round(duration * 1000))),
             durationSeconds: duration,
             prompt: clipText(prompt, 500),
             timerCondition: cond,

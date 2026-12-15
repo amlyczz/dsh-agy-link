@@ -60,7 +60,7 @@ GET  /plugins/agy-link/translate/state?session=<id>&message=<id>  # 该条回复
 
 ## 5. 文本抽取
 
-纯函数（`src/features/translation/extract.ts`），对会话事件只读：
+纯函数（`src/features/translation/session.ts`），对会话事件只读：
 
 - `turn` 边界 = `turn/start{turn}` → `turn/end{turn, reason}`，一个 turn 内含多 `step`；中途 steering / system-reminder 不开新 turn。
 - `/tsl` 默认取该 turn **最后一条含非空 text 的 `assistant/message`**（跳过只有 tool-call 的中间步）；`--full` 取该 turn 全部非空 text 按序拼接。
@@ -119,7 +119,7 @@ GET  /plugins/agy-link/translate/state?session=<id>&message=<id>  # 该条回复
 | --- | --- | --- |
 | `autoTranslate` | `false` | `DSH_AGY_AUTO_TRANSLATE` |
 | `translateModel` | `gemini-4-hydrogen` | `DSH_AGY_TRANSLATE_MODEL` |
-| `translateEffort` | `medium` | `DSH_AGY_TRANSLATE_EFFORT` |
+| `translateEffort` | `low` | `DSH_AGY_TRANSLATE_EFFORT` |
 | `translateTargetLanguage` | `中文（简体）` | `DSH_AGY_TRANSLATE_LANG` |
 | `translateMaxChars` | `8000` | — |
 | `translateMaxTokens` | `4096` | — |

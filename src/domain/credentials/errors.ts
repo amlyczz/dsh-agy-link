@@ -30,3 +30,10 @@ export class SlotUnavailableError extends Error {
     this.target = target
   }
 }
+/** The primary account could not be verified because the identity probe hit a transient transport error. */
+export class PrimaryIdentityTransientError extends Error {
+  constructor(message: string) {
+    super(message)
+    this.name = 'PrimaryIdentityTransientError'
+  }
+}

@@ -15,6 +15,11 @@ export interface CredentialPlatform {
   readSlotFresh?(): string | null
   writeSlot(raw: string): boolean
   identify(raw: string | null | undefined, proxyUrl?: string): Promise<string | undefined>
+  /**
+   * Like identify, but throws on transport failures instead of reporting the
+   * credential as unidentifiable. Absent implementations fall back to identify.
+   */
+  identifyDetailed?(raw: string | null | undefined, proxyUrl?: string): Promise<string | undefined>
 }
 
 /** Historical name for {@link CredentialPlatform}; preserved for compatibility. */

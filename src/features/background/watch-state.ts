@@ -11,6 +11,8 @@ export interface PendingScheduleTimer {
   prompt: string
   timerCondition: string
   timer: NodeJS.Timeout
+  /** Wall-clock deadline; long delays are re-armed in timer-safe chunks. */
+  dueAt: number
 }
 
 export interface SessionWatchState {
@@ -208,4 +210,75 @@ export function resetWatchState(st: SessionWatchState): void {
   st.schedules.clear()
   if (st.coalesceTimer !== null) { clearTimeout(st.coalesceTimer); st.coalesceTimer = null }
   if (st.deferTimer !== null) { clearTimeout(st.deferTimer); st.deferTimer = null }
+}
+
+/**
+ * Bound per-session dedup collections. Insertion order is age order for these
+ * Set/Map instances, so trimming from the front keeps the most recent keys
+ * while preventing a long-lived host from growing without limit.
+ */
+export function pruneWatchState(st: SessionWatchState, maxEntries = 2_000): void {
+  const trimSet = (set: Set<string>): void => {
+    if (set.size <= maxEntries) return
+    let excess = set.size - maxEntries
+    for (const key of set) {
+      if (excess <= 0) break
+      set.delete(key)
+      excess -= 1
+    }
+  }
+  const trimMap = <T>(map: Map<string, T>): void => {
+    if (map.size <= maxEntries) return
+    let excess = map.size - maxEntries
+    for (const key of [...map.keys()]) {
+      if (excess <= 0) break
+      map.delete(key)
+      excess -= 1
+    }
+  }
+  trimSet(st.seenWakeKeys)
+  trimSet(st.seenMessageKeys)
+  trimSet(st.resolvedSubagents)
+  trimMap(st.knownTaskLogs)
+  trimMap(st.knownSubagents)
+  trimMap(st.messageParseRetries)
+}
+
+/** Upper bound on idle session bookkeeping kept by a long-lived host. */
+export const MAX_TRACKED_SESSIONS = 128
+
+/**
+ * Evict least-recently-used idle session states (Map insertion order) until
+ * the tracked-session count fits the bound. Sessions with live timers, pending
+ * notices or retained ACP work are never dropped.
+ */
+export function evictIdleWatchStates(states: Map<string, SessionWatchState>, max = MAX_TRACKED_SESSIONS): void {
+  if (states.size <= max) return
+  for (const [key, st] of states) {
+    if (states.size <= max) break
+    const idle = !st.activeTurn && !st.dispatching && st.schedules.size === 0 && !st.hasActiveTasks &&
+      st.pendingNotices.length === 0 && st.acpOutstanding.size === 0 && st.detachedTasks.size === 0 &&
+      st.recurringCrons.size === 0 && st.acpCleanups.length === 0 && st.coalesceTimer === null &&
+      st.deferTimer === null && st.acpReportTimer === null && st.acpToolGraceTimer === null &&
+      st.acpDeferredTools.length === 0 && st.acpReportText === '' && st.announcementTimer === null
+    if (idle) states.delete(key)
+  }
+}
+
+/** Get (or create) a session's watch state while keeping idle bookkeeping bounded. */
+export function getOrCreateWatchState(
+  states: Map<string, SessionWatchState>,
+  sessionKey: string,
+): SessionWatchState {
+  let st = states.get(sessionKey)
+  if (!st) {
+    evictIdleWatchStates(states, MAX_TRACKED_SESSIONS - 1)
+    st = createWatchState(sessionKey)
+    states.set(sessionKey, st)
+  } else {
+    // Refresh insertion order so eviction drops the least recently used idle session.
+    states.delete(sessionKey)
+    states.set(sessionKey, st)
+  }
+  return st
 }

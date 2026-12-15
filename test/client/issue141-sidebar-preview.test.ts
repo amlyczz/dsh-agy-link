@@ -39,4 +39,8 @@ test('issue #141: an encoded href normalizes to the same path the session cwd us
   assert.equal(normalizeLocalPath('C:\\a%3Fb\\x.md'), 'C:/a?b/x.md')
   // Query/hash suffixes are still dropped, and ./ prefixes trimmed.
   assert.equal(normalizeLocalPath('./docs/x.md?v=1'), 'docs/x.md')
+  // Issue #369: Windows drive paths may arrive with a leading slash even without file://.
+  assert.equal(normalizeLocalPath('/D:/work/preview.png'), 'D:/work/preview.png')
+  assert.equal(normalizeLocalPath('//D:/work/preview.png'), 'D:/work/preview.png')
+  assert.equal(normalizeLocalPath('/home/user/preview.png'), '/home/user/preview.png')
 })

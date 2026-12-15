@@ -409,7 +409,7 @@ export interface PluginConfig {
    *
    * On by default so scheduled timers and background tasks stay consistent with
    * native agy / DSH behavior. Turn it off in Settings → Runtime controls, with
-   * `/agy config wakeup off`, or with `DSH_AGY_BACKGROUND_WAKEUP=0`.
+   * `/agy wakeup off`, or with `DSH_AGY_BACKGROUND_WAKEUP=0`.
    */
   backgroundWakeup: boolean
   /** Max lifetime (minutes) to retain post-turn background watches/timers (default 30). */

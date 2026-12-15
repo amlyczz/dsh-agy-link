@@ -115,6 +115,44 @@ export function summaryAuthoritativelyOmitsAnthropic(
   return !summaryHasAnthropicGroup(summaryGroups)
 }
 
+
+/** True when any authoritative summary group covers the `openai` (GPT) family. */
+export function summaryHasOpenaiGroup(groups: readonly QuotaGroupShape[]): boolean {
+  return groups.some((group) => {
+    const dName = (group.displayName ?? '').toLowerCase()
+    const desc = (group.description ?? '').toLowerCase()
+    const hasArgonBucket = (group.buckets ?? []).some(
+      (b) => (b.bucketId ?? '').toLowerCase().includes('argon') || (b.displayName ?? '').toLowerCase().includes('argon'),
+    )
+    if (dName.includes('argon') || hasArgonBucket) return false
+    if (dName.includes('gemini') || desc.includes('gemini')) return false
+    const explicitFamilies = thirdPartyFamiliesForGroup(group.displayName, group.description)
+    if (explicitFamilies.length > 0) return explicitFamilies.includes('openai')
+    return (group.buckets ?? []).some((b) => {
+      const fields = `${b.bucketId ?? ''} ${b.displayName ?? ''}`.toLowerCase()
+      return fields.includes('gpt') || fields.includes('openai')
+    })
+  })
+}
+
+/**
+ * True when a REST summary carries explicit, complete (`buckets.length > 0`),
+ * recognized `groups[]` and none of them cover `openai` (GPT). Mirrors the
+ * Anthropic guard so a partial/ambiguous summary can never delete cached GPT
+ * quota rows.
+ */
+export function summaryAuthoritativelyOmitsOpenai(
+  summary: { groups?: readonly QuotaGroupShape[]; buckets?: readonly unknown[] } | null | undefined,
+  summaryGroups: readonly QuotaGroupShape[],
+): boolean {
+  if (!Array.isArray(summary?.groups) || summary.groups.length === 0) return false
+  if (summaryGroups.length === 0) return false
+  if (!summaryGroups.every((g) => Array.isArray(g.buckets) && g.buckets.length > 0 && groupHasRecognizedTaxonomy(g))) {
+    return false
+  }
+  return !summaryHasOpenaiGroup(summaryGroups)
+}
+
 /**
  * Decide whether a family's cooldown belongs to a quota bucket that no longer exists.
  *

@@ -5,6 +5,7 @@ import { afterEach, beforeEach } from "node:test";
 import { createRequire } from "node:module";
 import { disposeScrollListener, setOverlaySuspended, setScrollActiveForTest } from "../../src/client/scroll-guard.ts";
 import { disposeStatusPolling, publishStatusSnapshot } from "../../src/client/status.ts";
+import { closeActiveLightbox } from '../../src/client/images/lightbox.ts';
 
 const nodeRequire = createRequire(import.meta.url);
 const { JSDOM } = nodeRequire("jsdom") as { JSDOM: new (html?: string, options?: Record<string, unknown>) => any };
@@ -89,12 +90,13 @@ export function restoreDom(): void {
 
 export function registerDomHooks(): void {
   beforeEach(() => {
+    closeActiveLightbox();
     setScrollActiveForTest(false);
     setOverlaySuspended(false);
     installDom();
     publishStatusSnapshot({ showHeaderBadge: true, showTranslateAction: true });
   });
-  afterEach(() => { disposeStatusPolling(); restoreDom(); });
+  afterEach(() => { closeActiveLightbox(); disposeStatusPolling(); restoreDom(); });
 }
 
 export function track(dispose: () => void): void { disposers.push(dispose); }

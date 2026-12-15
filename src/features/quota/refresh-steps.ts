@@ -20,7 +20,7 @@ import {
   type QuotaUnavailableState,
 } from '../../common/pool-types.ts'
 import { QUOTA_FREE_TIER_RETRY_MS, QUOTA_LICENSE_RETRY_MS, QUOTA_SUMMARY_REFUSED_RETRY_MS } from '../../common/timeouts.ts'
-import { shouldReleaseOrphanedCooldown, summaryAuthoritativelyOmitsAnthropic, summaryHasArgonGroup } from '../../domain/quota/buckets.ts'
+import { shouldReleaseOrphanedCooldown, summaryAuthoritativelyOmitsAnthropic, summaryAuthoritativelyOmitsOpenai, summaryHasArgonGroup } from '../../domain/quota/buckets.ts'
 import {
   keepDrainedWindows,
   parseBankedQuotaResets,
@@ -334,7 +334,7 @@ export async function tryRefreshViaCli(
   if (cliComplete && !cliFamilies.anthropic && account.quotas?.anthropic !== undefined) {
     deps.pool.clearQuotaFamily(account.id, 'anthropic')
   }
-  if (!cliFamilies.openai && account.quotas?.openai !== undefined) {
+  if (cliComplete && !cliFamilies.openai && account.quotas?.openai !== undefined) {
     deps.pool.clearQuotaFamily(account.id, 'openai')
   }
   deps.pool.clearQuotaUnavailable(account.id)
@@ -434,7 +434,7 @@ export function reconcileRestFamilyGroups(
       deps.pool.clearQuotaFamily(account.id, 'anthropic')
     }
   }
-  if (familyQuotas.openai === undefined && account.quotas?.openai !== undefined) {
+  if (summaryAuthoritative && summaryAuthoritativelyOmitsOpenai(summary, summaryGroups) && account.quotas?.openai !== undefined) {
     deps.pool.clearQuotaFamily(account.id, 'openai')
   }
 }

@@ -18,6 +18,7 @@ import {
   type WatchedTaskLog,
 } from './brain-poll.ts'
 import { AGY_LINK_NOTICE_KIND, agyLinkNoticeSource } from '../../common/agy-link-source.ts'
+import { armChunkedTimer } from './schedule-timer.ts'
 import {
   buildWakeupMessageText,
   extractAttemptBackgroundSignals,
@@ -25,10 +26,11 @@ import {
   type WakeNoticeItem,
 } from './schedule-parse.ts'
 import {
-  createWatchState,
   hasStandingBackgroundWork,
   isWatchStateIdle,
   recordStandingSignals,
+  getOrCreateWatchState,
+  pruneWatchState,
   resetWatchState,
   type SessionWatchState,
 } from './watch-state.ts'
@@ -134,12 +136,7 @@ export class BackgroundWakeWatcher implements BackgroundTurnObserver, AcpWatchHo
   }
 
   private getOrCreateSession(sessionKey: string): SessionWatchState {
-    let st = this.sessions.get(sessionKey)
-    if (!st) {
-      st = createWatchState(sessionKey)
-      this.sessions.set(sessionKey, st)
-    }
-    return st
+    return getOrCreateWatchState(this.sessions, sessionKey)
   }
 
   /** Reuse an existing state object (tests and later slices keep the same record). */
@@ -349,8 +346,11 @@ export class BackgroundWakeWatcher implements BackgroundTurnObserver, AcpWatchHo
   ): void {
     const existing = st.schedules.get(key)
     if (existing) clearTimeout(existing.timer)
-    const effectiveDelay = transport === 'acp' && !scheduleReleased ? delayMs + 2_000 : delayMs
-    const timer = setTimeout(() => {
+    const effectiveDelay = Math.max(0, delayMs) + (transport === 'acp' && !scheduleReleased ? 2_000 : 0)
+    const dueAt = Date.now() + effectiveDelay
+    armChunkedTimer(dueAt, (timer) => {
+      st.schedules.set(key, { key, prompt, timerCondition, timer, dueAt })
+    }, () => {
       st.schedules.delete(key)
       if (this.disposed || st.generation !== turnGen) return
       const wakeKey = `sched:${key}:${turnGen}`
@@ -361,9 +361,7 @@ export class BackgroundWakeWatcher implements BackgroundTurnObserver, AcpWatchHo
         label: 'Scheduled timer',
         detail: prompt,
       })
-    }, effectiveDelay)
-    timer.unref?.()
-    st.schedules.set(key, { key, prompt, timerCondition, timer })
+    })
   }
 
   private attachAcpWatch(
@@ -400,6 +398,7 @@ export class BackgroundWakeWatcher implements BackgroundTurnObserver, AcpWatchHo
     if (!cfg.enabled || !cfg.backgroundWakeup) return
     const now = Date.now()
     for (const st of Array.from(this.sessions.values())) {
+      pruneWatchState(st)
       if (this.opts.isArchived?.(st.sessionKey)) {
         this.clearSessionWatches(st)
         continue

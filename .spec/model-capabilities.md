@@ -11,7 +11,7 @@
 | 模型列表与真实档位 | `agy models`（及配额 `agentModelSorts` 辅助） | `listModels`、`/plugins/agy-link/status.catalogModels`、`/plugins/agy-link/status.accountModels`、`/agy models` |
 | 单账号模型展示收敛（0 冗余） | `buildAccountModelRows()`（`src/common/account-models.ts`） | 账号卡片展开列表（优先该账号真实发现目录 `accountModels[acc.id]`，回退折叠 `-tiered`/档位后缀、过滤 `-sonar`/`-image`、按名称去重；未知余量不伪造 `100%`） |
 
-当前基准阵容（`agy >= 1.5.15`）：`gemini-4-neon`（low/medium/high/xhigh[Extra]）、`gemini-4-carbon`（low/medium/high，Pro/Ultra）、`gemini-4-argon`（low/medium/high）、`gemini-4-hydrogen`（low/medium/high/xhigh[Extra]，全用户开放）、`gemini-pro-orchestrator-neon`、`gemini-pro-orchestrator`（Orchestrator (Carbon)）、`gemini-pro-orchestrator-argon`、`gemini-3.8-flash`（low/medium/high）、`claude-opus-5-5`（low/medium/high）、`claude-sonnet-5-5`（low/medium/high）、`gpt-oss-120b-medium`。已下线型号（`claude-*-4-6*`）不进入默认兜底目录。
+当前基准阵容（`agy >= 1.5.20`）：`gemini-4-neon`（low/medium/high/xhigh）、`gemini-4-carbon`（low/medium/high）、`gemini-4-hydrogen`（low/medium/high/xhigh）、`gemini-pro-orchestrator-neon`（Orchestrator (Neon)）、`gemini-pro-orchestrator`（Orchestrator (Carbon)）、`gemini-pro-orchestrator-argon`（Orchestrator (Argon)）、`claude-opus-5-5`（low/medium/high）、`claude-sonnet-5-5`（low/medium/high）。已下线型号（`gemini-4-argon`、`gemini-3.8-flash`、`gpt-120b`/`gpt-oss-120b-medium` 与 `claude-*-4-6*`）不进入默认兜底目录（2026-11-30 下线）。
 
 ## 2. `agy models` 静默未登录兜底识别（issue #122 根治）
 

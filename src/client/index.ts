@@ -12,6 +12,7 @@ import { installMermaidRendering } from './mermaid.ts';
 import { installAutoExpandReasoning } from './reasoning.ts';
 import { installImageEnhancer, setClientContext } from './images.ts';
 import { installSidebarMediaPreviews } from './images/sidebar-preview.ts';
+import { closeActiveLightbox } from './images/lightbox.ts';
 import { setServicesContext } from './services.ts';
 import { installOrchestrationTab } from './orchestration/tab.ts';
 import { installAgentEmbedRenderer } from './embed.ts';
@@ -190,7 +191,7 @@ export function apply(ctx: ClientContext): void {
 			// A plugin reload while the console was open must not leave the page
 			// permanently scroll-locked (setOpen(false) never runs on teardown).
 			agyModalStore.open = false;
-			setOverlaySuspended(false);
+			closeActiveLightbox(); setOverlaySuspended(false);
 			if (typeof document !== 'undefined' && document.documentElement) {
 				document.documentElement.classList.remove('agy-modal-open');
 			}

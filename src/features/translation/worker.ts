@@ -15,13 +15,10 @@ import {
   looksLikeAuthVerificationJitter,
   looksLikeEligibilityFailure,
   looksLikeHardRateLimit,
-  isModelScopedQuotaFailure,
   looksLikeNetworkError,
   looksLikeRateLimit,
   looksLikeTosViolation,
   looksLikeValidationRequired,
-  parseResetDurationMs,
-  shouldMarkAuthRequired,
   type AgyEvent,
   type PluginConfig,
 } from '../../common/types.ts'
@@ -35,6 +32,7 @@ import { ensureIsolatedKeychain } from '../../runtime/agy/keychain.ts'
 import { buildStreamInputLine, stripNulBytes } from '../../runtime/agy/process.ts'
 import { buildAgyEnv } from '../../runtime/net/account-env.ts'
 import type { TranslationRunnerRequest, TranslationRunnerResult } from './types.ts'
+import { applyTranslationFailureFeedback } from './worker-feedback.ts'
 
 export const DEFAULT_IDLE_TTL_MS = 5 * 60_000
 export const DEFAULT_MAX_TURNS = 8
@@ -420,19 +418,18 @@ export class TranslationWorkerPool {
     const bin = this.deps.bin()
     if (!bin) return null
     const cfg = this.deps.cfg()
+    // Key-only mode must use the adapter's key path, not an OAuth pool account.
+    if (cfg.authMode === 'gemini_api_key') return null
     const resolvedModel = resolveModelSlug(req.model)
     const family: ModelFamily = modelFamilyOf(resolvedModel)
     const pool = this.deps.pool
     let account: ManagedAccount | undefined
     if (pool) {
-      const selected = pool.selectAccount(family, resolvedModel)
-      if (!selected) {
-        if (pool.getAccounts().length > 0) {
-          return { ok: false, text: '', code: Err.QUOTA, error: 'no eligible Antigravity account available', durationMs: this.now() - startedAt }
-        }
-      } else {
-        account = selected
-      }
+      const selected = pool.selectAccount(family, resolvedModel, resolvedModel)
+      // No eligible OAuth account: return null so the adapter's waterfall can
+      // fall back to AI Credits / Gemini keys (or report the real error).
+      if (!selected) return null
+      account = selected
     }
     const prompt = stripNulBytes(req.prompt)
     const sessionScope = req.sessionId && req.sessionId.trim() !== '' ? req.sessionId.trim() : 'anon'
@@ -537,23 +534,11 @@ export class TranslationWorkerPool {
     sawAuthFailure: boolean,
   ): TranslationRunnerResult {
     const accountPatch = account ? { accountId: account.id } : {}
-    if (looksLikeTosViolation(errText)) {
-      if (account) pool?.markAuthRequired(account.id, errText)
-      return { ok: false, text: '', code: Err.AGY_ERROR, error: errText, ...accountPatch, durationMs }
-    }
-    if (looksLikeValidationRequired(errText)) {
+    applyTranslationFailureFeedback({ pool, account, family, resolvedModel, errText, sawAuthFailure, now: this.now() })
+    if (looksLikeTosViolation(errText) || looksLikeValidationRequired(errText)) {
       return { ok: false, text: '', code: Err.AGY_ERROR, error: errText, ...accountPatch, durationMs }
     }
     if (looksLikeHardRateLimit(errText) && !isTransientBurstRateLimit(errText)) {
-      if (account && pool) {
-        const resetMs = parseResetDurationMs(errText)
-        const resetIso = resetMs ? new Date(this.now() + resetMs).toISOString() : undefined
-        if (isModelScopedQuotaFailure(errText)) pool.advanceAccount(account.id, family, resolvedModel)
-        else pool.recordFailure(account.id, family, errText, resetIso)
-        if (pool.getActiveAccountId(family) === account.id) {
-          pool.advanceAccount(account.id, family, resolvedModel)
-        }
-      }
       return { ok: false, text: '', code: Err.RATE_LIMIT, error: errText, ...accountPatch, durationMs }
     }
     if (looksLikeRateLimit(errText)) {
@@ -564,21 +549,9 @@ export class TranslationWorkerPool {
     }
     const unrecog = parseModelNotRecognized(errText)
     if (unrecog || looksLikeEligibilityFailure(errText)) {
-      if (account && pool) {
-        if (unrecog && typeof (pool as unknown as { markModelUnsupported?: (id: string, m: string) => void }).markModelUnsupported === 'function') {
-          ;(pool as unknown as { markModelUnsupported: (id: string, m: string) => void }).markModelUnsupported(account.id, unrecog)
-        }
-        pool.advanceAccount(account.id, family, resolvedModel)
-      }
       return { ok: false, text: '', code: Err.ELIGIBILITY, error: errText, ...accountPatch, durationMs }
     }
     if (sawAuthFailure || looksLikeAuthFailure(errText)) {
-      if (account && pool && shouldMarkAuthRequired(Err.AUTH, errText)) {
-        pool.noteAuthFailure(account.id, errText)
-        if (pool.getActiveAccountId(family) === account.id) {
-          pool.advanceAccount(account.id, family, resolvedModel)
-        }
-      }
       return { ok: false, text: '', code: Err.AUTH, error: errText, ...accountPatch, durationMs }
     }
     return {

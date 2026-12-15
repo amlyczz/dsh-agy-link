@@ -34,7 +34,7 @@ function attachObserver(): void {
 		}
 	});
 	try {
-		observer.observe(document.body, { childList: true, subtree: true });
+		observer.observe(document.body, { childList: true, subtree: true, characterData: true });
 		sharedObserver = observer;
 		observedBody = document.body;
 	} catch {
@@ -80,7 +80,7 @@ function bindReady(): void {
 	}
 }
 
-/** Subscribe to shared document.body childList+subtree mutations. */
+/** Subscribe to shared document.body childList+subtree+characterData mutations. */
 export function observeBodyMutations(
 	handler: MutationHandler,
 	onReady?: () => void,

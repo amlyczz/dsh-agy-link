@@ -16,6 +16,7 @@ import {
   type PrimaryCredential,
 } from './docs.ts'
 import type { CredentialPlatform } from './platform.ts'
+import { PrimaryIdentityTransientError } from './errors.ts'
 
 /** The slice of AccountPoolManager this module needs. */
 export interface AccountPoolLike {
@@ -93,7 +94,18 @@ export async function resolvePrimaryCredentialAt(
       log(`[agy-link] primary credential candidate "${candidate.where}" has no refresh token — skipped`)
       continue
     }
-    const email = await platform.identify(candidate.raw, proxyUrl)
+    let email: string | undefined
+    try {
+      email = platform.identifyDetailed
+        ? await platform.identifyDetailed(candidate.raw, proxyUrl)
+        : await platform.identify(candidate.raw, proxyUrl)
+    } catch (err) {
+      // Not provable because the network failed: retry later, never mark the
+      // account authRequired or silently disable slot handoff permanently.
+      const detail = err instanceof Error ? err.message : String(err)
+      log(`[agy-link] primary credential identity probe for "${candidate.where}" failed transiently: ${detail}`)
+      throw new PrimaryIdentityTransientError(`Cannot verify the primary Antigravity credential over the network: ${detail}`)
+    }
     if (!email) continue
     if (expectedEmail && email.toLowerCase() !== expectedEmail.toLowerCase()) {
       log(

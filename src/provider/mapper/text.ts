@@ -98,7 +98,7 @@ export function splitPendingMarkdownLink(text: string): { ready: string; pending
 
 export function normalizeFileLinks(text: string): string {
   if (!text) return text
-  return text.replace(
+  const rewritten = text.replace(
     /(^|[^\!])\[([^\]]+)\]\((file:\/\/\/[^\s)]+|file:\/\/[^\s)]+)\)/g,
     (_, prefix, label, url) => {
       let target = url.trim()
@@ -112,6 +112,12 @@ export function normalizeFileLinks(text: string): string {
       return `${prefix}[${label}](${target})`
     },
   )
+  // Windows hybrid destinations: `<...>` angle brackets (which may contain
+  // spaces) and bare destinations, for links AND images, lose only the leading
+  // slash in front of the drive letter (issue #369).
+  return rewritten
+    .replace(/(!?\[[^\]\n]*\]\()<(\/+)([A-Za-z]:[^>\n]*)>(\))/g, (_, head, _slashes, dest, tail) => `${head}<${dest}>${tail}`)
+    .replace(/(!?\[[^\]\n]*\]\()(\/+)([A-Za-z]:[^\s)\n]+)(\))/g, (_, head, _slashes, dest, tail) => `${head}${dest}${tail}`)
 }
 
 /**

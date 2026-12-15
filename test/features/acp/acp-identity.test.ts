@@ -14,7 +14,7 @@ import assert from 'node:assert/strict'
 import { mkdtempSync, writeFileSync, rmSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
-import { classifyIdentity, readAuthEvidenceFromLog } from '../../../src/features/acp/identity.ts'
+import { assertProcessIdentity, classifyIdentity, readAuthEvidenceFromLog } from '../../../src/features/acp/identity.ts'
 import { identityFailureKind } from '../../../src/features/acp/settle.ts'
 import { looksLikeNetworkError, shouldMarkAuthRequired } from '../../../src/common/types.ts'
 
@@ -116,4 +116,30 @@ test('identity evidence: a log that names nobody is inconclusive, never a mismat
     assert.equal(ev.authSeen, false)
     assert.equal(classifyIdentity(ev, 'daoxzeex@gmail.com', true).kind, 'unknown')
   })
+})
+
+test('identity gate re-checks the log after an aborted or inconclusive probe', async () => {
+  const verdict = { email: null, keyringFallback: false, authSeen: true, userinfoTransportFailure: false }
+  const probe = new Promise<typeof verdict>((resolve) => setTimeout(() => resolve(verdict), 20))
+  const abort = new AbortController()
+  const pending = assertProcessIdentity({
+    expectedEmail: 'expected@example.com',
+    readAuthEmail: () => null,
+    probe: () => probe,
+    signal: abort.signal,
+  })
+  await new Promise((resolve) => setTimeout(resolve, 5))
+  abort.abort()
+  await assert.rejects(pending, /aborted/)
+  await probe
+  // The earlier probe ended with no email; a later session must still re-check
+  // the log and enforce the identity gate instead of skipping it forever.
+  await assert.rejects(
+    assertProcessIdentity({
+      expectedEmail: 'expected@example.com',
+      readAuthEmail: () => 'other@example.com',
+      probe: () => probe,
+    }),
+    /identity mismatch/,
+  )
 })

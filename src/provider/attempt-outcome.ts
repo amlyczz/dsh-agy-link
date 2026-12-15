@@ -33,6 +33,7 @@ import type { RunningProcess } from '../runtime/agy/process.ts'
 import { markRequestDone } from '../runtime/agy/reaper.ts'
 import {
   AbortedWaitError,
+  PrimaryIdentityTransientError,
   WaitTimeoutError,
   acquireCredentialSlot,
   credentialSlotMutex,
@@ -142,6 +143,19 @@ function planDispatchFailure(
   backoffMs: number,
 ): DispatchFailurePlan {
   if (e instanceof AbortedWaitError) return { kind: 'abort' }
+  if (e instanceof PrimaryIdentityTransientError) {
+    // Network failure proving the primary identity: retryable, never
+    // quarantine the account or fail over to a different one.
+    if (attempt < maxAttempts) {
+      const seconds = Math.max(1, Math.round(backoffMs / 1000))
+      return {
+        kind: 'retry',
+        logMessage: `primary identity verification failed transiently (attempt ${attempt}/${maxAttempts}) — retrying in ${seconds}s: ${e.message}`,
+        notice: `[agy] 主账号身份在线核验暂时失败（网络不可用），账号未被标记；${seconds} 秒后重试…\n`,
+      }
+    }
+    return { kind: 'fatal', error: new LlmError(e.message, Err.NETWORK) }
+  }
   if (e instanceof WaitTimeoutError) {
     // The slot never arrived within the hard cap. Retry if allowed, otherwise
     // fail the turn VISIBLY — never park it silently.

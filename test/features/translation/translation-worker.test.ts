@@ -402,11 +402,11 @@ test('TranslationWorkerPool covers empty response, validation/overloaded/eligibi
   await new Promise((r) => setTimeout(r, 50))
   assert.equal(lastSpawn.child.killCalls, 1, 'idle TTL timer must reap idle worker')
 
-  // All accounts disabled -> QUOTA
+  // All accounts disabled -> null so the adapter can fall back to credits / keys.
   pool.setAccountEnabled(a1.id, false)
   pool.setAccountEnabled(a2.id, false)
   now += 100
-  assert.equal((await workers.tryTranslate({ prompt: 'p', model: 'gemini-3.8-flash', effort: 'low', maxTokens: 64, timeoutMs: 2_000 }))?.code, Err.QUOTA)
+  assert.equal(await workers.tryTranslate({ prompt: 'p', model: 'gemini-3.8-flash', effort: 'low', maxTokens: 64, timeoutMs: 2_000 }), null)
 })
 
 
@@ -445,4 +445,98 @@ test('issue #220: the worker attaches -p to an empty value instead of leaving it
   // worker would die before its first input.
   assert.deepEqual(args.slice(0, 2), ['-p=', '--output-format'], '-p must carry its (empty) value on the flag itself')
   assert.equal(args.includes(''), false, 'a separate empty argv element is an empty prompt, not "no prompt"')
+})
+
+test('TranslationWorkerPool skips the warm worker in gemini_api_key mode and without an eligible OAuth account', async (t) => {
+  const dir = mkdtempSync(join(tmpdir(), 'agy-worker-key-mode-'))
+  const pool = new AccountPoolManager(dir)
+  const acc = pool.createAccountSlot('keymode')
+  pool.setActiveAccount(acc.id)
+  const h = makeHarness((_turn, _line, child) => {
+    queueMicrotask(() => child.emitResult('should not run', { deltas: ['unused'] }))
+  })
+  const workers = new TranslationWorkerPool({
+    cfg: () => ({ ...defaultConfig(), authMode: 'gemini_api_key' }),
+    bin: () => '/usr/local/bin/agy',
+    pool,
+    log: () => {},
+    platform: 'darwin',
+    spawn: h.spawn,
+  })
+  t.after(() => {
+    workers.dispose()
+    rmSync(dir, { recursive: true, force: true })
+  })
+  const res = await workers.tryTranslate({ prompt: 'p', model: 'gemini-3.8-flash', effort: 'low', maxTokens: 64, timeoutMs: 2_000 })
+  assert.equal(res, null, 'key-only mode must fall through to the adapter key path')
+  assert.equal(h.spawns.length, 0, 'the warm worker must never spawn an OAuth process in key-only mode')
+})
+
+test('TranslationWorkerPool keeps a model-scoped 429 on that model and never rotates the family pointer', async (t) => {
+  const dir = mkdtempSync(join(tmpdir(), 'agy-worker-model-429-'))
+  const pool = new AccountPoolManager(dir)
+  const primary = pool.getAccounts().find((a) => a.systemHome)!
+  pool.setAccountEnabled(primary.id, false)
+  const a1 = pool.createAccountSlot('m429a')
+  pool.createAccountSlot('m429b')
+  pool.setActiveAccount(a1.id)
+  const h = makeHarness((_turn, _line, child) => {
+    queueMicrotask(() => {
+      child.emitResult('', { ok: false, error: 'RESOURCE_EXHAUSTED: quota exceeded on this model (gemini-4-hydrogen)' })
+    })
+  })
+  const workers = new TranslationWorkerPool({
+    cfg: defaultConfig,
+    bin: () => '/usr/local/bin/agy',
+    pool,
+    log: () => {},
+    platform: 'darwin',
+    spawn: h.spawn,
+  })
+  t.after(() => {
+    workers.dispose()
+    rmSync(dir, { recursive: true, force: true })
+  })
+  const res = await workers.tryTranslate({ prompt: 'p', model: 'gemini-4-hydrogen', effort: 'low', maxTokens: 64, timeoutMs: 2_000 })
+  assert.equal(res?.code, Err.RATE_LIMIT)
+  assert.equal(pool.getActiveAccountId('google'), a1.id, 'family pointer must stay on the account')
+  assert.ok(pool.getAccount(a1.id)?.modelCooldowns?.['gemini-4-hydrogen'], 'the model bucket must carry the cooldown')
+  assert.equal(pool.getAccount(a1.id)?.cooldowns?.google, undefined, 'no family cooldown for a model-scoped 429')
+})
+
+test('TranslationWorkerPool quarantines validation-required and authoritative OAuth failures', async (t) => {
+  const dir = mkdtempSync(join(tmpdir(), 'agy-worker-auth-'))
+  const pool = new AccountPoolManager(dir)
+  const primary = pool.getAccounts().find((a) => a.systemHome)!
+  pool.setAccountEnabled(primary.id, false)
+  const a1 = pool.createAccountSlot('autha')
+  pool.setActiveAccount(a1.id)
+  let mode: 'validation' | 'auth' = 'validation'
+  const h = makeHarness((_turn, _line, child) => {
+    queueMicrotask(() => {
+      if (mode === 'validation') child.emitResult('', { ok: false, error: 'VALIDATION_REQUIRED: verify your account to continue' })
+      else child.emitResult('', { ok: false, error: 'authentication required: invalid_grant token has been expired or revoked' })
+    })
+  })
+  const workers = new TranslationWorkerPool({
+    cfg: defaultConfig,
+    bin: () => '/usr/local/bin/agy',
+    pool,
+    log: () => {},
+    platform: 'darwin',
+    spawn: h.spawn,
+  })
+  t.after(() => {
+    workers.dispose()
+    rmSync(dir, { recursive: true, force: true })
+  })
+  const validation = await workers.tryTranslate({ prompt: 'p', model: 'gemini-3.8-flash', effort: 'low', maxTokens: 64, timeoutMs: 2_000 })
+  assert.equal(validation?.code, Err.AGY_ERROR)
+  assert.equal(pool.getAccount(a1.id)?.authRequired, true, 'validation challenge must quarantine for re-verification')
+  pool.clearAuthRequired(a1.id, true)
+  pool.setActiveAccount(a1.id)
+  mode = 'auth'
+  const auth = await workers.tryTranslate({ prompt: 'p', model: 'gemini-3.8-flash', effort: 'low', maxTokens: 64, timeoutMs: 2_000 })
+  assert.equal(auth?.code, Err.AUTH)
+  assert.equal(pool.getAccount(a1.id)?.authRequired, true, 'authoritative OAuth failure must quarantine immediately')
 })
