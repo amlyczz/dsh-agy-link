@@ -233,13 +233,15 @@ test('media-ffmpeg: prefers h264_videotoolbox, falls back on empty/failed output
 test('media-ffmpeg: runCommandAsync waits for exit on SIGTERM and escalates to SIGKILL when SIGTERM is ignored', { skip: process.platform === 'win32' }, async () => {
   const root = mkdtempSync(join(tmpdir(), 'agy-cmd-timeout-'))
   try {
+    // Launch fixtures directly with process.execPath + script path (avoiding shebang overhead)
+    // and give a generous 1500ms timeout so cold-start Node children reliably install SIGTERM
+    // handlers even under parallel full-suite load.
     // 1) Child handles SIGTERM gracefully after 120ms: promise must wait for close
     const marker = join(root, 'exited.txt')
     const sleeper = join(root, 'slow-exit.mjs')
     writeFileSync(
       sleeper,
       [
-        `#!${process.execPath}`,
         'import { writeFileSync } from "node:fs"',
         'process.on("SIGTERM", () => {',
         `  setTimeout(() => { writeFileSync(${JSON.stringify(marker)}, "closed"); process.exit(0) }, 120)`,
@@ -248,9 +250,8 @@ test('media-ffmpeg: runCommandAsync waits for exit on SIGTERM and escalates to S
       ].join('\n'),
       'utf8',
     )
-    chmodSync(sleeper, 0o755)
 
-    const res = await runCommandAsync(sleeper, [], 450, { maxStderr: 4096 })
+    const res = await runCommandAsync(process.execPath, [sleeper], 1_500, { maxStderr: 4096 })
     assert.equal(res.timedOut, true)
     assert.equal(res.code, null)
     assert.equal(existsSync(marker), true, 'promise must settle only after the timed-out child actually exits')
@@ -261,18 +262,16 @@ test('media-ffmpeg: runCommandAsync waits for exit on SIGTERM and escalates to S
     writeFileSync(
       stubborn,
       [
-        `#!${process.execPath}`,
         'import { writeFileSync } from "node:fs"',
         `process.on("SIGTERM", () => { writeFileSync(${JSON.stringify(termMarker)}, "ignored") })`,
         'setInterval(() => {}, 1000)',
       ].join('\n'),
       'utf8',
     )
-    chmodSync(stubborn, 0o755)
 
-    const killedRes = await runCommandAsync(stubborn, [], 450, {
+    const killedRes = await runCommandAsync(process.execPath, [stubborn], 1_500, {
       maxStderr: 4096,
-      killEscalationMs: 120,
+      killEscalationMs: 150,
       killSettleGuardMs: 500,
     })
     assert.equal(killedRes.timedOut, true)
