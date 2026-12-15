@@ -262,7 +262,8 @@ test('definitions register once uiConversation is provided after the client appl
       if (list.length === 1 && list[0] === 'uiConversation') {
         pending.push(apply)
       } else {
-        assert.deepEqual(list, ['documentPreviews'])
+        assert.equal(list.length, 1)
+        assert.ok(list[0] === 'documentPreviews' || list[0] === 'sessionPanelActivities')
       }
       return { dispose: () => undefined }
     },

@@ -1,6 +1,5 @@
 // Subagent Activity Tracker: monitors background subagents and task transcripts
-// in agy's brain directory, streaming real-time progress events into DSH's
-// reasoning channel so the user sees 1:1 what agy and its workers are doing.
+// in agy's brain directory for the session panel and the run recording.
 import { existsSync, readdirSync, readFileSync, statSync } from 'node:fs'
 import { basename, join } from 'node:path'
 import {
@@ -492,6 +491,8 @@ export class SubagentTracker {
           } else if (o.type === 'PLANNER_RESPONSE' && typeof o.content === 'string' && o.content.trim() !== '') {
             const firstLine = o.content.trim().split('\n')[0]!.replace(/^#+\s*/, '').slice(0, 100)
             if (firstLine !== '') {
+              sub.lastAction = firstLine
+              sub.lastAt = Date.now()
               this.emitSubagentEvent(`${baseKey}-content`, `[子代理 · ${sub.role}] 阶段进展: ${firstLine}\n`, o)
             }
           }

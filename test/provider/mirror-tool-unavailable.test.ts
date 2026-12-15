@@ -258,6 +258,9 @@ test('host plugin checks tools.get(agy_tool, agent) so restricted agent scopes a
   const ctx = new Context() as FakeCtx
   const restrictedAgent = { id: 'sess-restricted' }
   const allowedAgent = { id: 'sess-allowed' }
+  const sdk = { name: 'tools:sdk', contentIndex: 0, state: 'active' }
+  const messages = [{ role: 'system', source: { sections: [sdk] }, content: [{ type: 'text', text: '' }] }]
+  const ptcAgent = { id: 'sess-ptc', session: { deriveMessages: () => messages } }
   const registeredTools = new Map<string, unknown>()
 
   ctx.plugin({
@@ -275,6 +278,7 @@ test('host plugin checks tools.get(agy_tool, agent) so restricted agent scopes a
         get(id: string) {
           if (id === 'sess-restricted') return restrictedAgent
           if (id === 'sess-allowed') return allowedAgent
+          if (id === 'sess-ptc') return ptcAgent
           return undefined
         },
       })
@@ -296,6 +300,7 @@ test('host plugin checks tools.get(agy_tool, agent) so restricted agent scopes a
           return () => { registeredTools.delete(def.name) }
         },
         get(name: string, scope?: unknown) {
+          if (scope === ptcAgent) return name === 'run_code' ? { name } : undefined
           if (scope === restrictedAgent && name === 'agy_tool') return undefined
           return registeredTools.get(name)
         },
@@ -307,9 +312,13 @@ test('host plugin checks tools.get(agy_tool, agent) so restricted agent scopes a
   assert.equal(check('sess-allowed'), true, 'true when registered and visible')
   assert.equal(check('sess-restricted'), false, 'false when agent scope restricts agy_tool')
   assert.equal(check(undefined), true, 'true globally when registered')
+  assert.equal(check('sess-ptc'), false, 'run_code alone is not enough')
+  messages[0]!.content[0]!.text = 'interface ToolArgsMap {\n  agy_tool: { run: string; step: number };\n}'
+  assert.equal(check('sess-ptc'), true, 'the current SDK exposes the mirror')
 
   await ctx.fiber.dispose()
   assert.equal(check('sess-allowed'), false, 'false immediately after disposal')
+  assert.equal(check('sess-ptc'), false, 'PTC replay stays disabled after disposal')
 
   restoreEnv()
   if (prevBin === undefined) delete process.env.DSH_AGY_BIN
