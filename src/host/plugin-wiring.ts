@@ -1,6 +1,7 @@
 // Cohesive Cordis lifecycle wiring extracted from src/index.ts (`apply`)
 // so the composition root remains concise and every function stays <= 120 lines.
 import type { Context } from '@deepseek-ai/cordis'
+import type { Message } from '@deepseek-ai/dsh-llm'
 import type { PreToolDecision, ToolExecution } from '@deepseek-ai/dsh-tools'
 import { join } from 'node:path'
 import { stateDir } from '../common/config.ts'
@@ -31,7 +32,8 @@ import {
 import { createLazyMcpCapability } from './mcp-toolbox.ts'
 import { sweepDir } from './media.ts'
 import { sweepMediaCache } from './media-transcode.ts'
-import { defineAgyMirrorTool, MIRROR_TOOL_NAME } from './mirror-tool.ts'
+import { defineAgyMirrorTool, MIRROR_TOOL_NAME, WRAPPER_TOOL_NAME } from './mirror-tool.ts'
+import { sdkDeclaresTool } from './host-tools.ts'
 import { setRuntimeAgyVersion } from './oauth.ts'
 import { optionalService } from './optional-service.ts'
 import type { QuotaPollerHandle } from './quota-poller.ts'
@@ -190,6 +192,24 @@ export function resolveAgentsSvcFromCtx(ctx: Context): { get(id: unknown): unkno
   return svc ?? (ctx as unknown as { agents?: { get(id: unknown): unknown } }).agents
 }
 
+/** In DSH 0.3 only run_code is a root entry. Check the latest SDK for this agent. */
+function hasPtcMirror(agent: unknown): boolean {
+  const session = (agent as { session?: { deriveMessages(): Message[] } } | undefined)?.session
+  const messages = session?.deriveMessages?.() ?? []
+  for (let i = messages.length - 1; i >= 0; i--) {
+    const message = messages[i]!
+    if (message.role !== 'system') continue
+    const source = message.source as { reset?: boolean; sections?: { name: string; contentIndex?: number }[] } | undefined
+    const sdk = source?.sections?.find((s) => s.name === 'tools:sdk')
+    if (sdk) {
+      const block = sdk.contentIndex === undefined ? undefined : message.content[sdk.contentIndex]
+      return block?.type === 'text' && sdkDeclaresTool(block.text, MIRROR_TOOL_NAME)
+    }
+    if (source?.reset) break
+  }
+  return false
+}
+
 /** Register reactive `tools` sub-fiber (`agy_ask`, `agy_image`, `agy_tool` mirror, pre-execute allow). */
 export function mountHostTools(ctx: Context, services: HostServices, isDisposing: () => boolean) {
   const { getConfig, bin, version, pool, catalog, imageService, runs, log, readEffortUnsupported, rememberEffortUnsupported } = services
@@ -202,11 +222,17 @@ export function mountHostTools(ctx: Context, services: HostServices, isDisposing
   services.setMirrorToolCheck((sessionId?: string): boolean => {
     if (isDisposing() || mirrorToolDispose.current === null || toolsSvcRef.current === null) return false
     if (typeof toolsSvcRef.current.get === 'function') {
+      let agent: unknown
       try {
-        const agent = sessionId ? resolveAgentsSvcFromCtx(ctx)?.get(sessionId) : undefined
-        return toolsSvcRef.current.get(MIRROR_TOOL_NAME, agent) !== undefined
+        agent = sessionId ? resolveAgentsSvcFromCtx(ctx)?.get(sessionId) : undefined
+        if (toolsSvcRef.current.get(MIRROR_TOOL_NAME, agent) !== undefined) return true
       } catch {
         return true
+      }
+      try {
+        return toolsSvcRef.current.get(WRAPPER_TOOL_NAME, agent) !== undefined && hasPtcMirror(agent)
+      } catch {
+        return false
       }
     }
     return true

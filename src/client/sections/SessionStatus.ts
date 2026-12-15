@@ -19,7 +19,7 @@ import { resolveConsoleHealth } from '../health.ts';
 import { agyIcon } from '../icons.ts';
 import { h, useEffect, useRef, useState } from '../react.ts';
 import { useSessionView } from '../session-view.ts';
-import { isUiVisible, useAgyStatus } from '../status.ts';
+import { getStatusSnapshot, isUiVisible, subscribeStatusSnapshot, useAgyStatus } from '../status.ts';
 import { S } from '../styles.ts';
 import { Button } from '../ui/Button.ts';
 import { isRealSubagentItem, SubagentControl, type SubagentItem } from './SubagentPanel.ts';
@@ -129,6 +129,28 @@ export function resolveBadgeReadout(input: {
   }
 }
 
+function sessionSubagents(status: ReturnType<typeof getStatusSnapshot>, sessionId: string): SubagentItem[] {
+	const sessions = (status as { subagents?: Array<{ session: string; items: SubagentItem[] }> } | null)?.subagents;
+	return sessionId ? sessions?.find((s) => s.session === sessionId)?.items ?? [] : [];
+}
+
+/** AGY owns these workers. Let the session panel observe them without starting DSH children. */
+export function observeSubagents(sessionId: string) {
+	const read = () => {
+		const status = getStatusSnapshot();
+		if (!isUiVisible(status, 'nativeSubagents')) return [];
+		return sessionSubagents(status, sessionId).filter((it) => it.running && isRealSubagentItem(it)).map((it) => ({
+			id: it.conversationId, status: 'running' as const, text: it.role, time: it.startedAt,
+			details: { description: [it.typeName, it.lastAction] },
+		}));
+	};
+	let current = read();
+	return {
+		getSnapshot: () => current,
+		subscribe: (notify: () => void) => subscribeStatusSnapshot(() => { current = read(); notify(); }),
+	};
+}
+
 type StatusTranslator = ReturnType<typeof useAgyTranslation>;
 
 const closeConsoleModal = (): void => {
@@ -151,10 +173,7 @@ function HeaderBadge({ hostId, sessionId, t }: { hostId: string; sessionId: stri
 	}
 
 	const pool = status?.pool;
-	// Live agy-internal subagents for THIS session (injected by the header slot).
-	const subSessions = (status as unknown as { subagents?: Array<{ session: string; total: number; running: number; items: SubagentItem[] }> })?.subagents ?? [];
-	const mySubs = sessionId !== '' ? subSessions.find((s) => s.session === sessionId) : undefined;
-	const subItems = mySubs?.items ?? [];
+	const subItems = sessionSubagents(status, sessionId);
 	const realSubItems = subItems.filter(isRealSubagentItem);
 	const accounts = pool?.accounts ?? [];
 	const now = Date.now();

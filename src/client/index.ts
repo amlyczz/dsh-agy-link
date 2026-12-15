@@ -12,7 +12,7 @@ import { installMermaidRendering } from './mermaid.ts';
 import { installAutoExpandReasoning } from './reasoning.ts';
 import { installImageEnhancer, setClientContext } from './images.ts';
 import { installSidebarMediaPreviews } from './images/sidebar-preview.ts';
-import { setServicesContext } from './services.ts';
+import { serviceOf, setServicesContext } from './services.ts';
 import { installOrchestrationTab } from './orchestration/tab.ts';
 import { installAgentEmbedRenderer } from './embed.ts';
 import { installDecisionChips } from './decisions.ts';
@@ -22,13 +22,13 @@ import { installBtwUi } from './btw.ts';
 import { installAgySlashUi } from './slash-commands.ts';
 import { installCompactionCard } from './compaction.ts';
 import { ensureScrollListener, disposeScrollListener, setOverlaySuspended } from './scroll-guard.ts';
-import { installSettingsNavIcon } from './icons.ts';
+import { agyIcon, installSettingsNavIcon } from './icons.ts';
 import { disposeStatusPolling, ensureStatusPolling } from './status.ts';
 import { h } from './react.ts';
 import { injectGlobalStyles } from './styles.ts';
 import { agyModalStore } from './ui/Modal.ts';
 import { createSettingsSection } from './sections/SettingsSection.ts';
-import { createSessionStatus } from './sections/SessionStatus.ts';
+import { createSessionStatus, observeSubagents } from './sections/SessionStatus.ts';
 import type { LocaleLike } from './hooks/useTranslation.ts';
 import { bindTranslator } from './i18n-bridge.ts';
 
@@ -48,6 +48,22 @@ export interface ClientContext extends Context {
 			Component: (props?: unknown) => unknown,
 		): () => void;
 	};
+}
+
+function registerSubagentActivity(ctx: ClientContext): void {
+	ctx.inject?.(['sessionPanelActivities'], (scope) => {
+		const activity = {
+			id: 'agy-link-subagents', order: 201,
+			title: () => `AGY · ${ctx.locale.bind(NS)('subagent.title')}`,
+			observe: observeSubagents,
+		};
+		const panel = serviceOf<{ register(source: typeof activity): () => void }>(scope, 'sessionPanelActivities');
+		if (!panel) return;
+		scope.effect(() => panel.register(activity), 'agy-link: subagents');
+		const icon = 'conversation.session.panel.activity.icon';
+		const slots = (scope as ClientContext).slots;
+		slots.inject(icon, () => slots.register({ name: icon, key: activity.id }, () => agyIcon()));
+	});
 }
 
 export function apply(ctx: ClientContext): void {
@@ -115,7 +131,7 @@ export function apply(ctx: ClientContext): void {
 	const AgySettingsPanel = createSettingsSection(locale as unknown as LocaleLike, { stacked: true });
 	const AgySessionStatus = createSessionStatus(locale as unknown as LocaleLike, AgySettingsSection as never);
 
-	// Register in header session toolbar
+	registerSubagentActivity(ctx);
 	ctx.slots.inject('conversation.session.header.actions', () => {
 		const dispose = ctx.slots.register(
 			{
