@@ -201,11 +201,11 @@ function listCard(model: MirrorCardModel, t: Translate | undefined, inspectNode:
 	], hx(CopyButton, { text: model.output ?? '', t }), bodyWith(model, clip(rawBody, 16000)), inspectNode);
 }
 
-function questionCard(model: MirrorCardModel, inspectNode: unknown): unknown {
+function questionCard(model: MirrorCardModel, inspectNode: unknown, cardKey?: string): unknown {
 	return cardShell([
 		IconQuestionOutline16(13),
 		hx('span', { className: 'agy-tv-card-path' }, model.title),
-	], hx(CopyButton, { text: model.output ?? (model.raw ?? '') }), hx(QuestionCardBody, { model }), inspectNode);
+	], hx(CopyButton, { text: model.output ?? (model.raw ?? '') }), hx(QuestionCardBody, { model, cardKey }), inspectNode);
 }
 
 function imageCard(model: MirrorCardModel, inspectNode: unknown): unknown {
@@ -246,13 +246,14 @@ function genericCard(model: MirrorCardModel, t: Translate | undefined, inspectNo
 	], hx(CopyButton, { text: copyText, t }), bodyWith(model, clip(rawBody, 16000)), inspectNode);
 }
 
-export function CardBody({ model, openFile, cwd, home, inspect, t }: {
+export function CardBody({ model, openFile, cwd, home, inspect, t, cardKey }: {
 	model: MirrorCardModel;
 	openFile?: (p: string, o?: unknown) => void;
 	cwd?: string;
 	home?: string;
 	inspect?: () => void;
 	t?: Translate;
+	cardKey?: string;
 }): unknown {
 	const inspectNode = inspectButton(inspect, t);
 	switch (model.kind) {
@@ -267,7 +268,7 @@ export function CardBody({ model, openFile, cwd, home, inspect, t }: {
 		case 'list':
 			return listCard(model, t, inspectNode);
 		case 'question':
-			return questionCard(model, inspectNode);
+			return questionCard(model, inspectNode, cardKey);
 		case 'image':
 			return imageCard(model, inspectNode);
 		case 'checklist':
