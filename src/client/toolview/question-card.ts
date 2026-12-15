@@ -147,6 +147,130 @@ function buildFallbackCacheKey(model: MirrorCardModel): string {
 	return `q:${model.title ?? ''}:${parts.join('\u001d')}`;
 }
 
+function readInitialQuestionSelection(
+	questions: ReadonlyArray<{ options?: string[]; is_multi_select?: boolean } | undefined>,
+	output: string | undefined,
+	cacheKey: string,
+): Record<number, Set<string>> {
+	const authoritative = initialSelectionsFromOutput(questions, output);
+	if (hasAnySelection(authoritative)) return authoritative;
+	if ((output ?? '').trim() !== '') return {};
+	const cached = getCachedSelection(cacheKey);
+	if (!cached || !hasAnySelection(cached)) return {};
+	const pruned = pruneSelectionsForQuestions(cached, questions);
+	if (!selectionMapsEqual(cached, pruned)) {
+		if (hasAnySelection(pruned)) setCachedSelection(cacheKey, pruned);
+		else questionSelectionCache.delete(cacheKey);
+	}
+	return pruned;
+}
+
+function buildQuestionAnswerPayload(
+	questions: ReadonlyArray<{ options?: string[] } | undefined>,
+	liveSelectedMap: Record<number, Set<string>>,
+): string {
+	const parts: string[] = [];
+	for (let i = 0; i < questions.length; i++) {
+		const sel = Array.from(liveSelectedMap[i] ?? []);
+		if (sel.length > 0) {
+			parts.push(questions.length > 1 ? `${i + 1}. ${sel.join('; ')}` : sel.join('; '));
+		}
+	}
+	return parts.join('\n');
+}
+
+function renderQuestionItem(
+	q: { question?: string; options?: string[]; is_multi_select?: boolean },
+	qIdx: number,
+	sel: Set<string>,
+	onToggle: (qIdx: number, opt: string, isMulti: boolean) => void,
+): unknown {
+	const h = hx;
+	const options = q.options ?? [];
+	const isMulti = q.is_multi_select === true;
+	const optNodes = options.map((opt, oIdx) => {
+		const isChecked = sel.has(opt);
+		return h('button', {
+			key: 'opt-' + oIdx,
+			type: 'button',
+			role: isMulti ? 'checkbox' : 'radio',
+			'aria-checked': isChecked ? 'true' : 'false',
+			className: cls('agy-tv-q-opt', isChecked && 'selected'),
+			onClick: (e: { preventDefault?: () => void; stopPropagation: () => void }) => {
+				e.preventDefault?.();
+				e.stopPropagation();
+				onToggle(qIdx, opt, isMulti);
+			},
+		},
+			h('span', { className: cls('agy-tv-q-check', isMulti ? 'checkbox' : 'radio', isChecked && 'checked') }),
+			h('span', { className: 'agy-tv-q-opt-text' }, opt),
+		);
+	});
+	const promptLabel = q.question || 'Please select:';
+	return h('div', { key: 'q-' + qIdx, className: 'agy-tv-q-item' },
+		h('div', { className: 'agy-tv-q-prompt' }, promptLabel),
+		h('div', {
+			className: 'agy-tv-q-opts',
+			role: isMulti ? 'group' : 'radiogroup',
+			'aria-label': promptLabel,
+		}, ...optNodes),
+	);
+}
+
+function renderQuestionFooter(opts: {
+	hasSelection: boolean;
+	submitting: boolean;
+	submitted: boolean;
+	inserted: boolean;
+	output: string | undefined;
+	onInsert: (autoSubmit: boolean) => void;
+}): unknown {
+	const h = hx;
+	const { hasSelection, submitting, submitted, inserted, output, onInsert } = opts;
+	const liveAnnouncement = submitted
+		? translateOr('question.submitted', '✓ Submitted')
+		: inserted
+			? translateOr('question.inserted', '✓ Inserted into the chat')
+			: output
+				? translateOr('question.recorded', 'Recorded: {value}', { value: String(output) })
+				: '';
+	return h('div', { className: 'agy-tv-q-footer' },
+		h('div', { style: { display: 'flex', gap: '8px', flexWrap: 'wrap' } },
+			h('button', {
+				type: 'button',
+				className: cls('agy-tv-q-submit-btn', 'agy-tv-q-action-btn', hasSelection && 'active'),
+				disabled: !hasSelection || submitting,
+				onClick: (e: { preventDefault?: () => void; stopPropagation: () => void }) => {
+					e.preventDefault?.();
+					e.stopPropagation();
+					onInsert(true);
+				},
+			},
+				submitted
+					? translateOr('question.submitted', '✓ Submitted')
+					: translateOr('question.submit', '✓ Submit answer'),
+			),
+			h('button', {
+				type: 'button',
+				className: cls('agy-tv-q-insert-btn', hasSelection && 'active'),
+				disabled: !hasSelection || submitting,
+				onClick: (e: { preventDefault?: () => void; stopPropagation: () => void }) => {
+					e.preventDefault?.();
+					e.stopPropagation();
+					onInsert(false);
+				},
+			},
+				inserted
+					? translateOr('question.inserted', '✓ Inserted into the chat')
+					: translateOr('question.insert', '💬 Insert into the chat'),
+			),
+		),
+		liveAnnouncement
+			? h('div', { className: 'agy-tv-q-answered', role: 'status', 'aria-live': 'polite' }, liveAnnouncement)
+			: null,
+	);
+}
+
 export function QuestionCardBody({ model, cardKey }: { model: MirrorCardModel; cardKey?: string }): unknown {
 	const h = hx;
 	const R = react();
@@ -154,21 +278,9 @@ export function QuestionCardBody({ model, cardKey }: { model: MirrorCardModel; c
 	const questionsSig = buildQuestionsSignature(questions);
 	const cacheKey = cardKey || buildFallbackCacheKey(model);
 
-	const readInitialSelection = (): Record<number, Set<string>> => {
-		const authoritative = initialSelectionsFromOutput(questions, model.output);
-		if (hasAnySelection(authoritative)) return authoritative;
-		if ((model.output ?? '').trim() !== '') return {};
-		const cached = getCachedSelection(cacheKey);
-		if (!cached || !hasAnySelection(cached)) return {};
-		const pruned = pruneSelectionsForQuestions(cached, questions);
-		if (!selectionMapsEqual(cached, pruned)) {
-			if (hasAnySelection(pruned)) setCachedSelection(cacheKey, pruned);
-			else questionSelectionCache.delete(cacheKey);
-		}
-		return pruned;
-	};
-
-	const [selectedMap, setSelectedMap] = R.useState<Record<number, Set<string>>>(readInitialSelection());
+	const [selectedMap, setSelectedMap] = R.useState<Record<number, Set<string>>>(
+		readInitialQuestionSelection(questions, model.output, cacheKey),
+	);
 	const [inserted, setInserted] = R.useState(false);
 	const [submitted, setSubmitted] = R.useState(false);
 	const [submitting, setSubmitting] = R.useState(false);
@@ -187,10 +299,8 @@ export function QuestionCardBody({ model, cardKey }: { model: MirrorCardModel; c
 		};
 	}, [life]);
 
-	// Reconcile against authoritative model.output or streamed edits to model.questions.
 	R.useEffect?.(() => {
-		const rawOutput = (model.output ?? '').trim();
-		if (rawOutput !== '') {
+		if ((model.output ?? '').trim() !== '') {
 			questionSelectionCache.delete(cacheKey);
 			setSelectedMap(initialSelectionsFromOutput(questions, model.output));
 			return;
@@ -205,7 +315,6 @@ export function QuestionCardBody({ model, cardKey }: { model: MirrorCardModel; c
 	}, [model.output, cacheKey, questionsSig]);
 
 	const liveSelectedMap = pruneSelectionsForQuestions(selectedMap, questions);
-
 	const scheduleReset = (setter: (v: boolean) => void, delayMs: number): void => {
 		const t = setTimeout(() => {
 			life.timers.delete(t);
@@ -214,7 +323,7 @@ export function QuestionCardBody({ model, cardKey }: { model: MirrorCardModel; c
 		life.timers.add(t);
 	};
 
-	const toggleOption = (qIdx: number, opt: string, isMulti?: boolean) => {
+	const toggleOption = (qIdx: number, opt: string, isMulti: boolean) => {
 		setSelectedMap((prev) => {
 			const next = cloneSelectionMap(prev);
 			const current = new Set(next[qIdx] ?? []);
@@ -226,152 +335,56 @@ export function QuestionCardBody({ model, cardKey }: { model: MirrorCardModel; c
 				current.add(opt);
 			}
 			next[qIdx] = current;
-			if ((model.output ?? '').trim() === '') {
-				setCachedSelection(cacheKey, next);
-			}
+			if ((model.output ?? '').trim() === '') setCachedSelection(cacheKey, next);
 			return next;
 		});
 	};
 
-	const buildAnswerPayload = (): string => {
-		const parts: string[] = [];
-		for (let i = 0; i < questions.length; i++) {
-			const sel = Array.from(liveSelectedMap[i] ?? []);
-			if (sel.length > 0) {
-				parts.push(questions.length > 1 ? `${i + 1}. ${sel.join('; ')}` : sel.join('; '));
-			}
-		}
-		return parts.join('\n');
-	};
-
 	const onInsert = (autoSubmit: boolean) => {
-		const payload = buildAnswerPayload();
+		const payload = buildQuestionAnswerPayload(questions, liveSelectedMap);
 		if (!payload) return;
-
-		if (autoSubmit) {
-			if (life.submitting || isComposerSubmitInFlight()) return;
-			// Preserve an existing composer draft instead of silently overwriting it.
-			if (hasComposerDraft()) {
-				if (insertTextIntoChatComposer(payload, { replace: false, autoSubmit: false })) {
-					setInserted(true);
-					scheduleReset(setInserted, 1500);
-				}
-				return;
-			}
-			life.submitting = true;
-			setSubmitting(true);
-			const scheduled = insertTextIntoChatComposer(payload, {
-				replace: true,
-				autoSubmit: true,
-				onSubmitResult: (sent) => {
-					life.submitting = false;
-					if (!life.mounted) return;
-					setSubmitting(false);
-					if (sent) {
-						setSubmitted(true);
-						scheduleReset(setSubmitted, 1800);
-					}
-				},
-			});
-			if (!scheduled) {
-				life.submitting = false;
-				setSubmitting(false);
+		if (!autoSubmit || hasComposerDraft()) {
+			if (insertTextIntoChatComposer(payload, { replace: false, autoSubmit: false })) {
+				setInserted(true);
+				scheduleReset(setInserted, 1500);
 			}
 			return;
 		}
-
-		if (insertTextIntoChatComposer(payload, { replace: false, autoSubmit: false })) {
-			setInserted(true);
-			scheduleReset(setInserted, 1500);
+		if (life.submitting || isComposerSubmitInFlight()) return;
+		life.submitting = true;
+		setSubmitting(true);
+		const scheduled = insertTextIntoChatComposer(payload, {
+			replace: true,
+			autoSubmit: true,
+			onSubmitResult: (sent) => {
+				life.submitting = false;
+				if (!life.mounted) return;
+				setSubmitting(false);
+				if (sent) {
+					setSubmitted(true);
+					scheduleReset(setSubmitted, 1800);
+				}
+			},
+		});
+		if (!scheduled) {
+			life.submitting = false;
+			setSubmitting(false);
 		}
 	};
 
-	const qNodes: unknown[] = [];
-	for (let i = 0; i < questions.length; i++) {
-		const q = questions[i];
-		if (!q) continue;
-		const options = q.options ?? [];
-		const isMulti = q.is_multi_select === true;
-		const sel = liveSelectedMap[i] ?? new Set();
-
-		const optNodes = options.map((opt, oIdx) => {
-			const isChecked = sel.has(opt);
-			return h('button', {
-				key: 'opt-' + oIdx,
-				type: 'button',
-				role: isMulti ? 'checkbox' : 'radio',
-				'aria-checked': isChecked ? 'true' : 'false',
-				className: cls('agy-tv-q-opt', isChecked && 'selected'),
-				onClick: (e: { preventDefault?: () => void; stopPropagation: () => void }) => {
-					e.preventDefault?.();
-					e.stopPropagation();
-					toggleOption(i, opt, isMulti);
-				},
-			},
-				h('span', { className: cls('agy-tv-q-check', isMulti ? 'checkbox' : 'radio', isChecked && 'checked') }),
-				h('span', { className: 'agy-tv-q-opt-text' }, opt)
-			);
-		});
-
-		const promptLabel = q.question || 'Please select:';
-		qNodes.push(h('div', { key: 'q-' + i, className: 'agy-tv-q-item' },
-			h('div', { className: 'agy-tv-q-prompt' }, promptLabel),
-			h('div', {
-				className: 'agy-tv-q-opts',
-				role: isMulti ? 'group' : 'radiogroup',
-				'aria-label': promptLabel,
-			}, ...optNodes)
-		));
-	}
-
-	const hasSelection = hasAnySelection(liveSelectedMap);
-	const liveAnnouncement = submitted
-		? translateOr('question.submitted', '✓ Submitted')
-		: inserted
-			? translateOr('question.inserted', '✓ Inserted into the chat')
-			: model.output
-				? translateOr('question.recorded', 'Recorded: {value}', { value: String(model.output) })
-				: '';
-
+	const qNodes = questions.map((q, i) => (q ? renderQuestionItem(q, i, liveSelectedMap[i] ?? new Set(), toggleOption) : null));
 	return h('div', {
 		className: 'agy-tv-question-wrap',
 		onClick: (e: { stopPropagation: () => void }) => e.stopPropagation(),
 	},
 		...qNodes,
-		h('div', { className: 'agy-tv-q-footer' },
-			h('div', { style: { display: 'flex', gap: '8px', flexWrap: 'wrap' } },
-				h('button', {
-					type: 'button',
-					className: cls('agy-tv-q-submit-btn', 'agy-tv-q-action-btn', hasSelection && 'active'),
-					disabled: !hasSelection || submitting,
-					onClick: (e: { preventDefault?: () => void; stopPropagation: () => void }) => {
-						e.preventDefault?.();
-						e.stopPropagation();
-						onInsert(true);
-					},
-				},
-					submitted
-						? translateOr('question.submitted', '✓ Submitted')
-						: translateOr('question.submit', '✓ Submit answer')
-				),
-				h('button', {
-					type: 'button',
-					className: cls('agy-tv-q-insert-btn', hasSelection && 'active'),
-					disabled: !hasSelection || submitting,
-					onClick: (e: { preventDefault?: () => void; stopPropagation: () => void }) => {
-						e.preventDefault?.();
-						e.stopPropagation();
-						onInsert(false);
-					},
-				},
-					inserted
-						? translateOr('question.inserted', '✓ Inserted into the chat')
-						: translateOr('question.insert', '💬 Insert into the chat')
-				),
-			),
-			liveAnnouncement
-				? h('div', { className: 'agy-tv-q-answered', role: 'status', 'aria-live': 'polite' }, liveAnnouncement)
-				: null
-		)
+		renderQuestionFooter({
+			hasSelection: hasAnySelection(liveSelectedMap),
+			submitting,
+			submitted,
+			inserted,
+			output: model.output,
+			onInsert,
+		}),
 	);
 }

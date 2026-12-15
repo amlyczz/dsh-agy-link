@@ -122,6 +122,7 @@ const askListSelectionStore = new WeakMap<HTMLElement, Map<HTMLElement, Set<stri
 const askListMetaStore = new WeakMap<HTMLElement, MatchedAskList[]>();
 const askListBarStore = new WeakMap<HTMLElement, ContainerBarRecord>();
 const askListSnapshotStore = new WeakMap<HTMLElement, TrackedAskSnapshot>();
+const askListItemUnbindStore = new WeakMap<HTMLElement, () => void>();
 const activeFeedbackTimers = new Set<ReturnType<typeof setTimeout>>();
 
 /** Cancel all pending ask-list feedback timers (for plugin dispose / test teardown). */
@@ -189,14 +190,7 @@ export function needsAskListRefresh(container: HTMLElement): boolean {
   return false;
 }
 
-function createActionBar(
-  recordRef: () => ContainerBarRecord | undefined,
-  getMatched: () => MatchedAskList[],
-  state: Map<HTMLElement, Set<string>>,
-  buildPayload: () => string,
-  syncBar: () => void,
-  submitSelection: (submitBtn: HTMLButtonElement, fillBtn: HTMLButtonElement) => void,
-): HTMLDivElement {
+function createActionBar(container: HTMLElement): HTMLDivElement {
   const bar = document.createElement('div');
   bar.className = 'agy-asklist-bar';
 
@@ -213,29 +207,7 @@ function createActionBar(
   modeBtn.addEventListener('click', (e) => {
     e.preventDefault();
     e.stopPropagation();
-    const curLists = getMatched();
-    const nextMulti = !curLists.some(({ list }) => list.dataset.agyAsklistMulti === '1');
-    for (const { list } of curLists) {
-      list.dataset.agyAsklistMulti = nextMulti ? '1' : '0';
-      list.setAttribute('role', nextMulti ? 'group' : 'radiogroup');
-      const liveItems = directListItems(list).map(parseAskItemFromLi).filter((x): x is ParsedAskItem => x !== null);
-      for (const item of liveItems) item.li.setAttribute('role', nextMulti ? 'checkbox' : 'radio');
-      if (!nextMulti) {
-        const cur = state.get(list);
-        if (cur && cur.size > 1) {
-          const keptNum = cur.values().next().value;
-          const nextSet = keptNum !== undefined ? new Set<string>([keptNum]) : new Set<string>();
-          for (const item of liveItems) {
-            const isKept = keptNum !== undefined && item.num === keptNum;
-            item.li.classList.toggle('agy-asklist-selected', isKept);
-            item.li.setAttribute('aria-checked', isKept ? 'true' : 'false');
-          }
-          if (nextSet.size > 0) state.set(list, nextSet);
-          else state.delete(list);
-        }
-      }
-    }
-    syncBar();
+    toggleAskListContainerMode(container);
   });
 
   const submitBtn = document.createElement('button');
@@ -255,14 +227,14 @@ function createActionBar(
   submitBtn.addEventListener('click', (e) => {
     e.preventDefault();
     e.stopPropagation();
-    if (recordRef()?.submitInFlight) return;
-    submitSelection(submitBtn, fillBtn);
+    if (askListBarStore.get(container)?.submitInFlight) return;
+    submitAskListSelection(container, submitBtn, fillBtn);
   });
 
   fillBtn.addEventListener('click', (e) => {
     e.preventDefault();
     e.stopPropagation();
-    const payload = buildPayload();
+    const payload = buildAskListPayload(container);
     if (!payload) return;
     if (insertTextIntoChatComposer(payload, { replace: false, autoSubmit: false })) {
       scheduleFeedback(fillBtn, COPY.filled(), COPY.fill, 1500);
@@ -276,6 +248,208 @@ function createActionBar(
   return bar;
 }
 
+function toggleAskListContainerMode(container: HTMLElement): void {
+  const curLists = askListMetaStore.get(container) ?? [];
+  const state = askListSelectionStore.get(container);
+  if (!state) return;
+  const nextMulti = !curLists.some(({ list }) => list.dataset.agyAsklistMulti === '1');
+  for (const { list } of curLists) {
+    list.dataset.agyAsklistMulti = nextMulti ? '1' : '0';
+    list.setAttribute('role', nextMulti ? 'group' : 'radiogroup');
+    const liveItems = directListItems(list).map(parseAskItemFromLi).filter((x): x is ParsedAskItem => x !== null);
+    for (const item of liveItems) item.li.setAttribute('role', nextMulti ? 'checkbox' : 'radio');
+    if (!nextMulti) {
+      const cur = state.get(list);
+      if (cur && cur.size > 1) {
+        const keptNum = cur.values().next().value;
+        const nextSet = keptNum !== undefined ? new Set<string>([keptNum]) : new Set<string>();
+        for (const item of liveItems) {
+          const isKept = keptNum !== undefined && item.num === keptNum;
+          item.li.classList.toggle('agy-asklist-selected', isKept);
+          item.li.setAttribute('aria-checked', isKept ? 'true' : 'false');
+        }
+        if (nextSet.size > 0) state.set(list, nextSet);
+        else state.delete(list);
+      }
+    }
+  }
+  syncAskListBar(container);
+}
+
+/** Update action-bar text/attributes only when changed to avoid self-induced MutationObserver loops. */
+function syncAskListBar(container: HTMLElement): void {
+  const rec = askListBarStore.get(container);
+  const state = askListSelectionStore.get(container);
+  if (!rec || !state) return;
+  const bar = rec.bar;
+  const curLists = askListMetaStore.get(container) ?? [];
+  const total = curLists.length;
+  let answeredCount = 0;
+  let totalSelectedItems = 0;
+  for (const { list } of curLists) {
+    const selectedNums = state.get(list);
+    if (selectedNums && selectedNums.size > 0) {
+      answeredCount++;
+      totalSelectedItems += selectedNums.size;
+    }
+  }
+  const anyMulti = curLists.some(({ list }) => list.dataset.agyAsklistMulti === '1');
+  const statusEl = bar.querySelector('.agy-asklist-status');
+  if (statusEl) {
+    const nextStatus =
+      total === 1 && anyMulti
+        ? (totalSelectedItems > 0 ? COPY.statusMultiSelected(totalSelectedItems) : COPY.statusMultiIdle())
+        : (answeredCount > 0 ? COPY.statusAnswered(answeredCount, total) : COPY.statusIdle(total));
+    if (statusEl.textContent !== nextStatus) statusEl.textContent = nextStatus;
+  }
+  const modeBtn = bar.querySelector<HTMLButtonElement>('[data-agy-asklist-mode]');
+  if (modeBtn) {
+    const nextText = anyMulti ? COPY.modeMulti() : COPY.modeSingle();
+    const nextTitle = anyMulti ? COPY.modeMultiTitle() : COPY.modeSingleTitle();
+    const nextPressed = anyMulti ? 'true' : 'false';
+    if (modeBtn.textContent !== nextText) modeBtn.textContent = nextText;
+    if (modeBtn.title !== nextTitle) modeBtn.title = nextTitle;
+    if (modeBtn.getAttribute('aria-pressed') !== nextPressed) modeBtn.setAttribute('aria-pressed', nextPressed);
+  }
+  const nextDisabled = answeredCount === 0 || rec.submitInFlight;
+  const submitBtn = bar.querySelector<HTMLButtonElement>('[data-agy-asklist-submit]');
+  const fillBtn = bar.querySelector<HTMLButtonElement>('[data-agy-asklist-fill]');
+  if (submitBtn && submitBtn.disabled !== nextDisabled) submitBtn.disabled = nextDisabled;
+  if (fillBtn && fillBtn.disabled !== nextDisabled) fillBtn.disabled = nextDisabled;
+}
+
+/** Always read live DOM text so streamed growth or replaced `<li>` nodes never emit stale payloads. */
+function buildAskListPayload(container: HTMLElement): string {
+  const curLists = askListMetaStore.get(container) ?? [];
+  const state = askListSelectionStore.get(container);
+  if (!state) return '';
+  const lines: string[] = [];
+  curLists.forEach(({ list }, idx) => {
+    const selectedNums = state.get(list);
+    if (!selectedNums || selectedNums.size === 0) return;
+    const liveByNum = new Map<string, string>();
+    for (const li of directListItems(list)) {
+      const parsed = parseAskItemFromLi(li);
+      if (parsed) liveByNum.set(parsed.num, parsed.text);
+    }
+    const chosenParts: string[] = [];
+    for (const num of selectedNums) {
+      const liveText = liveByNum.get(num);
+      if (liveText !== undefined) chosenParts.push(`[${num}] ${liveText}`);
+    }
+    if (chosenParts.length === 0) return;
+    const formatted = chosenParts.join('; ');
+    lines.push(curLists.length > 1 ? COPY.questionPrefix(idx + 1, formatted) : formatted);
+  });
+  return lines.join('\n');
+}
+
+function submitAskListSelection(
+  container: HTMLElement,
+  submitBtn: HTMLButtonElement | null,
+  fillBtn: HTMLButtonElement | null,
+): void {
+  const rec = askListBarStore.get(container);
+  if (!rec || rec.submitInFlight || isComposerSubmitInFlight()) return;
+  const payload = buildAskListPayload(container);
+  if (!payload) return;
+
+  // Never silently destroy an in-progress user draft in the composer.
+  if (hasComposerDraft()) {
+    if (insertTextIntoChatComposer(payload, { replace: false, autoSubmit: false }) && fillBtn) {
+      scheduleFeedback(fillBtn, COPY.filled(), COPY.fill, 1500);
+    }
+    return;
+  }
+
+  rec.submitInFlight = true;
+  syncAskListBar(container);
+  const scheduled = insertTextIntoChatComposer(payload, {
+    replace: true,
+    autoSubmit: true,
+    onSubmitResult: (sent) => {
+      rec.submitInFlight = false;
+      syncAskListBar(container);
+      if (sent && submitBtn) {
+        scheduleFeedback(submitBtn, COPY.submitted(), COPY.submit, 1800);
+      }
+    },
+  });
+  if (!scheduled) {
+    rec.submitInFlight = false;
+    syncAskListBar(container);
+  }
+}
+
+function bindAskListItem(container: HTMLElement, list: HTMLElement, liNode: HTMLElement): void {
+  if (liNode.dataset.agyAskItemBound === 'true') return;
+  liNode.dataset.agyAskItemBound = 'true';
+
+  const selectThis = (e: Event) => {
+    if (list.dataset.agyAsklistEnhanced !== 'true' || liNode.dataset.agyAskItemEnhanced !== 'true') return;
+    const targetEl = e.target instanceof Element ? e.target : null;
+    if (e.type === 'click' && targetEl?.closest?.('a[href]')) return;
+    e.preventDefault();
+    e.stopPropagation();
+    const curState = askListSelectionStore.get(container);
+    if (!curState) return;
+    const live = parseAskItemFromLi(liNode);
+    if (!live) return;
+    if (list.dataset.agyAsklistMulti === '1') {
+      const current = new Set(curState.get(list) ?? []);
+      if (current.has(live.num)) {
+        current.delete(live.num);
+        liNode.classList?.remove('agy-asklist-selected');
+        liNode.setAttribute?.('aria-checked', 'false');
+      } else {
+        current.add(live.num);
+        liNode.classList?.add('agy-asklist-selected');
+        liNode.setAttribute?.('aria-checked', 'true');
+      }
+      if (current.size > 0) curState.set(list, current);
+      else curState.delete(list);
+    } else {
+      for (const siblingLi of directListItems(list)) {
+        siblingLi.classList?.remove('agy-asklist-selected');
+        siblingLi.setAttribute?.('aria-checked', 'false');
+      }
+      liNode.classList?.add('agy-asklist-selected');
+      liNode.setAttribute?.('aria-checked', 'true');
+      curState.set(list, new Set([live.num]));
+    }
+    syncAskListBar(container);
+  };
+
+  const onDblClick = (e: Event) => {
+    if (list.dataset.agyAsklistEnhanced !== 'true' || liNode.dataset.agyAskItemEnhanced !== 'true') return;
+    if (list.dataset.agyAsklistMulti === '1') return;
+    const targetEl = e.target instanceof Element ? e.target : null;
+    if (targetEl?.closest?.('a[href]')) return;
+    selectThis(e);
+    if ((askListMetaStore.get(container) ?? []).length === 1) {
+      const curRec = askListBarStore.get(container);
+      const sBtn = curRec?.bar.querySelector<HTMLButtonElement>('[data-agy-asklist-submit]') ?? null;
+      const fBtn = curRec?.bar.querySelector<HTMLButtonElement>('[data-agy-asklist-fill]') ?? null;
+      submitAskListSelection(container, sBtn, fBtn);
+    }
+  };
+
+  const onKeyDown = (e: Event) => {
+    if (list.dataset.agyAsklistEnhanced !== 'true' || liNode.dataset.agyAskItemEnhanced !== 'true') return;
+    const key = (e as KeyboardEvent).key;
+    if (key === 'Enter' || key === ' ') selectThis(e);
+  };
+
+  liNode.addEventListener?.('click', selectThis);
+  liNode.addEventListener?.('dblclick', onDblClick);
+  liNode.addEventListener?.('keydown', onKeyDown);
+  askListItemUnbindStore.set(liNode, () => {
+    liNode.removeEventListener?.('click', selectThis);
+    liNode.removeEventListener?.('dblclick', onDblClick);
+    liNode.removeEventListener?.('keydown', onKeyDown);
+  });
+}
+
 function cleanupEnhancedList(list: HTMLElement): void {
   delete list.dataset.agyAsklistEnhanced;
   delete list.dataset.agyAsklistMulti;
@@ -283,7 +457,10 @@ function cleanupEnhancedList(list: HTMLElement): void {
   list.removeAttribute?.('role');
   list.removeAttribute?.('aria-label');
   for (const li of directListItems(list)) {
+    askListItemUnbindStore.get(li)?.();
+    askListItemUnbindStore.delete(li);
     delete li.dataset.agyAskItemEnhanced;
+    delete li.dataset.agyAskItemBound;
     li.classList?.remove('agy-asklist-item', 'agy-asklist-selected');
     li.removeAttribute?.('role');
     li.removeAttribute?.('aria-checked');
@@ -328,9 +505,7 @@ export function enhanceBracketedAskLists(container: HTMLElement): boolean {
 
   convertInlineBracketParagraphs(container);
   const matchedLists = parseBracketLists(container);
-  if (matchedLists.length === 0) {
-    return teardownAskListContainer(container);
-  }
+  if (matchedLists.length === 0) return teardownAskListContainer(container);
 
   let state = askListSelectionStore.get(container);
   if (!state) {
@@ -339,102 +514,6 @@ export function enhanceBracketedAskLists(container: HTMLElement): boolean {
   }
   const prevSnap = askListSnapshotStore.get(container);
   askListMetaStore.set(container, matchedLists);
-  const getMatched = () => askListMetaStore.get(container) ?? matchedLists;
-
-  const syncBar = () => {
-    const rec = askListBarStore.get(container);
-    if (!rec) return;
-    const bar = rec.bar;
-    const curLists = getMatched();
-    const total = curLists.length;
-    let answeredCount = 0;
-    let totalSelectedItems = 0;
-    for (const { list } of curLists) {
-      const selectedNums = state.get(list);
-      if (selectedNums && selectedNums.size > 0) {
-        answeredCount++;
-        totalSelectedItems += selectedNums.size;
-      }
-    }
-    const statusEl = bar.querySelector('.agy-asklist-status');
-    if (statusEl) {
-      const isMultiNow = curLists.some(({ list }) => list.dataset.agyAsklistMulti === '1');
-      if (total === 1 && isMultiNow) {
-        statusEl.textContent = totalSelectedItems > 0 ? COPY.statusMultiSelected(totalSelectedItems) : COPY.statusMultiIdle();
-      } else {
-        statusEl.textContent = answeredCount > 0 ? COPY.statusAnswered(answeredCount, total) : COPY.statusIdle(total);
-      }
-    }
-    const modeBtn = bar.querySelector<HTMLButtonElement>('[data-agy-asklist-mode]');
-    if (modeBtn) {
-      const anyMulti = curLists.some(({ list }) => list.dataset.agyAsklistMulti === '1');
-      modeBtn.textContent = anyMulti ? COPY.modeMulti() : COPY.modeSingle();
-      modeBtn.title = anyMulti ? COPY.modeMultiTitle() : COPY.modeSingleTitle();
-      modeBtn.setAttribute('aria-pressed', anyMulti ? 'true' : 'false');
-    }
-    const submitBtn = bar.querySelector<HTMLButtonElement>('[data-agy-asklist-submit]');
-    const fillBtn = bar.querySelector<HTMLButtonElement>('[data-agy-asklist-fill]');
-    if (submitBtn) submitBtn.disabled = answeredCount === 0 || rec.submitInFlight;
-    if (fillBtn) fillBtn.disabled = answeredCount === 0 || rec.submitInFlight;
-  };
-
-  // Always read live DOM text from each list's current <li> elements so streamed
-  // text growth or replaced <li> nodes never emit stale payloads.
-  const buildPayload = (): string => {
-    const curLists = getMatched();
-    const lines: string[] = [];
-    curLists.forEach(({ list }, idx) => {
-      const selectedNums = state.get(list);
-      if (!selectedNums || selectedNums.size === 0) return;
-      const liveByNum = new Map<string, string>();
-      for (const li of directListItems(list)) {
-        const parsed = parseAskItemFromLi(li);
-        if (parsed) liveByNum.set(parsed.num, parsed.text);
-      }
-      const chosenParts: string[] = [];
-      for (const num of selectedNums) {
-        const liveText = liveByNum.get(num);
-        if (liveText !== undefined) chosenParts.push(`[${num}] ${liveText}`);
-      }
-      if (chosenParts.length === 0) return;
-      const formatted = chosenParts.join('; ');
-      lines.push(curLists.length > 1 ? COPY.questionPrefix(idx + 1, formatted) : formatted);
-    });
-    return lines.join('\n');
-  };
-
-  const submitSelection = (submitBtn: HTMLButtonElement | null, fillBtn: HTMLButtonElement | null) => {
-    const rec = askListBarStore.get(container);
-    if (!rec || rec.submitInFlight || isComposerSubmitInFlight()) return;
-    const payload = buildPayload();
-    if (!payload) return;
-
-    // Never silently destroy an in-progress user draft in the composer.
-    if (hasComposerDraft()) {
-      if (insertTextIntoChatComposer(payload, { replace: false, autoSubmit: false }) && fillBtn) {
-        scheduleFeedback(fillBtn, COPY.filled(), COPY.fill, 1500);
-      }
-      return;
-    }
-
-    rec.submitInFlight = true;
-    syncBar();
-    const scheduled = insertTextIntoChatComposer(payload, {
-      replace: true,
-      autoSubmit: true,
-      onSubmitResult: (sent) => {
-        rec.submitInFlight = false;
-        syncBar();
-        if (sent && submitBtn) {
-          scheduleFeedback(submitBtn, COPY.submitted(), COPY.submit, 1800);
-        }
-      },
-    });
-    if (!scheduled) {
-      rec.submitInFlight = false;
-      syncBar();
-    }
-  };
 
   let mutated = false;
   const activeListSet = new Set(matchedLists.map((m) => m.list));
@@ -447,7 +526,6 @@ export function enhanceBracketedAskLists(container: HTMLElement): boolean {
   }
 
   const snapshot: TrackedAskSnapshot = { lists: [], liNodes: new Set(), liTexts: new WeakMap() };
-
   for (const { list, parsed, isMulti } of matchedLists) {
     snapshot.lists.push(list);
     if (list.dataset.agyAsklistEnhanced !== 'true') {
@@ -460,84 +538,28 @@ export function enhanceBracketedAskLists(container: HTMLElement): boolean {
     }
     const multiNow = list.dataset.agyAsklistMulti === '1';
     const selectedNums = state.get(list);
-
     for (const entry of parsed) {
       snapshot.liNodes.add(entry.li);
       snapshot.liTexts.set(entry.li, entry.li.textContent ?? '');
       const isSelected = Boolean(selectedNums?.has(entry.num));
-
+      const checkedVal = isSelected ? 'true' : 'false';
       if (entry.li.dataset.agyAskItemEnhanced === 'true') {
-        entry.li.classList?.toggle('agy-asklist-selected', isSelected);
-        entry.li.setAttribute?.('aria-checked', isSelected ? 'true' : 'false');
+        if (entry.li.classList?.contains('agy-asklist-selected') !== isSelected) {
+          entry.li.classList?.toggle('agy-asklist-selected', isSelected);
+        }
+        if (entry.li.getAttribute?.('aria-checked') !== checkedVal) {
+          entry.li.setAttribute?.('aria-checked', checkedVal);
+        }
         continue;
       }
-
       mutated = true;
       entry.li.dataset.agyAskItemEnhanced = 'true';
       entry.li.classList?.add('agy-asklist-item');
       entry.li.classList?.toggle('agy-asklist-selected', isSelected);
       entry.li.setAttribute?.('role', multiNow ? 'checkbox' : 'radio');
-      entry.li.setAttribute?.('aria-checked', isSelected ? 'true' : 'false');
+      entry.li.setAttribute?.('aria-checked', checkedVal);
       entry.li.setAttribute?.('tabindex', '0');
-
-      if (entry.li.dataset.agyAskItemBound === 'true') continue;
-      entry.li.dataset.agyAskItemBound = 'true';
-
-      const liNode = entry.li;
-      const selectThis = (e: Event) => {
-        if (list.dataset.agyAsklistEnhanced !== 'true' || liNode.dataset.agyAskItemEnhanced !== 'true') return;
-        const targetEl = e.target instanceof Element ? e.target : null;
-        if (e.type === 'click' && targetEl?.closest?.('a[href]')) return;
-        e.preventDefault();
-        e.stopPropagation();
-        const curState = askListSelectionStore.get(container);
-        if (!curState) return;
-        const live = parseAskItemFromLi(liNode);
-        if (!live) return;
-        if (list.dataset.agyAsklistMulti === '1') {
-          const current = new Set(curState.get(list) ?? []);
-          if (current.has(live.num)) {
-            current.delete(live.num);
-            liNode.classList?.remove('agy-asklist-selected');
-            liNode.setAttribute?.('aria-checked', 'false');
-          } else {
-            current.add(live.num);
-            liNode.classList?.add('agy-asklist-selected');
-            liNode.setAttribute?.('aria-checked', 'true');
-          }
-          if (current.size > 0) curState.set(list, current);
-          else curState.delete(list);
-        } else {
-          for (const siblingLi of directListItems(list)) {
-            siblingLi.classList?.remove('agy-asklist-selected');
-            siblingLi.setAttribute?.('aria-checked', 'false');
-          }
-          liNode.classList?.add('agy-asklist-selected');
-          liNode.setAttribute?.('aria-checked', 'true');
-          curState.set(list, new Set([live.num]));
-        }
-        syncBar();
-      };
-
-      liNode.addEventListener?.('click', selectThis);
-      liNode.addEventListener?.('dblclick', (e) => {
-        if (list.dataset.agyAsklistEnhanced !== 'true' || liNode.dataset.agyAskItemEnhanced !== 'true') return;
-        if (list.dataset.agyAsklistMulti === '1') return;
-        const targetEl = e.target instanceof Element ? e.target : null;
-        if (targetEl?.closest?.('a[href]')) return;
-        selectThis(e);
-        if (getMatched().length === 1) {
-          const curRec = askListBarStore.get(container);
-          const sBtn = curRec?.bar.querySelector<HTMLButtonElement>('[data-agy-asklist-submit]') ?? null;
-          const fBtn = curRec?.bar.querySelector<HTMLButtonElement>('[data-agy-asklist-fill]') ?? null;
-          submitSelection(sBtn, fBtn);
-        }
-      });
-      liNode.addEventListener?.('keydown', (e: Event) => {
-        if (list.dataset.agyAsklistEnhanced !== 'true' || liNode.dataset.agyAskItemEnhanced !== 'true') return;
-        const key = (e as KeyboardEvent).key;
-        if (key === 'Enter' || key === ' ') selectThis(e);
-      });
+      bindAskListItem(container, list, entry.li);
     }
   }
 
@@ -546,15 +568,7 @@ export function enhanceBracketedAskLists(container: HTMLElement): boolean {
   const lastList = matchedLists[matchedLists.length - 1]!.list;
   let rec = askListBarStore.get(container);
   if (!rec) {
-    const bar = createActionBar(
-      () => askListBarStore.get(container),
-      getMatched,
-      state,
-      buildPayload,
-      syncBar,
-      submitSelection,
-    );
-    rec = { bar, submitInFlight: false };
+    rec = { bar: createActionBar(container), submitInFlight: false };
     askListBarStore.set(container, rec);
     mutated = true;
   }
@@ -562,6 +576,6 @@ export function enhanceBracketedAskLists(container: HTMLElement): boolean {
     lastList.parentNode?.insertBefore(rec.bar, lastList.nextSibling);
     mutated = true;
   }
-  syncBar();
+  syncAskListBar(container);
   return mutated;
 }

@@ -236,12 +236,133 @@ function collectConversationContainersFromMutations(mutations: readonly Mutation
  * Scope is strictly restricted to conversation Markdown containers
  * (`div[class*="_markdown_"], [data-markdown-variant]`) outside settings/dialogs/nav.
  */
+function buildDecisionChipBox(
+  targetList: HTMLElement,
+  headingText: string,
+  options: readonly ExtractedOption[],
+): HTMLDivElement {
+  const box = document.createElement('div');
+  box.className = 'agy-decision-container';
+
+  const header = document.createElement('div');
+  header.className = 'agy-decision-header';
+  const headerLabel = document.createElement('span');
+  headerLabel.textContent = COPY.quickFill();
+  header.appendChild(headerLabel);
+  box.appendChild(header);
+
+  const chips = document.createElement('div');
+  chips.className = 'agy-decision-chips';
+  chips.setAttribute?.('role', 'group');
+  chips.setAttribute?.('aria-label', headingText.slice(0, 120));
+
+  options.forEach((opt, optIdx) => {
+    const chip = document.createElement('button');
+    chip.type = 'button';
+    chip.className = 'agy-decision-chip';
+    chip.title = COPY.insertTooltip(opt.fullText);
+
+    const numSpan = document.createElement('span');
+    numSpan.className = 'agy-decision-chip-num';
+    numSpan.textContent = opt.num ?? '👉';
+
+    const textSpan = document.createElement('span');
+    textSpan.className = 'agy-decision-chip-text';
+    textSpan.textContent = opt.title;
+
+    chip.appendChild(numSpan);
+    chip.appendChild(textSpan);
+
+    chip.onclick = (e) => {
+      e.stopPropagation();
+      // Re-read the live list item so mid-stream text updates never send stale text.
+      const liveOpt = extractOptionsFromList(targetList)[optIdx] ?? opt;
+      const cleanText = liveOpt.fullText.replace(/^[0-9]+[、.．:]\s*/, '').trim();
+      const insertPayload = COPY.insertPayload((liveOpt.num ? liveOpt.num + ' ' : '') + cleanText);
+      insertTextIntoChatComposer(insertPayload);
+
+      chip.classList.add('selected');
+      const timer = setTimeout(() => {
+        activeChipTimers.delete(timer);
+        if (chip.isConnected) chip.classList.remove('selected');
+      }, 1200);
+      activeChipTimers.add(timer);
+    };
+    chips.appendChild(chip);
+  });
+
+  box.appendChild(chips);
+  return box;
+}
+
+function enhanceLegacyDecisionHeadings(container: HTMLElement): boolean {
+  const headingSelector = isFullDom() ? 'h2, h3, h4, p > strong, p' : 'h2, h3, h4, p > strong';
+  const headings = container.querySelectorAll<HTMLElement>(headingSelector);
+  let attached = false;
+  for (let j = 0; j < headings.length; j++) {
+    const heading = headings[j];
+    if (!heading || !belongsToMarkdownContainer(heading, container)) continue;
+    if (
+      typeof heading.closest === 'function' &&
+      heading.closest(`pre, code, .agy-decision-container, .agy-asklist, ${NON_CONVERSATION_ANCESTOR_SELECTOR}`)
+    ) {
+      continue;
+    }
+    const headingText = (heading.textContent ?? '').trim();
+    if (!headingText) continue;
+    const isPlainPara = heading.tagName === 'P';
+    if (isPlainPara ? !PROMPT_PARA_DECISION_RE.test(headingText) : !DECISION_HEADER_REGEX.test(headingText)) {
+      continue;
+    }
+
+    const blockAnchor = heading.tagName === 'STRONG' && heading.parentElement?.tagName === 'P'
+      ? heading.parentElement
+      : heading;
+    let sibling = blockAnchor.nextElementSibling;
+    let targetList: HTMLElement | null = null;
+    while (sibling) {
+      if (sibling.tagName === 'OL' || (!isPlainPara && sibling.tagName === 'UL')) {
+        targetList = sibling as HTMLElement;
+        break;
+      }
+      if (isPlainPara || /^H[1-4]$/.test(sibling.tagName)) break;
+      sibling = sibling.nextElementSibling;
+    }
+
+    if (!targetList || targetList.dataset?.agyAsklistEnhanced === 'true') continue;
+    if (!belongsToMarkdownContainer(targetList, container)) continue;
+    if (typeof targetList.closest === 'function' && targetList.closest(`pre, code, ${NON_CONVERSATION_ANCESTOR_SELECTOR}`)) {
+      continue;
+    }
+
+    const options = extractOptionsFromList(targetList);
+    if (options.length === 0 || (isPlainPara && (options.length < 2 || options.length > 6))) continue;
+
+    const nextSib = targetList.nextElementSibling as HTMLElement | null;
+    const hasCardAfter = Boolean(nextSib && nextSib.className?.includes('agy-decision-container'));
+    const optionSig = hashTextFingerprint(options.map((o) => `${o.num ?? ''}\0${o.title}\0${o.fullText}`).join('\n'));
+    if (hasCardAfter && targetList.dataset?.agyDecisionSig === optionSig) {
+      heading.dataset.agyDecisionAttached = 'true';
+      continue;
+    }
+    if (hasCardAfter && nextSib && typeof nextSib.remove === 'function') nextSib.remove();
+
+    heading.dataset.agyDecisionAttached = 'true';
+    if (targetList.dataset) {
+      targetList.dataset.agyDecisionCount = String(options.length);
+      targetList.dataset.agyDecisionSig = optionSig;
+    }
+    attached = true;
+    targetList.parentNode?.insertBefore(buildDecisionChipBox(targetList, headingText, options), targetList.nextSibling);
+  }
+  return attached;
+}
+
 export function scanAndEnhanceDecisions(
   targets?: Iterable<HTMLElement>,
   opts?: { forceAskCheck?: boolean },
 ): void {
-  if (typeof document === 'undefined') return;
-  if (isInteractionLocked()) return;
+  if (typeof document === 'undefined' || isInteractionLocked()) return;
 
   const markdownContainers = targets
     ? Array.from(targets).filter((c) => c && c.isConnected !== false && isConversationMarkdownContainer(c))
@@ -249,12 +370,8 @@ export function scanAndEnhanceDecisions(
         isConversationMarkdownContainer,
       );
 
-  for (let i = 0; i < markdownContainers.length; i++) {
-    const container = markdownContainers[i];
+  for (const container of markdownContainers) {
     if (!container) continue;
-
-    // Track both legacy length fingerprint (for compatibility) and content hash
-    // so same-length text replacements never bypass rescans on scanned containers.
     const rawText = container.textContent ?? '';
     const fp = String(rawText.length);
     const contentHash = hashTextFingerprint(rawText);
@@ -267,15 +384,10 @@ export function scanAndEnhanceDecisions(
       continue;
     }
 
-    // Mark BEFORE mutating so a self-triggered re-scan short-circuits above.
     container.dataset.agyDecisionsFp = fp;
     container.dataset.agyDecisionsHash = contentHash;
 
-    // Enhance Markdown `[1][2][3]` interactive ask-lists owned by this container first.
     const askMutated = enhanceBracketedAskLists(container);
-
-    // A previous pass (or virtualizer snapshot) already injected a chip toolbar into this
-    // container: never duplicate on virtualizer remount, while still allowing option updates.
     const existingDecisionBox = container.querySelector('.agy-decision-container');
     if (
       existingDecisionBox &&
@@ -289,134 +401,9 @@ export function scanAndEnhanceDecisions(
       continue;
     }
 
-    // Check headings (h2, h3, h4, p > strong; plus natural prompt paragraphs in full DOM)
-    const headingSelector = isFullDom() ? 'h2, h3, h4, p > strong, p' : 'h2, h3, h4, p > strong';
-    const headings = container.querySelectorAll<HTMLElement>(headingSelector);
-    let attachedAny = askMutated;
-    for (let j = 0; j < headings.length; j++) {
-      const heading = headings[j];
-      if (!heading) continue;
-      if (!belongsToMarkdownContainer(heading, container)) continue;
-      if (
-        typeof heading.closest === 'function' &&
-        heading.closest(`pre, code, .agy-decision-container, .agy-asklist, ${NON_CONVERSATION_ANCESTOR_SELECTOR}`)
-      ) {
-        continue;
-      }
-
-      const headingText = (heading.textContent ?? '').trim();
-      if (!headingText) continue;
-      const isPlainPara = heading.tagName === 'P';
-      if (isPlainPara) {
-        if (!PROMPT_PARA_DECISION_RE.test(headingText)) continue;
-      } else if (!DECISION_HEADER_REGEX.test(headingText)) {
-        continue;
-      }
-
-      // For `p > strong`, the following list is a sibling of `<p>`, not `<strong>`.
-      const blockAnchor = heading.tagName === 'STRONG' && heading.parentElement?.tagName === 'P'
-        ? heading.parentElement
-        : heading;
-      let sibling = blockAnchor.nextElementSibling;
-      let targetList: HTMLElement | null = null;
-      while (sibling) {
-        if (sibling.tagName === 'OL' || (!isPlainPara && sibling.tagName === 'UL')) {
-          targetList = sibling as HTMLElement;
-          break;
-        }
-        if (isPlainPara || /^H[1-4]$/.test(sibling.tagName)) break; // hit another heading
-        sibling = sibling.nextElementSibling;
-      }
-
-      if (!targetList || targetList.dataset?.agyAsklistEnhanced === 'true') continue;
-      if (!belongsToMarkdownContainer(targetList, container)) continue;
-      if (
-        typeof targetList.closest === 'function' &&
-        targetList.closest(`pre, code, ${NON_CONVERSATION_ANCESTOR_SELECTOR}`)
-      ) {
-        continue;
-      }
-
-      const options = extractOptionsFromList(targetList);
-      if (options.length === 0 || (isPlainPara && (options.length < 2 || options.length > 6))) continue;
-
-      const nextSib = targetList.nextElementSibling as HTMLElement | null;
-      const hasCardAfter = Boolean(nextSib && nextSib.className?.includes('agy-decision-container'));
-      const optionSig = hashTextFingerprint(options.map((o) => `${o.num ?? ''}\0${o.title}\0${o.fullText}`).join('\n'));
-      const prevSig = targetList.dataset?.agyDecisionSig;
-      if (hasCardAfter && prevSig === optionSig) {
-        heading.dataset.agyDecisionAttached = 'true';
-        continue;
-      }
-      if (hasCardAfter && nextSib && typeof nextSib.remove === 'function') {
-        nextSib.remove();
-      }
-
-      heading.dataset.agyDecisionAttached = 'true';
-      if (targetList.dataset) {
-        targetList.dataset.agyDecisionCount = String(options.length);
-        targetList.dataset.agyDecisionSig = optionSig;
-      }
-      attachedAny = true;
-
-      // Build decision chip toolbar
-      const box = document.createElement('div');
-      box.className = 'agy-decision-container';
-
-      const header = document.createElement('div');
-      header.className = 'agy-decision-header';
-      const headerLabel = document.createElement('span');
-      headerLabel.textContent = COPY.quickFill();
-      header.appendChild(headerLabel);
-      box.appendChild(header);
-
-      const chips = document.createElement('div');
-      chips.className = 'agy-decision-chips';
-      chips.setAttribute?.('role', 'group');
-      chips.setAttribute?.('aria-label', headingText.slice(0, 120));
-
-      const boundList = targetList;
-      options.forEach((opt, optIdx) => {
-        const chip = document.createElement('button');
-        chip.type = 'button';
-        chip.className = 'agy-decision-chip';
-        chip.title = COPY.insertTooltip(opt.fullText);
-
-        const numSpan = document.createElement('span');
-        numSpan.className = 'agy-decision-chip-num';
-        numSpan.textContent = opt.num ?? '👉';
-
-        const textSpan = document.createElement('span');
-        textSpan.className = 'agy-decision-chip-text';
-        textSpan.textContent = opt.title;
-
-        chip.appendChild(numSpan);
-        chip.appendChild(textSpan);
-
-        chip.onclick = (e) => {
-          e.stopPropagation();
-          // Re-read the live list item so mid-stream text updates never send stale text.
-          const liveOpt = extractOptionsFromList(boundList)[optIdx] ?? opt;
-          const cleanText = liveOpt.fullText.replace(/^[0-9]+[、.．:]\s*/, '').trim();
-          const insertPayload = COPY.insertPayload((liveOpt.num ? liveOpt.num + ' ' : '') + cleanText);
-          insertTextIntoChatComposer(insertPayload);
-
-          chip.classList.add('selected');
-          const timer = setTimeout(() => {
-            activeChipTimers.delete(timer);
-            if (chip.isConnected) chip.classList.remove('selected');
-          }, 1200);
-          activeChipTimers.add(timer);
-        };
-
-        chips.appendChild(chip);
-      });
-
-      box.appendChild(chips);
-      targetList.parentNode?.insertBefore(box, targetList.nextSibling);
-    }
+    const legacyMutated = enhanceLegacyDecisionHeadings(container);
     container.dataset.agyDecisionsScanned = 'true';
-    if (attachedAny) {
+    if (askMutated || legacyMutated) {
       const finalText = container.textContent ?? '';
       container.dataset.agyDecisionsFp = String(finalText.length);
       container.dataset.agyDecisionsHash = hashTextFingerprint(finalText);
