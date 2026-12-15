@@ -164,9 +164,13 @@ function posixCandidates(name: 'ffmpeg' | 'ffprobe'): string[] {
   ]
 }
 
-function findWinGetFfmpegBinary(name: 'ffmpeg.exe' | 'ffprobe.exe'): string | null {
-  if (process.platform !== 'win32') return null
-  const localAppData = process.env.LOCALAPPDATA
+export function findWinGetFfmpegBinary(
+  name: 'ffmpeg.exe' | 'ffprobe.exe',
+  opts?: { platform?: NodeJS.Platform; localAppData?: string; fallbackDir?: string },
+): string | null {
+  if ((opts?.platform ?? process.platform) !== 'win32') return null
+  const localAppData = opts?.localAppData ?? process.env.LOCALAPPDATA
+  let scanErrored = false
   if (localAppData) {
     const pkgRoot = join(localAppData, 'Microsoft', 'WinGet', 'Packages')
     try {
@@ -183,11 +187,12 @@ function findWinGetFfmpegBinary(name: 'ffmpeg.exe' | 'ffprobe.exe'): string | nu
         }
       }
     } catch {
-      return null
+      scanErrored = true
     }
   }
-  const fallback = join('C:\\ffmpeg\\bin', name)
-  return existsSync(fallback) ? fallback : null
+  const fallback = join(opts?.fallbackDir ?? 'C:\\ffmpeg\\bin', name)
+  if (existsSync(fallback)) return fallback
+  return scanErrored ? null : null
 }
 
 function findPosixFfmpegBinarySync(name: 'ffmpeg' | 'ffprobe'): string | null {

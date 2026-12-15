@@ -1,14 +1,15 @@
 // Focused tests for FFmpeg discovery, VideoToolbox detection/fallback,
 // line-anchored stream probing, and kill-escalating command timeouts.
 import assert from 'node:assert/strict'
-import { chmodSync, existsSync, mkdtempSync, readdirSync, readFileSync, rmSync, statSync, writeFileSync } from 'node:fs'
+import { chmodSync, existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, statSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
-import { join } from 'node:path'
+import { delimiter, join } from 'node:path'
 import test from 'node:test'
 import {
   clearFfmpegDiscoveryCaches,
   detectVideoToolboxSupport,
   findFfmpegBinariesAsync,
+  findWinGetFfmpegBinary,
   parseFfmpegStreamProbe,
   runCommandAsync,
 } from '../../src/host/media-ffmpeg.ts'
@@ -49,7 +50,7 @@ test('media-ffmpeg: parseFfmpegStreamProbe anchors Stream # to line starts and h
   }
 })
 
-test('media-ffmpeg: detectVideoToolboxSupport and findFfmpegBinariesAsync share cached promises and respect cache invalidation', async () => {
+test('media-ffmpeg: detectVideoToolboxSupport and findFfmpegBinariesAsync share cached promises and respect cache invalidation', { skip: process.platform === 'win32' }, async () => {
   clearFfmpegDiscoveryCaches()
   const root = mkdtempSync(join(tmpdir(), 'agy-vt-detect-'))
   try {
@@ -110,13 +111,12 @@ test('media-ffmpeg: detectVideoToolboxSupport and findFfmpegBinariesAsync share 
       )
       chmodSync(binPath, 0o755)
     }
-    const { mkdirSync } = await import('node:fs')
     mkdirSync(fakeBinDir, { recursive: true })
     makeSlowBin('ffmpeg', ffmpegCalls)
     makeSlowBin('ffprobe', ffprobeCalls)
 
     try {
-      process.env.PATH = `${fakeBinDir}:${origPath}`
+      process.env.PATH = `${fakeBinDir}${delimiter}${origPath}`
       clearFfmpegDiscoveryCaches()
       let eventLoopTicks = 0
       const ticker = setInterval(() => {
@@ -230,7 +230,7 @@ test('media-ffmpeg: prefers h264_videotoolbox, falls back on empty/failed output
   }
 })
 
-test('media-ffmpeg: runCommandAsync waits for exit on SIGTERM and escalates to SIGKILL when SIGTERM is ignored', async () => {
+test('media-ffmpeg: runCommandAsync waits for exit on SIGTERM and escalates to SIGKILL when SIGTERM is ignored', { skip: process.platform === 'win32' }, async () => {
   const root = mkdtempSync(join(tmpdir(), 'agy-cmd-timeout-'))
   try {
     // 1) Child handles SIGTERM gracefully after 120ms: promise must wait for close
@@ -278,6 +278,30 @@ test('media-ffmpeg: runCommandAsync waits for exit on SIGTERM and escalates to S
     assert.equal(killedRes.timedOut, true)
     assert.equal(killedRes.code, null)
     assert.equal(existsSync(termMarker), true, 'SIGTERM must have been delivered before SIGKILL escalation')
+  } finally {
+    rmSync(root, { recursive: true, force: true })
+  }
+})
+
+test('media-ffmpeg: findWinGetFfmpegBinary falls through to C:\\ffmpeg\\bin fallback when WinGet scan errors', () => {
+  const root = mkdtempSync(join(tmpdir(), 'agy-winget-fallback-'))
+  try {
+    // Make Microsoft/WinGet/Packages a regular file so readdirSync throws ENOTDIR
+    const wingetDir = join(root, 'local', 'Microsoft', 'WinGet')
+    mkdirSync(wingetDir, { recursive: true })
+    writeFileSync(join(wingetDir, 'Packages'), 'corrupt-not-a-dir', 'utf8')
+
+    const fallbackDir = join(root, 'fallback-bin')
+    mkdirSync(fallbackDir, { recursive: true })
+    const fallbackExe = join(fallbackDir, 'ffmpeg.exe')
+    writeFileSync(fallbackExe, 'fake-exe', 'utf8')
+
+    const found = findWinGetFfmpegBinary('ffmpeg.exe', {
+      platform: 'win32',
+      localAppData: join(root, 'local'),
+      fallbackDir,
+    })
+    assert.equal(found, fallbackExe, 'WinGet scan error must fall through to fallbackDir instead of returning null')
   } finally {
     rmSync(root, { recursive: true, force: true })
   }
