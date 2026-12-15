@@ -46,7 +46,7 @@ import type { ManagedAccount } from '../common/pool-types.ts'
 import type { AccountPoolManager } from './pool.ts'
 import { defaultPoolDir } from './pool.ts'
 import { readWindowsCredentialRaw, writeWindowsCredentialRaw } from './wincred.ts'
-import { fetchUserEmail, refreshTokens } from './oauth.ts'
+import { fetchUserEmail, fetchUserEmailStrict, refreshTokens } from './oauth.ts'
 import {
   accountTokenFilePath,
   ensureIsolatedDiskTokenClean,
@@ -79,6 +79,7 @@ export function defaultSlotIo(): SlotIo {
     readSlotFresh: () => readWindowsCredentialRaw(SLOT_TARGET, 0),
     writeSlot: (raw) => writeWindowsCredentialRaw(raw, SLOT_TARGET),
     identify: identifyCredential,
+    identifyDetailed: identifyCredentialStrict,
   }
 }
 
@@ -101,6 +102,30 @@ export async function identifyCredential(
       if (refreshed?.access_token) return await fetchUserEmail(refreshed.access_token, proxyUrl)
     } catch {
       return undefined
+    }
+  }
+  return undefined
+}
+
+/** Like identifyCredential, but network failures throw so callers can retry instead of quarantining. */
+export async function identifyCredentialStrict(
+  raw: string | null | undefined,
+  proxyUrl?: string,
+): Promise<string | undefined> {
+  const doc = parseCredentialDoc(raw)
+  if (!doc) return undefined
+  if (doc.accessToken && (!doc.expiryMs || doc.expiryMs > Date.now() + 60_000)) {
+    const email = await fetchUserEmailStrict(doc.accessToken, proxyUrl)
+    if (email) return email
+  }
+  if (doc.refreshToken) {
+    try {
+      const refreshed = await refreshTokens(doc.refreshToken, proxyUrl)
+      if (refreshed?.access_token) return await fetchUserEmailStrict(refreshed.access_token, proxyUrl)
+    } catch (err) {
+      // invalid_grant proves the credential itself is dead; everything else is transport.
+      if (/invalid_grant/i.test(String(err))) return undefined
+      throw err
     }
   }
   return undefined
@@ -154,6 +179,7 @@ function resolveIo(options: ResolveOptions): SlotIo {
     readSlotFresh: overrides.readSlotFresh ?? (overrides.readSlot ? overrides.readSlot : base.readSlotFresh),
     writeSlot: overrides.writeSlot ?? base.writeSlot,
     identify: overrides.identify ?? base.identify,
+    identifyDetailed: overrides.identifyDetailed ?? (overrides.identify ?? base.identifyDetailed),
   }
 }
 
@@ -348,6 +374,7 @@ export {
 } from '../domain/credentials/mutex.ts'
 export {
   AbortedWaitError,
+  PrimaryIdentityTransientError,
   SlotUnavailableError,
   WaitTimeoutError,
 } from '../domain/credentials/errors.ts'

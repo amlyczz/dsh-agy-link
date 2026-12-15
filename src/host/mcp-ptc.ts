@@ -122,13 +122,18 @@ export async function runSerializedPtc<T>(
   const gate = new Promise<void>((resolve) => { release = resolve })
   const nextTail = prev.then(() => gate, () => gate)
   ptcQueues.set(key, nextTail)
+  let acquired = false
   try {
     await waitGateOrAbort(prev, signal)
     if (signal.aborted) throw signal.reason ?? new Error('aborted')
+    acquired = true
     return await fn()
   } finally {
     release()
-    if (ptcQueues.get(key) === nextTail) ptcQueues.delete(key)
+    // When the wait itself is aborted, `nextTail` stays linked behind `prev`
+    // (resolving only after the active holder finishes) so a later caller
+    // cannot run concurrently with it. WeakMap makes the residue free.
+    if (acquired && ptcQueues.get(key) === nextTail) ptcQueues.delete(key)
   }
 }
 

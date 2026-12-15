@@ -175,14 +175,52 @@ export function triggerChatComposerSubmit(inputEl: HTMLElement): boolean {
   return isComposerSubmitted(inputEl, beforeVal);
 }
 
+
+/** Clear our own inserted payload after a failed auto-submit so a retry cannot duplicate it. */
+function rollbackFailedInsert(inputEl: HTMLElement, expected: string): void {
+  if (inputEl.isConnected === false) return;
+  if (readComposerValue(inputEl) !== expected) return;
+  if (inputEl instanceof HTMLTextAreaElement || inputEl instanceof HTMLInputElement) {
+    const proto = inputEl instanceof HTMLTextAreaElement ? HTMLTextAreaElement.prototype : HTMLInputElement.prototype;
+    const nativeSetter = Object.getOwnPropertyDescriptor(proto, 'value')?.set;
+    const tracker = (inputEl as TrackedInput)._valueTracker;
+    if (tracker && typeof tracker.setValue === 'function') tracker.setValue(expected);
+    if (nativeSetter) nativeSetter.call(inputEl, '');
+    else inputEl.value = '';
+    if (typeof InputEvent === 'function') {
+      inputEl.dispatchEvent(new InputEvent('input', { bubbles: true, inputType: 'deleteContentBackward' }));
+    } else {
+      inputEl.dispatchEvent(new Event('input', { bubbles: true }));
+    }
+    inputEl.dispatchEvent(new Event('change', { bubbles: true }));
+    return;
+  }
+  // Contenteditable/Lexical editors: only clear through an editor command.
+  if (typeof document.execCommand !== 'function') return;
+  try {
+    const sel = typeof window !== 'undefined' ? window.getSelection?.() : null;
+    if (!sel || typeof document.createRange !== 'function') return;
+    const range = document.createRange();
+    range.selectNodeContents(inputEl);
+    sel.removeAllRanges();
+    sel.addRange(range);
+    document.execCommand('delete', false);
+  } catch {
+    /* leave the draft intact rather than desynchronizing the editor */
+    return;
+  }
+}
+
 function scheduleAutoSubmit(inputEl: HTMLElement, onSubmitResult?: (submitted: boolean) => void): void {
   const entry: PendingSubmitEntry = { timer: null, verifyTimer: null, raf: null, onResult: onSubmitResult };
   pendingSubmits.set(inputEl, entry);
+  const insertedValue = readComposerValue(inputEl);
 
-  const settle = (sent: boolean) => {
+  const settle = (sent: boolean, rollback = false) => {
     if (pendingSubmits.get(inputEl) === entry) {
       pendingSubmits.delete(inputEl);
     }
+    if (rollback && !sent) rollbackFailedInsert(inputEl, insertedValue);
     entry.onResult?.(sent);
   };
 
@@ -195,7 +233,7 @@ function scheduleAutoSubmit(inputEl: HTMLElement, onSubmitResult?: (submitted: b
       const beforeVal = readComposerValue(inputEl).trim();
       const syncSent = triggerChatComposerSubmit(inputEl);
       if (syncSent || beforeVal === '') {
-        settle(syncSent);
+        settle(syncSent, true);
         return;
       }
       // Allow one brief async tick for React/framework state updates to clear the composer;
@@ -203,7 +241,7 @@ function scheduleAutoSubmit(inputEl: HTMLElement, onSubmitResult?: (submitted: b
       entry.verifyTimer = setTimeout(() => {
         entry.verifyTimer = null;
         if (pendingSubmits.get(inputEl) !== entry) return;
-        settle(isComposerSubmitted(inputEl, beforeVal));
+        settle(isComposerSubmitted(inputEl, beforeVal), true);
       }, 80);
     }, 60);
   };

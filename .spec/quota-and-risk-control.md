@@ -17,7 +17,7 @@ Google Cloud Code / Antigravity 风控网关会联合校验 TLS 指纹（Go `cry
    - `oauth2.googleapis.com/token` 与 `googleapis.com/oauth2/v1/userinfo` 统一收口于 `src/host/oauth.ts`，携带与 `daily-cloudcode-pa` 完全一致的实时探测版本号 `agyUserAgent(runtimeVersion)`（禁止裸露默认 `undici` 或同 token 混发兜底版本与真实版本），消除重复的 `userinfo` 实现。
    - `agyFetch(url, init, proxyUrl, accountScope)` 按 `accountScope@@effectiveProxy` 隔离 Undici `ProxyAgent` / 连接池（上限 32 LRU，退出时统一关闭），确保共享同一代理出口的不同 Google 账号绝不复用同一条上游 Keep-Alive TCP/TLS 会话。
 4. **启动序列严格串行定锚与按出口错峰**：
-   - 启动时先完成 `agy --version` 版本探测，填充真实版本号并同步给 OAuth 模块后，再允许后续 `QuotaService` 发起请求。
+   - 启动探测在插件加载后异步串行执行以填充真实版本号并同步给 OAuth 模块；`QuotaService` 刷新不等待启动探测（版本未就绪时使用兜底 UA，探测完成后自动切换为真实版本），避免慢启动阻塞配额读取（v0.6.166 `bootProbeEnabled`）。
    - 手动与 CLI 全池配额刷新（`refreshAllQuotas(true)`）同样跳过已停用（`!acc.enabled`）与 `TOS_VIOLATION` 终态封禁账号；按有效出口代理分组（不同代理组间并行）。**同一代理/直连出口内：后台自动轮询强制串行（并发 1），用户手动刷新允许有界并发 2（`QUOTA_FORCE_CONCURRENCY`），且每次账号 START 之间仍插入 `400~850ms` 随机抖动**——「串行到底」曾让 5 号同出口的池子点一次刷新耗掉约 55 秒（2026-11-19 实测），而并发上限 2 + 起点抖动既压掉大部分等待，又不产生同 IP 瞬时多号爆发。调度实现见 `src/features/quota/sweep.ts`（`sweepAccountsByEgress` / `runStaggered`）；Windows 下隔离 REST 账号不再套用全局 `serializeWin32` 锁，同样享受同出口有界并发 2，且 Win32 Credential Manager 读写通过 `stateDir()/bin` 下缓存编译的轻量 `.NET` 辅助程序（`csc.exe` 懒编译，写密钥走 stdin，失败自动回退 `powershell.exe`）完成，避免每次逐号拉起 PowerShell 编译。
    - `AgyAdapter` 请求频率与账号/出口启动间隔采用 **TAT（理论到达时间）** 同步预占算法，防止多并发会话在 `await` 后同时唤醒形成惊群，并在共享出口跨号切换时保持 `350~650ms` 最小安全间隔。
 
@@ -213,7 +213,7 @@ agy 1.5.12 起，普通 `Gemini Models` 组的 description 会**枚举成员**�
 
 ## 额度新鲜度：用完即刷 + 可调全量扫描（2026-11-23）
 
-全量扫描（`refreshAllQuotas`）默认 **60 分钟**一次（`quotaPollIntervalMs`，运行时可用 `/agy config quota-poll <分钟>` 或设置路由 `quotaPollIntervalMs` 调整，下限 60s）。60 分钟意味着"正在烧额度的那个号"最多显示一小时前的数字——这是用户报告"更新不及时"的根因。
+全量扫描（`refreshAllQuotas`）默认 **60 分钟**一次（`quotaPollIntervalMs`，运行时可用 `/agy quota-poll <分钟>` 或设置路由 `quotaPollIntervalMs` 调整，下限 60s）。60 分钟意味着"正在烧额度的那个号"最多显示一小时前的数字——这是用户报告"更新不及时"的根因。
 
 修正：**把刷新花在正在使用的账号上**，而不是提高全池扫描频率（后者是封号风险的主因）。
 

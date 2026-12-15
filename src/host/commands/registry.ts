@@ -40,6 +40,7 @@ export const COMMAND_REGISTRY: readonly CommandEntry[] = [
   {
     subs: [
       'mode', 'sandbox', 'agent', 'settings', 'transport', 'wakeup', 'effort',
+      'quota-poll', 'quota-interval',
       'dispatch', 'dispatch-retries',
       'parallel', 'max-concurrent',
       'workspace', 'add-dir', 'add-dirs',

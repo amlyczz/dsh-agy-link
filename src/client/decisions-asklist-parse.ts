@@ -134,6 +134,22 @@ function buildPreservedParagraph(lines: ParagraphLine[]): HTMLParagraphElement {
   return para;
 }
 
+
+/**
+ * React attaches fiber/props markers to every host DOM node it owns. Moving or
+ * replacing such nodes behind React's back corrupts reconciliation: later
+ * streamed updates land in detached nodes. Inline paragraph conversion must
+ * only touch static HTML that React does not manage.
+ */
+function isReactManagedElement(el: Element): boolean {
+  return Object.keys(el).some(
+    (key) =>
+      key.startsWith('__reactFiber$') ||
+      key.startsWith('__reactProps$') ||
+      key.startsWith('__reactInternalInstance$'),
+  );
+}
+
 /**
  * Safely convert inline `[1] ... <br> [2] ...` choice blocks inside `<p>` into
  * a semantic `<ul>` without losing trailing lines, destroying inline markup
@@ -154,6 +170,7 @@ export function convertInlineBracketParagraphs(container: HTMLElement): void {
       continue;
     }
     if (typeof p.replaceWith !== 'function') continue;
+    if (isReactManagedElement(p)) continue;
 
     // Pure textContent check — never read innerText during streaming to avoid forced reflow.
     const rawText = p.textContent ?? '';

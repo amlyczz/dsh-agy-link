@@ -11,9 +11,11 @@ import {
 } from './media.ts';
 import { copyImageToClipboard } from './clipboard.ts';
 import { translateOr } from '../i18n-bridge.ts';
+import { acquireOverlaySuspend } from '../scroll-guard.ts';
 
 let lightboxOverlay: HTMLElement | null = null;
 let activeLightboxCleanup: (() => void) | null = null;
+let activeLightboxRelease: (() => void) | null = null;
 let currentLightboxImg: HTMLImageElement | null = null;
 let lightboxScale = 1.0;
 let lightboxTranslateX = 0;
@@ -297,12 +299,7 @@ export function openLightbox(src: string, title = 'Image Preview', rawPath?: str
   if (typeof document === 'undefined') return;
   injectStyles();
 
-  if (lightboxOverlay) {
-    activeLightboxCleanup?.();
-    activeLightboxCleanup = null;
-    lightboxOverlay.remove();
-    lightboxOverlay = null;
-  }
+  if (lightboxOverlay) closeActiveLightbox();
 
   lightboxScale = 1.0;
   lightboxTranslateX = 0;
@@ -341,9 +338,13 @@ export function openLightbox(src: string, title = 'Image Preview', rawPath?: str
     window.removeEventListener('mousemove', onMouseMove);
     window.removeEventListener('mouseup', onMouseUp);
   };
+  const releaseOverlay = acquireOverlaySuspend();
+  activeLightboxRelease = releaseOverlay;
   const closeLightbox = () => {
     cleanupListeners();
     if (activeLightboxCleanup === cleanupListeners) activeLightboxCleanup = null;
+    if (activeLightboxRelease === releaseOverlay) activeLightboxRelease = null;
+    releaseOverlay();
     if (lightboxOverlay === overlay) currentLightboxImg = null;
     overlay.classList.remove('open');
     setTimeout(() => {
@@ -561,4 +562,17 @@ export function openLightbox(src: string, title = 'Image Preview', rawPath?: str
   document.body.appendChild(overlay);
   lightboxOverlay = overlay;
   requestAnimationFrame(() => overlay.classList.add('open'));
+}
+
+/** Close an open Lightbox immediately and release its overlay suspension (plugin dispose). */
+export function closeActiveLightbox(): void {
+  activeLightboxCleanup?.();
+  activeLightboxCleanup = null;
+  activeLightboxRelease?.();
+  activeLightboxRelease = null;
+  if (lightboxOverlay !== null) {
+    lightboxOverlay.remove();
+    lightboxOverlay = null;
+  }
+  currentLightboxImg = null;
 }

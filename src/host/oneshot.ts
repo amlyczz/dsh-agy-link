@@ -20,6 +20,7 @@ import type { AccountPoolManager } from './pool.ts'
 import type { GeminiKeyPoolManager } from './gemini-key-pool.ts'
 import {
   AbortedWaitError,
+  PrimaryIdentityTransientError,
   SlotUnavailableError,
   WaitTimeoutError,
   acquireCredentialSlot,
@@ -170,6 +171,7 @@ async function runSingleOneShotAttempt(opts: {
       if (e instanceof WaitTimeoutError) {
         return { kind: 'done', result: { ok: false, text: '', conversationId: null, ...accountTag, error: 'timed out waiting for agy credential slot', durationMs: 0 } }
       }
+      if (e instanceof PrimaryIdentityTransientError && canRetry) return { kind: 'retry', error: e.message, durationMs: 0 }
       if (e instanceof SlotUnavailableError) {
         if (pool && account) {
           if (routeTier === 'pool_free') settleSlotUnavailable(pool, account, family, model, e)
@@ -180,8 +182,7 @@ async function runSingleOneShotAttempt(opts: {
         }
         return { kind: 'done', result: { ok: false, text: '', conversationId: null, ...accountTag, error: e.message, durationMs: 0 } }
       }
-      const msg = e instanceof Error ? e.message : String(e)
-      return { kind: 'done', result: { ok: false, text: '', conversationId: null, ...accountTag, error: msg, durationMs: 0 } }
+      return { kind: 'done', result: { ok: false, text: '', conversationId: null, ...accountTag, error: e instanceof Error ? e.message : String(e), durationMs: 0 } }
     }
 
     if (account && account.dir && !isGeminiKeyAccountId(account.id)) ensureIsolatedKeychain(account.dir)

@@ -7,7 +7,7 @@
 // the resolved identity in its own `--log-file`, which is the only offline
 // proof available: `applyAuthResult: email=<addr>, authMethod=consumer` a few
 // seconds after start.
-import { looksLikeNetworkError, sleepWithAbort } from '../../common/types.ts'
+import { looksLikeNetworkError, raceAbort, sleepWithAbort } from '../../common/types.ts'
 import { readLogSlice } from '../../host/agy-log.ts'
 
 /** How long to wait for agy to print its resolved identity into the log. */
@@ -163,4 +163,31 @@ export async function awaitAuthEvidence(
     evidence = readAuthEvidenceFromLog(logFile)
   }
   return evidence
+}
+
+
+/** Gate 2: verify the process identity and return the proven email, if any. */
+export async function assertProcessIdentity(opts: {
+  expectedEmail?: string
+  expectedIsolated?: boolean
+  readAuthEmail: () => string | null
+  probe: () => Promise<AuthEvidence>
+  signal?: AbortSignal
+}): Promise<string | null> {
+  const expected = (opts.expectedEmail ?? '').trim().toLowerCase()
+  if (expected === '') return null
+  // Re-read the log on every check: a probe that ended without an email (or a
+  // caller that aborted mid-probe) must never turn the identity gate off.
+  const known = opts.readAuthEmail()
+  if (known !== null) {
+    if (known !== expected) throw new Error(`ACP identity mismatch: agy authenticated as ${known}, expected ${expected}`)
+    return known
+  }
+  if (opts.signal?.aborted) throw new Error('ACP identity probe aborted')
+  const evidence = await raceAbort(opts.probe(), opts.signal, 'ACP identity probe aborted')
+  // Only a DIFFERENT account in the log is actionable; an identity agy could not
+  // prove because its userinfo lookup died on the network is retried, not flagged.
+  const verdict = classifyIdentity(evidence, expected, opts.expectedIsolated === true)
+  if (verdict.kind === 'mismatch' || verdict.kind === 'unproven') throw new Error(verdict.message)
+  return evidence.email
 }

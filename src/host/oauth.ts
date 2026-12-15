@@ -212,6 +212,23 @@ export async function fetchUserInfo(
   }
 }
 
+/** Like fetchUserEmail but propagates transport failures (slot identity verification). */
+export async function fetchUserEmailStrict(
+  accessToken: string,
+  proxyUrl?: string,
+  accountScope?: string,
+): Promise<string | undefined> {
+  const res = await agyFetch(OAUTH_USERINFO_URL, {
+    headers: {
+      Authorization: `Bearer ${accessToken}`,
+      'User-Agent': agyUserAgent(runtimeAgyVersion),
+    },
+  }, proxyUrl, accountScope)
+  if (!res.ok) return undefined
+  const info = (await res.json()) as { email?: string }
+  return typeof info?.email === 'string' && info.email ? info.email : undefined
+}
+
 /** Fetch the account email for a valid access token (best effort). */
 export async function fetchUserEmail(
   accessToken: string,

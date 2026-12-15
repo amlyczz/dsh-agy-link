@@ -290,13 +290,18 @@ test('refreshAccountQuotaPipeline clears stale persisted openai quota when autho
     },
     shouldUseCli: () => true,
     readCliUsageFamilies: async () => ({
-      google: { weeklyFraction: 0.8, updatedAt: now },
+      google: { weeklyFraction: 0.8, updatedAt: now, description: 'Gemini Models' },
       anthropic: {
         weeklyFraction: 0.9,
         description: 'Models within this group: Claude Opus 5.5, Claude Sonnet 5.5',
         updatedAt: now,
       },
     }),
+    lastCliUsageGroups: () => [
+      { displayName: 'Gemini Models', buckets: [{ bucketId: 'g-5h', window: '5h', remainingFraction: 0.8, resetTime: '2026-12-05T00:00:00Z' }] },
+      { displayName: 'Claude and GPT models', buckets: [{ bucketId: 'c-5h', window: '5h', remainingFraction: 0.9, resetTime: '2026-12-05T00:00:00Z' }] },
+    ],
+    lastCliUsageAuthoritative: () => true,
     getValidAccessToken: async () => null,
     proxyFor: () => undefined,
     fetchUserInfo: async () => null,

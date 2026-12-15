@@ -10,7 +10,7 @@
 // A 2 s TTL keeps external edits (a hand-edited overrides file, a changed env
 // in a restarted shell) visible almost at once while bursts hit memory. The
 // host invalidates the entry whenever IT writes the overrides file, so its own
-// settings UI and `/agy config` take effect on the next read.
+// settings UI and `/agy` config subcommands take effect on the next read.
 
 export const CONFIG_CACHE_TTL_MS = 2_000
 

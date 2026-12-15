@@ -300,7 +300,13 @@ export class SessionClaimLock {
     if (prev) {
       const acquired = await waitAbortable(prev, signal)
       if (!acquired) {
-        cleanup()
+        // Release our gate but keep `tail` linked behind the active predecessor:
+        // deleting it here would let a later caller bypass the still-running
+        // holder and break per-session mutual exclusion.
+        release()
+        void tail.then(() => {
+          if (this.queues.get(key) === tail) this.queues.delete(key)
+        })
         throw new Error(`ACP session claim for ${key} aborted`)
       }
     }

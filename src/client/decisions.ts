@@ -295,10 +295,33 @@ function buildDecisionChipBox(
   return box;
 }
 
+let decisionOwnerSeq = 0;
+
+function decisionOwnerId(heading: HTMLElement): string {
+  if (!heading.dataset.agyDecisionId) {
+    heading.dataset.agyDecisionId = `d${++decisionOwnerSeq}-${Math.random().toString(36).slice(2, 8)}`;
+  }
+  return heading.dataset.agyDecisionId;
+}
+
+/** Remove legacy decision cards whose heading/list disappeared or became an ask-list. */
+function removeOrphanDecisionCards(container: HTMLElement, keptOwners: Set<string>): boolean {
+  let removed = false;
+  for (const card of Array.from(container.querySelectorAll<HTMLElement>('.agy-decision-container'))) {
+    if (!belongsToMarkdownContainer(card, container)) continue;
+    const owner = card.dataset.agyDecisionOwner;
+    if (owner !== undefined && keptOwners.has(owner)) continue;
+    card.remove();
+    removed = true;
+  }
+  return removed;
+}
+
 function enhanceLegacyDecisionHeadings(container: HTMLElement): boolean {
   const headingSelector = isFullDom() ? 'h2, h3, h4, p > strong, p' : 'h2, h3, h4, p > strong';
   const headings = container.querySelectorAll<HTMLElement>(headingSelector);
   let attached = false;
+  const keptOwners = new Set<string>();
   for (let j = 0; j < headings.length; j++) {
     const heading = headings[j];
     if (!heading || !belongsToMarkdownContainer(heading, container)) continue;
@@ -338,11 +361,8 @@ function enhanceLegacyDecisionHeadings(container: HTMLElement): boolean {
     const options = extractOptionsFromList(targetList);
     const nextSib = targetList.nextElementSibling as HTMLElement | null;
     const hasCardAfter = Boolean(nextSib && nextSib.className?.includes('agy-decision-container'));
+    const ownerId = decisionOwnerId(heading);
     if (options.length === 0 || (isPlainPara && (options.length < 2 || options.length > 6))) {
-      if (hasCardAfter && nextSib && typeof nextSib.remove === 'function') {
-        nextSib.remove();
-        attached = true;
-      }
       if (targetList.dataset) {
         delete targetList.dataset.agyDecisionCount;
         delete targetList.dataset.agyDecisionSig;
@@ -354,6 +374,8 @@ function enhanceLegacyDecisionHeadings(container: HTMLElement): boolean {
     const optionSig = hashTextFingerprint(options.map((o) => `${o.num ?? ''}\0${o.title}\0${o.fullText}`).join('\n'));
     if (hasCardAfter && targetList.dataset?.agyDecisionSig === optionSig) {
       heading.dataset.agyDecisionAttached = 'true';
+      nextSib!.dataset.agyDecisionOwner = ownerId;
+      keptOwners.add(ownerId);
       continue;
     }
     if (hasCardAfter && nextSib && typeof nextSib.remove === 'function') nextSib.remove();
@@ -364,8 +386,12 @@ function enhanceLegacyDecisionHeadings(container: HTMLElement): boolean {
       targetList.dataset.agyDecisionSig = optionSig;
     }
     attached = true;
-    targetList.parentNode?.insertBefore(buildDecisionChipBox(targetList, headingText, options), targetList.nextSibling);
+    const box = buildDecisionChipBox(targetList, headingText, options);
+    box.dataset.agyDecisionOwner = ownerId;
+    keptOwners.add(ownerId);
+    targetList.parentNode?.insertBefore(box, targetList.nextSibling);
   }
+  if (removeOrphanDecisionCards(container, keptOwners)) attached = true;
   return attached;
 }
 
