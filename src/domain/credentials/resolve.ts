@@ -4,9 +4,14 @@
 // MOVED VERBATIM from src/host/credential-slot.ts (Phase 5g). The host facade
 // supplies the already-resolved base dir, home dir and platform operations, so
 // this module has no host dependency of its own.
+import { readFileSync } from 'node:fs'
+import { isAccountCriticalAuth } from '../../common/quota-bench.ts'
+import { isAuthoritativeAuthError } from '../../common/types/failures.ts'
 import type { ManagedAccount } from '../../common/pool-types.ts'
 import {
   credentialFingerprint,
+  hashCredentialFingerprint,
+  readLastInstalledSecondaryHashAt,
   isNonConsumerCredential,
   parseCredentialDoc,
   readPrimaryCredentialAt,
@@ -16,10 +21,72 @@ import {
   type PrimaryCredential,
 } from './docs.ts'
 import type { CredentialPlatform } from './platform.ts'
+import { currentInstalledIdentity } from './switch-state.ts'
+
+// Last primary grant hash seen in a primary token file, per file. Hashes only:
+// the evidence is for comparison and must survive a later secondary residue.
+const primaryFileGrantHashes = new Map<string, string>()
 
 /** The slice of AccountPoolManager this module needs. */
 export interface AccountPoolLike {
   getAccounts(): readonly ManagedAccount[]
+}
+
+function poolPrimary(accounts: readonly ManagedAccount[]): ManagedAccount | undefined {
+  return accounts.find((a) => a.systemHome) ?? accounts.find((a) => a.id === 'acc_primary')
+}
+
+/** Do not reuse a cached grant after the primary requires authentication. */
+export function canUseStoredPrimaryCredential(pool: AccountPoolLike | undefined): boolean {
+  const accounts = pool?.getAccounts() ?? []
+  const primary = poolPrimary(accounts)
+  if (!primary) return accounts.length === 0
+  return !isAccountCriticalAuth(primary) && !isAuthoritativeAuthError(primary.authError ?? '') && primary.quotaUnavailable?.reason !== 'auth'
+}
+
+/** Irreversible hash of a credential's refresh grant; null when it has none. */
+export function credentialGrantHash(raw: string | null | undefined): string | null {
+  return parseCredentialDoc(raw)?.refreshToken ? hashCredentialFingerprint(raw) : null
+}
+
+/**
+ * Grant hashes known to belong to the primary account, for duplicate checks
+ * only: a rejected primary grant must never be installed, but a secondary that
+ * holds it must still be refused.
+ *
+ * The durable store is authoritative. Without it the primary's own token file
+ * is evidence unless it holds the grant this plugin last installed for a
+ * secondary account. While a secondary lease is live the file is not read.
+ */
+export function readPrimaryGrantHashesAt(
+  pool: AccountPoolLike | undefined,
+  baseDir: string,
+  homeDir: string,
+): readonly string[] {
+  const stored = credentialGrantHash(readPrimaryCredentialAt(baseDir)?.raw)
+  if (stored !== null) return [stored]
+  const primary = poolPrimary(pool?.getAccounts() ?? [])
+  if (!primary) return []
+  const file = accountTokenFilePath(primary, homeDir)
+  if (currentInstalledIdentity() === null) {
+    let raw: string | null
+    try {
+      // Plain read: evidence gathering must not restore backups or write files.
+      raw = readFileSync(file, 'utf8')
+    } catch {
+      raw = null // no token file: keep earlier evidence
+    }
+    const hash = credentialGrantHash(raw)
+    if (hash !== null && hash !== readLastInstalledSecondaryHashAt(baseDir)) primaryFileGrantHashes.set(file, hash)
+  }
+  const known = primaryFileGrantHashes.get(file)
+  return known === undefined ? [] : [known]
+}
+
+/** True when `raw` holds one of the primary grants in `hashes`. */
+export function isPrimaryGrant(raw: string | null | undefined, hashes: readonly string[]): boolean {
+  const hash = credentialGrantHash(raw)
+  return hash !== null && hashes.includes(hash)
 }
 
 /** Resolved inputs for {@link resolvePrimaryCredentialAt}. */
@@ -63,6 +130,8 @@ export async function resolvePrimaryCredentialAt(
     log('[agy-link] no system-HOME primary account in pool; skipping primary credential resolution')
     return null
   }
+
+  if (force !== true && !canUseStoredPrimaryCredential(pool)) return null
 
   const stored = readPrimaryCredentialAt(baseDir)
   if (stored && force !== true) return stored

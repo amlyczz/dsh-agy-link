@@ -440,8 +440,15 @@ export function readLastInstalledFingerprintAt(baseDir: string): string | null {
   }
 }
 
+/** Which account a slot install was for; records without it count as primary. */
+export type InstalledCredentialKind = 'primary' | 'secondary'
+
 /** Persist the irreversible fingerprint hash of a credential blob we just wrote to the slot (#145). */
-export function writeLastInstalledFingerprintAt(raw: string | null | undefined, baseDir: string): boolean {
+export function writeLastInstalledFingerprintAt(
+  raw: string | null | undefined,
+  baseDir: string,
+  kind: InstalledCredentialKind = 'primary',
+): boolean {
   const hash = hashCredentialFingerprint(raw)
   if (!hash) return false
   try {
@@ -449,7 +456,17 @@ export function writeLastInstalledFingerprintAt(raw: string | null | undefined, 
   } catch {
     // ignore
   }
-  return writeFileAtomic(lastInstalledFingerprintPath(baseDir), JSON.stringify({ hash, updatedAt: Date.now() }, null, 2))
+  return writeFileAtomic(lastInstalledFingerprintPath(baseDir), JSON.stringify({ hash, kind, updatedAt: Date.now() }, null, 2))
+}
+
+/** The last installed hash when that install was for a secondary account, else null. */
+export function readLastInstalledSecondaryHashAt(baseDir: string): string | null {
+  try {
+    const parsed = JSON.parse(readFileSync(lastInstalledFingerprintPath(baseDir), 'utf8')) as { hash?: unknown; kind?: unknown }
+    return parsed.kind === 'secondary' && typeof parsed.hash === 'string' && parsed.hash.length === 64 ? parsed.hash : null
+  } catch {
+    return null
+  }
 }
 
 // ---- corruption detection --------------------------------------------------

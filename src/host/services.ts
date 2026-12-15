@@ -151,7 +151,7 @@ function wirePoolAndAccountRuntime(opts: {
   const quota = new QuotaService(pool, () => getConfig().proxyUrl || detectSystemProxy() || '', version, {
     ...buildCliQuotaDeps({
       bin, viaCli: () => getConfig().quotaViaCli, preemptAutoUpdate: () => getConfig().suppressAgyAutoUpdate,
-      poolDir: () => pool.dir, respectExternalSignIn: () => getConfig().respectExternalSignIn, log,
+      poolDir: () => pool.dir, respectExternalSignIn: () => getConfig().respectExternalSignIn, log, pool,
     }),
     respectExternalSignIn: () => getConfig().respectExternalSignIn,
   })
