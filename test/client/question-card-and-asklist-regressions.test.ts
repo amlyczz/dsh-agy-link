@@ -466,3 +466,56 @@ test('collapse then regrowth unbinds stale listeners and binds cleanly to the ne
 	await wait(200);
 	assert.deepEqual(form.getSubmittedValues(), ['[1] First']);
 });
+
+test('multi-select hint does not leak across question list boundaries', () => {
+	const md = document.createElement('div');
+	md.className = '_markdown_multi_boundary';
+	md.innerHTML = [
+		'<p>第一题（可多选）：</p>',
+		'<ul id="q1"><li>[1] 甲</li><li>[2] 乙</li></ul>',
+		'<p>第二题：</p>',
+		'<ul id="q2"><li>[1] 丙</li><li>[2] 丁</li></ul>',
+	].join('');
+	document.body.appendChild(md);
+
+	scanAndEnhanceDecisions();
+	assert.equal(md.querySelector<HTMLElement>('#q1')!.dataset.agyAsklistMulti, '1');
+	assert.equal(md.querySelector<HTMLElement>('#q2')!.dataset.agyAsklistMulti, '0', 'second list must stay single-select');
+});
+
+test('degraded or removed selected option while >=2 options remain reconciles state and cleans item', () => {
+	const md = document.createElement('div');
+	md.className = '_markdown_reconcile';
+	md.innerHTML = '<p>Pick:</p><ul><li>[1] Alpha</li><li>[2] Beta</li><li>[3] Gamma</li></ul>';
+	document.body.appendChild(md);
+
+	scanAndEnhanceDecisions();
+	const items = md.querySelectorAll<HTMLElement>('ul > li');
+	items[2]!.click();
+	const submitBtn = md.querySelector<HTMLButtonElement>('[data-agy-asklist-submit]')!;
+	assert.equal(submitBtn.disabled, false);
+
+	// Degrade selected [3] into ordinary text while [1] and [2] remain (>= 2 options).
+	items[2]!.textContent = 'ordinary note';
+	assert.equal(needsAskListRefresh(md), true);
+	scanAndEnhanceDecisions();
+	assert.equal(items[2]!.dataset.agyAskItemEnhanced, undefined, 'degraded item must be cleaned');
+	assert.equal(items[2]!.dataset.agyAskItemBound, undefined, 'degraded item listener marker must be cleared');
+	assert.equal(needsAskListRefresh(md), false, 'cleaned degraded item must not loop refresh');
+	assert.equal(submitBtn.disabled, true, 'removed selected option number must be pruned from selection state');
+});
+
+test('legacy decision chips tear down existing card when options drop below threshold', () => {
+	const md = document.createElement('div');
+	md.className = '_markdown_legacy_collapse';
+	md.innerHTML = '<p>请选择方案：</p><ol><li>1. Plan A</li><li>2. Plan B</li></ol>';
+	document.body.appendChild(md);
+
+	scanAndEnhanceDecisions();
+	assert.equal(md.querySelectorAll('.agy-decision-container').length, 1);
+
+	// Drop to 1 option (below plain-paragraph minimum of 2) -> existing card must be removed.
+	md.querySelectorAll('ol > li')[1]!.remove();
+	scanAndEnhanceDecisions();
+	assert.equal(md.querySelectorAll('.agy-decision-container').length, 0, 'stale legacy chip card must be removed on collapse');
+});

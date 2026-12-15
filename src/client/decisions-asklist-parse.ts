@@ -212,11 +212,16 @@ function isAskListMultiSelect(list: HTMLElement): boolean {
   let nonEmpty = 0;
   let steps = 0;
   while (prev && steps < 8 && nonEmpty < 4) {
+    // Stop at a previous list or action-bar boundary so multi-select hints never leak across questions.
+    if (prev.tagName === 'UL' || prev.tagName === 'OL' || prev.classList?.contains('agy-asklist-bar')) {
+      break;
+    }
     const txt = (prev.textContent ?? '').trim();
     if (txt) {
       nonEmpty++;
       if (MULTI_SELECT_HINT_RE.test(txt)) return true;
     }
+    if (/^H[1-6]$/.test(prev.tagName)) break;
     prev = prev.previousElementSibling;
     steps++;
   }

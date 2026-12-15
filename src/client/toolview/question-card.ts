@@ -271,6 +271,52 @@ function renderQuestionFooter(opts: {
 	);
 }
 
+function submitQuestionAnswer(opts: {
+	payload: string;
+	autoSubmit: boolean;
+	life: { mounted: boolean; submitting: boolean; timers: Set<ReturnType<typeof setTimeout>> };
+	setInserted: (v: boolean) => void;
+	setSubmitted: (v: boolean) => void;
+	setSubmitting: (v: boolean) => void;
+}): void {
+	const { payload, autoSubmit, life, setInserted, setSubmitted, setSubmitting } = opts;
+	if (!payload) return;
+	const scheduleReset = (setter: (v: boolean) => void, delayMs: number): void => {
+		const t = setTimeout(() => {
+			life.timers.delete(t);
+			if (life.mounted) setter(false);
+		}, delayMs);
+		life.timers.add(t);
+	};
+	if (!autoSubmit || hasComposerDraft()) {
+		if (insertTextIntoChatComposer(payload, { replace: false, autoSubmit: false })) {
+			setInserted(true);
+			scheduleReset(setInserted, 1500);
+		}
+		return;
+	}
+	if (life.submitting || isComposerSubmitInFlight()) return;
+	life.submitting = true;
+	setSubmitting(true);
+	const scheduled = insertTextIntoChatComposer(payload, {
+		replace: true,
+		autoSubmit: true,
+		onSubmitResult: (sent) => {
+			life.submitting = false;
+			if (!life.mounted) return;
+			setSubmitting(false);
+			if (sent) {
+				setSubmitted(true);
+				scheduleReset(setSubmitted, 1800);
+			}
+		},
+	});
+	if (!scheduled) {
+		life.submitting = false;
+		setSubmitting(false);
+	}
+}
+
 export function QuestionCardBody({ model, cardKey }: { model: MirrorCardModel; cardKey?: string }): unknown {
 	const h = hx;
 	const R = react();
@@ -315,14 +361,6 @@ export function QuestionCardBody({ model, cardKey }: { model: MirrorCardModel; c
 	}, [model.output, cacheKey, questionsSig]);
 
 	const liveSelectedMap = pruneSelectionsForQuestions(selectedMap, questions);
-	const scheduleReset = (setter: (v: boolean) => void, delayMs: number): void => {
-		const t = setTimeout(() => {
-			life.timers.delete(t);
-			if (life.mounted) setter(false);
-		}, delayMs);
-		life.timers.add(t);
-	};
-
 	const toggleOption = (qIdx: number, opt: string, isMulti: boolean) => {
 		setSelectedMap((prev) => {
 			const next = cloneSelectionMap(prev);
@@ -340,37 +378,15 @@ export function QuestionCardBody({ model, cardKey }: { model: MirrorCardModel; c
 		});
 	};
 
-	const onInsert = (autoSubmit: boolean) => {
-		const payload = buildQuestionAnswerPayload(questions, liveSelectedMap);
-		if (!payload) return;
-		if (!autoSubmit || hasComposerDraft()) {
-			if (insertTextIntoChatComposer(payload, { replace: false, autoSubmit: false })) {
-				setInserted(true);
-				scheduleReset(setInserted, 1500);
-			}
-			return;
-		}
-		if (life.submitting || isComposerSubmitInFlight()) return;
-		life.submitting = true;
-		setSubmitting(true);
-		const scheduled = insertTextIntoChatComposer(payload, {
-			replace: true,
-			autoSubmit: true,
-			onSubmitResult: (sent) => {
-				life.submitting = false;
-				if (!life.mounted) return;
-				setSubmitting(false);
-				if (sent) {
-					setSubmitted(true);
-					scheduleReset(setSubmitted, 1800);
-				}
-			},
+	const onInsert = (autoSubmit: boolean) =>
+		submitQuestionAnswer({
+			payload: buildQuestionAnswerPayload(questions, liveSelectedMap),
+			autoSubmit,
+			life,
+			setInserted,
+			setSubmitted,
+			setSubmitting,
 		});
-		if (!scheduled) {
-			life.submitting = false;
-			setSubmitting(false);
-		}
-	};
 
 	const qNodes = questions.map((q, i) => (q ? renderQuestionItem(q, i, liveSelectedMap[i] ?? new Set(), toggleOption) : null));
 	return h('div', {

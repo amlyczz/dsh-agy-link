@@ -29,82 +29,16 @@ export {
 };
 
 export const ASKLIST_CSS = `
-ul.agy-asklist,
-ol.agy-asklist {
-  list-style: none !important;
-  padding-left: 0 !important;
-  margin: 8px 0 10px 0 !important;
-  display: flex;
-  flex-direction: column;
-  gap: 6px;
-}
-
-li.agy-asklist-item {
-  list-style: none !important;
-  cursor: pointer !important;
-  padding: 8px 12px !important;
-  border-radius: 8px;
-  border: 1px solid var(--dsw-alias-border-l2, rgba(127, 127, 127, 0.28));
-  background: var(--dsw-alias-bg-l1, rgba(127, 127, 127, 0.06));
-  transition: background 0.15s ease, border-color 0.15s ease, transform 0.1s ease;
-  user-select: none;
-}
-
-li.agy-asklist-item:hover {
-  background: var(--dsw-alias-bg-hover, rgba(127, 127, 127, 0.16));
-  border-color: var(--dsw-alias-border-l4, rgba(127, 127, 127, 0.5));
-}
-
-li.agy-asklist-item.agy-asklist-selected {
-  background: rgba(16, 185, 129, 0.16) !important;
-  border-color: #10b981 !important;
-  color: var(--dsw-alias-label-primary, inherit);
-  box-shadow: inset 3px 0 0 #10b981;
-}
-
-.agy-asklist-bar {
-  display: flex;
-  align-items: center;
-  gap: 8px;
-  flex-wrap: wrap;
-  margin: 8px 0 6px 0;
-  padding: 8px 10px;
-  border-radius: 8px;
-  border: 1px solid var(--dsw-alias-border-l2, rgba(127, 127, 127, 0.22));
-  background: var(--dsw-alias-bg-l2, rgba(127, 127, 127, 0.07));
-}
-
-.agy-asklist-status {
-  font-size: 12px;
-  color: var(--dsw-alias-label-secondary, #888);
-  margin-right: auto;
-}
-
-.agy-asklist-btn {
-  padding: 5px 12px;
-  border-radius: 6px;
-  font-size: 12px;
-  font-weight: 600;
-  cursor: pointer;
-  border: 1px solid #10b981;
-  background: rgba(16, 185, 129, 0.16);
-  color: #10b981;
-  transition: all 0.15s ease;
-}
-
-.agy-asklist-btn:disabled {
-  opacity: 0.42;
-  cursor: not-allowed;
-}
-
-.agy-asklist-btn:not(:disabled):hover {
-  background: #10b981;
-  color: #ffffff;
-}
-
-.agy-asklist-btn--ghost {
-  background: transparent;
-}
+ul.agy-asklist, ol.agy-asklist { list-style: none !important; padding-left: 0 !important; margin: 8px 0 10px 0 !important; display: flex; flex-direction: column; gap: 6px; }
+li.agy-asklist-item { list-style: none !important; cursor: pointer !important; padding: 8px 12px !important; border-radius: 8px; border: 1px solid var(--dsw-alias-border-l2, rgba(127, 127, 127, 0.28)); background: var(--dsw-alias-bg-l1, rgba(127, 127, 127, 0.06)); transition: background 0.15s ease, border-color 0.15s ease, transform 0.1s ease; user-select: none; }
+li.agy-asklist-item:hover { background: var(--dsw-alias-bg-hover, rgba(127, 127, 127, 0.16)); border-color: var(--dsw-alias-border-l4, rgba(127, 127, 127, 0.5)); }
+li.agy-asklist-item.agy-asklist-selected { background: rgba(16, 185, 129, 0.16) !important; border-color: #10b981 !important; color: var(--dsw-alias-label-primary, inherit); box-shadow: inset 3px 0 0 #10b981; }
+.agy-asklist-bar { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; margin: 8px 0 6px 0; padding: 8px 10px; border-radius: 8px; border: 1px solid var(--dsw-alias-border-l2, rgba(127, 127, 127, 0.22)); background: var(--dsw-alias-bg-l2, rgba(127, 127, 127, 0.07)); }
+.agy-asklist-status { font-size: 12px; color: var(--dsw-alias-label-secondary, #888); margin-right: auto; }
+.agy-asklist-btn { padding: 5px 12px; border-radius: 6px; font-size: 12px; font-weight: 600; cursor: pointer; border: 1px solid #10b981; background: rgba(16, 185, 129, 0.16); color: #10b981; transition: all 0.15s ease; }
+.agy-asklist-btn:disabled { opacity: 0.42; cursor: not-allowed; }
+.agy-asklist-btn:not(:disabled):hover { background: #10b981; color: #ffffff; }
+.agy-asklist-btn--ghost { background: transparent; }
 `;
 
 interface ContainerBarRecord {
@@ -450,6 +384,17 @@ function bindAskListItem(container: HTMLElement, list: HTMLElement, liNode: HTML
   });
 }
 
+function cleanupEnhancedItem(li: HTMLElement): void {
+  askListItemUnbindStore.get(li)?.();
+  askListItemUnbindStore.delete(li);
+  delete li.dataset.agyAskItemEnhanced;
+  delete li.dataset.agyAskItemBound;
+  li.classList?.remove('agy-asklist-item', 'agy-asklist-selected');
+  li.removeAttribute?.('role');
+  li.removeAttribute?.('aria-checked');
+  li.removeAttribute?.('tabindex');
+}
+
 function cleanupEnhancedList(list: HTMLElement): void {
   delete list.dataset.agyAsklistEnhanced;
   delete list.dataset.agyAsklistMulti;
@@ -457,14 +402,7 @@ function cleanupEnhancedList(list: HTMLElement): void {
   list.removeAttribute?.('role');
   list.removeAttribute?.('aria-label');
   for (const li of directListItems(list)) {
-    askListItemUnbindStore.get(li)?.();
-    askListItemUnbindStore.delete(li);
-    delete li.dataset.agyAskItemEnhanced;
-    delete li.dataset.agyAskItemBound;
-    li.classList?.remove('agy-asklist-item', 'agy-asklist-selected');
-    li.removeAttribute?.('role');
-    li.removeAttribute?.('aria-checked');
-    li.removeAttribute?.('tabindex');
+    cleanupEnhancedItem(li);
   }
 }
 
@@ -537,7 +475,23 @@ export function enhanceBracketedAskLists(container: HTMLElement): boolean {
       mutated = true;
     }
     const multiNow = list.dataset.agyAsklistMulti === '1';
+    const validNums = new Set(parsed.map((p) => p.num));
+    const parsedLis = new Set(parsed.map((p) => p.li));
+    // Clean any item that degraded into ordinary text while >= 2 options remain.
+    for (const li of directListItems(list)) {
+      if (!parsedLis.has(li) && (li.dataset.agyAskItemEnhanced === 'true' || li.dataset.agyAskItemBound === 'true')) {
+        cleanupEnhancedItem(li);
+        mutated = true;
+      }
+    }
+    // Reconcile selection state so removed option numbers never leave Submit enabled with an empty payload.
     const selectedNums = state.get(list);
+    if (selectedNums) {
+      for (const num of Array.from(selectedNums)) {
+        if (!validNums.has(num)) selectedNums.delete(num);
+      }
+      if (selectedNums.size === 0) state.delete(list);
+    }
     for (const entry of parsed) {
       snapshot.liNodes.add(entry.li);
       snapshot.liTexts.set(entry.li, entry.li.textContent ?? '');

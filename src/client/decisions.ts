@@ -336,10 +336,21 @@ function enhanceLegacyDecisionHeadings(container: HTMLElement): boolean {
     }
 
     const options = extractOptionsFromList(targetList);
-    if (options.length === 0 || (isPlainPara && (options.length < 2 || options.length > 6))) continue;
-
     const nextSib = targetList.nextElementSibling as HTMLElement | null;
     const hasCardAfter = Boolean(nextSib && nextSib.className?.includes('agy-decision-container'));
+    if (options.length === 0 || (isPlainPara && (options.length < 2 || options.length > 6))) {
+      if (hasCardAfter && nextSib && typeof nextSib.remove === 'function') {
+        nextSib.remove();
+        attached = true;
+      }
+      if (targetList.dataset) {
+        delete targetList.dataset.agyDecisionCount;
+        delete targetList.dataset.agyDecisionSig;
+      }
+      delete heading.dataset.agyDecisionAttached;
+      continue;
+    }
+
     const optionSig = hashTextFingerprint(options.map((o) => `${o.num ?? ''}\0${o.title}\0${o.fullText}`).join('\n'));
     if (hasCardAfter && targetList.dataset?.agyDecisionSig === optionSig) {
       heading.dataset.agyDecisionAttached = 'true';
