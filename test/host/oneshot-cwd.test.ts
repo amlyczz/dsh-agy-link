@@ -3,16 +3,16 @@ import { chmodSync, mkdtempSync, mkdirSync, realpathSync, rmSync, symlinkSync, w
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import test from 'node:test'
-import { defaultConfig } from '../src/common/types.ts'
+import { defaultConfig } from '../../src/common/types.ts'
 import {
   inlineFiles,
   probeDirectoryCandidate,
   resolveDirectoryChain,
   resolveSpawnCwd,
-} from '../src/host/oneshot-files.ts'
-import { runAgyOnce } from '../src/host/oneshot.ts'
-import { resolveSessionContext, resolveSessionWorkspace } from '../src/host/commands/slash-context.ts'
-import type { CommandContext, CommandDeps } from '../src/host/commands/shared.ts'
+} from '../../src/host/oneshot-files.ts'
+import { runAgyOnce } from '../../src/host/oneshot.ts'
+import { resolveSessionContext, resolveSessionWorkspace } from '../../src/host/commands/slash-context.ts'
+import type { CommandContext, CommandDeps } from '../../src/host/commands/shared.ts'
 
 function createFakeAgyBinary(dir: string): string {
   const binPath = join(dir, 'fake-agy.mjs')

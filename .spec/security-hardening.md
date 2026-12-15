@@ -38,10 +38,12 @@ Each invariant below is enforced in code AND covered by a regression test.
   - **独立开关 `mcpSchemaDoctor`（默认 `true`，`DSH_AGY_MCP_SCHEMA_DOCTOR`）**：即使关闭反向桥接（`mcpBridge: false`），`syncStandaloneSchemaDoctor()`（`src/host/mcp-registry.ts`）仍可独立为第三方 stdio MCP 服务器挂载与卸载 schema doctor 垫片并在插件卸载或关闭开关时自动还原原始配置；`mcpBridge: true` 时通过 `registerBridgeMcpConfig(..., cfg.mcpSchemaDoctor)` 统一控制。
   - Verification anchors: `test/host/mcp-sanitize-doctor.test.ts` (fixes the real godot shapes, end-to-end shim handshake, registry wrap/restore, cache invalidation, missing-shim fallback) plus the live probe that launches each wrapped entry through `D:\dsh\DeepSeek Harness.exe` and asserts `findArraysMissingItems` is empty for all 217 declared tools.
 
-## One-shot `agy_ask` file inlining (`src/host/oneshot.ts`)
+## One-shot `agy_ask` workspace cwd validation & file inlining (`src/host/oneshot.ts`, `src/host/oneshot-files.ts`, `src/host/commands/slash-context.ts`)
 
-- `inlineFiles()` confines resolved real paths (`realpath`) to the effective workspace
-  `cwd`, refusing arbitrary traversal (`../` or `/etc/...`) and sensitive credential files.
+- `resolveSpawnCwd()` / `prepareOneShotCwdAndPrompt()` validate explicit `cwd` and configured `workspaceRoot` before file inlining or spawning: exact existing directories (including trailing-space names) are preserved, trimmed fallbacks are attempted only on `ENOENT`/`ENOTDIR`, and invalid non-empty paths (missing, regular file, or inaccessible) fail closed without ever falling back to host `process.cwd()`.
+- Validated directories are physically canonicalized once via native OS `realpathSync.native()`, and direct `inlineFiles()` calls canonicalize `cwd` and candidate targets via `promisify(fs.realpath.native)` (avoiding Node's lexical `path.resolve()` pre-collapse on symlink + `..` paths) so spawn `cwd` and file-inlining confinement always agree on the physical directory, refusing traversal (`../` or `/etc/...`) and sensitive credential files.
+- `resolveDirectoryChain()` (`resolveSessionWorkspace`) falls through stale configured `workspaceRoot` values on `ENOENT`/`ENOTDIR` to a valid session `cwd`, while non-missing errors (e.g. regular file / `EACCES`) fail closed and terminate the chain.
+- Verification anchor: `test/host/oneshot-cwd.test.ts` (trailing-space dirs, fail-closed invalid `cwd`/`workspaceRoot`, stale config fallback, end-to-end spawn, and symlink + `..` physical confinement).
 
 ## Plugin HTTP routes (`src/transport/http/router.ts`, `src/transport/http/respond.ts`, `src/host/read-json-body.ts`)
 
