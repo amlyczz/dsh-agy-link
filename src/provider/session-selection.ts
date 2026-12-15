@@ -33,7 +33,7 @@ function describeTierTransitionNotice(
   const hints = result.bankedResetHints && result.bankedResetHints.length > 0
     ? `（可用重置卡：${result.bankedResetHints.map((h) => `${h.alias} ×${h.count}`).join('、')}）`
     : ''
-  if (tier === 'pool_free' && authMode === 'gateway_fallback' && (prevTier === 'llm_gateway' || result.routeFallback === true)) {
+  if (tier === 'pool_free' && authMode === 'gateway_fallback' && prevTier !== 'pool_free' && (prevTier === 'llm_gateway' || result.routeFallback === true)) {
     return `[agy] 中转站额度已用尽或不可用，当前回合已自动切换至 Google OAuth 账号（${label}；中转站恢复后将自动切回）${hints}。\n`
   }
   if (tier === 'llm_gateway' && authMode === 'gateway_fallback' && prevTier !== undefined && prevTier !== 'llm_gateway') {

@@ -38,10 +38,14 @@ export interface ModelResolutionDeps {
 
 function gatewayCatalogEntries(deps: ModelResolutionDeps, cfg: PluginConfig): readonly CatalogEntry[] {
   const gwCat = deps.catalog.getAccountCatalog(LLM_GATEWAY_ACCOUNT_ID)
-  if (gwCat && gwCat.source === 'discovered' && gwCat.models.length > 0) return gwCat.models
-  void deps.catalog.ensureAccountCatalog(LLM_GATEWAY_ACCOUNT_ID).catch(() => undefined)
   const gwCfg = deps.gateway ? deps.gateway.resolveConfig(cfg) : resolveGatewayConfig(cfg)
   const configured = parseGatewayModelsList(gwCfg.models)
+  if (gwCat && gwCat.source === 'discovered' && gwCat.models.length > 0) {
+    if (configured.length === 0) return gwCat.models
+    const seen = new Set(gwCat.models.map((m) => m.id))
+    return [...gwCat.models, ...configured.filter((id) => !seen.has(id)).map((id) => ({ id, name: id, efforts: [] }))]
+  }
+  void deps.catalog.ensureAccountCatalog(LLM_GATEWAY_ACCOUNT_ID).catch(() => undefined)
   if (configured.length > 0) {
     return configured.map((id) => ({ id, name: id, efforts: [] }))
   }
@@ -80,7 +84,8 @@ export function listAvailableModels(deps: ModelResolutionDeps): readonly LlmMode
     const poolModels = activeAcc && pool && !cfg.poolWideCatalog
       ? deps.catalog.getModelsForAccount(activeAcc, pool)
       : deps.catalog.getUnion(accounts, pool)
-    models = [...gwModels, ...poolModels]
+    const seen = new Set(poolModels.map((m) => m.id))
+    models = [...poolModels, ...gwModels.filter((m) => !seen.has(m.id))]
   } else if (useKeyCatalog) {
     const keyView = deps.geminiKeys?.getPublicView()
     const keyTargetId = keyView?.activeKeyId ?? keyView?.resolvedActiveKeyId ?? keyView?.keys.find((k) => k.enabled)?.id

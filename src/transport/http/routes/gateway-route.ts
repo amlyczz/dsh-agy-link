@@ -33,11 +33,12 @@ function validateGatewayPayload(body: Record<string, unknown>): string | null {
 function applyGatewaySaveFields(services: HostServices, body: Record<string, unknown>): void {
   const { getConfig, setOverride, onConfigWritten, gateway } = services
   const cfg = getConfig()
+  const resolvedCur = gateway.resolveConfig(cfg)
   if (typeof body.alias === 'string' && body.alias.trim() !== '') {
     gateway.setAlias(body.alias)
   }
   if (typeof body.url === 'string') {
-    const maskedCur = cfg.gatewayUrl ? maskHttpUrl(cfg.gatewayUrl) : undefined
+    const maskedCur = resolvedCur.url ? maskHttpUrl(resolvedCur.url) : undefined
     const preserveMasked = maskedCur !== undefined && body.url.trim() === maskedCur
     if (!preserveMasked) {
       const clean = body.url.trim()
@@ -56,7 +57,7 @@ function applyGatewaySaveFields(services: HostServices, body: Record<string, unk
     onConfigWritten?.('gatewayModels', clean)
   }
   if (typeof body.proxyUrl === 'string') {
-    const maskedCur = cfg.gatewayProxyUrl ? maskProxyUrl(cfg.gatewayProxyUrl) : undefined
+    const maskedCur = resolvedCur.proxyUrl ? maskProxyUrl(resolvedCur.proxyUrl) : undefined
     const preserveMasked = maskedCur !== undefined && body.proxyUrl.trim() === maskedCur
     if (!preserveMasked) {
       const clean = body.proxyUrl.trim()

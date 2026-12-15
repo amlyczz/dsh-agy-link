@@ -111,6 +111,14 @@ function resolveStatusCatalogView(
   } else {
     supportedModels = catalog.getModelsForAccount(activeAcc, pool)
   }
+  if (!isGatewayOnly && cfg.authMode === 'gateway_fallback' && gwCfg.configured) {
+    const gwCat = typeof catalog.getAccountCatalog === 'function' ? catalog.getAccountCatalog(LLM_GATEWAY_ACCOUNT_ID) : undefined
+    const configuredIds = parseGatewayModelsList(gwCfg.models)
+    const discoveredGw = gwCat && gwCat.source === 'discovered' && gwCat.models.length > 0 ? gwCat.models : []
+    const gwModels = [...discoveredGw, ...configuredIds.map((id) => ({ id, name: id, efforts: [] }))]
+    const seen = new Set(supportedModels.map((m) => m.id))
+    supportedModels = [...supportedModels, ...gwModels.filter((m) => { if (seen.has(m.id)) return false; seen.add(m.id); return true })]
+  }
   const quotaScope = (isGeminiKeyMode || isGatewayOnly)
     ? []
     : (cfg.poolWideCatalog ? allAccounts : (activeAcc ? [activeAcc] : allAccounts.slice(0, 1)))

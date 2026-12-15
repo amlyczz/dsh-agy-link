@@ -7,6 +7,7 @@ import {
   defaultPoolData,
   isGatewayAccountId,
   isGeminiKeyAccountId,
+  isVirtualNonOAuthAccountId,
   LLM_GATEWAY_ACCOUNT_ID,
   modelFamilyOf,
   resolveFamilyPinnedId,
@@ -105,7 +106,9 @@ export function stickyAccount(
   let latestUpdated = -1
   for (const [k, b] of Object.entries(deps.store.all())) {
     if (!k.startsWith(prefix)) continue
-    const boundAcc = pool.getAccount(k.slice(prefix.length))
+    const targetId = k.slice(prefix.length)
+    if (isVirtualNonOAuthAccountId(targetId)) continue
+    const boundAcc = pool.getAccount(targetId)
     if (boundAcc === undefined) {
       deps.store.delete(k)
       continue

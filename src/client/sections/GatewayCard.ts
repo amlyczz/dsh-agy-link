@@ -37,6 +37,37 @@ function sourceBadgeLabel(t: Translator, source: LlmGatewaySummary['source']): s
 	return null;
 }
 
+function renderGatewayEditor(opts: {
+	t: Translator;
+	gateway: LlmGatewaySummary;
+	busy: boolean;
+	urlDraft: string; setUrlDraft: (v: string) => void;
+	keyDraft: string; setKeyDraft: (v: string) => void;
+	protoDraft: string; setProtoDraft: (v: string) => void;
+	modelsDraft: string; setModelsDraft: (v: string) => void;
+	proxyDraft: string; setProxyDraft: (v: string) => void;
+	onSubmit: () => void;
+	onClear: () => void;
+}): unknown {
+	const { t, gateway, busy, urlDraft, setUrlDraft, keyDraft, setKeyDraft, protoDraft, setProtoDraft, modelsDraft, setModelsDraft, proxyDraft, setProxyDraft, onSubmit, onClear } = opts;
+	const labelStyle = { display: 'flex', flexDirection: 'column', gap: '4px', fontSize: '11.5px', fontWeight: 600, color: 'var(--agy-text-secondary)' };
+	const fieldStyle = { ...S.input, width: '100%', boxSizing: 'border-box' };
+	const valOf = (e: { target?: { value?: string } }): string => e?.target?.value ?? '';
+	return h('div', { style: { marginTop: '10px', display: 'flex', flexDirection: 'column', gap: '8px', paddingTop: '8px', borderTop: '1px solid var(--agy-border-subtle, rgba(148,163,184,0.2))' } },
+		h('div', { style: { display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(190px, 1fr))', gap: '8px' } },
+			h('label', { style: labelStyle }, t('gateway.urlLabel'), h('input', { type: 'url', style: fieldStyle, value: urlDraft, placeholder: t('gateway.urlPlaceholder'), onChange: (e: { target?: { value?: string } }) => setUrlDraft(valOf(e)) })),
+			h('label', { style: labelStyle }, t('gateway.keyLabel'), h('input', { type: 'password', autoComplete: 'off', style: fieldStyle, value: keyDraft, placeholder: t('gateway.keyPlaceholder'), onChange: (e: { target?: { value?: string } }) => setKeyDraft(valOf(e)) })),
+			h('label', { style: labelStyle }, t('gateway.wireProtocolLabel'), h('input', { type: 'text', style: fieldStyle, value: protoDraft, placeholder: 'openai / anthropic / gemini', onChange: (e: { target?: { value?: string } }) => setProtoDraft(valOf(e)) })),
+			h('label', { style: labelStyle }, t('gateway.proxyLabel'), h('input', { type: 'text', style: fieldStyle, value: proxyDraft, placeholder: t('geminiKey.proxyPlaceholder'), onChange: (e: { target?: { value?: string } }) => setProxyDraft(valOf(e)) })),
+		),
+		h('label', { style: labelStyle }, t('gateway.modelsLabel'), h('input', { type: 'text', style: fieldStyle, value: modelsDraft, placeholder: t('gateway.modelsPlaceholder'), onChange: (e: { target?: { value?: string } }) => setModelsDraft(valOf(e)) })),
+		h('div', { style: { display: 'flex', gap: '6px', justifyContent: 'flex-end' } },
+			(gateway.source === 'config' || gateway.source === 'mixed') ? h(Button, { size: 'sm', className: 'agy-btn', disabled: busy, onClick: onClear }, t('geminiKey.clearBtn')) : null,
+			h(Button, { size: 'sm', variant: 'primary', className: 'agy-btn', disabled: busy, onClick: onSubmit }, t('proxy.save')),
+		),
+	);
+}
+
 export function GatewayCard(props: GatewayCardProps): unknown {
 	const { t, gateway, isPrimaryTier, inactiveInStrategy, busy, onSave } = props;
 	const [editing, setEditing] = useState(!gateway.configured);
@@ -68,17 +99,21 @@ export function GatewayCard(props: GatewayCardProps): unknown {
 		} : {}),
 		...((!gateway.enabled || inactiveInStrategy) ? { opacity: 0.72 } : {}),
 	};
-	const labelStyle = { display: 'flex', flexDirection: 'column', gap: '4px', fontSize: '11.5px', fontWeight: 600, color: 'var(--agy-text-secondary)' };
 
 	const submitEdit = async (): Promise<void> => {
-		const res = await onSave({
+		const nextUrl = urlDraft.trim();
+		const nextProto = protoDraft.trim();
+		const nextModels = modelsDraft.trim();
+		const nextProxy = proxyDraft.trim();
+		const payload: LlmGatewaySavePayload = {
 			action: 'save',
-			url: urlDraft.trim(),
+			...(nextUrl !== gateway.url || !gateway.configured ? { url: nextUrl } : {}),
 			...(keyDraft.trim() !== '' ? { apiKey: keyDraft.trim() } : {}),
-			wireProtocol: protoDraft.trim(),
-			models: modelsDraft.trim(),
-			proxyUrl: proxyDraft.trim(),
-		});
+			...(nextProto !== gateway.wireProtocol ? { wireProtocol: nextProto } : {}),
+			...(nextModels !== gateway.models ? { models: nextModels } : {}),
+			...(nextProxy !== gateway.proxyUrl ? { proxyUrl: nextProxy } : {}),
+		};
+		const res = await onSave(payload);
 		if (res !== false) {
 			setKeyDraft('');
 			setEditing(false);
@@ -94,18 +129,9 @@ export function GatewayCard(props: GatewayCardProps): unknown {
 				srcLabel ? h('span', { style: { fontSize: '10.5px', padding: '1px 6px', borderRadius: '4px', background: 'var(--agy-bg-subtle, rgba(148,163,184,0.14))', color: 'var(--agy-text-secondary)' } }, srcLabel) : null,
 			),
 			h('div', { style: { display: 'flex', alignItems: 'center', gap: '6px', flexWrap: 'wrap' } },
-				hasIssue ? h(Button, {
-					size: 'sm', className: 'agy-btn', disabled: busy,
-					onClick: () => void onSave({ action: 'clear-cooldown' }),
-				}, t('gateway.clearCooldown')) : null,
-				gateway.configured ? h(Button, {
-					size: 'sm', className: 'agy-btn', disabled: busy,
-					onClick: () => void onSave({ action: 'enable', enabled: !gateway.enabled }),
-				}, gateway.enabled ? t('account.disable') : t('account.enable')) : null,
-				h(Button, {
-					size: 'sm', className: 'agy-btn', disabled: busy,
-					onClick: () => setEditing((v) => !v),
-				}, editing ? t('cancel') : t('geminiKey.editBtn')),
+				hasIssue ? h(Button, { size: 'sm', className: 'agy-btn', disabled: busy, onClick: () => void onSave({ action: 'clear-cooldown' }) }, t('gateway.clearCooldown')) : null,
+				gateway.configured ? h(Button, { size: 'sm', className: 'agy-btn', disabled: busy, onClick: () => void onSave({ action: 'enable', enabled: !gateway.enabled }) }, gateway.enabled ? t('account.disable') : t('account.enable')) : null,
+				h(Button, { size: 'sm', className: 'agy-btn', disabled: busy, onClick: () => setEditing((v) => !v) }, editing ? t('cancel') : t('geminiKey.editBtn')),
 			),
 		),
 		gateway.configured ? h('div', { style: { fontSize: '11.5px', color: 'var(--agy-text-secondary)', marginTop: '6px', display: 'flex', flexWrap: 'wrap', gap: '8px' } },
@@ -116,37 +142,10 @@ export function GatewayCard(props: GatewayCardProps): unknown {
 		(gateway.authError || gateway.cooldownReason) ? h('div', { style: { fontSize: '11px', color: 'var(--agy-status-warn, #f59e0b)', marginTop: '4px', wordBreak: 'break-word' } },
 			gateway.authError || gateway.cooldownReason,
 		) : null,
-		editing ? h('div', { style: { marginTop: '10px', display: 'flex', flexDirection: 'column', gap: '8px', paddingTop: '8px', borderTop: '1px solid var(--agy-border-subtle, rgba(148,163,184,0.2))' } },
-			h('div', { style: { display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(190px, 1fr))', gap: '8px' } },
-				h('label', { style: labelStyle }, t('gateway.urlLabel'), h('input', {
-					type: 'url', style: { ...S.input, width: '100%', boxSizing: 'border-box' },
-					value: urlDraft, placeholder: t('gateway.urlPlaceholder'),
-					onChange: (e: { target?: { value?: string } }) => setUrlDraft(e?.target?.value ?? ''),
-				})),
-				h('label', { style: labelStyle }, t('gateway.keyLabel'), h('input', {
-					type: 'password', autoComplete: 'off', style: { ...S.input, width: '100%', boxSizing: 'border-box' },
-					value: keyDraft, placeholder: t('gateway.keyPlaceholder'),
-					onChange: (e: { target?: { value?: string } }) => setKeyDraft(e?.target?.value ?? ''),
-				})),
-				h('label', { style: labelStyle }, t('gateway.wireProtocolLabel'), h('input', {
-					type: 'text', style: { ...S.input, width: '100%', boxSizing: 'border-box' },
-					value: protoDraft, placeholder: 'openai / anthropic / gemini',
-					onChange: (e: { target?: { value?: string } }) => setProtoDraft(e?.target?.value ?? ''),
-				})),
-				h('label', { style: labelStyle }, t('gateway.proxyLabel'), h('input', {
-					type: 'text', style: { ...S.input, width: '100%', boxSizing: 'border-box' },
-					value: proxyDraft, placeholder: t('geminiKey.proxyPlaceholder'),
-					onChange: (e: { target?: { value?: string } }) => setProxyDraft(e?.target?.value ?? ''),
-				})),
-			),
-			h('label', { style: labelStyle }, t('gateway.modelsLabel'), h('input', {
-				type: 'text', style: { ...S.input, width: '100%', boxSizing: 'border-box' },
-				value: modelsDraft, placeholder: t('gateway.modelsPlaceholder'),
-				onChange: (e: { target?: { value?: string } }) => setModelsDraft(e?.target?.value ?? ''),
-			})),
-			h('div', { style: { display: 'flex', gap: '6px', justifyContent: 'flex-end' } },
-				h(Button, { size: 'sm', variant: 'primary', className: 'agy-btn', disabled: busy, onClick: () => void submitEdit() }, t('proxy.save')),
-			),
-		) : null,
+		editing ? renderGatewayEditor({
+			t, gateway, busy, urlDraft, setUrlDraft, keyDraft, setKeyDraft, protoDraft, setProtoDraft, modelsDraft, setModelsDraft, proxyDraft, setProxyDraft,
+			onSubmit: () => void submitEdit(),
+			onClear: () => void onSave({ action: 'clear' }).then((ok) => { if (ok !== false) { setKeyDraft(''); setEditing(false); } }),
+		}) : null,
 	);
 }

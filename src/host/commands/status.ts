@@ -37,10 +37,15 @@ export async function renderStatus(deps: CommandDeps): Promise<string> {
   const errorKinds = last?.toolErrors.map(classifyToolError) ?? []
   const hasHeadlessPermissionDenial = errorKinds.includes('approval')
   const orchestrator = buildOrchestratorSettingsObject(cfg)
+  const gw = deps.gateway?.()?.getPublicView(cfg)
   const lines = [
     '**dsh-agy-link status**',
     '- agy binary: ' + (bin ?? 'not found — install via https://antigravity.google/docs/cli/install'),
     '- version: ' + (deps.version() ?? 'unknown'),
+    '- auth mode: ' + cfg.authMode,
+    ...(gw && (gw.configured || cfg.authMode === 'llm_gateway' || cfg.authMode === 'gateway_fallback')
+      ? ['- llm gateway: ' + (gw.configured ? `${gw.enabled ? (gw.authInvalid ? 'auth-error' : (gw.cooldownUntil && gw.cooldownUntil > Date.now() ? 'cooling' : 'ready')) : 'disabled'} (${gw.source}) ${gw.url}` : 'not configured')]
+      : []),
     '- auth: ' + (auth ? auth.phase + (auth.message ? ' — ' + auth.message : '') : 'unknown'),
     '- permission mode: ' + cfg.permissionMode + (cfg.permissionMode === 'skip' ? ' — WARNING: agy runs tools without approval' : ''),
     '- sandbox: ' + (cfg.sandbox ? 'on' : 'off'),

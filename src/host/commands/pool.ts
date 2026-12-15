@@ -118,6 +118,38 @@ function renderPool(deps: CommandDeps): CommandResult {
   return ok(lines.join('\n'))
 }
 
+function handleClearCooldownCommand(deps: CommandDeps, parts: readonly string[]): CommandResult {
+  const pool = deps.pool?.()
+  if (!pool) return err('Account pool not available')
+  const tailParts = parts.slice(1)
+  let targetId: string | undefined
+  let targetFamily: ModelFamily | undefined
+  if (tailParts.length > 0) {
+    const full = tailParts.join(' ').trim()
+    if (full.toLowerCase() === 'llm_gateway' || full.toLowerCase() === 'gateway') {
+      deps.gateway?.()?.clearCooldown()
+      deps.notifyPicker?.()
+      return ok('Cleared LLM Gateway cooldown and auth-error state.')
+    }
+    const singleFamily = tailParts.length === 1 && !pool.getAccount(full) ? normalizeModelFamily(full) : undefined
+    if (singleFamily) {
+      targetFamily = singleFamily
+    } else {
+      const split = splitSelectorAndFamily(pool, tailParts)
+      if (split.invalidFamily) return err(`Unknown model family "${split.invalidFamily}". Expected: gemini, argon, claude, gpt.`)
+      const resolved = resolveAccountId(pool, split.selector)
+      if ('error' in resolved) return err(resolved.error)
+      targetId = resolved.id
+      targetFamily = split.family
+    }
+  }
+  // includeQuotaBench: also lift the proactive low-quota rotation for the cached snapshot until the next quota refresh.
+  pool.clearCooldown(targetId, targetFamily, true)
+  if (targetId === undefined && targetFamily === undefined) deps.gateway?.()?.clearCooldown()
+  deps.notifyPicker?.()
+  return ok('Cleared cooldown timers and any active low-quota bench (until the next quota refresh).')
+}
+
 export async function handlePool(deps: CommandDeps, ctx: CommandContext): Promise<CommandResult> {
   const { sub, arg, parts } = ctx
   if (sub === 'pool' || sub === 'accounts') return renderPool(deps)
@@ -194,34 +226,7 @@ export async function handlePool(deps: CommandDeps, ctx: CommandContext): Promis
   }
 
   if (sub === 'clear-cooldown') {
-    const pool = deps.pool?.()
-    if (!pool) return err('Account pool not available')
-    const tailParts = parts.slice(1)
-    let targetId: string | undefined
-    let targetFamily: ModelFamily | undefined
-    if (tailParts.length > 0) {
-      const full = tailParts.join(' ').trim()
-      const singleFamily = tailParts.length === 1 && !pool.getAccount(full)
-        ? normalizeModelFamily(full)
-        : undefined
-      if (singleFamily) {
-        targetFamily = singleFamily
-      } else {
-        const split = splitSelectorAndFamily(pool, tailParts)
-        if (split.invalidFamily) {
-          return err(`Unknown model family "${split.invalidFamily}". Expected: gemini, argon, claude, gpt.`)
-        }
-        const resolved = resolveAccountId(pool, split.selector)
-        if ('error' in resolved) return err(resolved.error)
-        targetId = resolved.id
-        targetFamily = split.family
-      }
-    }
-    // includeQuotaBench: also lift the proactive low-quota rotation for the
-    // cached snapshot until the next quota refresh.
-    pool.clearCooldown(targetId, targetFamily, true)
-    deps.notifyPicker?.()
-    return ok('Cleared cooldown timers and any active low-quota bench (until the next quota refresh).')
+    return handleClearCooldownCommand(deps, parts)
   }
 
   if (sub === 'remove-account') {

@@ -452,13 +452,7 @@ export async function handleAttemptOutcome(
     input.agyOnEvent?.(synthResult)
   }
   const { failure, rawErrText, runLogText, silentTimeout } = classifyRun({
-    cfg,
-    outcome,
-    parser,
-    rec,
-    runLogHome,
-    runLogsBefore,
-    quotaFailover,
+    cfg, outcome, parser, rec, runLogHome, runLogsBefore, quotaFailover,
     ...(input.routeTier !== undefined ? { routeTier: input.routeTier } : {}),
   })
   // Transport failures carry their own backoff. DSH's generic schedule
@@ -476,27 +470,18 @@ export async function handleAttemptOutcome(
   const superseded = deps.isSuperseded(sessionKey, rec)
   try {
     await finalizeAttempt({
-      rec,
-      outcome,
-      failure,
-      store: deps.store,
+      rec, outcome, failure, store: deps.store,
       ...(deps.pool === undefined ? {} : { pool: deps.pool }),
       ...(deps.geminiKeys === undefined ? {} : { geminiKeys: deps.geminiKeys }),
       ...(deps.gateway === undefined ? {} : { gateway: deps.gateway }),
       ...(input.account === undefined ? {} : { account: input.account }),
       family: input.family,
       ...(input.routeTier === undefined ? {} : { routeTier: input.routeTier }),
-      persistBinding: input.persistBinding,
-      sessionAccountKey: input.sessionAccountKey,
+      persistBinding: input.persistBinding, sessionAccountKey: input.sessionAccountKey,
       ...(input.binding === undefined ? {} : { binding: input.binding }),
-      conversationId,
-      cwd: input.binding?.cwd || input.workspaceRoot,
-      messages: input.messages,
-      model: input.model,
-      activeModel: input.activeModel,
-      superseded,
-      systemWatermarks: input.systemWatermarks,
-      newlySentImageIds: input.newlySentImageIds,
+      conversationId, cwd: input.binding?.cwd || input.workspaceRoot,
+      messages: input.messages, model: input.model, activeModel: input.activeModel,
+      superseded, systemWatermarks: input.systemWatermarks, newlySentImageIds: input.newlySentImageIds,
       rawErrText, runLogText, silentTimeout, sessionKey,
       quotaFailover, useG1CreditsGlobal: cfg.useG1Credits, cooledInLiveFamilies,
       clearNetworkStreak: (key) => deps.clearNetworkStreak(key),

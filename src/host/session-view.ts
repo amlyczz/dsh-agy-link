@@ -306,7 +306,7 @@ export function resolveSessionView(services: HostServices, sessionId: string): S
     poolData = { ...poolData, resolvedActiveAccountIds: resolved }
   }
 
-  if (stickyId === undefined && cfg.authMode === 'gateway_fallback' && explainGatewayIneligibility(gwState, gwCfg, model, now) === null) {
+  if (liveInfo === undefined && cfg.authMode === 'gateway_fallback' && explainGatewayIneligibility(gwState, gwCfg, model, now) === null) {
     return buildGatewaySessionView(model, fam === 'unknown' ? null : fam, gwState.alias, { source: 'predicted', eligible: true, cooling: false, fallback: false })
   }
 

@@ -15,6 +15,7 @@ import { defaultPoolData, LLM_GATEWAY_ACCOUNT_ID, type ManagedAccount } from '..
 import {
   defaultConfig,
   Err,
+  isAgyFailureBanner,
   looksLikeGatewayAuthError,
   looksLikeHardRateLimit,
   routingPoolSharesSingleEgress,
@@ -24,7 +25,7 @@ import { defaultGatewayState } from '../../src/domain/gateway/selection.ts'
 import { LlmGatewayManager, gatewaySecretPath } from '../../src/host/gateway-store.ts'
 import { runAgyOnce } from '../../src/host/oneshot.ts'
 import { SessionStore } from '../../src/host/sessions.ts'
-import { selectSessionAccount } from '../../src/provider/account-selection.ts'
+import { selectSessionAccount, stickyAccount } from '../../src/provider/account-selection.ts'
 import { classifyFailure } from '../../src/provider/failure.ts'
 import { finalizeAttempt } from '../../src/provider/finalize.ts'
 import { countRoutingSlots, providerRetryPolicyFor } from '../../src/provider/retry-policy.ts'
@@ -461,3 +462,38 @@ console.log(JSON.stringify({
   assert.ok((gwMgr.getState().cooldownUntil ?? 0) > Date.now(), 'gateway must enter cooldown after 429')
 })
 
+test('regressions: stickyAccount preserves llm_gateway bindings and invalid API key banner triggers AUTH failover', (t) => {
+  const dir = mkTempDir('agy-gw-reg-')
+  t.after(() => rmSync(dir, { recursive: true, force: true }))
+  const store = new SessionStore(join(dir, 'sessions.json'))
+  store.set('sess-gw:llm_gateway', { conversationId: 'conv-gw', lastMessageCount: 2, updatedAt: Date.now(), model: 'gemini-4-neon' })
+  const oauthAcc = makeOAuthAccount('acc_primary')
+  const fakePool = {
+    getPoolData: () => ({ ...defaultPoolData(), accounts: [oauthAcc] }),
+    getAccount: (id: string) => (id === oauthAcc.id ? oauthAcc : undefined),
+    getAccounts: () => [oauthAcc],
+  }
+  // Calling stickyAccount must NOT delete the virtual llm_gateway binding!
+  stickyAccount({ pool: fakePool as never, store }, 'google', 'sess-gw', 'gemini-4-neon')
+  assert.equal(store.get('sess-gw:llm_gateway')?.conversationId, 'conv-gw')
+
+  // agy's standalone `⚠ Invalid or inactive API key.` banner must be detected and classified as AUTH on gateway tier.
+  const banner = '⚠ Invalid or inactive API key.'
+  assert.equal(isAgyFailureBanner(banner), true)
+  assert.equal(looksLikeGatewayAuthError(banner), true)
+  const errText = `ACP prompt ended with upstream error banner: ${banner}`
+  const classified = classifyFailure({
+    cfg: { ...defaultConfig(), authMode: 'gateway_fallback' as const },
+    outcome: { aborted: false, capped: false, timedOut: false, code: 1, stderrTail: errText },
+    parser: { stats: { sawAuthFailure: false, lastResultError: errText, garbage: 0 } },
+    sawAuthFailure: false,
+    consumable: false,
+    transportFailure: false,
+    keyringJitter: false,
+    rawErrText: errText,
+    isRateLimit: false,
+    silentTimeout: false,
+    routeTier: 'llm_gateway',
+  })
+  assert.equal(classified?.code, Err.AUTH)
+})

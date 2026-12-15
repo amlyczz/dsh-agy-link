@@ -157,7 +157,7 @@ export function looksLikeInvalidGeminiApiKey(text?: string): boolean {
 export function looksLikeGatewayAuthError(text?: string): boolean {
   if (!text) return false
   return looksLikeInvalidGeminiApiKey(text)
-    || /missing authorization header|please provide your api key|incorrect api key|invalid (?:access )?token|\(code 401\)|\bError code:\s*401\b|HTTP(?:\/[\d.]+)?[ :]?401\b|\bunauthorized\b/i.test(text)
+    || /missing authorization header|please provide your api key|incorrect api key|invalid (?:or inactive )?api key|api key (?:is )?(?:invalid|expired|revoked|disabled|inactive)|authentication failed|invalid (?:access )?token|\(code 401\)|\bError code:\s*401\b|HTTP(?:\/[\d.]+)?[ :]?401\b|\bunauthorized\b/i.test(text)
 }
 
 /**
@@ -313,7 +313,7 @@ const AGY_TRANSIENT_INFRA_BANNER = /(failed to fetch user info|proxyconnect)/i
 const AGY_TRANSIENT_BANNER =
   /^⚠\uFE0F?\s*(?:(?:UNAUTHENTICATED\s*\(code 401\)|INTERNAL\s*\(code 500\)|UNAVAILABLE\s*\(code 503\)|DEADLINE_EXCEEDED\s*\(code 504\)|NOT_FOUND\s*\(code 404\))|There was a network issue connecting to the server|Our servers are experiencing high traffic|Model produced invalid output|agent executor error:\s*expected (?:pending )?tool step at index \d+)/i
 const AGY_POLICY_BANNER =
-  /^⚠\uFE0F?\s*(?:You do not have a valid license of this product)/i
+  /^⚠\uFE0F?\s*(?:You do not have a valid license of this product|Invalid(?: or inactive)? API key|Incorrect API key|API key (?:is )?(?:invalid|expired|revoked|disabled|inactive)|Missing authorization header|Authentication failed)/i
 
 const AGY_BANNER_CONTINUATION_RE =
   /(?:try again|unavailable|timeout|timed out|proxyconnect|invalid|error|credentials|administrator|license|code \d+|#\d+)/i

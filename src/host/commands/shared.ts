@@ -1,6 +1,7 @@
 // Shared shapes and helpers for the /agy command family. Command groups live in
 // sibling modules and are wired together by registry.ts.
 import type { CommandInvocation, CommandResult } from '@deepseek-ai/dsh-commands'
+import type { GatewayPoolLike } from '../../common/gateway.ts'
 import type { AgyEvent, PluginConfig } from '../../common/types.ts'
 import type { AuthHelper } from '../auth.ts'
 import type { ModelCatalog } from '../models.ts'
@@ -69,6 +70,7 @@ export interface CommandDeps {
   poolAuth?: () => PoolAuthFlow
   quota?: () => QuotaService
   geminiKeys?: () => GeminiKeyPoolManager
+  gateway?: () => GatewayPoolLike
   routingBus?: () => RoutingChangeBus
   onConfigWritten?: (key: string, value: unknown) => void
   lastRun: () => {
