@@ -1,5 +1,6 @@
 // Pure session history, live-run progress, workspace resolution, and JSON payload
 // extraction helpers shared by `/agy` slash-command bridges.
+import { resolveDirectoryChain } from '../oneshot-files.ts'
 import type { CommandContext, CommandDeps } from './shared.ts'
 
 export interface SessionEventLike {
@@ -166,15 +167,17 @@ export function extractLiveRunProgress(deps: CommandDeps, sessionId?: string): s
   return joined.length > 3_500 ? joined.slice(-3_500) : joined
 }
 
-/** Resolve explicit `cfg().workspaceRoot`, falling back to session `header.cwd` (undefined when neither is set). */
+/**
+ * Resolve workspace from `[cfg().workspaceRoot, session.header.cwd]`.
+ * Falls through from a stale configured root (ENOENT/ENOTDIR) to a valid session
+ * cwd, preserves trailing-space directories, and retains invalid paths when no
+ * valid directory exists so downstream runners fail closed.
+ */
 export function resolveSessionWorkspace(deps: CommandDeps, ctx: CommandContext): string | undefined {
-  const cfgRoot = deps.cfg().workspaceRoot.trim()
-  if (cfgRoot !== '') return cfgRoot
   const sessionId = ctx.invocation?.agent?.id ? String(ctx.invocation.agent.id) : undefined
   const session = (ctx.invocation?.agent?.session as SessionLike | undefined)
     ?? (deps.sessions?.() && sessionId ? (deps.sessions()!.get(sessionId) as SessionLike | undefined) : undefined)
-  const sessionCwd = typeof session?.header?.cwd === 'string' ? session.header.cwd.trim() : ''
-  return sessionCwd !== '' ? sessionCwd : undefined
+  return resolveDirectoryChain([deps.cfg().workspaceRoot, session?.header?.cwd])
 }
 
 export function resolveSessionContext(deps: CommandDeps, ctx: CommandContext): {

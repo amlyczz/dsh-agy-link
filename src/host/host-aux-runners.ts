@@ -14,7 +14,7 @@ import type { CommandDeps } from './commands/shared.ts'
 import { extractLiveRunProgress, extractRecentHistory, type SessionLike } from './commands/slash-context.ts'
 import type { GeminiKeyPoolManager } from './gemini-key-pool.ts'
 import type { ModelCatalog } from './models.ts'
-import { runAgyOnce } from './oneshot.ts'
+import { resolveDirectoryChain, runAgyOnce } from './oneshot.ts'
 import type { AccountPoolManager } from './pool.ts'
 import type { SessionStore } from './sessions.ts'
 
@@ -144,9 +144,7 @@ export function resolveBtwContextSnapshot(opts: {
   sessionId: string
 }): BtwContextSnapshot {
   const session = opts.sessions()?.get(opts.sessionId) as SessionLike | undefined
-  const cwd = typeof session?.header?.cwd === 'string' && session.header.cwd.trim() !== ''
-    ? session.header.cwd.trim()
-    : (opts.cfg().workspaceRoot.trim() || process.cwd())
+  const cwd = resolveDirectoryChain([session?.header?.cwd, opts.cfg().workspaceRoot]) ?? process.cwd()
   const transcriptPath = resolveMainTranscriptPath({
     sessionId: opts.sessionId,
     activeRun: opts.activeRun,

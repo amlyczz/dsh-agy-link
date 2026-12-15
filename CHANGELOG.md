@@ -1,5 +1,17 @@
 # Changelog
 
+## 0.6.170 (2026-12-15)
+
+### English
+
+- **Fix(host): preserve valid workspace paths and fail closed on invalid one-shot cwd values (PR #340, thanks @dawangjiaowolaixunshan-dot).** Explicit `cwd` / configured `workspaceRoot` values are validated as directories before file inlining or spawning. Exact existing paths, including legitimate trailing-space directories on POSIX, are preserved; trimmed fallbacks are attempted only on `ENOENT` / `ENOTDIR`. Missing, regular-file or inaccessible explicit paths no longer silently inherit the DSH host cwd. Slash/BTW resolution falls through stale configured roots to a valid session cwd, and validated directories are physically canonicalized with native `realpath` so spawn cwd and `inlineFiles()` confinement agree on symlink + `..` paths.
+- **Test:** make the cwd regression suite portable on Windows: directory junctions cover symlink escape without requiring Developer Mode, the POSIX-only junction + `..` case is skipped explicitly, and the spawn integration uses a normal Windows directory because CreateProcess rejects trailing-space cwd values.
+
+### 中文
+
+- **修复(宿主)：保留有效工作区路径，并对无效的一次性 cwd 失败关闭（PR #340，感谢 @dawangjiaowolaixunshan-dot）。** 显式 `cwd` / 配置的 `workspaceRoot` 会在文件内联或启动子进程前验证为目录。POSIX 上合法的尾随空格目录保持原样，仅在 `ENOENT` / `ENOTDIR` 时尝试去空格回退。缺失、普通文件或不可访问的显式路径不再静默继承 DSH 宿主 cwd。斜杠命令与 BTW 解析会从过期配置根回退到有效会话 cwd；验证后的目录通过原生 `realpath` 物理规范化，确保 spawn cwd 与 `inlineFiles()` 在 symlink + `..` 路径上的 confinement 一致。
+- **测试：** cwd 回归套件适配 Windows：用目录 junction 覆盖符号链接逃逸且无需 Developer Mode，POSIX 专用的 junction + `..` 用例显式跳过；spawn 集成在 Windows 上使用普通目录，因为 CreateProcess 拒绝尾随空格 cwd。
+
 ## 0.6.169 (2026-12-14)
 
 ### English
