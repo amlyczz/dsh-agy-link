@@ -145,7 +145,8 @@ test('a pending catalog earns no receipt and a names-only list is all or nothing
 
 function checkArchives() {
   const dir = join(workDir, 'agy-link', 'context-transfer')
-  const files = existsSync(dir) ? readdirSync(dir).map(file => readFileSync(join(dir, file), 'utf8')) : []
+  const files = existsSync(dir) ? readdirSync(dir, { recursive: true, encoding: 'utf8' })
+    .filter(file => file.endsWith('.md')).map(file => readFileSync(join(dir, file), 'utf8')) : []
   for (const file of files) assert.doesNotMatch(file, /role-exp-|available_skills/)
   return files
 }
@@ -158,7 +159,13 @@ test('SDK, ordinary snapshots and static paragraphs spill before the complete in
   const other = 'ordinary snapshot'.repeat(800)
   const snap = { ...msg('user', other), source: { kind: 'runtime-context' } } as unknown as Message
   const messages = [msg('user', 'live task'), snap, catalog(full)]
-  const prompt = await f.send(messages, ['skill'], { system })
+  const tools = ['skill', 'read_file', 'view_file']
+  const prompt = await f.send(messages, tools, { system })
+  assert.match(prompt, /workspace operations with read_file, view_file, you MUST use MCP server dsh-tools-4242/)
+  assert.match(prompt, /Only for exact context-transfer or media files staged by the adapter/)
+  for (const label of ['read declarations at', 'Read the full current snapshots at', 'Read the complete system instructions at']) {
+    assert.ok(prompt.includes('AGY built-in read_file for this exact file only, never DSH MCP. ' + label))
+  }
   assert.ok(Buffer.byteLength(prompt) <= 16_000 && prompt.endsWith(full + '\n\nlive task'))
   assert.match(prompt, /Keep this policy\./)
   const files = checkArchives()
@@ -166,7 +173,7 @@ test('SDK, ordinary snapshots and static paragraphs spill before the complete in
   const bound = await waitFor(() => f.binding()?.prefixFilesExpireAt ? f.binding() : undefined)
   assert.equal(bound.sentSnapshotHashes?.[key], hash(full))
   f.store.set('spill', { ...bound, prefixFilesExpireAt: Date.now() - 1, updatedAt: Date.now() })
-  assert.doesNotMatch(await f.send(messages, ['skill'], { system }), /role-exp-/)
+  assert.doesNotMatch(await f.send(messages, tools, { system }), /role-exp-/)
   checkArchives()
 })
 
@@ -176,7 +183,7 @@ for (const [mode, bytes] of [['short descriptions', 12_000], ['names only', 13_3
     const live = 'u'.repeat(bytes) + '🧭'
     const prompt = await f.send([msg('user', live), catalog(full)])
     assert.ok(Buffer.byteLength(prompt) <= 16_000 && prompt.endsWith(live))
-    assert.doesNotMatch(prompt, /Read the full current snapshots|context-transfer|�/)
+    assert.doesNotMatch(prompt, /Read the full current snapshots|context-transfer[\\/]|\.md\b|�/)
     assert.ok(!prompt.includes(full))
     if (mode === 'no room') assert.doesNotMatch(prompt, /role-exp-/)
     else for (const name of names) {

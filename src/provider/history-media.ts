@@ -7,6 +7,7 @@
 // images. Current-turn attachments (`trailingUser`) still travel live as usual.
 import type { Message } from '@deepseek-ai/dsh-llm'
 import { stateDir } from '../common/config.ts'
+import { transferReader } from '../common/transfer-routing.ts'
 import type { PluginConfig } from '../common/types.ts'
 import type { ImageRefLike, MediaRefLike } from '../common/media-types.ts'
 import { defaultMediaDir, stageMedia } from '../host/media.ts'
@@ -82,7 +83,8 @@ export async function stageHistoricalAttachments(
 
   for (const item of res.staged) {
     const kind = item.kind ?? 'image'
-    const line = `[earlier ${kind} attachment: "${item.name}" (${item.mediaType ?? kind}, ${item.bytes} bytes) — staged at ${item.path}. Inspect with read_file if needed.]`
+    const reader = transferReader(kind === 'image' ? 'view_file' : 'read_file')
+    const line = `[earlier ${kind} attachment: "${item.name}" (${item.mediaType ?? kind}, ${item.bytes} bytes) — staged at ${item.path}. ${reader}]`
     for (const owner of ownerById.get(item.attachmentId) ?? []) {
       const list = attachmentsByMessage.get(owner)
       if (list === undefined) attachmentsByMessage.set(owner, [line])
@@ -149,10 +151,7 @@ export async function stageLivePromptMedia(input: StageLiveMediaInput): Promise<
     maxFileBytes: cfg.mediaMaxFileBytes,
   })
   if (res.promptSuffix !== '') {
-    const hasNonImage = res.staged.some((s) => s.kind !== undefined && s.kind !== 'image')
-    const onlyAttachmentsHint = hasNonImage
-      ? '[Please inspect the attached file(s) using view_file / read_file and assist the user.]'
-      : '[Please inspect the attached image(s) using view_file and assist the user.]'
+    const onlyAttachmentsHint = '[Inspect the staged attachments using their indicated AGY built-in readers and assist the user.]'
     prompt = prompt === '' ? (res.promptSuffix + '\n\n' + onlyAttachmentsHint) : (prompt + '\n\n' + res.promptSuffix)
   }
   return {

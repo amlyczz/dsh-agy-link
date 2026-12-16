@@ -17,7 +17,9 @@
 - `skill-catalog` 是 DSH `skill` 工具的配套目录。仅非辅助请求获得逆向 MCP 桥接租约，且按 scope 和 allowlist 投影后仍有原名精确为 `skill` 的工具时，才转发最后一份完整目录。关闭 `forwardSystemPrompt` 时也只为该工具转发目录，不附带宿主系统提示或其他快照。目录只允许内联，禁止写入 context-transfer。先预留当前请求，再依次外置大 SDK 块、普通快照、大段静态指令。空间仍不足时按 UTF-8 字节缩短各条描述，再退到精确名称清单。连所有名称都放不下时，本轮省略目录。只有完整原文内联并且请求成功后，才在 `sentSnapshotHashes` 记录对应哈希。旧版可能只发过文件路径，升级后首次需要重新内联。压缩或省略的目录会在下一轮重试。无论桥接状态、目录位置或 `form` 如何，目录始终属于合成消息，不能充当任务、翻译原文或打断续跑。
 - **系统提示是增量协议，必须整段折叠**：`@deepseek-ai/dsh-system-prompt` 首条 `role:'system'` 携带完整提示，之后只在切模型/改 section 时追加**增量补丁**（一段 supersession 通知 + 变更内容），只有全量重建才带 `source.reset === true`。因此 `systemDelta()` 在宿主未给 `options.system`（循环构造的请求一律如此）时必须用 `collectEffectiveSystem()` 折叠**全部** system 消息（遇 `reset` 清空重来），不能取 `findLast`——否则中途切模型后只剩补丁，主系统提示整体丢失（issue #261）。显式传入的 `options.system` 仍然优先。
 - `agy` 的 `read_file` 单次硬限 **46,080 B**：过早将 55 KB–150 KB 的历史全量甩进 `.md` 文件会导致新会话首轮零上下文、读盘被截断后漏读后半段。因此默认内联阈值提升至 **150,000 B**；超限时采用**尾内联（`[RECENT CONVERSATION]`）+ 头落盘（`[conversation so far]` `.md`）**的零重复切分，确保最新对话始终直接在上下文中。
-- ACP 常驻进程启动时同步通过 `--add-dir` 挂载 `<state>/context-transfer` 与 `<state>/media`，与 CLI 每轮 `--add-dir` 授权对齐，保证 `session/resume` / `session/load` 续跑旧会话时在非 `skip` 模式下也可正常读盘。
+- 工作区文件使用 DSH MCP 已暴露的工具。只有适配器明确标注的传输文件才使用 AGY 内置 `read_file` 或 `view_file` 读取指定路径。禁止浏览相邻文件或绕过工作区权限拒绝。
+- 历史和提示溢写到 `<state>/context-transfer/<会话哈希>/<内容哈希>.md`。会话目录名取 `SHA-256(sessionKey)` 的前 16 个十六进制字符。同会话相同正文复用确定性路径，避免误触发 steer。CLI 首发、续接和续期仅向 `--add-dir` 添加当前会话的传输子目录。写入时递归清理超过 24 小时的 `.md`（含旧版平铺文件）和空子目录，跳过符号链接。
+- ACP 常驻进程启动时尚未确定会话，仍预挂载 `<state>/context-transfer` 与 `<state>/media` 父目录。媒体目录配置不变。路由提示只约束模型行为，ACP 父目录挂载不提供会话间的文件系统隔离。
 - 压缩提示词（`buildCompactionPrompt`）同样先把固定的 `<conversation_history>` 闭合标签与「严禁调用工具」尾注从 `promptMaxBytes` 中扣出，再填充锚点与最新回合，确保闭合指令永不被 `buildSpawnArgs` 截尾丢弃。
 
 纯文本辅助调用（`session-title` / `compaction` / `translation`，以及宿主插件声明的自定义 `purpose`，如 `dsh-timeline` 的 `timeline-report`）默认在 `<state>/agy-link/aux-cwd` 这个稳定的空目录里运行（`auxNeutralWorkspace`，默认 true），且不追加 `--add-dir`：这些调用不读文件，却会因落在会话工作区而被迫加载 GEMINI.md/AGENTS.md（每次 1–2 万 token、0% 缓存）。显式配置 `workspaceRoot` 时仍以配置为准。

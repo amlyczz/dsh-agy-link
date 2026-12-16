@@ -21,6 +21,7 @@ import {
   splitDigestForHybridDelivery,
 } from '../../src/provider/context-delivery.ts'
 import { finalizeAttempt, warnWatermarkDrop } from '../../src/provider/finalize.ts'
+import { sessionTransferDir } from '../../src/provider/context-transfer-file.ts'
 import { buildPromptPlan, type PromptPlanDeps } from '../../src/provider/prompt.ts'
 import { AGY_PROMPT_SAFE_BYTES, buildDigest, utf8Bytes } from '../../src/provider/prompt-text.ts'
 import { purposePolicy } from '../../src/provider/purpose-policy.ts'
@@ -139,6 +140,8 @@ test('deliverContext spills older overflow to .md, keeps newest turns inline, an
 
     const extraDirs: string[] = []
     const delivered = await deliverContext(digest, 'sess-hybrid', extraDirs, cfg, { liveRequestBytes: 400 })
+    assert.deepEqual(extraDirs, [sessionTransferDir('sess-hybrid')])
+    assert.match(delivered, /AGY built-in read_file for this exact file only, never DSH MCP/)
     assert.ok(delivered.includes('[BACKGROUND CONTEXT'), 'archive pointer must be present')
     assert.ok(delivered.includes('[RECENT CONVERSATION'), 'newest turns must remain inlined')
     assert.ok(delivered.includes('ans-11'), 'newest assistant reply must be inlined')
@@ -498,7 +501,8 @@ test('route hints qualify only advertised collisions and preserve the leading sl
     cfg.mcpToolAllowlist = 'read_file,send.message,send_message,read_ticket'
     const filtered = await makePrompt(['read_file', 'send.message', 'send_message', 'schedule'], server)
     assert.match(filtered, /send_message \(MCP name send_message__2\)/)
-    assert.doesNotMatch(filtered, /read_file|schedule/)
+    assert.doesNotMatch(filtered.split(' Only for exact')[0]!, /read_file|schedule/)
+    assert.match(filtered, /AGY built-in read_file\/view_file as indicated, never DSH MCP/)
     const generic = await makePrompt(['read_ticket'], server)
     assert.match(generic, /advertised tool names/)
     assert.doesNotMatch(generic, /MUST/)
@@ -506,6 +510,46 @@ test('route hints qualify only advertised collisions and preserve the leading sl
     assert.equal(await makePrompt(['send_message']), '/plan')
   })
 })
+
+for (const mode of ['native', 'ptc']) {
+  test(mode + ' routes workspace reads through DSH and every staged reference through the adapter reader', async () => {
+    await withTempDshHome(async home => {
+      const cfg: PluginConfig = { ...defaultConfig(), mcpBridge: true, mcpBridgeScope: 'all', forwardSystemPrompt: true,
+        promptMaxBytes: 20_000, contextTransferFileAboveBytes: 8_000 }
+      const ctx = makeCallCtx(mode, join(home, 'workspace'), cfg)
+      const tools = (name: string) => ({ name, description: '', parameters: {} })
+      const plan = (messages: Message[], system = '') => buildPromptPlan({
+        bridgeServer: 'dsh-tools-4242', routingTools: mode === 'ptc' ? [tools('read'), tools('skill')] : undefined,
+        options: { messages, model: 'test', provider: 'antigravity', system, tools: [tools(mode === 'ptc' ? 'run_code' : 'read')] },
+        cfg, ctx, policy: purposePolicy(ctx), account: undefined, model: 'test', activeModel: 'test',
+        deps: { store: new SessionStore(join(home, 'sessions.json')), getActiveRun: () => undefined,
+          recentlyCompactedSessions: new Map(), readImage: async () => new Uint8Array([1, 2, 3]),
+          deliverContext: (d, k, dirs, o) => deliverContext(d, k, dirs, cfg, o) },
+      })
+      const sdk = 'declare namespace tools {\n  function read(): void;\n  // ' + 'x'.repeat(6000) + '\n}'
+      const snap = msg('user', 'snapshot'.repeat(4000), { kind: 'runtime-context' })
+      const prefix = await plan([msg('user', 'task'), snap], sdk + '\n\n' + 'a'.repeat(30000))
+      const live = await plan([msg('user', 'z'.repeat(25000))])
+      const history = Array.from({ length: 12 }, () => [msg('user', 'ask'), msg('assistant', 'h'.repeat(16000))]).flat()
+      const digest = await plan([...history, imgMsg('live-img', 'check')])
+      for (const result of [prefix, live, digest]) {
+        assert.match(result.prompt, /workspace and DSH tasks always use MCP server dsh-tools-4242/)
+        assert.match(result.prompt, /AGY built-in read_file\/view_file as indicated, never DSH MCP/)
+        assert.ok(result.addDirs.includes(sessionTransferDir(mode)))
+        assert.ok(!result.addDirs.includes(defaultContextTransferDir()) && !result.addDirs.includes(home))
+        assert.deepEqual(result.stagedDirs.filter(d => d.startsWith(defaultContextTransferDir())), [sessionTransferDir(mode)])
+      }
+      const reader = 'AGY built-in read_file for this exact file only, never DSH MCP.'
+      for (const label of ['read declarations at', 'Read the full current snapshots at', 'Read the complete system instructions at']) {
+        assert.ok(prefix.prompt.includes(reader + ' ' + label), label)
+      }
+      assert.ok(live.prompt.includes(reader + ' Read and answer'))
+      assert.ok(digest.prompt.includes('[BACKGROUND CONTEXT') && digest.prompt.includes(reader))
+      assert.match(digest.prompt, /image attached: .*AGY built-in view_file for this exact file only, never DSH MCP/)
+      assert.ok(digest.addDirs.includes(join(home, 'agy-link', 'media')))
+    })
+  })
+}
 
 test('issue #223: a lowered promptMaxBytes makes the same digest spill instead of inlining', async () => {
   // Same ~100KB digest as the default-budget test above: inlined there, it must

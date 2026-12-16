@@ -1,6 +1,7 @@
 import { bridgeAllows, projectBridgeTools, toolNameBudget } from '../common/bridge-tools.ts'
 import { NATIVE_SUBAGENTS_DISABLED_NOTICE } from '../common/subagent-policy.ts'
 import { lastHistoryIndex } from './history-boundary.ts'
+import { hasTransferDir } from './context-transfer-file.ts'
 // Prompt assembly (ADR-7): turn DSH messages into the single agy prompt for
 // this hop (trailing user/tool selection, binding lookup/invalidation, history
 // digest delivery, image staging, and final prompt branches).
@@ -53,7 +54,7 @@ export interface PromptPlanInput {
 
 export interface PromptPlan extends SystemWatermarks {
   prompt: string
-  /** Roots added because the prompt staged images (mirrors the old stagedDirs). */
+  /** Directories needed to read staged context and media. */
   stagedDirs: string[]
   /** Final --add-dir list (workspace root + stagedDirs, deduped). */
   addDirs: string[]
@@ -81,11 +82,12 @@ function bridgeRouting(server: string, tools: NonNullable<AgyGenerateOptions['to
   const exposed = projectBridgeTools(tools, bridgeAllows(cfg.mcpBridgeScope, cfg.mcpToolAllowlist), toolNameBudget(server))
   if (!exposed.length) return
   const colliding = exposed.filter(({ tool, name }) => AGY_BUILTIN_TOOLS.has(tool.name) || AGY_BUILTIN_TOOLS.has(name))
-  let hint = `For this DSH session, use the tools exposed on MCP server ${server}. Use its advertised tool names and schemas for the current step. If a DSH tool is unavailable or its permission is denied, report it. Do not retry a denied call or route it through another tool. Do not read MCP configuration files to discover tools.`
+  let hint = `For workspace and DSH tasks always use MCP server ${server} and its advertised tool names and schemas. Report missing tools or denials. Never retry or bypass a denial or read MCP config files.`
   if (colliding.length) {
     const labels = colliding.map(({ tool, name }) => tool.name === name ? name : `${tool.name} (MCP name ${name})`)
-    hint += ` For ${labels.join(', ')}, you MUST use MCP server ${server} in this DSH session. Never call AGY's same-named built-in tools for these operations.`
+    hint += ` For workspace operations with ${labels.join(', ')}, you MUST use MCP server ${server}. Never call AGY's same-named built-in tools for these operations.`
   }
+  hint += ' Only for exact context-transfer or media files staged by the adapter, use AGY built-in read_file/view_file as indicated, never DSH MCP. Do not browse adjacent files.'
   return { hint: hint + '\n\n', skill: exposed.some(({ tool }) => tool.name === 'skill') }
 }
 
@@ -182,7 +184,11 @@ export async function buildPromptPlan(input: PromptPlanInput, freshConversation 
   // carry their JSON-schema/style instructions in `options.system`.
   const forward = (cfg.forwardSystemPrompt && !isAux) || ctx.isReview || ctx.isTitle
     || (ctx.isCustomAux && typeof options.system === 'string' && options.system.trim() !== '')
-  const bindingForDelta = persistBinding ? binding : undefined
+  const bound = persistBinding ? binding : undefined
+  // A legacy flat-file receipt cannot authorize the shared parent on CLI resume.
+  // Reissue the prefix with scoped pointers if its directory is missing.
+  const bindingForDelta = !isAux && bound?.prefixFilesExpireAt && bound.prefixFilesExpireAt > Date.now()
+    && !await hasTransferDir(sessionKey) ? undefined : bound
   // The skill menu follows the exposed tool, independently of host instructions.
   // An explicit empty system prevents fallback to system messages in catalog-only mode.
   const skillCatalog = !isAux && bridge?.skill ? messages.findLast(isSkillCatalog) : undefined

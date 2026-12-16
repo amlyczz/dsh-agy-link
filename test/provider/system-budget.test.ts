@@ -9,6 +9,7 @@ import { RunRecording } from '../../src/host/recording.ts'
 import { finalizeAttempt } from '../../src/provider/finalize.ts'
 import { collectEffectiveSystem, findSdkBlocks, systemDelta } from '../../src/provider/system-budget.ts'
 import { deliverSystemPrompt } from '../../src/provider/system-delivery.ts'
+import { defaultContextTransferDir, sessionTransferDir } from '../../src/provider/context-transfer-file.ts'
 import { AGY_PROMPT_SAFE_BYTES } from '../../src/provider/prompt-text.ts'
 import { makeAdapter, msg, runTurn, waitFor, workDir } from '../helpers/adapter-fixtures.ts'
 
@@ -82,10 +83,13 @@ test('250 KB DSH SDK is the only archive; role instructions, index and the exact
   assert.equal(readFileSync(path, 'utf8'), sdk)
   if (process.platform !== 'win32') assert.equal(statSync(path).mode & 0o222, 0)
   assert.ok(args.some((arg, i) => arg === '--add-dir' && args[i + 1] === dirname(path)))
+  assert.equal(dirname(path), sessionTransferDir('sdk'))
+  assert.ok(!args.includes(defaultContextTransferDir()))
   const bound = await waitFor(() => f.binding()?.prefixFilesExpireAt ? f.binding() : undefined)
   const next = await f.send(system, 'resume')
   assert.equal(next.prompt, 'resume')
   assert.ok(next.args.includes(dirname(path)))
+  assert.ok(!next.args.includes(defaultContextTransferDir()))
   const beforeRenewal = Date.now()
   rmSync(path, { force: true })
   assert.equal(existsSync(path), false)
@@ -96,6 +100,7 @@ test('250 KB DSH SDK is the only archive; role instructions, index and the exact
   assert.equal(existsSync(path), true, 'expired deterministic archive must be silently recreated')
   assert.equal(readFileSync(path, 'utf8'), sdk)
   assert.ok(afterExpiry.args.includes(dirname(path)), '--add-dir must keep context-transfer authorized')
+  assert.ok(!afterExpiry.args.includes(defaultContextTransferDir()))
   const renewed = await waitFor(() => {
     const exp = f.binding()?.prefixFilesExpireAt
     return exp && exp > beforeRenewal ? exp : undefined
@@ -118,6 +123,13 @@ test('250 KB DSH SDK is the only archive; role instructions, index and the exact
     return exp && exp > beforeSnapExpiry ? exp : undefined
   })
   assert.ok(renewedAgain > beforeSnapExpiry)
+  // Legacy flat-file receipts have no session directory. Reissue the pointer, never mount the parent.
+  rmSync(dirname(path), { recursive: true })
+  const migrated = await f.send(system, 'migrate')
+  assert.ok(migrated.prompt.includes(path))
+  assert.equal(readFileSync(path, 'utf8'), sdk)
+  assert.ok(migrated.args.includes(dirname(path)))
+  assert.ok(!migrated.args.includes(defaultContextTransferDir()))
 })
 
 test('source hashes are bounded and an omitted source is sent when reintroduced', () => {
@@ -158,6 +170,7 @@ test('user input exceeding the entire transport limit is recoverable byte for by
   const user = '🧭'.repeat(50_000)
   const { prompt } = await deliverSystemPrompt({ system: '', snapshots: [] }, user, '', 'large-user', [], 0, AGY_PROMPT_SAFE_BYTES)
   const path = prompt.split('\n').at(-1)!
+  assert.match(prompt, /AGY built-in read_file .*never DSH MCP\. Read and answer the complete current request/)
   assert.ok(path.startsWith(join(workDir, 'agy-link')))
   assert.equal(readFileSync(path, 'utf8'), user)
   assert.ok(Buffer.byteLength(prompt) <= AGY_PROMPT_SAFE_BYTES)
@@ -240,6 +253,7 @@ test('a large preceding user context can spill while the actual last request sta
   const f = fixture('live-last', {}, 20_000)
   const latest = '  用户最新消息 🧭  '
   const { prompt } = await f.send('Role at the head.', latest, [msg('user', 'earlier '.repeat(5000))])
+  assert.match(prompt, /AGY built-in read_file .*never DSH MCP\. Earlier context for this request/)
   assert.match(prompt, /^System instructions:\nRole at the head\./)
   assert.ok(prompt.endsWith(latest))
   assert.ok(Buffer.byteLength(prompt) <= 20_000)

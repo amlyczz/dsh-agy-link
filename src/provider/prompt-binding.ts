@@ -137,7 +137,7 @@ export interface CompactionSurface {
  * compaction that replaces one summary and drops a couple of nodes: the count
  * stays within 20% but the artifact identity rotates.
  *
- * Tool-result messages (`read_file` of `context-transfer/*.md`, source files,
+ * Tool-result messages (`read_file` of `context-transfer/<session>/*.md`, source files,
  * etc.) still count toward `chars` so in-place pruning is detected, but they
  * NEVER supply `key` — otherwise reading a digest containing an old
  * `<compacted-summary>` would trigger a false compaction loop on the next turn.
