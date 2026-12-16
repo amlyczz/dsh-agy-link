@@ -35,7 +35,8 @@ import {
 import type { GeminiKeyPoolManager } from './gemini-key-pool.ts'
 import { createBtwServiceForHost, runTranslationStream } from './host-aux-runners.ts'
 import { ImageService, runViaAdapter } from './image.ts'
-import { acpMcpServer, agyMcpConfigPath, mcpServerKey, type BridgeRegistryState } from './mcp-bridge.ts'
+import { agyMcpConfigPath, mcpServerKey, type BridgeRegistryState } from './mcp-bridge.ts'
+import { acpSessionServer } from './acp-session-route.ts'
 import type { ModelCatalog } from './models.ts'
 import type { StreamJsonParser } from './parser.ts'
 import type { AccountPoolManager } from './pool.ts'
@@ -249,10 +250,11 @@ export function createAgyAdapterForHost(opts: {
     runAcp: (attemptDeps, attemptInput, slot) => {
       const bridge = bridgeState.bridge
       const route = attemptInput.bridgeRoute
-      const server = attemptInput.cfg.mcpConfigScope === 'acp' && bridge && route && bridgeSteps.resolve(route)
-        ? acpMcpServer(bridge, route, mcpServerKey(bridge.port, attemptInput.sessionKey)) : undefined
+      const server = attemptInput.cfg.mcpConfigScope === 'acp' && bridge && route
+        ? acpSessionServer(bridge, attemptInput.sessionKey, bridgeSteps.resolve(route)) : undefined
       return runAcpAttempt(acpPool, {
         ...attemptDeps,
+        ...(server && bridge ? { bindBridgeRoute: bridge.bindProcessRoute } : {}),
         onAcpModels: (models, accId) => catalog.ingestAcpModels(models, accId),
         requestApproval: (req) => requestDshApproval(ctx, req),
         ...(server && bridge && route ? { hostOwnsMcpApproval: (name: string) =>

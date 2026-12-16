@@ -41,6 +41,8 @@ export interface AcpPoolOptions {
   /** Upper bound on total live processes including `|scope:` bridged peers (default `max(4, maxProcesses)`; at the bound the least-recently-used idle, unretained peer is evicted). */
   maxScopedProcesses?: number
   idleTtlMs?: number
+  /** Recycle an idle shared ACP child after this many distinct bridge descriptors. */
+  maxSessionRoutes?: number
   createProcess?: (opts: AcpProcessOptions) => AcpProcess
   /** Called when a drained process hits its deadline and had to be closed. */
   onDrainExpired?: (info: AcpDrainExpiredInfo) => void

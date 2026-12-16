@@ -159,16 +159,17 @@ export async function waitForToolChange(
  * without broadcasting an empty-tool churn event.
  */
 export function createProcessRouteAliases(noteChanged: (route: string) => void): {
-  bind: (processRoute: string, stepRoute: string) => () => void
+  bind: (processRoute: string, stepRoute: string, valid?: () => boolean) => () => void
   resolve: (rawRoute: string) => string
+  capture: (rawRoute: string) => () => string | undefined
   targetsFor: (route: string) => string[]
   clear: () => void
 } {
-  const aliases = new Map<string, { stepRoute: string }>()
+  const aliases = new Map<string, { stepRoute: string; valid?: () => boolean }>()
   return {
-    bind(processRoute: string, stepRoute: string): () => void {
+    bind(processRoute: string, stepRoute: string, valid?: () => boolean): () => void {
       if (!processRoute || !stepRoute) return () => {}
-      const binding = { stepRoute }
+      const binding = { stepRoute, valid }
       aliases.set(processRoute, binding)
       noteChanged(processRoute)
       return () => {
@@ -176,6 +177,12 @@ export function createProcessRouteAliases(noteChanged: (route: string) => void):
       }
     },
     resolve: (rawRoute: string): string => aliases.get(rawRoute)?.stepRoute ?? rawRoute,
+    // A request arriving during a gap cannot borrow the next step's grant.
+    // Compare binding identity even if two steps reuse the same owner token.
+    capture(rawRoute) {
+      const current = aliases.get(rawRoute)
+      return () => current && aliases.get(rawRoute) === current && current.valid?.() !== false ? current.stepRoute : undefined
+    },
     targetsFor: route => {
       const stepRoute = aliases.get(route)?.stepRoute ?? route
       const targets = [route]

@@ -105,7 +105,7 @@ export async function executeBridgeToolCall(
 
   const refreshStepForCall = (): boolean => {
     if (!resolveBoundStep) return true
-    if (step && !svc.getAll && !step.toolStep && !step.signal.aborted && !isStepDisposed(step)) return true
+    if (!opts.route?.startsWith('acp:') && step && !svc.getAll && !step.toolStep && !step.signal.aborted && !isStepDisposed(step)) return true
     step = resolveBoundStep()
     return Boolean(step && !step.signal.aborted && !isStepDisposed(step))
   }

@@ -30,6 +30,7 @@ import { AcpSessionHandoffError } from './session-handoff.ts'
 import type { AcpProcess } from './client.ts'
 import type { AcpSessionPool } from './pool.ts'
 import type { AcpStdioMcpServer } from './session-ops.ts'
+import { bindAttemptRoute, configureRouteEnv, hasSharedAttempt } from './session-routes.ts'
 import { buildEmptyAcpTurnMessage, buildPromptFailure } from './prompt-failure.ts'
 import { acpPromptResultToAgyEvent, acpUpdateToAgyEvents, createAcpStreamState } from './protocol.ts'
 import { rebuildAcpSession } from './rebuild.ts'
@@ -418,8 +419,8 @@ export async function runAcpAttempt(
     ...(sessionKey === '' ? {} : { sessionId: sessionKey }),
     telemetryFlags: cfg.disableTelemetry,
   })
-  if (input.bridgeRoute) env.DSH_MCP_ROUTE = input.bridgeRoute
-  else delete env.DSH_MCP_ROUTE
+  const multiplex = cfg.mcpConfigScope === 'acp'
+  configureRouteEnv(env, multiplex, input.bridgeRoute)
   // Persist orchestrator seats and/or `useG1Credits` into `<home>/.gemini/antigravity-cli/settings.json` (#204).
   const prep = prepareOrchestratorSettingsForAcp({
     cfg, activeModel: input.activeModel, account,
@@ -451,8 +452,7 @@ export async function runAcpAttempt(
   // Gate 2 allows one self-heal on wrong-account mismatch, plus one retry after pre-stream auth refresh.
   let identityRetried = false
   let authRetried = false
-  let unbindRoute: (() => void) | undefined
-  const releaseRoute = (): void => { unbindRoute?.(); unbindRoute = undefined }
+  let grant: ReturnType<typeof bindAttemptRoute> | undefined
   for (;;) {
     try {
       const mergedSessionDirs = mergeAddDirs(input.addDirs, cfg.addDirs)
@@ -469,10 +469,7 @@ export async function runAcpAttempt(
         ...(settingsTag === undefined ? {} : { settingsTag }),
         usesSharedSlot,
       })
-      releaseRoute()
-      if (proc.processRoute && input.bridgeRoute && proc.processRoute !== input.bridgeRoute) {
-        unbindRoute = deps.bindBridgeRoute?.(proc.processRoute, input.bridgeRoute)
-      }
+      grant = bindAttemptRoute(proc, multiplex, mcpServers, input.bridgeRoute, deps.bindBridgeRoute, input.signal)
       const resumeId = input.persistBinding ? input.binding?.conversationId : undefined
       // Returning to the original cwd preserves agy's system-prompt prefix and cache hit rate.
       const sessionCwd = resumeId && input.binding?.cwd ? input.binding.cwd : workspaceRoot
@@ -487,6 +484,7 @@ export async function runAcpAttempt(
           ...(input.systemPromptAppend ? { systemPromptAppend: input.systemPromptAppend } : {}),
           ...(input.signal ? { signal: input.signal } : {}),
         })
+        if (!opened.resumeFailed) grant?.opened(opened.sessionId)
         onSessionOpened?.(proc, opened.sessionId, env)
         return opened
       }
@@ -498,6 +496,7 @@ export async function runAcpAttempt(
       if (opened.resumeFailed) {
         const rebuilt = await rebuildAcpSession({ deps, input, proc, previousSid: sid, workspaceRoot, ...(mcpServers ? { mcpServers } : {}) })
         sid = rebuilt.sid
+        grant.opened(sid)
         onSessionOpened?.(proc, sid, env)
         prompt = rebuilt.prompt
       }
@@ -507,7 +506,7 @@ export async function runAcpAttempt(
       if (Array.isArray(acpModels) && acpModels.length > 0) deps.onAcpModels?.(acpModels, account?.id)
       break
     } catch (err) {
-      releaseRoute()
+      grant?.release()
       const msg = err instanceof Error ? err.message : String(err)
       if (input.signal?.aborted) {
         return settleEarlyAbort(deps, input, slot, input.binding?.conversationId ?? null, msg)
@@ -540,7 +539,7 @@ export async function runAcpAttempt(
         deps.log?.(`acp pre-stream auth failure (${msg}) — discarded unauthenticated process, falling back to CLI -p`)
         return null
       }
-      if (!proc.isAlive() || proc.sessionCount === 0) pool.discardProcess(proc)
+      if (!proc.isAlive() || (proc.sessionCount === 0 && !hasSharedAttempt(proc))) pool.discardProcess(proc)
       deps.log?.(`acp pre-stream failure (${msg}) — falling back to CLI -p transport`)
       return null
     }
@@ -552,7 +551,7 @@ export async function runAcpAttempt(
   let gate!: Promise<'stream' | 'done' | 'timeout'>
   try {
     if (input.signal?.aborted) {
-      releaseRoute()
+      grant.release()
       proc.cancelSession(sid)
       return settleEarlyAbort(deps, input, slot, sid, 'request aborted after ACP session opened')
     }
@@ -564,7 +563,7 @@ export async function runAcpAttempt(
     recorder.rec.family = input.family
     recorder.setTrackerSession?.(input.sessionKey)
     recorder.streamCid = sid
-    recorder.rec.requestAbort = () => { recorder.rec.markAbortRequested(); proc.cancelSession(sid) }
+    recorder.rec.requestAbort = () => { recorder.rec.markAbortRequested(); if (multiplex) grant?.revoke(); proc.cancelSession(sid) }
     if (!input.isAux && sessionKey !== '') deps.registerActiveRun(sessionKey, recorder.rec)
     // Fallback path returns `null` keeping the slot held so CLI -p re-runs on the same account.
     handoff = slot.armHandoff()
@@ -585,11 +584,11 @@ export async function runAcpAttempt(
       pool, deps, input, recorder, proc, sid, prompt,
       hasBackgroundWork: pool.isSessionProtected(sid), sessionStatus: openedStatus,
       onFirstOutput: () => { persistInterimAcpBinding({ deps, input, recorder, sid }); settleGate('stream') },
-    }).finally(releaseRoute)
+    }).finally(grant.release)
     const finishGate = (): void => { clearTimeout(gateTimer); settleGate('done') }
     promptPromise.then(finishGate, finishGate)
   } catch (err) {
-    releaseRoute()
+    grant.release()
     throw err
   }
 

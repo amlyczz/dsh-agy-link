@@ -252,7 +252,11 @@ export function startMcpBridge(opts: McpBridgeOptions): Promise<McpBridge> {
     }
     for (const target of routeAliases.targetsFor(route)) toolChanges.noteChanged(target)
   }
-  const bindProcessRoute = routeAliases.bind
+  const bindProcessRoute = (alias: string, route: string) => {
+    if (!alias.startsWith('acp:')) return routeAliases.bind(alias, route)
+    const owner = opts.resolveStep?.(route)
+    return routeAliases.bind(alias, route, () => !!owner && opts.resolveStep?.(route) === owner)
+  }
   const server: Server = createServer((req, res) => {
     void (async () => {
       const parsedUrl = new URL(req.url ?? '/', 'http://127.0.0.1')
@@ -264,9 +268,12 @@ export function startMcpBridge(opts: McpBridgeOptions): Promise<McpBridge> {
       }
       if (await handleToolChangeRoute(toolChanges, req, res, parsedUrl, sendJson)) return
       const rawRoute = String(req.headers['x-dsh-route'] ?? '')
+      const grant = rawRoute.startsWith('acp:') ? routeAliases.capture(rawRoute) : undefined
+      if (grant && !opts.resolveStep) return sendJson(res, 403, { error: 'ACP step unavailable' })
       let requestedName: string | undefined
       const resolveBoundStep = () => {
-        const step = opts.resolveStep?.(routeAliases.resolve(rawRoute))
+        const route = grant ? grant() : routeAliases.resolve(rawRoute)
+        const step = route && opts.resolveStep?.(route)
         if (!step) return undefined
         const svc = opts.tools()
         return svc && registryGap(step, svc, requestedName) ? undefined : step
@@ -292,15 +299,12 @@ export function startMcpBridge(opts: McpBridgeOptions): Promise<McpBridge> {
         }
         const parsed = body.value as { dshName?: unknown; arguments?: unknown }
         requestedName = typeof parsed.dshName === 'string' ? parsed.dshName : ''
-        // `/tools` admitted this call a moment ago, so an unbound route here is
-        // the DSH 0.2.2 `step/end` dispose window, not a dead session: wait for
-        // the next bind instead of failing a call the client already holds a
-        // route for (issue #291). Bounded, and skipped when the bridge has no
-        // step resolver at all.
+        // Only legacy routes may wait across a step/end gap (#291).
+        if (grant && !step) return sendJson(res, 403, { error: 'inactive ACP session route' })
         if (opts.resolveStep) {
           // Re-resolve AFTER the body: a large payload lets a sibling cut the span (issue #297).
           step = resolveBoundStep()
-          if (!step) {
+          if (!step && !grant) {
             await waitForToolChange(toolChanges, res, opts.callRebindWaitMs ?? 1_500, rawRoute)
             step = resolveBoundStep()
           }
@@ -323,11 +327,7 @@ export function startMcpBridge(opts: McpBridgeOptions): Promise<McpBridge> {
           return
         }
         const callId = 'agy-mcp-' + randomUUID()
-        // Audit trail: the bridge is the only path from an external agent
-        // runtime into DSH tools, and it used to log nothing per call, so a
-        // failed run could only be reconstructed from transcripts. Log the
-        // tool, the caller and the outcome - never the arguments, which may
-        // carry file contents or secrets.
+        // Audit the tool, caller and outcome. Arguments can contain file contents or secrets.
         const startedAt = Date.now()
         const audit = (outcome: string): void => {
           try {
@@ -400,7 +400,7 @@ export function startMcpBridge(opts: McpBridgeOptions): Promise<McpBridge> {
             toolChanges,
             route: rawRoute,
             ...(opts.resolveStep ? { resolveBoundStep } : {}),
-            callRebindWaitMs: opts.callRebindWaitMs ?? 1_500,
+            callRebindWaitMs: grant ? 0 : opts.callRebindWaitMs ?? 1_500,
             ...(opts.ptcConflictRetryDelaysMs ? { ptcConflictRetryDelaysMs: opts.ptcConflictRetryDelaysMs } : {}),
             audit, ...(opts.readImage ? { readImage: opts.readImage } : {}),
           })

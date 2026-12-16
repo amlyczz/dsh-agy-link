@@ -539,6 +539,7 @@ export class AcpProcess extends EventEmitter {
   }
 
   async closeSession(sessionId: string): Promise<void> {
+    this.emit('session-closing', sessionId)
     this.closing.markClosing(sessionId, (sid) => this.openSessions.has(sid))
     this.clearSessionState(sessionId)
     if (!this.isAlive()) return
@@ -548,6 +549,7 @@ export class AcpProcess extends EventEmitter {
 
   /** Fail-closed close for ownership handoff: waits for active prompt settle and confirms `session/close`. */
   async closeSessionConfirmed(sessionId: string, timeoutMs = 3_000, signal?: AbortSignal): Promise<boolean> {
+    this.emit('session-closing', sessionId)
     this.closing.markClosing(sessionId, (sid) => this.openSessions.has(sid))
     return confirmSessionClose({
       isAlive: () => this.isAlive(),
@@ -563,6 +565,7 @@ export class AcpProcess extends EventEmitter {
 
   /** Graceful close: end stdin and let agy flush SQLite, then kill remainder. */
   async closeGracefully(timeoutMs: number): Promise<void> {
+    this.emit('closing')
     if (!this.isAlive()) { this.close(); return }
     try { this.child?.stdin?.end() } catch { /* ignore */ }
     const exited = await new Promise<boolean>((resolve) => {
@@ -575,6 +578,7 @@ export class AcpProcess extends EventEmitter {
   }
 
   close(): void {
+    this.emit('closing')
     this.alive = false
     const c = this.child
     this.initPromise = null

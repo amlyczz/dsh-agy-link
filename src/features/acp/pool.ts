@@ -5,6 +5,7 @@ import { GEMINI_KEY_ACCOUNT_ID, GEMINI_KEY_ACCOUNT_PREFIX } from '../../common/r
 import { isWslUncPath } from '../../domain/credentials/docs.ts'
 import { slotGuardStats } from '../../domain/credentials/guards.ts'
 import { ActiveWorkGuard } from './active-work.ts'
+import { hasSharedAttempt, reachedRouteLimit } from './session-routes.ts'
 import { AcpProcess, type AcpProcessOptions } from './client.ts'
 import { ownedAcpLogDir } from './ownership.ts'
 import { effectiveAcpIdleTtlMs, pickPoolCapacityVictim } from './pool-policy.ts'
@@ -200,7 +201,11 @@ export class AcpSessionPool {
     }
     const proc = this.opts.createProcess ? this.opts.createProcess(procOpts) : new AcpProcess(procOpts)
     if (typeof (proc as { on?: unknown }).on === 'function') {
-      proc.on('idle', () => { this.closeFinishedDrains() })
+      const recycle = () => {
+        if (reachedRouteLimit(proc, this.opts.maxSessionRoutes) && !hasSharedAttempt(proc)) this.evictIdle()
+      }
+      proc.on('idle', () => { this.closeFinishedDrains(); recycle() })
+      proc.on('routes-idle', recycle)
     }
     proc.once('exit', () => {
       this.activeWork.noteProcessExit(proc.pid)
@@ -228,13 +233,10 @@ export class AcpSessionPool {
       maxBridgedProcesses: this.maxScopedProcesses,
       size: this.procs.size,
       isRetained: (p) => this.hasProtectedSession(p),
-      isBusy: (p) => this.activeWork.hasRecentWorkerChildren(p.pid),
+      isBusy: (p) => hasSharedAttempt(p) || this.activeWork.hasRecentWorkerChildren(p.pid),
     })
   }
 
-  /**
-   * Close a process, optionally skipping the flush window.
-   */
   private closeProc(proc: AcpProcess, force: boolean): void {
     const exited = typeof proc.hasExited === 'function' ? proc.hasExited() : !proc.isAlive()
     if (!exited) this.terminating.add(proc)
@@ -412,7 +414,7 @@ export class AcpSessionPool {
         this.draining.delete(id)
         continue
       }
-      if (!this.hasProtectedSession(entry.proc, now) && entry.proc.hasActivePrompt?.() !== true) {
+      if (!hasSharedAttempt(entry.proc) && !this.hasProtectedSession(entry.proc, now) && entry.proc.hasActivePrompt?.() !== true) {
         this.draining.delete(id)
         const targets = entry.sessions
         this.closeProc(entry.proc, false)
@@ -449,9 +451,9 @@ export class AcpSessionPool {
 
   // A live turn or standing background work is never idle; otherwise check live worker children before evicting.
   private shouldEvict(p: AcpProcess, now: number): boolean {
-    if (p.isBusy || p.hasActivePrompt?.() === true) { p.lastUsedAt = now; return false }
+    if (p.isBusy || p.hasActivePrompt?.() === true || hasSharedAttempt(p)) { p.lastUsedAt = now; return false }
     const ttlMs = effectiveAcpIdleTtlMs(this.idleTtlMs, this.opts.cfg().agyIdleKillMs)
-    return now - p.lastUsedAt > ttlMs && !this.hasProtectedSession(p, now)
+    return (now - p.lastUsedAt > ttlMs || reachedRouteLimit(p, this.opts.maxSessionRoutes)) && !this.hasProtectedSession(p, now)
   }
   evictIdle(now = Date.now()): number {
     let evicted = 0
@@ -477,7 +479,7 @@ export class AcpSessionPool {
 
   /** Stop routing new turns to `proc`; drain while sibling prompts run, else discard immediately. */
   retireProcess(proc: AcpProcess, reason = 'retire'): void {
-    if (proc.isAlive() && proc.hasActivePrompt?.() === true) {
+    if (proc.isAlive() && (proc.hasActivePrompt?.() === true || hasSharedAttempt(proc))) {
       for (const entry of this.draining.values()) if (entry.proc === proc) return
       let procKey = 'retired'
       for (const [k, p] of this.procs) if (p === proc) { procKey = k; break }
