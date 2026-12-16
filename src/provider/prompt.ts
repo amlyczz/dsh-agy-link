@@ -199,6 +199,7 @@ export async function buildPromptPlan(input: PromptPlanInput, freshConversation 
     const latest = utf8Bytes(prompt) + slashBytes + utf8Bytes(routing) > maxBytes ? latestUserTaskText(messages) : undefined
     const delivered = await deliverSystemPrompt(delta, prompt, routing, sessionKey, stagedDirs, slashBytes, maxBytes, latest, refreshDelta)
     prompt = delivered.prompt
+    delta.nextSnapshotHashes = delivered.nextSnapshotHashes
     delta.nextPrefixFilesExpireAt = delivered.expiresAt
   } else {
     const prefix = delta ? systemPrefix(delta.system, delta.snapshots) : ''

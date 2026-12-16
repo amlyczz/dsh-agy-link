@@ -2,7 +2,7 @@ import { createHash } from 'node:crypto'
 import type { Message } from '@deepseek-ai/dsh-llm'
 import type { SessionBinding } from '../host/sessions.ts'
 import { cloakPromptText } from './prompt-cloak.ts'
-import { snapshotSource, textOf, utf8Bytes } from './prompt-text.ts'
+import { snapshotSource, textOf, trimToUtf8Bytes, utf8Bytes } from './prompt-text.ts'
 
 export interface SystemWatermarks {
   nextSystemHash?: string
@@ -24,7 +24,12 @@ export function confirmedPrefix(binding: SessionBinding | undefined, conversatio
 export interface SystemDelta extends SystemWatermarks {
   system: string
   snapshots: string[]
+  /** Pending inline delivery, never part of a file-backed snapshot. */
+  skillCatalog?: { text: string; digest: string }
 }
+
+// A legacy ['skill-catalog', null] receipt might only acknowledge a file path.
+export const INLINE_CATALOG_KEY = JSON.stringify(['skill-catalog', 'inline'])
 
 function hash(text: string): string {
   return createHash('sha256').update(text).digest('hex')
@@ -66,21 +71,46 @@ export function systemDelta(
       if (key) latest.set(key, m)
     }
   }
-  // Each DSH skill update replaces the entire menu. Keep its receipt inside the
-  // bounded hash window even when dozens of other producers follow it.
-  if (skillCatalog) latest.set(JSON.stringify(['skill-catalog', null]), skillCatalog)
   const hashes: Array<[string, string]> = []
   const snapshots: string[] = []
   for (const [key, m] of latest) {
-    const text = m === skillCatalog ? textOf(m) : cloakPromptText(textOf(m), cloak)
+    const text = cloakPromptText(textOf(m), cloak)
     const digest = hash(text)
     hashes.push([key, digest])
     if (binding?.sentSnapshotHashes?.[key] !== digest) snapshots.push(text)
   }
+  const text = skillCatalog ? textOf(skillCatalog) : ''
+  let pending: SystemDelta['skillCatalog']
+  if (text) {
+    const digest = hash(text)
+    if (binding?.sentSnapshotHashes?.[INLINE_CATALOG_KEY] === digest) hashes.push([INLINE_CATALOG_KEY, digest])
+    else pending = { text, digest }
+  }
   return {
     system: binding?.sentSystemHash === nextSystemHash ? '' : system,
-    snapshots, nextSystemHash, nextSnapshotHashes: Object.fromEntries(hashes.slice(-32)),
+    snapshots, nextSystemHash, skillCatalog: pending,
+    nextSnapshotHashes: Object.fromEntries(hashes.slice(pending ? -31 : -32)),
   }
+}
+
+/** DSH renders one bullet per skill. Never split a name or advertise a partial list. */
+export function fitSkillCatalog(text: string, room: number): string {
+  if (room <= 0) return ''
+  if (utf8Bytes(text) <= room) return text
+  const body = /<available_skills>([\s\S]*?)<\/available_skills>/.exec(text)?.[1] ?? text
+  const entries = [...body.matchAll(/^[ \t]*-[ \t]+`?([^\s`:]+)`?:[ \t]*(.*)$/gm)]
+  if (!entries.length) return ''
+  const heading = 'DSH skills (use exact names):\n'
+  const names = entries.map(m => m[1]!).join('\n')
+  const remaining = room - utf8Bytes(heading + names)
+  if (remaining < 0) return utf8Bytes(names) <= room ? names : ''
+  // Share the space after "- name: " equally so one description cannot crowd out later skills.
+  const width = Math.floor(remaining / entries.length) - 4
+  if (width < 8) return heading + names
+  return heading + entries.map(([, name, description = '']) => {
+    const summary = utf8Bytes(description) <= width ? description : trimToUtf8Bytes(description, width - 3, false) + '…'
+    return '- ' + name + ': ' + summary
+  }).join('\n')
 }
 
 /** Reserve framing space for delimiters and an interruption notice added after planning. */

@@ -2,7 +2,7 @@ import { dirname } from 'node:path'
 import { defaultContextTransferDir } from './context-delivery.ts'
 import { CONTEXT_FILE_TTL_MS, writeContextTransferFile } from './context-transfer-file.ts'
 import { trimToUtf8Bytes, utf8Bytes } from './prompt-text.ts'
-import { findSdkBlocks, systemPrefix, systemPrefixBudget, type SystemDelta } from './system-budget.ts'
+import { findSdkBlocks, fitSkillCatalog, INLINE_CATALOG_KEY, systemPrefix, systemPrefixBudget, type SystemDelta } from './system-budget.ts'
 
 /** Keep both ends on UTF-8 boundaries, including introductory and closing policy. */
 function previewWithReference(text: string, pointer: string, room: number): string {
@@ -15,12 +15,16 @@ function previewWithReference(text: string, pointer: string, room: number): stri
 }
 
 async function spillPrefix(
-  initial: { system: string; snapshots: string[] },
+  initial: SystemDelta,
   budget: number,
   archive: (body: string) => Promise<string>,
 ): Promise<{ system: string; snapshots: string[] }> {
   let { system, snapshots } = initial
-  const size = () => utf8Bytes(systemPrefix(system, snapshots))
+  // Account for the full menu and its framing while spilling other material.
+  // Never pass the menu itself to archive(), including during TTL renewal.
+  const menuBytes = utf8Bytes(initial.skillCatalog?.text ?? '')
+  const framed = (body: string) => utf8Bytes(systemPrefix(body, menuBytes ? [...snapshots, ''] : snapshots))
+  const size = () => framed(system) + menuBytes
   if (size() > budget) {
     for (const block of findSdkBlocks(system)) {
       if (utf8Bytes(block.text) < 1024) break
@@ -46,9 +50,9 @@ async function spillPrefix(
       system = paragraphs.join('')
       if (size() <= budget) break
     }
-    if (size() > budget) {
+    if (size() > budget && (utf8Bytes(system) > 4096 || utf8Bytes(systemPrefix(system, snapshots)) > budget)) {
       const pointer = '\n[Read the complete system instructions at ' + await archive(system) + ']\n'
-      system = previewWithReference(system, pointer, budget - utf8Bytes(systemPrefix(pointer, snapshots)))
+      system = previewWithReference(system, pointer, budget - framed(pointer) - menuBytes)
     }
   }
   return { system, snapshots }
@@ -57,7 +61,7 @@ async function spillPrefix(
 export async function deliverSystemPrompt(
   delta: SystemDelta, live: string, routing: string, sessionKey: string, stagedDirs: string[], slashBytes: number,
   maxBytes: number, latestUserText?: string, refreshDelta?: SystemDelta,
-): Promise<{ prompt: string; expiresAt?: number }> {
+): Promise<{ prompt: string; expiresAt?: number; nextSnapshotHashes?: Record<string, string> }> {
   let expiresAt = delta.nextPrefixFilesExpireAt
   if (expiresAt && !stagedDirs.includes(defaultContextTransferDir())) stagedDirs.push(defaultContextTransferDir())
   async function archive(body: string): Promise<string> {
@@ -82,7 +86,10 @@ export async function deliverSystemPrompt(
     // Re-stage expired deterministic archives without re-injecting System instructions.
     await spillPrefix(refreshDelta, budget, archive)
   }
-  const compose = () => routing + [systemPrefix(system, snapshots), live].filter(Boolean).join('\n\n')
+  const catalog = delta.skillCatalog
+  const menu = catalog ? fitSkillCatalog(catalog.text, budget - utf8Bytes(systemPrefix(system, [...snapshots, '']))) : ''
+  const prefix = systemPrefix(system, menu ? [...snapshots, menu] : snapshots)
+  const compose = () => routing + [prefix, live].filter(Boolean).join('\n\n')
   if (utf8Bytes(compose()) + slashBytes > maxBytes) {
     // Even the minimal prefix and the verbatim user text cannot share a single message.
     live = await archiveLive()
@@ -91,5 +98,8 @@ export async function deliverSystemPrompt(
   if (utf8Bytes(prompt) + slashBytes > maxBytes) {
     throw new Error('agy prompt framing exceeds the single-message limit')
   }
-  return { prompt, expiresAt }
+  const nextSnapshotHashes = catalog && menu === catalog.text
+    ? { ...delta.nextSnapshotHashes, [INLINE_CATALOG_KEY]: catalog.digest }
+    : delta.nextSnapshotHashes
+  return { prompt, expiresAt, nextSnapshotHashes }
 }

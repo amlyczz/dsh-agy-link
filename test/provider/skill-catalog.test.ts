@@ -1,19 +1,21 @@
 import assert from 'node:assert/strict'
 import { createHash } from 'node:crypto'
-import { readFileSync, rmSync } from 'node:fs'
+import { existsSync, readdirSync, readFileSync } from 'node:fs'
+import { join } from 'node:path'
 import { test } from 'node:test'
 import type { GenerateOptions, Message } from '@deepseek-ai/dsh-llm'
 import type { PluginConfig } from '../../src/common/types.ts'
 import { detectContinuation } from '../../src/provider/continuation.ts'
 import { hasNewHumanTask } from '../../src/provider/prompt-identity.ts'
 import { isSyntheticHarnessMessage, latestUserMessageAny, latestUserTaskText } from '../../src/provider/prompt-text.ts'
+import { fitSkillCatalog, systemDelta } from '../../src/provider/system-budget.ts'
 import { makeAdapter, msg, runTurn, waitFor, workDir } from '../helpers/adapter-fixtures.ts'
 import { sandboxEnv } from '../helpers/sandbox-env.ts'
 
 const restore = sandboxEnv(workDir)
 test.after(restore)
 const menu = '<system-reminder>\n- role-exp-review: 核查发布风险\n- role-exp-build: Run builds\n</system-reminder>'
-const key = JSON.stringify(['skill-catalog', null])
+const key = JSON.stringify(['skill-catalog', 'inline'])
 const hash = (s: string) => createHash('sha256').update(s).digest('hex')
 function catalog(text = menu, form = 'catalog'): Message {
   return { ...msg('user', text), source: { kind: 'skill-catalog', form } } as unknown as Message
@@ -124,19 +126,78 @@ test('a catalog is never a task, translation fallback, steer, or continuation bo
   assert.doesNotMatch(translated, /role-exp-/)
 })
 
-test('oversize skill-only prefix spills intact and renews without crowding out the live task', async () => {
-  const f = fixture('spill', { promptMaxBytes: 16_000, forwardSystemPrompt: false })
-  const large = catalog(menu.repeat(300))
-  const live = '问题'.repeat(2000) + '🧭'
-  const prompt = await f.send([msg('user', live), large])
-  assert.ok(Buffer.byteLength(prompt) <= 16_000 && prompt.endsWith(live))
-  const path = /Read the full current snapshots at (.+\.md)/.exec(prompt)?.[1]
-  assert.ok(path)
-  assert.equal(readFileSync(path, 'utf8'), menu.repeat(300))
+const names = Array.from({ length: 13 }, (_, i) => 'role-exp-tool-' + String(i + 1).padStart(2, '0'))
+const full = ['<system-reminder>', '<available_skills>',
+  ...names.map(name => '- `' + name + '`: ' + '审核🧭'.repeat(45)),
+  '</available_skills>', '</system-reminder>'].join('\n')
+
+test('a pending catalog earns no receipt and a names-only list is all or nothing', () => {
+  const pending = systemDelta('', [], false, true, undefined, catalog(full))
+  assert.deepEqual(pending.snapshots, [])
+  assert.deepEqual(pending.nextSnapshotHashes, {})
+  const list = names.join('\n')
+  const bytes = Buffer.byteLength(list)
+  assert.equal(fitSkillCatalog(full, bytes), list)
+  assert.equal(fitSkillCatalog(full, bytes - 1), '')
+  assert.equal(fitSkillCatalog(full.replaceAll('`', ''), bytes), list)
+  assert.equal(fitSkillCatalog('unrecognized'.repeat(100), bytes), '')
+})
+
+function checkArchives() {
+  const dir = join(workDir, 'agy-link', 'context-transfer')
+  const files = existsSync(dir) ? readdirSync(dir).map(file => readFileSync(join(dir, file), 'utf8')) : []
+  for (const file of files) assert.doesNotMatch(file, /role-exp-|available_skills/)
+  return files
+}
+
+test('SDK, ordinary snapshots and static paragraphs spill before the complete inline skill menu', async () => {
+  const f = fixture('spill', { promptMaxBytes: 16_000 })
+  const sdk = 'declare namespace tools {\n  function read(): void;\n  // ' + 'x'.repeat(6000) + '\n}'
+  const blocks = ['a'.repeat(10_000), 'b'.repeat(10_000)]
+  const system = [sdk, blocks[0], 'Keep this policy.', blocks[1]].join('\n\n')
+  const other = 'ordinary snapshot'.repeat(800)
+  const snap = { ...msg('user', other), source: { kind: 'runtime-context' } } as unknown as Message
+  const messages = [msg('user', 'live task'), snap, catalog(full)]
+  const prompt = await f.send(messages, ['skill'], { system })
+  assert.ok(Buffer.byteLength(prompt) <= 16_000 && prompt.endsWith(full + '\n\nlive task'))
+  assert.match(prompt, /Keep this policy\./)
+  const files = checkArchives()
+  for (const text of [sdk, ...blocks, other]) assert.ok(files.includes(text))
   const bound = await waitFor(() => f.binding()?.prefixFilesExpireAt ? f.binding() : undefined)
-  rmSync(path)
+  assert.equal(bound.sentSnapshotHashes?.[key], hash(full))
   f.store.set('spill', { ...bound, prefixFilesExpireAt: Date.now() - 1, updatedAt: Date.now() })
-  const next = await f.send([msg('user', 'next'), large])
-  assert.doesNotMatch(next, /role-exp-|Read the full current snapshots|host policy/)
-  assert.equal(readFileSync(path, 'utf8'), menu.repeat(300))
+  assert.doesNotMatch(await f.send(messages, ['skill'], { system }), /role-exp-/)
+  checkArchives()
+})
+
+for (const [mode, bytes] of [['short descriptions', 12_000], ['names only', 13_300], ['no room', 15_000]] as const) {
+  test(`catalog with ${mode} stays out of archives and retries in full on a wider turn`, async () => {
+    const f = fixture(mode.replaceAll(' ', '-'), { promptMaxBytes: 16_000, forwardSystemPrompt: false })
+    const live = 'u'.repeat(bytes) + '🧭'
+    const prompt = await f.send([msg('user', live), catalog(full)])
+    assert.ok(Buffer.byteLength(prompt) <= 16_000 && prompt.endsWith(live))
+    assert.doesNotMatch(prompt, /Read the full current snapshots|context-transfer|�/)
+    assert.ok(!prompt.includes(full))
+    if (mode === 'no room') assert.doesNotMatch(prompt, /role-exp-/)
+    else for (const name of names) {
+      assert.ok(prompt.includes(mode === 'names only' ? name : '- ' + name + ': 审核🧭'))
+    }
+    if (mode === 'names only') assert.doesNotMatch(prompt, /审/)
+    const bound = await waitFor(() => f.binding()?.sentSystemHash ? f.binding() : undefined)
+    assert.equal(bound.sentSnapshotHashes?.[key], undefined)
+    assert.equal(bound.prefixFilesExpireAt, undefined)
+    checkArchives()
+    assert.ok((await f.send([msg('user', 'retry'), catalog(full)])).endsWith(full + '\n\nretry'))
+    await waitFor(() => f.binding()?.sentSnapshotHashes?.[key] === hash(full) ? true : undefined)
+    assert.doesNotMatch(await f.send([msg('user', 'next'), catalog(full)]), /role-exp-/)
+  })
+}
+
+test('a pre-upgrade receipt may represent an unreadable file and must not suppress the first inline delivery', async () => {
+  const f = fixture('upgrade')
+  await f.send([msg('user', 'start')])
+  const bound = await waitFor(() => f.binding()?.sentSystemHash ? f.binding() : undefined)
+  const sentSnapshotHashes = { [JSON.stringify(['skill-catalog', null])]: hash(menu) }
+  f.store.set('upgrade', { ...bound, sentSnapshotHashes, updatedAt: Date.now() })
+  assert.ok((await f.send([msg('user', 'next'), catalog()])).includes(menu))
 })
