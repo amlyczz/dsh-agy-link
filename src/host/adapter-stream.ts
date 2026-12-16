@@ -12,7 +12,16 @@ import type { FailoverBudget } from '../provider/failover-budget.ts'
 import type { StatusNoticeBlock } from '../provider/notices.ts'
 import type { PromptPlan } from '../provider/prompt.ts'
 import { promptBudgetBytes } from '../provider/prompt-budget.ts'
-import { INTERRUPTION_NOTICE, hasNewHumanTask, promptIdentity, withInterruptionNotice } from '../provider/prompt-identity.ts'
+import { bindingWatermarks } from '../provider/prompt-binding.ts'
+import {
+  INTERRUPTION_NOTICE,
+  MID_TURN_STEER_NOTICE,
+  hasNewHumanTask,
+  hasSameTurnUnresolvedFollowUp,
+  promptIdentity,
+  withInterruptionNotice,
+  withMidTurnSteerNotice,
+} from '../provider/prompt-identity.ts'
 import { isRevivableFailure } from '../provider/retry-policy.ts'
 import { driveSpan as driveSpanImpl } from '../provider/span.ts'
 import type { SpawnLimiter } from '../provider/spawn-limiter.ts'
@@ -107,6 +116,74 @@ export async function reserveRateLimitSpacing(
   })
 }
 
+async function preemptLiveRun(opts: {
+  activeRuns: ActiveRunTracker
+  sessionKey: string
+  liveRun: NonNullable<ReturnType<ActiveRunTracker['get']>>
+  account: ManagedAccount | undefined
+  plan: PromptPlan
+  cfg: PluginConfig
+  messages: readonly Message[]
+  isAux: boolean
+  prompt: string
+  binding: SessionBinding | undefined
+  log: AgyAdapterDeps['log'] | undefined
+  warnOnce: (key: string, msg: string) => void
+}): Promise<{ prompt: string; binding: SessionBinding | undefined }> {
+  let { prompt, binding } = opts
+  const { liveRun } = opts
+  if (liveRun.hasResult) {
+    const exited = await waitForRunSettle(liveRun, 1_500)
+    if (!exited) opts.log?.('previous agy run did not exit within 1.5s after producing its result — preempting it')
+  }
+  const wasConsumable = liveRun.hasConsumableResult
+  const sameTurnSteer = !wasConsumable && hasSameTurnUnresolvedFollowUp(opts.messages, binding)
+  if (!liveRun.isSettled) {
+    const liveCid = (liveRun.accountHome ?? '') === (opts.account?.dir ?? '') ? liveRun.conversationId : null
+    if (!wasConsumable && !sameTurnSteer) {
+      if (liveCid !== null && binding === undefined && !opts.isAux && opts.plan.sessionAccountKey !== '') {
+        binding = {
+          conversationId: liveCid,
+          lastMessageCount: Math.max(0, opts.plan.lastAssistantIdx + 1),
+          updatedAt: Date.now(),
+          model: opts.plan.currentModel,
+          interrupted: true,
+        }
+      } else if (binding !== undefined) {
+        binding.interrupted = true
+      }
+    } else if (sameTurnSteer && liveCid !== null && binding === undefined && !opts.isAux && opts.plan.sessionAccountKey !== '') {
+      binding = {
+        conversationId: liveCid,
+        lastMessageCount: opts.messages.length,
+        ...bindingWatermarks(opts.messages, undefined),
+        updatedAt: Date.now(),
+        model: opts.plan.currentModel,
+      }
+    }
+    if (sameTurnSteer) opts.activeRuns.supersede(opts.sessionKey, liveRun)
+    liveRun.markAbortRequested()
+    liveRun.requestAbort?.()
+    const exited = await waitForRunSettle(liveRun, 3_500)
+    if (!exited) {
+      opts.warnOnce(
+        'settle-timeout:' + opts.sessionKey,
+        'the preempted agy run did not exit within 3.5s — starting the replacement anyway; its late write-back is ignored because the newer run owns the session',
+      )
+    }
+    if (!wasConsumable) {
+      if (sameTurnSteer) {
+        if (!prompt.includes(MID_TURN_STEER_NOTICE)) {
+          prompt = withMidTurnSteerNotice(prompt, promptBudgetBytes(opts.cfg))
+        }
+      } else if (!prompt.includes(INTERRUPTION_NOTICE)) {
+        prompt = withInterruptionNotice(prompt, promptBudgetBytes(opts.cfg))
+      }
+    }
+  }
+  return { prompt, binding }
+}
+
 export async function* acquireSessionOwnership(opts: {
   deps: AgyAdapterDeps
   activeSessionPrompts: Map<string, ActiveSessionPromptEntry>
@@ -177,39 +254,22 @@ export async function* acquireSessionOwnership(opts: {
     )
   }
   if (runLive && !samePrompt) {
-    if (liveRun.hasResult) {
-      const exited = await waitForRunSettle(liveRun, 1_500)
-      if (!exited) opts.deps.log?.('previous agy run did not exit within 1.5s after producing its result — preempting it')
-    }
-    const wasConsumable = liveRun.hasConsumableResult
-    if (!liveRun.isSettled) {
-      const liveCid = (liveRun.accountHome ?? '') === (opts.account?.dir ?? '') ? liveRun.conversationId : null
-      if (!wasConsumable) {
-        if (liveCid !== null && binding === undefined && !opts.isAux && opts.plan.sessionAccountKey !== '') {
-          binding = {
-            conversationId: liveCid,
-            lastMessageCount: Math.max(0, opts.plan.lastAssistantIdx + 1),
-            updatedAt: Date.now(),
-            model: opts.plan.currentModel,
-            interrupted: true,
-          }
-        } else if (binding !== undefined) {
-          binding.interrupted = true
-        }
-      }
-      liveRun.markAbortRequested()
-      liveRun.requestAbort?.()
-      const exited = await waitForRunSettle(liveRun, 3_500)
-      if (!exited) {
-        opts.warnOnce(
-          'settle-timeout:' + opts.sessionKey,
-          'the preempted agy run did not exit within 3.5s — starting the replacement anyway; its late write-back is ignored because the newer run owns the session',
-        )
-      }
-      if (!wasConsumable && !prompt.includes(INTERRUPTION_NOTICE)) {
-        prompt = withInterruptionNotice(prompt, promptBudgetBytes(opts.cfg))
-      }
-    }
+    const res = await preemptLiveRun({
+      activeRuns: opts.activeRuns,
+      sessionKey: opts.sessionKey,
+      liveRun,
+      account: opts.account,
+      plan: opts.plan,
+      cfg: opts.cfg,
+      messages: opts.messages,
+      isAux: opts.isAux,
+      prompt,
+      binding,
+      log: opts.deps.log,
+      warnOnce: opts.warnOnce,
+    })
+    prompt = res.prompt
+    binding = res.binding
   }
   if (liveRun !== undefined && !liveRun.isSettled && liveRun.isAbortRequested) await waitForRunSettle(liveRun, 1_500)
   opts.activeSessionPrompts.set(opts.sessionKey, { prompt: identity, startedAt: now, inFlight: true })

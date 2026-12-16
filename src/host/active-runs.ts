@@ -62,6 +62,15 @@ export class ActiveRunTracker {
     if (this.active.get(sessionKey) === rec) this.active.delete(sessionKey)
   }
 
+  /**
+   * Immediately mark a live run superseded before cancelling it (e.g. for a
+   * same-turn steer) so its abort settlement does not persist `interrupted: true`.
+   */
+  supersede(sessionKey: string, rec: RunRecording): void {
+    if (this.active.get(sessionKey) !== rec && this.recGen.get(rec) === undefined) return
+    this.latestGen.set(sessionKey, ++this.genSeq)
+  }
+
   isSuperseded(sessionKey: string, rec: RunRecording): boolean {
     const cur = this.active.get(sessionKey)
     if (cur !== undefined && cur !== rec) return true

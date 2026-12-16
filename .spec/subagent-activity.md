@@ -59,6 +59,7 @@ DSH 会在工具结果之后追加**宿主生成**的上下文消息。各生产
 
 - **实时可见**：转后台的 `run_command` 任务日志（`.system_generated/tasks/*.log`）与完成/取消通知（`.system_generated/messages/{,undelivered/}*.json`）必须被增量跟随，而不是等到回合结束；ACP 运行同样要启用 tracker（`runAcpAttempt` 曾漏配）。跟随实现需满足：UTF-8 多字节安全、单次读取有界、续跑时以 EOF 为基线（避免重放历史）、消息按 id 去重、`stop()` 做最终同步 flush。
 - **中断横幅只对真正被中断的回合**：前一轮**已产出可消费结果**（`hasConsumableResult`）时，收尾超过 1.5 秒只是正常 shutdown，**不得**设置 `binding.interrupted` 或注入「上一轮被中断」文案——否则会对一个已经作答的回合说谎，并污染下一轮的上下文。
+- **轮内插话（`next-step` steer）保序兼顾**：当 `liveRun` 仍在同一回合内跑工具（`binding.interrupted !== true` 且最近一个非 `tool-call` 助手回复之后存在 ≥2 条真人用户消息）时，抢占必须先 `activeRuns.supersede()` 再取消旧进程、不置 `binding.interrupted = true`、注入 `MID_TURN_STEER_NOTICE` 而非 `INTERRUPTION_NOTICE`（「不要继续未完成工作」），并在 `buildChatPromptText()` 中保留本回合全部未解决用户消息（排除手动 Stop 或任务整段替换）。锚点：`test/provider/mid-turn-steer.test.ts`。
 - 锚点：`test/features/background/background-task-visibility.test.ts`（371 行：跟随、去重、续跑基线、可消费结果不标中断）。
 
 ## 跨轮后台唤醒（PR #164，取代 #156）

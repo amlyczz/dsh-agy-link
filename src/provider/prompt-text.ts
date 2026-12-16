@@ -403,6 +403,14 @@ export function defuseQuotedSlashCommands(text: string): string {
   return text.includes('/') ? text.replace(QUOTED_AGY_SLASH_RE, '/ $1') : text
 }
 
+/** Neutralize historical `<compacted-summary>` tags inside digests/archives so
+ *  reading a transfer file never masquerades as a fresh compaction checkpoint. */
+export function defuseQuotedCompactionTags(text: string): string {
+  return /<\/?compacted-summary>/i.test(text)
+    ? text.replace(/<(\/?compacted-summary)>/gi, '[$1]')
+    : text
+}
+
 export function utf8Bytes(s: string): number {
   return Buffer.byteLength(s, 'utf8')
 }
@@ -525,7 +533,7 @@ export function buildDigest(
     if (taskLine !== '' && !isToolResultMessage(m) && m.role === 'user' && rawText === taskText && attBlock === '') continue
     const safeText = isToolResultMessage(m) && isMirrorToolNotFoundText(text)
       ? MIRROR_TOOL_RELOAD_NOTICE
-      : defuseQuotedSlashCommands(text)
+      : defuseQuotedCompactionTags(defuseQuotedSlashCommands(text))
     otherLines.push(
       isToolResultMessage(m)
         ? capLine(digestLabel(m) + elideMiddle(safeText, toolLineCap))

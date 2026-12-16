@@ -16,6 +16,8 @@ test('acp early binding: persists conversationId on first output while preservin
     conversationId: 'old-conv-id',
     sentSystemHash: 'old system',
     lastMessageCount: 42,
+    lastSurfaceChars: 18_500,
+    lastCompactionKey: 'chk-1:120',
     updatedAt: 1000,
     model: 'gemini-4-neon',
     sentImageIds: ['img-1', 'img-2'],
@@ -54,9 +56,36 @@ test('acp early binding: persists conversationId on first output while preservin
   assert.equal(saved.conversationId, 'new-acp-sid-999')
   assert.equal(saved.sentSystemHash, undefined, 'early output cannot acknowledge system delivery or inherit a different session receipt')
   assert.equal(saved.lastMessageCount, 42, 'watermark stays untouched until final settlement')
+  assert.equal(saved.lastSurfaceChars, 18_500, 'surface watermark preserved across interim binding')
+  assert.equal(saved.lastCompactionKey, 'chk-1:120', 'compaction artifact key preserved across interim binding')
   assert.deepEqual(saved.sentImageIds, ['img-1', 'img-2'])
   assert.equal(saved.lastInputTokens, 120000)
   assert.equal(saved.cwd, 'D:\\proj\\rabbit')
+
+  // 1b. Fresh session (no prior binding) seeds watermark from input.messages rather than 0
+  storeMap.delete('sess-fresh:acc-a')
+  const wroteFresh = persistInterimAcpBinding({
+    deps,
+    input: {
+      isAux: false,
+      persistBinding: true,
+      sessionKey: 'sess-fresh',
+      sessionAccountKey: 'sess-fresh:acc-a',
+      activeModel: 'gemini-4-neon',
+      workspaceRoot: 'D:\\proj\\rabbit',
+      messages: [
+        { role: 'user', content: [{ type: 'text', text: 'q1' }] },
+        { role: 'assistant', content: [{ type: 'text', text: 'a1' }] },
+        { role: 'user', content: [{ type: 'text', text: 'q2' }] },
+      ],
+    } as any,
+    recorder,
+    sid: 'fresh-acp-sid-1',
+  })
+  assert.equal(wroteFresh, true)
+  const savedFresh = storeMap.get('sess-fresh:acc-a')
+  assert.equal(savedFresh.lastMessageCount, 3, 'fresh interim binding must record initial message count instead of 0')
+  assert.equal(typeof savedFresh.lastSurfaceChars, 'number')
 
   // 2. Idempotent when already bound to the same sid
   const wroteAgain = persistInterimAcpBinding({

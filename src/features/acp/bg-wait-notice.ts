@@ -14,6 +14,7 @@
 //    `BackgroundWaitMonitor` detects that quiet window once and emits a clear
 //    live notice naming the running task(s).
 import { confirmedPrefix } from '../../provider/system-budget.ts'
+import { bindingWatermarks } from '../../provider/prompt-binding.ts'
 import type { AgyEvent } from '../../common/types.ts'
 import type { createAttemptRecorder, AttemptDeps, AttemptInput } from '../../provider/attempt.ts'
 import { mergeSentImageIds } from '../../provider/finalize.ts'
@@ -49,9 +50,26 @@ export function persistInterimAcpBinding(opts: {
   }
   const resolvedCwd = input.binding?.cwd || existing?.cwd || input.workspaceRoot
   const inputTokens = input.binding?.lastInputTokens ?? existing?.lastInputTokens
+  const hasPriorBinding = input.binding !== undefined
+  const surfaceChars = input.binding?.lastSurfaceChars ?? existing?.lastSurfaceChars
+  const compactionKey = input.binding?.lastCompactionKey ?? existing?.lastCompactionKey
+  // Fresh sessions (`input.binding === undefined`) already delivered the first-contact
+  // digest + live request for `input.messages`, so seed the interim watermark from
+  // `input.messages` rather than 0 — otherwise a mid-turn steer re-packs the whole
+  // prior history as `foreign` and wraps only the follow-up in `CURRENT REQUEST`.
+  const watermarks = hasPriorBinding || !Array.isArray(input.messages)
+    ? {
+        ...(typeof surfaceChars === 'number' ? { lastSurfaceChars: surfaceChars } : {}),
+        ...(typeof compactionKey === 'string' && compactionKey !== '' ? { lastCompactionKey: compactionKey } : {}),
+      }
+    : bindingWatermarks(input.messages, existing)
+  const lastMessageCount = hasPriorBinding
+    ? input.binding!.lastMessageCount
+    : (Array.isArray(input.messages) ? input.messages.length : (existing?.lastMessageCount ?? 0))
   deps.store.set(input.sessionAccountKey, {
     conversationId: sid,
-    lastMessageCount: input.binding?.lastMessageCount ?? existing?.lastMessageCount ?? 0,
+    lastMessageCount,
+    ...watermarks,
     updatedAt: Date.now(),
     model: input.activeModel,
     ...confirmedPrefix(input.binding, sid),

@@ -1,5 +1,17 @@
 # Changelog
 
+## 0.6.172 (2026-12-16)
+
+### English
+
+- **Fix(provider,acp): eliminate false compaction loops triggered by `read_file` on `context-transfer` digests and in-place tool pruning.** `compactionSurface()` and `hasCompactionArtifact()` now ignore `tool` / `tool-result` messages when identifying `<compacted-summary>` or `compact-checkpoint` artifacts (while still counting their characters toward surface-shrink detection), and `buildDigest()` / `buildCompactionPrompt()` neutralize historical `<compacted-summary>` tags into `[compacted-summary]`. In-place `compaction/prune` shrinks no longer re-scrape stale checkpoint summaries or report synthetic `items=1` drops, and `persistInterimAcpBinding()` preserves `lastSurfaceChars` and `lastCompactionKey`.
+- **Fix(provider,host,acp): preserve earlier unresolved requests during mid-turn (`next-step`) steers.** When a user sends follow-up message(s) while the current turn is still executing tool steps (`binding.interrupted !== true` and no completed non-tool-call assistant reply in between), `acquireSessionOwnership()` now supersedes the in-flight run without setting `binding.interrupted = true`, injects `MID_TURN_STEER_NOTICE` instead of the `"do not continue"` `INTERRUPTION_NOTICE`, and `buildChatPromptText()` carries all unresolved human messages in the turn together. Fresh ACP sessions also seed their interim `lastMessageCount` and surface watermarks from `input.messages` on first output instead of `0`, preventing mid-turn steers from re-packing prior turns into a `foreign` `[CURRENT REQUEST — answer this and only this]` wrapper. Manual Stops and full-task replacements retain the existing `INTERRUPTION_NOTICE` isolation.
+
+### 中文
+
+- **修复(provider,acp)：消除读取 `context-transfer` 与工具结果原地剪枝导致的假压缩循环。** `compactionSurface()` 与 `hasCompactionArtifact()` 在识别 `<compacted-summary>` / `compact-checkpoint` 时严格排除 `tool` / `tool-result` 消息（字符总长仍计入表面收缩检测），`buildDigest()` 与 `buildCompactionPrompt()` 也会将历史摘要标签中性化为 `[compacted-summary]`；纯 `compaction/prune` 原地裁剪不再回溯抓取旧检查点摘要或显示虚假 `items=1`；`persistInterimAcpBinding()` 同步保留 `lastSurfaceChars` 与 `lastCompactionKey`。
+- **修复(provider,host,acp)：在同回合插话（`next-step` steer）时保留本回合前面未答完的用户消息。** 当同一回合仍在执行工具步骤期间用户追加插话（`binding.interrupted !== true` 且中间没有完成的非 `tool-call` 助手回复），`acquireSessionOwnership()` 会先通过 `ActiveRunTracker.supersede()` 标记旧进程已被替代而不写入 `interrupted: true`，注入 `MID_TURN_STEER_NOTICE` 替代要求放弃旧任务的 `INTERRUPTION_NOTICE`，并由 `buildChatPromptText()` 将本回合所有未解决的用户消息一并送达模型；新建 ACP 会话首帧落盘临时绑定时按初始 `input.messages` 初始化水位而非 `0`，避免插话把前序轮次重新打成 `foreign` 摘要并用 `[CURRENT REQUEST — answer this and only this]` 屏蔽前问。手动点 Stop 或整段换任务仍保留原有 `INTERRUPTION_NOTICE` 隔离。
+
 ## 0.6.171 (2026-12-15)
 
 ### English

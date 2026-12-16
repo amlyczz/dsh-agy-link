@@ -13,6 +13,7 @@
 // typed turn must never preempt the run that produced it.
 import { extractLeadingAgySlash, formatWithLeadingAgySlash } from './leading-slash.ts'
 import { isAgyLinkNoticeSource } from '../common/agy-link-source.ts'
+import type { SessionBinding } from '../common/session-binding.ts'
 import type { Message } from '@deepseek-ai/dsh-llm'
 import {
   utf8Bytes,
@@ -22,27 +23,105 @@ import {
   isToolResultMessage,
   textOf,
   type MediaRefLike,
+  type UnknownBlock,
 } from './prompt-text.ts'
 
-/** The boundary notice injected when a live agy run is preempted by a steer. */
+/** The boundary notice injected when a live agy run is preempted by a Stop/replacement steer. */
 export const INTERRUPTION_NOTICE =
   '[the previous turn was interrupted before it finished — do not continue or answer that unfinished work; respond only to the newest request below]'
 
-export function withInterruptionNotice(prompt: string, budget: number): string {
+/** The boundary notice injected when a live agy run is preempted by a same-turn follow-up steer. */
+export const MID_TURN_STEER_NOTICE =
+  '[mid-turn follow-up — the user sent an additional message while your previous steps in this turn were still running; continue addressing all unresolved requests from this turn together, incorporating this latest message]'
+
+function prependOrAppendNotice(notice: string, prompt: string, budget: number): string {
   const slash = extractLeadingAgySlash(prompt)
-  const framed = slash ? formatWithLeadingAgySlash(slash, INTERRUPTION_NOTICE) : INTERRUPTION_NOTICE + '\n\n' + prompt
+  const framed = slash ? formatWithLeadingAgySlash(slash, notice) : notice + '\n\n' + prompt
   return utf8Bytes(framed) <= budget ? framed : prompt
 }
 
+export function withInterruptionNotice(prompt: string, budget: number): string {
+  return prependOrAppendNotice(INTERRUPTION_NOTICE, prompt, budget)
+}
+
+export function withMidTurnSteerNotice(prompt: string, budget: number): string {
+  return prependOrAppendNotice(MID_TURN_STEER_NOTICE, prompt, budget)
+}
+
 /**
- * Canonical prompt identity: the prompt with the interruption notice removed
- * and surrounding whitespace collapsed. Deterministic for both sides of a
- * comparison, so a notice-carrying dispatch and its notice-free replay hash to
- * the same string.
+ * Canonical prompt identity: the prompt with interruption / steer notices
+ * removed and surrounding whitespace collapsed. Deterministic for both sides
+ * of a comparison, so a notice-carrying dispatch and its notice-free replay
+ * hash to the same string.
  */
 export function promptIdentity(prompt: string): string {
-  const withoutNotice = prompt.split(INTERRUPTION_NOTICE).join('')
+  const withoutNotice = prompt
+    .split(INTERRUPTION_NOTICE).join('')
+    .split(MID_TURN_STEER_NOTICE).join('')
   return withoutNotice.replace(/[ \t]+\n/g, '\n').replace(/\n{3,}/g, '\n\n').trim()
+}
+
+function isToolCallAssistantMessage(m: Message): boolean {
+  if (m.role !== 'assistant' || !Array.isArray(m.content)) return false
+  return (m.content as readonly UnknownBlock[]).some((b) => b?.type === 'tool-call')
+}
+
+function hasMediaRefs(m: Message): boolean {
+  const refs: MediaRefLike[] = []
+  collectMediaRefs(m, refs)
+  return refs.length > 0
+}
+
+function isHumanTypedTurnMessage(m: Message): boolean {
+  if (m.role !== 'user') return false
+  if (isToolResultMessage(m) || isSyntheticHarnessMessage(m) || isMemorySnapshotMessage(m)) return false
+  const kind = (m as unknown as { source?: { kind?: unknown } }).source?.kind
+  if (typeof kind === 'string' && kind !== '' && kind !== 'user') return false
+  return textOf(m).trim() !== '' || hasMediaRefs(m)
+}
+
+/**
+ * Real human messages in the current active turn (after the last completed
+ * non-tool-call assistant reply, and at or after `minIndex`). Mid-turn tool-call
+ * steps do not close the turn, so an in-turn steer sees both the opening
+ * request and every follow-up sent while tools were running.
+ */
+export function currentTurnHumanMessages(messages: readonly Message[], minIndex = 0): Message[] {
+  let lastCompletedAssistantIdx = -1
+  for (let i = messages.length - 1; i >= 0; i--) {
+    const m = messages[i]
+    if (m !== undefined && m.role === 'assistant' && !isToolCallAssistantMessage(m)) {
+      lastCompletedAssistantIdx = i
+      break
+    }
+  }
+  const start = Math.max(0, minIndex, lastCompletedAssistantIdx + 1)
+  const out: Message[] = []
+  for (let i = start; i < messages.length; i++) {
+    const m = messages[i]
+    if (m !== undefined && isHumanTypedTurnMessage(m)) out.push(m)
+  }
+  return out
+}
+
+/** Non-empty human texts in the current active turn, in chronological order. */
+export function currentTurnHumanTexts(messages: readonly Message[], minIndex = 0): string[] {
+  return currentTurnHumanMessages(messages, minIndex)
+    .map((m) => textOf(m))
+    .filter((t) => t.trim() !== '')
+}
+
+/**
+ * True when the current active turn already holds an earlier unresolved human
+ * request before the newest human follow-up (DSH `next-step` steer while the
+ * turn is still running, rather than a Stop/replacement of the whole task).
+ */
+export function hasSameTurnUnresolvedFollowUp(
+  messages: readonly Message[],
+  binding?: Pick<SessionBinding, 'interrupted' | 'lastMessageCount'>,
+): boolean {
+  if (binding?.interrupted === true) return false
+  return currentTurnHumanMessages(messages, 0).length >= 2
 }
 
 function findTrailingHumanCandidate(messages: readonly Message[]): Message | undefined {
@@ -60,9 +139,7 @@ function findTrailingHumanCandidate(messages: readonly Message[]): Message | und
     if (isToolResultMessage(m) || isSyntheticHarnessMessage(m) || isMemorySnapshotMessage(m)) continue
     if (textOf(m).trim() !== '') return m
     // An image-only / attachment-only turn is still a human task.
-    const refs: MediaRefLike[] = []
-    collectMediaRefs(m, refs)
-    if (refs.length > 0) return m
+    if (hasMediaRefs(m)) return m
   }
   return undefined
 }

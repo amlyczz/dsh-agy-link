@@ -6,6 +6,7 @@ import type { Message } from '@deepseek-ai/dsh-llm'
 import { stripNulBytes } from '../runtime/agy/process.ts'
 import {
   AGY_PROMPT_SAFE_BYTES,
+  defuseQuotedCompactionTags,
   defuseQuotedSlashCommands,
   elideMiddle,
   isRealUserMessage,
@@ -44,7 +45,7 @@ function formatCompactionEntries(messages: readonly Message[]): FormattedEntry[]
   for (const m of source) {
     const raw = stripNulBytes(textOf(m))
     if (raw.trim() === '') continue
-    const safe = defuseQuotedSlashCommands(raw)
+    const safe = defuseQuotedCompactionTags(defuseQuotedSlashCommands(raw))
     const isTool = isToolResultMessage(m)
     const label = isTool ? 'Tool result: ' : m.role === 'user' ? 'User: ' : 'Assistant: '
     const line = isTool

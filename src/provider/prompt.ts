@@ -23,6 +23,7 @@ import { plannedWatermarks, systemDelta, systemPrefix, type SystemWatermarks } f
 import { deliverSystemPrompt } from './system-delivery.ts'
 import { extractLeadingAgySlash, formatWithLeadingAgySlash } from './leading-slash.ts'
 import type { PurposePolicy } from './purpose-policy.ts'
+import { currentTurnHumanMessages } from './prompt-identity.ts'
 import {
   buildDigest,
   isForeignAssistant,
@@ -260,13 +261,14 @@ function buildBranchPrompt(input: BranchPromptInput): { prompt: string; digest: 
     return { prompt: buildCompactionPrompt(messages, cfg.compactionMaxChars, promptBudgetBytes(cfg)), digest: 'none' }
   }
 
-  return { prompt: buildChatPromptText({ binding, lastAssistantIdx, messages }), digest: binding === undefined ? (lastAssistantIdx >= 0 ? 'first' : 'none') : 'foreign' }
+  return { prompt: buildChatPromptText({ binding, lastAssistantIdx, messages, isAux: ctx.isAux }), digest: binding === undefined ? (lastAssistantIdx >= 0 ? 'first' : 'none') : 'foreign' }
 }
 
 interface ChatPromptInput {
   binding: SessionBinding | undefined
   lastAssistantIdx: number
   messages: readonly Message[]
+  isAux: boolean
 }
 
 /**
@@ -281,7 +283,7 @@ interface ChatPromptInput {
  * watermark so an aborted/interrupted prior message is not dragged in.
  */
 function buildChatPromptText(input: ChatPromptInput): string {
-  const { binding, lastAssistantIdx, messages } = input
+  const { binding, lastAssistantIdx, messages, isAux } = input
   const trailingStart = binding !== undefined
     ? Math.max(Math.min(binding.lastMessageCount, messages.length), lastAssistantIdx + 1)
     : lastAssistantIdx + 1
@@ -295,7 +297,17 @@ function buildChatPromptText(input: ChatPromptInput): string {
 
   // Real task first; the any-message fallback only fires when the sniffing
   // filtered out every user message (a pasted reminder block IS the task).
-  const taskText = latestUserTaskText(messages) || latestUserMessageAny(messages)
+  // When an active non-aux turn already holds unresolved user requests BEFORE
+  // `trailingStart` (separated by mid-turn tool steps or an interim watermark,
+  // and NOT stopped/interrupted), keep all of them together so steering never
+  // drops earlier questions in the turn while leaving aux/linear prompts intact.
+  const turnTexts = !isAux && binding?.interrupted !== true && hasTurnHumanBefore(messages, trailingStart)
+    ? currentTurnHumanMessages(messages, 0).map(textOf).filter((t) => t.trim() !== '')
+    : []
+  const latestTask = latestUserTaskText(messages) || latestUserMessageAny(messages)
+  const taskText = turnTexts.length >= 2
+    ? formatMultiMessageTurnTask(turnTexts)
+    : latestTask
   const dropToolPayloads = binding !== undefined
   const isBridgeToolResult = (m: Message): boolean => {
     if (!isToolResultMessage(m)) return false
@@ -321,6 +333,10 @@ function buildChatPromptText(input: ChatPromptInput): string {
     // feedback) was executed by DSH, not agy — send it directly instead of repeating
     // the earlier human prompt.
     prompt = trailingJoined
+  } else if (turnTexts.length >= 2) {
+    const latest = turnTexts[turnTexts.length - 1]!
+    const extraTrailing = trailingText.filter((s) => s !== latest).join('\n\n')
+    prompt = extraTrailing === '' ? taskText : extraTrailing + '\n\n' + taskText
   } else if (taskText !== '') {
     prompt = trailingText.includes(taskText) || trailingJoined.includes(taskText)
       ? trailingJoined
@@ -334,6 +350,25 @@ function buildChatPromptText(input: ChatPromptInput): string {
     prompt = '[continue — the tool output for your last tool call is already in this conversation]'
   }
   return prompt
+}
+
+function hasTurnHumanBefore(messages: readonly Message[], trailingStart: number): boolean {
+  if (trailingStart <= 0) return false
+  const turnMsgs = currentTurnHumanMessages(messages, 0)
+  if (turnMsgs.length < 2) return false
+  const firstIdx = messages.indexOf(turnMsgs[0]!)
+  return firstIdx >= 0 && firstIdx < trailingStart
+}
+
+function formatMultiMessageTurnTask(turnTexts: readonly string[]): string {
+  const earlier = turnTexts.slice(0, -1)
+  const latest = turnTexts[turnTexts.length - 1]!
+  return [
+    '[Earlier unresolved request(s) in this same turn — keep addressing these as well:]',
+    ...earlier.map((t, idx) => (earlier.length > 1 ? `[${idx + 1}] ${t}` : t)),
+    '[Latest message from user in this turn:]',
+    latest,
+  ].join('\n\n')
 }
 
 interface DigestInput {
