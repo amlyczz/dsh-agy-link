@@ -19,6 +19,7 @@
 // being the single owner of activeRuns / failoverBudget / rateLimitFailover /
 // networkStreak.
 import { bindingWatermarks } from './prompt-binding.ts'
+import { estimatePromptTokens } from '../common/token-estimate.ts'
 import { confirmedPrefix, type SystemWatermarks } from './system-budget.ts'
 import type { Message } from '@deepseek-ai/dsh-llm'
 import {
@@ -92,6 +93,8 @@ export interface FinalizeInput {
   superseded: boolean
   /** Attachment ids forwarded during THIS attempt (success-path watermark merge). */
   newlySentImageIds: readonly string[]
+  /** Final prompt text dispatched for this attempt (telemetry only; #373). */
+  prompt?: string
   /** Raw error text used only by the failure-path auth/rate-limit heuristics. */
   rawErrText: string
   /** This run's agy log text used only by the authoritative-auth check. */
@@ -198,12 +201,18 @@ function writeSuccessBinding(input: FinalizeInput): void {
   // about the new one.
   const watermarkBaseline = input.binding === undefined || input.binding.conversationId === finalId ? prevCount : 0
   const confirmed = input.rec.getResultEvent()?.ok && !input.outcome.idleGraceTerminated
-  const inputTokens = confirmed ? resolveInputTokens(input, previous) : previous?.lastInputTokens
+  const measuredInputTokens = confirmed ? resolveInputTokens(input, undefined) : undefined
+  const inputTokens = measuredInputTokens ?? previous?.lastInputTokens
   const oldTokens = previous?.lastInputTokens ?? 0
   const compacted = oldTokens >= 40_000 && inputTokens !== undefined && inputTokens < oldTokens * 0.55
   // A different conversation may not have received the sections omitted on resume.
   const acknowledged = confirmed && (!input.binding || previous) ? input.systemWatermarks : undefined
   const resolvedCwd = input.binding?.cwd || input.cwd
+  // Fixed context overhead (agy system prompt + tool schemas) = measured total
+  // minus the estimated prompt text; persisted for the next compaction card.
+  const contextOverheadTokens = measuredInputTokens !== undefined && typeof input.prompt === 'string'
+    ? Math.max(0, measuredInputTokens - estimatePromptTokens(input.prompt))
+    : previous?.lastContextOverheadTokens
   input.store.set(input.sessionAccountKey, {
     conversationId: finalId,
     lastMessageCount: Math.max(watermarkBaseline, input.messages.length),
@@ -215,6 +224,7 @@ function writeSuccessBinding(input: FinalizeInput): void {
     sentSnapshotHashes: acknowledged?.nextSnapshotHashes ?? previous?.sentSnapshotHashes,
     prefixFilesExpireAt: acknowledged?.nextSystemHash ? acknowledged.nextPrefixFilesExpireAt : previous?.prefixFilesExpireAt,
     ...(typeof inputTokens === 'number' && inputTokens > 0 ? { lastInputTokens: inputTokens } : {}),
+    ...(typeof contextOverheadTokens === 'number' ? { lastContextOverheadTokens: contextOverheadTokens } : {}),
     ...(resolvedCwd ? { cwd: resolvedCwd } : {}),
   })
 }
@@ -459,6 +469,7 @@ function persistFailureBinding(input: FinalizeInput, failure: AttemptFailure): v
     const finalId = input.conversationId ?? input.binding?.conversationId
     if (!finalId) return
     const inputTokens = input.binding?.conversationId === finalId ? input.binding.lastInputTokens : undefined
+    const contextOverheadTokens = input.binding?.lastContextOverheadTokens
     const resolvedCwd = input.binding?.cwd || input.cwd
     // Preserve the prior watermark when the turn failed without substantially
     // consuming the prompt (RATE_LIMIT / NETWORK / OVERLOADED / PROCESS_EXIT).
@@ -483,6 +494,7 @@ function persistFailureBinding(input: FinalizeInput, failure: AttemptFailure): v
       ...confirmedPrefix(input.binding, finalId),
       ...((interruptedTurn || input.binding?.interrupted === true) ? { interrupted: true } : {}),
       ...(typeof inputTokens === 'number' && inputTokens > 0 ? { lastInputTokens: inputTokens } : {}),
+      ...(typeof contextOverheadTokens === 'number' ? { lastContextOverheadTokens: contextOverheadTokens } : {}),
       ...(resolvedCwd ? { cwd: resolvedCwd } : {}),
     })
   }

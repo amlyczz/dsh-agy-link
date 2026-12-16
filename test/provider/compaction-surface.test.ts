@@ -204,3 +204,23 @@ test('source.kind compact-checkpoint rotates surface.key and extracts its fresh 
   assert.equal(res.compactionNotice?.summary, 'Turn 42 fresh summary')
   assert.equal(res.compactionNotice?.items, 189)
 })
+
+test('assistant prose quoting a fenced <compacted-summary> example never arms or rotates the compaction surface', () => {
+  const quoted = msg(
+    'assistant',
+    'The detector looks for a block like:\n```md\n<compacted-summary>\nexample summary\n</compacted-summary>\n```\nand mentions `compact-checkpoint`.',
+    'a-quoted',
+  )
+  const messages = [
+    msg('user', 'How does prompt-binding.ts detect compaction?', 'u-1'),
+    quoted,
+    msg('user', 'Are there any edge cases?', 'u-2'),
+    msg('assistant', 'It also reads `compact-checkpoint` and `<compacted-summary>` tags.', 'a-inline'),
+    msg('user', 'Continue', 'u-3'),
+  ]
+  assert.equal(compactionSurface(messages).key, undefined, 'code-fenced examples are prose, not compaction artifacts')
+  const { resolve } = harness(baseBinding({ lastMessageCount: 5, lastSurfaceChars: compactionSurface(messages).chars }))
+  const res = resolve(messages)
+  assert.ok(res.binding, 'normal continuation must keep the agy conversation')
+  assert.equal(res.compactionNotice, undefined)
+})

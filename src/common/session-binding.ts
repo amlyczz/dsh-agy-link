@@ -42,6 +42,13 @@ export interface SessionBinding {
   interrupted?: boolean
   /** Last measured per-call context input tokens for this session. */
   lastInputTokens?: number
+  /**
+   * Estimated fixed context overhead (agy system prompt + built-in and DSH MCP
+   * tool schemas) measured on the last confirmed turn as
+   * `lastInputTokens - estimatePromptTokens(prompt)`. Used by the compaction
+   * card to estimate afterTokens without dropping the fixed overhead (#373).
+   */
+  lastContextOverheadTokens?: number
   /** Original working directory where this agy conversation was opened (preserves prompt cache on resume). */
   cwd?: string
 }
