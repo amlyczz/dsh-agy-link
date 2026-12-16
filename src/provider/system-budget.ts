@@ -54,7 +54,7 @@ export function collectEffectiveSystem(messages: readonly Message[]): string {
 /** Only hashes of the latest snapshot per source are useful to the next turn. */
 export function systemDelta(
   rawSystem: string | undefined, messages: readonly Message[], cloak: boolean,
-  includeSnapshots: boolean, binding?: SessionBinding,
+  includeSnapshots: boolean, binding?: SessionBinding, skillCatalog?: Message,
 ): SystemDelta {
   const fallback = rawSystem === undefined ? collectEffectiveSystem(messages) : ''
   const system = cloakPromptText(rawSystem ?? fallback, cloak)
@@ -66,10 +66,13 @@ export function systemDelta(
       if (key) latest.set(key, m)
     }
   }
+  // Each DSH skill update replaces the entire menu. Keep its receipt inside the
+  // bounded hash window even when dozens of other producers follow it.
+  if (skillCatalog) latest.set(JSON.stringify(['skill-catalog', null]), skillCatalog)
   const hashes: Array<[string, string]> = []
   const snapshots: string[] = []
   for (const [key, m] of latest) {
-    const text = cloakPromptText(textOf(m), cloak)
+    const text = m === skillCatalog ? textOf(m) : cloakPromptText(textOf(m), cloak)
     const digest = hash(text)
     hashes.push([key, digest])
     if (binding?.sentSnapshotHashes?.[key] !== digest) snapshots.push(text)

@@ -126,9 +126,15 @@ const SYNTHETIC_SOURCE_KINDS = new Set([
   'working-context', 'tool-catalog',
 ])
 
+export function isSkillCatalog(message: Message): boolean {
+  return message.role === 'user' && sourceKindOf(message) === 'skill-catalog'
+}
+
 export function snapshotSource(message: Message): string | undefined {
   const source = message.source as { kind?: string; form?: string; plugin?: string } | undefined
   if (message.role !== 'user' || !source?.kind || source.kind === 'user') return
+  // Tool metadata has its own exposure gate, even if a host labels it a snapshot.
+  if (isSkillCatalog(message)) return
   if (source.kind === 'runtime-context' || source.form === 'snapshot') return JSON.stringify([source.kind, source.plugin])
 }
 
@@ -234,7 +240,7 @@ export function latestUserMessageAny(messages: readonly Message[]): string {
   }
   for (let i = messages.length - 1; i > lastAssistantIdx; i--) {
     const m = messages[i]
-    if (m === undefined || m.role !== 'user' || isToolResultMessage(m)) continue
+    if (m === undefined || m.role !== 'user' || isToolResultMessage(m) || isSkillCatalog(m)) continue
     const text = textOf(m)
     if (text.trim() !== '') return text
   }

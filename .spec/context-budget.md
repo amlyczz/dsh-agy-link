@@ -14,6 +14,7 @@
 两条 agy 硬约束决定了装配顺序与内联/落盘边界：
 - 单条 `USER_INPUT` 消息按 **192,000 B 从尾部截断**（2026-11-25 实测 agy 1.5.15：连 ACP `embeddedContext` 的 `resource` 块同样在 192 KB 处截断，无法绕过此上限），所以 live request 必须放在**历史摘要之前**（`wrapLiveRequest`），摘要排在其后，且总内联预算严格扣除 `liveRequestBytes` 以守住 `promptMaxBytes`（默认 150,000 B）。
 - 开启 forwardSystemPrompt 时，系统指令和生产者快照位于请求之前。先按 UTF-8 字节预留完整请求与 2,000 B 包装空间，再为前缀分配预算。超长 PTC 声明优先写入只读文件，续接同一会话时仅发送已确认水印之后的变化。
+- `skill-catalog` 是 DSH `skill` 工具的配套目录。仅非辅助请求获得逆向 MCP 桥接租约，且按 scope 和 allowlist 投影后仍有原名精确为 `skill` 的工具时，才转发最后一份完整目录。关闭 `forwardSystemPrompt` 时也只为该工具转发目录，不附带宿主系统提示或其他快照。目录沿用 `sentSnapshotHashes` 确认与去重，超预算按快照落盘。无论桥接状态、目录位置或 `form` 如何，目录始终属于合成消息，不能充当任务、翻译原文或打断续跑。
 - **系统提示是增量协议，必须整段折叠**：`@deepseek-ai/dsh-system-prompt` 首条 `role:'system'` 携带完整提示，之后只在切模型/改 section 时追加**增量补丁**（一段 supersession 通知 + 变更内容），只有全量重建才带 `source.reset === true`。因此 `systemDelta()` 在宿主未给 `options.system`（循环构造的请求一律如此）时必须用 `collectEffectiveSystem()` 折叠**全部** system 消息（遇 `reset` 清空重来），不能取 `findLast`——否则中途切模型后只剩补丁，主系统提示整体丢失（issue #261）。显式传入的 `options.system` 仍然优先。
 - `agy` 的 `read_file` 单次硬限 **46,080 B**：过早将 55 KB–150 KB 的历史全量甩进 `.md` 文件会导致新会话首轮零上下文、读盘被截断后漏读后半段。因此默认内联阈值提升至 **150,000 B**；超限时采用**尾内联（`[RECENT CONVERSATION]`）+ 头落盘（`[conversation so far]` `.md`）**的零重复切分，确保最新对话始终直接在上下文中。
 - ACP 常驻进程启动时同步通过 `--add-dir` 挂载 `<state>/context-transfer` 与 `<state>/media`，与 CLI 每轮 `--add-dir` 授权对齐，保证 `session/resume` / `session/load` 续跑旧会话时在非 `skip` 模式下也可正常读盘。

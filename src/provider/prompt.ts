@@ -28,6 +28,7 @@ import { currentTurnHumanMessages } from './prompt-identity.ts'
 import {
   buildDigest,
   isForeignAssistant,
+  isSkillCatalog,
   isSyntheticHarnessMessage,
   isToolResultMessage,
   latestUserMessageAny,
@@ -76,16 +77,16 @@ const AGY_BUILTIN_TOOLS = new Set([
   'manage_task', 'update_steps', 'update_focus', 'search_web', 'read_url_content', 'generate_image',
 ])
 
-function bridgeRouting(server: string, tools: NonNullable<AgyGenerateOptions['tools']>, cfg: PluginConfig): string {
+function bridgeRouting(server: string, tools: NonNullable<AgyGenerateOptions['tools']>, cfg: PluginConfig) {
   const exposed = projectBridgeTools(tools, bridgeAllows(cfg.mcpBridgeScope, cfg.mcpToolAllowlist), toolNameBudget(server))
-  if (!exposed.length) return ''
+  if (!exposed.length) return
   const colliding = exposed.filter(({ tool, name }) => AGY_BUILTIN_TOOLS.has(tool.name) || AGY_BUILTIN_TOOLS.has(name))
   let hint = `For this DSH session, use the tools exposed on MCP server ${server}. Use its advertised tool names and schemas for the current step. If a DSH tool is unavailable or its permission is denied, report it. Do not retry a denied call or route it through another tool. Do not read MCP configuration files to discover tools.`
   if (colliding.length) {
     const labels = colliding.map(({ tool, name }) => tool.name === name ? name : `${tool.name} (MCP name ${name})`)
     hint += ` For ${labels.join(', ')}, you MUST use MCP server ${server} in this DSH session. Never call AGY's same-named built-in tools for these operations.`
   }
-  return hint + '\n\n'
+  return { hint: hint + '\n\n', skill: exposed.some(({ tool }) => tool.name === 'skill') }
 }
 
 type DigestMode = 'none' | 'first' | 'foreign'
@@ -172,9 +173,9 @@ export async function buildPromptPlan(input: PromptPlanInput, freshConversation 
     stagedImages.push(...staged.stagedImages)
   }
   const routingTools = input.routingTools ?? options.tools
-  const bridgeHint = input.bridgeServer && routingTools?.length ? bridgeRouting(input.bridgeServer, routingTools, cfg) : ''
+  const bridge = input.bridgeServer && routingTools?.length ? bridgeRouting(input.bridgeServer, routingTools, cfg) : undefined
   const subagentHint = !cfg.nativeSubagents && !isAux ? `${NATIVE_SUBAGENTS_DISABLED_NOTICE}\n\n` : ''
-  const routing = bridgeHint + subagentHint
+  const routing = (bridge?.hint ?? '') + subagentHint
   // A host-declared auxiliary purpose (issue #262) gets its system slot only
   // when it explicitly supplied one: dsh-timeline's level-0 report forbids
   // tools and must not inherit the main prompt, while its level-1+ summaries
@@ -182,14 +183,18 @@ export async function buildPromptPlan(input: PromptPlanInput, freshConversation 
   const forward = (cfg.forwardSystemPrompt && !isAux) || ctx.isReview || ctx.isTitle
     || (ctx.isCustomAux && typeof options.system === 'string' && options.system.trim() !== '')
   const bindingForDelta = persistBinding ? binding : undefined
-  const delta = forward ? systemDelta(options.system, messages, cfg.cloakSystemPrompt, !isAux, bindingForDelta) : undefined
+  // The skill menu follows the exposed tool, independently of host instructions.
+  // An explicit empty system prevents fallback to system messages in catalog-only mode.
+  const skillCatalog = !isAux && bridge?.skill ? messages.findLast(isSkillCatalog) : undefined
+  const makeDelta = (previous?: SessionBinding) => systemDelta(
+    forward ? options.system : '', messages, cfg.cloakSystemPrompt, forward && !isAux, previous, skillCatalog,
+  )
+  const delta = forward || skillCatalog ? makeDelta(bindingForDelta) : undefined
   const maxBytes = promptBudgetBytes(cfg)
   if (delta && !isAux) {
     const prefixExpired = Boolean(bindingForDelta?.prefixFilesExpireAt && bindingForDelta.prefixFilesExpireAt <= Date.now())
     delta.nextPrefixFilesExpireAt = prefixExpired ? undefined : bindingForDelta?.prefixFilesExpireAt
-    const refreshDelta = prefixExpired
-      ? systemDelta(options.system, messages, cfg.cloakSystemPrompt, !isAux, undefined)
-      : undefined
+    const refreshDelta = prefixExpired ? makeDelta() : undefined
     const slashBytes = leadingSlash ? utf8Bytes(leadingSlash.commandLine) + 2 : 0
     const latest = utf8Bytes(prompt) + slashBytes + utf8Bytes(routing) > maxBytes ? latestUserTaskText(messages) : undefined
     const delivered = await deliverSystemPrompt(delta, prompt, routing, sessionKey, stagedDirs, slashBytes, maxBytes, latest, refreshDelta)
@@ -252,7 +257,7 @@ function buildBranchPrompt(input: BranchPromptInput): { prompt: string; digest: 
     // The persona (role, the DSH session id, where its history lives and how to
     // read it) travels with the FIRST message only. Once agy owns the
     // conversation, every later translation is just the source text.
-    const lastMessage = messages[messages.length - 1] ?? messages[0]
+    const lastMessage = messages.findLast(m => !isSkillCatalog(m))
     const text = translateSession !== null && translateSession.text !== ''
       ? translateSession.text
       : lastMessage === undefined ? '' : textOf(lastMessage)
