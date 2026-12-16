@@ -493,6 +493,7 @@ export async function handleAttemptOutcome(
       superseded,
       systemWatermarks: input.systemWatermarks,
       newlySentImageIds: input.newlySentImageIds,
+      prompt: input.prompt,
       rawErrText, runLogText, silentTimeout, sessionKey,
       quotaFailover, useG1CreditsGlobal: cfg.useG1Credits, cooledInLiveFamilies,
       clearNetworkStreak: (key) => deps.clearNetworkStreak(key),

@@ -262,6 +262,7 @@ export async function settleAcpOutcome(opts: {
     systemWatermarks: input.systemWatermarks,
     acpResultUsage: true,
     newlySentImageIds: input.newlySentImageIds,
+    prompt: input.prompt,
     rawErrText,
     runLogText,
     silentTimeout,

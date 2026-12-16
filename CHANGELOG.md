@@ -1,5 +1,15 @@
 # Changelog
 
+## 0.6.173 (2026-12-16)
+
+### English
+
+- **Fix(provider): report accurate compaction-card `afterTokens` (issue #373).** `afterTokens` now combines a CJK-aware prompt token estimate (ASCII ~3.5 chars/token, non-ASCII ~1 token per UTF-16 unit) with the fixed context overhead measured on the previous confirmed turn (`lastInputTokens − estimated prompt`: agy system prompt, built-in tools and DSH MCP schemas), persisted on the binding across success/failure/interim writes. Prompts with CJK text no longer read as artificially tiny after compaction, and the card now tracks the real post-compaction context size instead of only the user prompt. Assistant prose quoting fenced `<compacted-summary>` examples is also excluded from compaction-artifact detection (building on v0.6.172's tool-result and keyword exclusions).
+
+### 中文
+
+- **修复(provider)：让压缩卡片的 `afterTokens` 反映真实上下文规模（issue #373）。** `afterTokens` 现在由 CJK 感知的 prompt token 估算（ASCII 约 3.5 字符/token，非 ASCII 每个 UTF-16 码元约 1 token）加上上一确认回合实测的固定上下文开销（`lastInputTokens − 估算 prompt`：agy 系统提示、内置工具与 DSH MCP tool schemas）组成，并随绑定在成功/失败/early binding 写入间保留。含中文的 prompt 不再被严重低估，卡片也能反映压缩后的真实上下文大小而不只是用户问题。同时排除助手正文中 fenced code block 引用的 `<compacted-summary>` 示例（在 v0.6.172 排除工具结果与关键词提及的基础上）。
+
 ## 0.6.172 (2026-12-16)
 
 ### English

@@ -536,6 +536,7 @@ export function persistBindingOnResult(
     model: input.activeModel,
     ...confirmedPrefix(input.binding, finalId),
     lastInputTokens: input.binding?.conversationId === finalId ? input.binding?.lastInputTokens : undefined,
+    ...(typeof input.binding?.lastContextOverheadTokens === 'number' ? { lastContextOverheadTokens: input.binding.lastContextOverheadTokens } : {}),
     ...(mergedImages && mergedImages.length > 0 ? { sentImageIds: mergedImages } : {}),
     ...(resolvedCwd ? { cwd: resolvedCwd } : {}),
   })

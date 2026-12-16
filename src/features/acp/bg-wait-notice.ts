@@ -50,6 +50,7 @@ export function persistInterimAcpBinding(opts: {
   }
   const resolvedCwd = input.binding?.cwd || existing?.cwd || input.workspaceRoot
   const inputTokens = input.binding?.lastInputTokens ?? existing?.lastInputTokens
+  const contextOverheadTokens = input.binding?.lastContextOverheadTokens ?? existing?.lastContextOverheadTokens
   const hasPriorBinding = input.binding !== undefined
   const surfaceChars = input.binding?.lastSurfaceChars ?? existing?.lastSurfaceChars
   const compactionKey = input.binding?.lastCompactionKey ?? existing?.lastCompactionKey
@@ -75,6 +76,7 @@ export function persistInterimAcpBinding(opts: {
     ...confirmedPrefix(input.binding, sid),
     sentImageIds: mergeSentImageIds(input.binding?.sentImageIds ?? existing?.sentImageIds, []),
     ...(typeof inputTokens === 'number' && inputTokens > 0 ? { lastInputTokens: inputTokens } : {}),
+    ...(typeof contextOverheadTokens === 'number' ? { lastContextOverheadTokens: contextOverheadTokens } : {}),
     ...(resolvedCwd ? { cwd: resolvedCwd } : {}),
   })
   return true

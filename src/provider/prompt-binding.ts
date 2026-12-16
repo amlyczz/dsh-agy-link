@@ -46,6 +46,8 @@ export interface PromptPlanDeps {
 export interface ResolvedPromptBinding {
   binding: SessionBinding | undefined
   compactionNotice: CompactionNotice | undefined
+  /** Measured fixed context overhead from the pre-compaction binding (#373). */
+  contextOverheadTokens?: number
   /**
    * The call borrowed the sessionId but cannot be a continuation of it (a
    * third-party one-shot). The caller must not persist a binding for it.
@@ -107,11 +109,17 @@ function messageText(m: unknown): string {
 
 const COMPACTION_SUMMARY_BLOCK_RE = /^<compacted-summary>[\s\S]*?<\/compacted-summary>/im
 
+/** Strip Markdown fenced code examples so quoted snippets never look like artifacts (#373). */
+function stripFencedCode(text: string): string {
+  if (!text.includes('```') && !text.includes('~~~')) return text
+  return text.replace(/```[\s\S]*?```|~~~[\s\S]*?~~~/g, '')
+}
+
 function isCompactionArtifactMessage(m: Message, text: string): boolean {
   if (isToolResultMessage(m)) return false
   const kind = (m as unknown as ForeignSource).source?.kind
   if (kind === 'compact-checkpoint') return true
-  return COMPACTION_SUMMARY_BLOCK_RE.test(text)
+  return COMPACTION_SUMMARY_BLOCK_RE.test(stripFencedCode(text))
 }
 
 export interface CompactionSurface {
@@ -231,7 +239,8 @@ function buildCompactionNotice(
       const msg = messages[i]
       if (!msg || isToolResultMessage(msg)) continue
       const txt = textOf(msg)
-      const m = /<compacted-summary>([\s\S]*?)<\/compacted-summary>/i.exec(txt)
+      if (!isCompactionArtifactMessage(msg, txt)) continue
+      const m = /<compacted-summary>([\s\S]*?)<\/compacted-summary>/i.exec(stripFencedCode(txt))
       if (m && m[1]) {
         extractedSummary = m[1].trim()
         break
@@ -321,6 +330,7 @@ export function resolvePromptBinding(input: ResolveBindingInput): ResolvedPrompt
   const lastCompactedAt = sessionKey ? deps.recentlyCompactedSessions.get(sessionKey) : undefined
   const now = Date.now()
   // Every branch requires the artifact, not just a short list (issue #275).
+  const contextOverheadTokens = binding?.lastContextOverheadTokens
   const detection = binding !== undefined && hasCompactionArtifact(messages) &&
     (!lastCompactedAt || now - lastCompactedAt > 60_000)
     ? classifyCompaction(binding, messages)
@@ -348,5 +358,9 @@ export function resolvePromptBinding(input: ResolveBindingInput): ResolvedPrompt
   // No watermark update on a non-compaction shrink (issue #273): lowering it
   // raises the compaction threshold forever and pins an oversized conversation.
 
-  return { binding, compactionNotice }
+  return {
+    binding,
+    compactionNotice,
+    ...(typeof contextOverheadTokens === 'number' && contextOverheadTokens >= 0 ? { contextOverheadTokens } : {}),
+  }
 }

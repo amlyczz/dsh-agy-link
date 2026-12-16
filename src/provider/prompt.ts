@@ -11,6 +11,7 @@ import type { ManagedAccount } from '../common/pool-types.ts'
 import { resolvePromptBinding, type PromptPlanDeps } from './prompt-binding.ts'
 export type { ActiveRunView, PromptPlanDeps } from './prompt-binding.ts'
 import { protectTrailingRequest } from './live-last-request.ts'
+import { estimatePromptTokens } from '../common/token-estimate.ts'
 import { promptBudgetBytes } from './prompt-budget.ts'
 import type { SessionBinding } from '../host/sessions.ts'
 import type { CompactionNotice } from '../common/compaction.ts'
@@ -210,7 +211,10 @@ export async function buildPromptPlan(input: PromptPlanInput, freshConversation 
     prompt = protectTrailingRequest(prompt, messages, maxBytes)
   }
   if (compactionNotice && compactionNotice.afterTokens <= 0) {
-    compactionNotice.afterTokens = Math.max(100, Math.round(prompt.length / 3.5))
+    // Include the fixed system/tool context overhead measured on the previous
+    // confirmed turn; a bare prompt estimate under-reports afterTokens (#373).
+    const overhead = Math.max(0, resolvedBinding.contextOverheadTokens ?? 0)
+    compactionNotice.afterTokens = Math.max(100, estimatePromptTokens(prompt) + overhead)
   }
   const addDirs = resolveAddDirs(workspaceRoot, stagedDirs, neutralAuxWorkspace)
   return {
