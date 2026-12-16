@@ -125,6 +125,7 @@ export function buildPromptFailure(opts: PromptFailureInput): AcpPromptOutcome {
     transportFailure: transport,
     keyringJitter: looksLikeAuthVerificationJitter(`${errText} ${logText}`),
     rawErrText,
+    ...(input.routeTier !== undefined ? { routeTier: input.routeTier } : {}),
     isRateLimit: looksLikeRateLimit(rawErrText),
     silentTimeout: timedOut && !opts.emittedAny,
     ...(opts.failureBanner !== undefined ? { failureBanner: opts.failureBanner } : {}),

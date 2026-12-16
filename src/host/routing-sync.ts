@@ -1,7 +1,8 @@
 // Synchronize host runtime caches, ACP pool eviction, and live waterfall waiters
 // when routing-relevant config keys change.
 import { extractKeyIdsFromUnified, extractOAuthIdsFromUnified } from '../common/credential-order.ts'
-import { GEMINI_KEY_ACCOUNT_ID } from '../common/pool-types.ts'
+import { GEMINI_KEY_ACCOUNT_ID, LLM_GATEWAY_ACCOUNT_ID } from '../common/pool-types.ts'
+import { ensureGatewayHome } from './gateway-store.ts'
 import { ensureGeminiKeyHome } from './gemini-key-store.ts'
 import type { HostServices } from './services.ts'
 
@@ -36,9 +37,20 @@ export function handleRoutingConfigChange(services: HostServices, key: string, v
       if (value === 'gemini_api_key') {
         void services.catalog?.forceRefreshAndNotify?.(GEMINI_KEY_ACCOUNT_ID).catch(() => undefined)
       }
+    } else if (value === 'llm_gateway' || value === 'gateway_fallback') {
+      ensureGatewayHome()
+      void services.catalog?.forceRefreshAndNotify?.(LLM_GATEWAY_ACCOUNT_ID).catch(() => undefined)
     } else if (value === 'google_pool') {
       services.acpPool?.evictGeminiKeys?.(false)
+      services.acpPool?.evictAccount?.(LLM_GATEWAY_ACCOUNT_ID, false)
     }
+    services.notifyPicker()
+    services.routingBus?.notify()
+    return
+  }
+  if (key === 'gatewayUrl' || key === 'gatewayWireProtocol' || key === 'gatewayModels' || key === 'gatewayProxyUrl') {
+    services.acpPool?.evictAccount?.(LLM_GATEWAY_ACCOUNT_ID, false)
+    void services.catalog?.forceRefreshAndNotify?.(LLM_GATEWAY_ACCOUNT_ID).catch(() => undefined)
     services.notifyPicker()
     services.routingBus?.notify()
     return

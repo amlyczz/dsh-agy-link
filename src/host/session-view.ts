@@ -7,16 +7,20 @@
 // services.
 import type { HostServices } from './services.ts'
 import { latestAgyModelOf } from './dsh-session-bridge.ts'
+import { resolveGatewayConfig } from '../common/gateway.ts'
 import { buildSessionView, type SessionView } from '../common/session-view.ts'
 import { modelFamilyOf, sharedArgonPeerFamily, type ManagedAccount, type ModelFamily } from '../common/pool-types.ts'
 import {
   extractGeminiKeyId,
   geminiKeyAccountId,
   GEMINI_KEY_ACCOUNT_ID,
+  isGatewayAccountId,
   isGeminiApiKeyCompatibleModel,
   isGeminiKeyAccountId,
+  LLM_GATEWAY_ACCOUNT_ID,
   type RouteTier,
 } from '../common/routing-types.ts'
+import { defaultGatewayState, explainGatewayIneligibility } from '../domain/gateway/selection.ts'
 import { explainGeminiKeyIneligibility, selectEligibleGeminiKey, type StoredGeminiKeyPool } from '../domain/keys/selection.ts'
 import { resolveEligibleActiveAccountId } from '../domain/accounts/selection.ts'
 import { resolveWaterfallRoute } from '../domain/accounts/waterfall.ts'
@@ -68,6 +72,11 @@ function liveSessionInfo(
       : undefined
   })()
   if (raw === undefined) return undefined
+  if (isGatewayAccountId(raw.accountId)) {
+    return raw.family === family
+      ? { accountId: raw.accountId, family: raw.family, routeTier: raw.routeTier ?? 'llm_gateway' }
+      : undefined
+  }
   if (isGeminiKeyAccountId(raw.accountId)) {
     return raw.family === family
       ? { accountId: raw.accountId, family: raw.family, routeTier: raw.routeTier ?? 'gemini_api_key' }
@@ -79,6 +88,31 @@ function liveSessionInfo(
     return { accountId: acc.id, family: raw.family, ...(raw.routeTier ? { routeTier: raw.routeTier } : {}) }
   }
   return undefined
+}
+
+function buildGatewaySessionView(
+  model: string,
+  family: ModelFamily | null,
+  alias: string,
+  opts: { source: 'session' | 'predicted'; eligible: boolean; cooling: boolean; fallback: boolean },
+): SessionView {
+  return {
+    model,
+    family,
+    accountId: LLM_GATEWAY_ACCOUNT_ID,
+    alias: alias.trim() || 'LLM Gateway',
+    email: '',
+    defaultAlias: false,
+    systemHome: false,
+    source: opts.source,
+    percent: null,
+    window: 'none',
+    stale: false,
+    cooling: opts.cooling,
+    eligible: opts.eligible,
+    routeTier: 'llm_gateway',
+    fallback: opts.fallback,
+  }
 }
 
 function buildGeminiKeySessionView(
@@ -132,15 +166,68 @@ function resolveKeyOnlySessionView(
   })
 }
 
+function resolveGatewayOnlySessionView(
+  model: string,
+  gwState: ReturnType<typeof defaultGatewayState>,
+  gwCfg: ReturnType<typeof resolveGatewayConfig>,
+  now: number,
+): SessionView {
+  const fam: ModelFamily | null = model === '' ? null : modelFamilyOf(model)
+  const reason = explainGatewayIneligibility(gwState, gwCfg, model, now)
+  return buildGatewaySessionView(model, fam, gwState.alias, {
+    source: 'session',
+    eligible: reason === null,
+    cooling: reason === 'cooldown',
+    fallback: false,
+  })
+}
+
+function resolveWaterfallPredictionView(opts: {
+  cfg: ReturnType<HostServices['getConfig']>
+  pool: HostServices['pool']
+  poolData: ReturnType<HostServices['pool']['getPoolData']>
+  accounts: readonly ManagedAccount[]
+  keyPool: StoredGeminiKeyPool
+  gwState: ReturnType<typeof defaultGatewayState>
+  gwCfg: ReturnType<typeof resolveGatewayConfig>
+  fam: ModelFamily
+  model: string
+  now: number
+  includePoolFree: boolean
+}): SessionView | null {
+  const { cfg, pool, poolData, accounts, keyPool, gwState, gwCfg, fam, model, now, includePoolFree } = opts
+  const decision = resolveWaterfallRoute({
+    cfg, poolData, ...(pool !== undefined ? { poolSource: pool } : {}),
+    keyPool, gatewayState: gwState, gatewayConfig: gwCfg, family: fam, model, now,
+  })
+  if (decision.kind !== 'selected') return null
+  if (decision.tier === 'llm_gateway') {
+    return buildGatewaySessionView(model, fam, gwState.alias, { source: 'predicted', eligible: true, cooling: false, fallback: decision.fallback })
+  }
+  if (decision.tier === 'gemini_api_key') {
+    return buildGeminiKeySessionView(model, fam, decision.key, { source: 'predicted', eligible: true, cooling: false, fallback: includePoolFree ? decision.fallback : true })
+  }
+  if (decision.tier === 'pool_credits') {
+    const fb = buildSessionView({ poolData, accounts, model, stickyAccountId: decision.account.id, now, lowQuotaCooldown: cfg.lowQuotaCooldown })
+    return { ...fb, source: 'predicted', cooling: false, eligible: true, routeTier: 'pool_credits', fallback: true, creditsBalance: decision.account.aiCreditsBalance ?? null }
+  }
+  if (includePoolFree) {
+    const view = buildSessionView({ poolData, accounts, model, stickyAccountId: decision.account.id, now, lowQuotaCooldown: cfg.lowQuotaCooldown })
+    return { ...view, source: 'predicted', routeTier: 'pool_free', fallback: false }
+  }
+  return null
+}
+
 export function resolveSessionView(services: HostServices, sessionId: string): SessionView {
   const cfg = services.getConfig()
   const model = resolveSessionModel(services, sessionId)
   const now = Date.now()
   const keyPoolMgr = (services as HostServices & { geminiKeys?: GeminiKeyPoolManager }).geminiKeys
   const keyPool = keyPoolMgr ? keyPoolMgr.getPool() : readGeminiKeyPoolSnapshot()
-  if (cfg.authMode === 'gemini_api_key') {
-    return resolveKeyOnlySessionView(services, sessionId, model, keyPool, now)
-  }
+  const gwState = services.gateway ? services.gateway.getState() : defaultGatewayState()
+  const gwCfg = services.gateway ? services.gateway.resolveConfig(cfg) : resolveGatewayConfig(cfg)
+  if (cfg.authMode === 'llm_gateway') return resolveGatewayOnlySessionView(model, gwState, gwCfg, now)
+  if (cfg.authMode === 'gemini_api_key') return resolveKeyOnlySessionView(services, sessionId, model, keyPool, now)
 
   const pool = services.pool
   let poolData = typeof pool?.getPoolData === 'function'
@@ -155,6 +242,15 @@ export function resolveSessionView(services: HostServices, sessionId: string): S
   let liveInfo: LiveSessionInfo | undefined
   if (model !== '' && sessionId !== '' && fam !== 'unknown') {
     liveInfo = liveSessionInfo(services, accounts, sessionId, fam)
+    if (liveInfo && isGatewayAccountId(liveInfo.accountId)) {
+      const gwReason = explainGatewayIneligibility(gwState, gwCfg, model, now)
+      return buildGatewaySessionView(model, fam, gwState.alias, {
+        source: 'session',
+        eligible: gwReason === null,
+        cooling: gwReason === 'cooldown',
+        fallback: cfg.authMode !== 'gateway_fallback',
+      })
+    }
     if (liveInfo && isGeminiKeyAccountId(liveInfo.accountId)) {
       const key = keyPool.keys.find((k) => k.id === extractGeminiKeyId(liveInfo!.accountId) || geminiKeyAccountId(k.id) === liveInfo!.accountId)
       return buildGeminiKeySessionView(model, fam, key, {
@@ -192,18 +288,8 @@ export function resolveSessionView(services: HostServices, sessionId: string): S
 
   if (stickyId === undefined && fam !== 'unknown' && poolData !== undefined &&
       cfg.authMode === 'pool_fallback' && cfg.poolSelectionPolicy === 'manual_order') {
-    const decision = resolveWaterfallRoute({ cfg, poolData, ...(pool !== undefined ? { poolSource: pool } : {}), keyPool, family: fam, model, now })
-    if (decision.kind === 'selected' && decision.tier === 'gemini_api_key') {
-      return buildGeminiKeySessionView(model, fam, decision.key, { source: 'predicted', eligible: true, cooling: false, fallback: decision.fallback })
-    }
-    if (decision.kind === 'selected' && decision.tier === 'pool_free') {
-      const view = buildSessionView({ poolData, accounts, model, stickyAccountId: decision.account.id, now, lowQuotaCooldown: cfg.lowQuotaCooldown })
-      return { ...view, source: 'predicted', routeTier: 'pool_free', fallback: false }
-    }
-    if (decision.kind === 'selected' && decision.tier === 'pool_credits') {
-      const fb = buildSessionView({ poolData, accounts, model, stickyAccountId: decision.account.id, now, lowQuotaCooldown: cfg.lowQuotaCooldown })
-      return { ...fb, source: 'predicted', cooling: false, eligible: true, routeTier: 'pool_credits', fallback: true, creditsBalance: decision.account.aiCreditsBalance ?? null }
-    }
+    const manual = resolveWaterfallPredictionView({ cfg, pool, poolData, accounts, keyPool, gwState, gwCfg, fam, model, now, includePoolFree: true })
+    if (manual !== null) return manual
   }
 
   // Refine existing family prediction with the session's exact model without inventing one for unpinned families.
@@ -221,18 +307,16 @@ export function resolveSessionView(services: HostServices, sessionId: string): S
     poolData = { ...poolData, resolvedActiveAccountIds: resolved }
   }
 
+  if (liveInfo === undefined && cfg.authMode === 'gateway_fallback' && explainGatewayIneligibility(gwState, gwCfg, model, now) === null) {
+    return buildGatewaySessionView(model, fam === 'unknown' ? null : fam, gwState.alias, { source: 'predicted', eligible: true, cooling: false, fallback: false })
+  }
+
   const baseView = buildSessionView({ poolData, accounts, model, stickyAccountId: stickyId, now, lowQuotaCooldown: cfg.lowQuotaCooldown })
   const needsWaterfallFallback =
     baseView.accountId === null || baseView.cooling || !baseView.eligible || poolData?.resolvedActiveAccountIds?.[fam] === undefined
   if (stickyId === undefined && fam !== 'unknown' && needsWaterfallFallback && poolData !== undefined) {
-    const decision = resolveWaterfallRoute({ cfg, poolData, ...(pool !== undefined ? { poolSource: pool } : {}), keyPool, family: fam, model, now })
-    if (decision.kind === 'selected' && decision.tier === 'pool_credits') {
-      const fb = buildSessionView({ poolData, accounts, model, stickyAccountId: decision.account.id, now, lowQuotaCooldown: cfg.lowQuotaCooldown })
-      return { ...fb, source: 'predicted', cooling: false, eligible: true, routeTier: 'pool_credits', fallback: true, creditsBalance: decision.account.aiCreditsBalance ?? null }
-    }
-    if (decision.kind === 'selected' && decision.tier === 'gemini_api_key') {
-      return buildGeminiKeySessionView(model, fam, decision.key, { source: 'predicted', eligible: true, cooling: false, fallback: true })
-    }
+    const fallbackView = resolveWaterfallPredictionView({ cfg, pool, poolData, accounts, keyPool, gwState, gwCfg, fam, model, now, includePoolFree: false })
+    if (fallbackView !== null) return fallbackView
   }
-  return { ...baseView, routeTier: 'pool_free', fallback: false }
+  return { ...baseView, routeTier: 'pool_free', fallback: cfg.authMode === 'gateway_fallback' }
 }

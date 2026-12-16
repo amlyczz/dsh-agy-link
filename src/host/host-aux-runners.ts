@@ -5,6 +5,7 @@ import { existsSync } from 'node:fs'
 import { join } from 'node:path'
 import { createUserMessage, type GenerateOptions, type StreamChunk } from '@deepseek-ai/dsh-llm'
 import type { Semaphore } from '../common/semaphore.ts'
+import type { GatewayPoolLike } from '../common/gateway.ts'
 import { Err, PROVIDER_ID, type PluginConfig } from '../common/types.ts'
 import { BtwService, type BtwContextSnapshot, type BtwOneShotRequest, type BtwOneShotResult } from '../features/btw/service.ts'
 import type { TranslationRunnerRequest, TranslationRunnerResult } from '../features/translation/types.ts'
@@ -164,6 +165,7 @@ export function createBtwServiceForHost(opts: {
   bin: () => string | null
   pool: AccountPoolManager
   geminiKeys?: GeminiKeyPoolManager
+  gateway?: GatewayPoolLike
   catalog: ModelCatalog
   semaphore: Semaphore
   log: (msg: string) => void
@@ -191,6 +193,7 @@ export function createBtwServiceForHost(opts: {
       bin: opts.bin,
       pool: () => opts.pool,
       ...(opts.geminiKeys === undefined ? {} : { geminiKeys: () => opts.geminiKeys }),
+      ...(opts.gateway === undefined ? {} : { gateway: () => opts.gateway }),
       ...(opts.agyVersion === undefined ? {} : { agyVersion: opts.agyVersion }),
       ...(opts.resolveAgyVersion === undefined ? {} : { resolveAgyVersion: opts.resolveAgyVersion }),
       acquire: (sig) => opts.semaphore.acquire(sig),

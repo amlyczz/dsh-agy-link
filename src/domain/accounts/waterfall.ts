@@ -23,6 +23,10 @@ import {
   type StoredGeminiKey,
   type StoredGeminiKeyPool,
 } from '../keys/selection.ts'
+import {
+  explainGatewayIneligibility,
+  gatewayAvailableCountdown,
+} from '../gateway/selection.ts'
 import { earliestAvailableCountdown } from './countdown.ts'
 import {
   cyclicDistance,
@@ -197,6 +201,57 @@ function pickPureL1Candidate(
   return orderCandidates(data.accounts, candidates, input.family, fromId, input.now, input.authStrikes, policy)[0] ?? null
 }
 
+function virtualGatewayAccount(state?: WaterfallRouteInput['gatewayState']): ManagedAccount {
+  return {
+    id: 'llm_gateway',
+    alias: state?.alias || 'LLM Gateway',
+    dir: '',
+    enabled: true,
+    systemHome: false,
+    quotas: {},
+    cooldowns: {},
+    createdAt: 0,
+  }
+}
+
+function resolveGatewayOnlyRoute(input: WaterfallRouteInput, now: number, hints: BankedResetHint[]): WaterfallRouteDecision {
+  const reason = explainGatewayIneligibility(
+    input.gatewayState,
+    input.gatewayConfig,
+    input.model,
+    now,
+    input.avoidAccountIds,
+    input.gatewayCatalog,
+  )
+  if (reason === null) {
+    return { kind: 'selected', tier: 'llm_gateway', account: virtualGatewayAccount(input.gatewayState), fallback: false, bankedResetHints: hints }
+  }
+  const cd = gatewayAvailableCountdown(
+    input.gatewayState,
+    input.gatewayConfig,
+    input.model,
+    now,
+    input.avoidAccountIds,
+    input.gatewayCatalog,
+  )
+  return {
+    kind: 'unavailable',
+    l1Reasons: [],
+    l2Reasons: [],
+    l3Blocked: false,
+    l3SkippedIncompatibleModel: false,
+    l3Empty: true,
+    gatewayBlocked: true,
+    gatewayNotConfigured: reason === 'not-configured',
+    gatewaySkippedIncompatibleModel: reason === 'model-unsupported',
+    gatewayAuthInvalid: reason === 'auth',
+    gatewayReason: reason,
+    earliestUnblockMs: cd,
+    resetCanUnblock: reason === 'cooldown' && cd !== null && cd > 0,
+    bankedResetHints: hints,
+  }
+}
+
 function resolveKeyOnlyRoute(input: WaterfallRouteInput, now: number, hints: BankedResetHint[]): WaterfallRouteDecision {
   const keys = input.keyPool?.keys ?? []
   const compatible = isGeminiApiKeyCompatibleModel(input.model, input.keyCatalog)
@@ -280,29 +335,46 @@ function buildUnavailableDecision(
   const l2Cd = earliestCreditsAvailableCountdown(accounts, input.family, input.cfg, now, input.poolSource, input.model, input.avoidAccountIds)
   const keys = input.keyPool?.keys ?? []
   const skip = new Set(input.avoidAccountIds ?? [])
-  const l3Cd = input.cfg.authMode === 'pool_fallback' && keyCompatible ? earliestGeminiKeyAvailableCountdown(keys, now, input.avoidAccountIds) : null
+  const allowL3 = input.cfg.authMode === 'pool_fallback' || (input.cfg.authMode === 'gateway_fallback' && keys.some((k) => k.enabled))
+  const l3Cd = allowL3 && keyCompatible ? earliestGeminiKeyAvailableCountdown(keys, now, input.avoidAccountIds) : null
+  const gwActive = input.cfg.authMode === 'gateway_fallback'
+  const gwReason = gwActive
+    ? explainGatewayIneligibility(input.gatewayState, input.gatewayConfig, input.model, now, input.avoidAccountIds, input.gatewayCatalog)
+    : null
+  const gwCd = gwActive
+    ? gatewayAvailableCountdown(input.gatewayState, input.gatewayConfig, input.model, now, input.avoidAccountIds, input.gatewayCatalog)
+    : null
   const finiteWaits = [
+    ...(gwCd !== null && gwCd > 0 ? [gwCd] : []),
     ...(l1Info.canUnblock && l1Info.countdown !== null && l1Info.countdown > 0 ? [l1Info.countdown] : []),
     ...(l2Cd !== null && l2Cd > 0 ? [l2Cd] : []),
     ...(l3Cd !== null && l3Cd > 0 ? [l3Cd] : []),
   ]
-  const earliestUnblockMs = finiteWaits.length > 0 ? Math.min(...finiteWaits) : l1Info.countdown
+  const earliestUnblockMs = finiteWaits.length > 0 ? Math.min(...finiteWaits) : (gwCd ?? l1Info.countdown)
   const l3Cooling =
-    input.cfg.authMode === 'pool_fallback' &&
+    allowL3 &&
     keyCompatible &&
     l3Cd !== null &&
     l3Cd > 0 &&
     keys.some((k) => !isKeyAvoided(k, skip) && explainGeminiKeyIneligibility(k, now) === 'cooldown')
   const l2Cooling = l2Cd !== null && l2Cd > 0 && l2Reasons.some((r) => r === 'credits-cooldown')
+  const gwCooling = gwActive && gwReason === 'cooldown' && gwCd !== null && gwCd > 0
   return {
     kind: 'unavailable',
     l1Reasons: l1Info.l1Reasons,
     l2Reasons,
-    l3Blocked: input.cfg.authMode === 'pool_fallback',
-    l3SkippedIncompatibleModel: input.cfg.authMode === 'pool_fallback' && !keyCompatible,
+    l3Blocked: allowL3,
+    l3SkippedIncompatibleModel: allowL3 && !keyCompatible,
     l3Empty: keys.length === 0,
+    ...(gwActive ? {
+      gatewayBlocked: true,
+      gatewayNotConfigured: gwReason === 'not-configured',
+      gatewaySkippedIncompatibleModel: gwReason === 'model-unsupported',
+      gatewayAuthInvalid: gwReason === 'auth',
+      gatewayReason: gwReason,
+    } : {}),
     earliestUnblockMs,
-    resetCanUnblock: l1Info.canUnblock || l2Cooling || l3Cooling,
+    resetCanUnblock: gwCooling || l1Info.canUnblock || l2Cooling || l3Cooling,
     bankedResetHints: hints,
   }
 }
@@ -315,6 +387,9 @@ export function resolveWaterfallRoute(input: WaterfallRouteInput): WaterfallRout
   const now = input.now ?? Date.now()
   const accounts = input.poolData?.accounts ?? []
   const hints = collectBankedResetHints(accounts)
+  if (input.cfg.authMode === 'llm_gateway') {
+    return resolveGatewayOnlyRoute(input, now, hints)
+  }
   if (input.cfg.authMode === 'gemini_api_key') {
     return resolveKeyOnlyRoute(input, now, hints)
   }
@@ -330,6 +405,12 @@ export function resolveWaterfallRoute(input: WaterfallRouteInput): WaterfallRout
       ...(input.authStrikes !== undefined ? { authStrikes: input.authStrikes } : {}),
     })
     return picked ? { kind: 'selected', tier: 'pool_credits', account: picked, fallback: true, bankedResetHints: hints } : null
+  }
+
+  if (input.cfg.authMode === 'gateway_fallback') {
+    if (explainGatewayIneligibility(input.gatewayState, input.gatewayConfig, input.model, now, input.avoidAccountIds, input.gatewayCatalog) === null) {
+      return { kind: 'selected', tier: 'llm_gateway', account: virtualGatewayAccount(input.gatewayState), fallback: false, bankedResetHints: hints }
+    }
   }
 
   if (input.cfg.authMode === 'pool_fallback' && input.cfg.poolSelectionPolicy === 'manual_order') {
@@ -351,11 +432,18 @@ export function resolveWaterfallRoute(input: WaterfallRouteInput): WaterfallRout
         })
       : undefined)
   if (l1) {
-    return { kind: 'selected', tier: 'pool_free', account: l1, fallback: false, bankedResetHints: hints }
+    return {
+      kind: 'selected',
+      tier: 'pool_free',
+      account: l1,
+      fallback: input.cfg.authMode === 'gateway_fallback',
+      bankedResetHints: hints,
+    }
   }
 
+  const allowL3 = input.cfg.authMode === 'pool_fallback' || (input.cfg.authMode === 'gateway_fallback' && Boolean(input.keyPool?.keys.some((k) => k.enabled)))
   const tryL3 = (): WaterfallRouteDecision | null => {
-    if (input.cfg.authMode !== 'pool_fallback' || !keyCompatible || !input.keyPool) return null
+    if (!allowL3 || !keyCompatible || !input.keyPool) return null
     const picked = selectEligibleGeminiKey(input.keyPool, now, input.avoidAccountIds)
     return picked ? { kind: 'selected', tier: 'gemini_api_key', key: picked, fallback: true, bankedResetHints: hints } : null
   }

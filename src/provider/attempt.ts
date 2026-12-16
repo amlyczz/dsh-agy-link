@@ -13,6 +13,7 @@
 import { bindingWatermarks } from './prompt-binding.ts'
 import { LlmError } from '@deepseek-ai/dsh-llm'
 import type { AcpAsyncHoldTiming, BackgroundTurnObserver } from '../common/background-types.ts'
+import type { GatewayPoolLike } from '../common/gateway.ts'
 import type { AgyEvent, PluginConfig } from '../common/types.ts'
 import type { AgyGenerateOptions } from '../common/protocol.ts'
 import { createToolWatchdog, type ToolWatchdog } from './tool-watchdog.ts'
@@ -103,6 +104,7 @@ export interface AttemptRunStateDeps {
 export interface AttemptCredentialDeps {
   pool?: AccountPoolManager
   geminiKeys?: GeminiKeyPoolManager
+  gateway?: GatewayPoolLike
   /** Refresh an isolated account's token before an ACP spawn (see adapter deps). */
   ensureFreshToken?: (account: ManagedAccount) => Promise<boolean>
   /**
@@ -375,6 +377,7 @@ export function createAttemptRecorder(
     ? createLiveQuotaController({
         pool: deps.pool,
         geminiKeys: deps.geminiKeys,
+        ...(deps.gateway === undefined ? {} : { gateway: deps.gateway }),
         account,
         inputFamily: quotaCtx.family,
         activeModel: quotaCtx.activeModel,

@@ -4,7 +4,8 @@ import type { Context } from '@deepseek-ai/cordis'
 import { join } from 'node:path'
 import { dshHome, stateDir } from '../common/config.ts'
 import { PREFERRED_IMAGE_QUOTA_MODEL } from '../common/model-lineup.ts'
-import { isGeminiKeyAccountId, type ManagedAccount } from '../common/pool-types.ts'
+import { isVirtualNonOAuthAccountId, type ManagedAccount } from '../common/pool-types.ts'
+import type { GatewayPoolLike } from '../common/gateway.ts'
 import type { Semaphore } from '../common/semaphore.ts'
 import type { PluginConfig } from '../common/types.ts'
 import type { AcpSessionPool } from '../features/acp/index.ts'
@@ -148,7 +149,7 @@ export function reinstallAccountCredentialSlot(opts: {
   account: ManagedAccount
 }): boolean {
   const { account, pool, acpPool, log } = opts
-  if (isGeminiKeyAccountId(account.id)) return false
+  if (isVirtualNonOAuthAccountId(account.id)) return false
   const isPrimary = Boolean(account.systemHome || !account.dir)
   if (process.platform !== 'win32' || (!isPrimary && supportsSshIsolation(opts.version()))) return false
   const raw = isPrimary
@@ -175,6 +176,7 @@ export function createAgyAdapterForHost(opts: {
   store: SessionStore
   pool: AccountPoolManager
   geminiKeys: GeminiKeyPoolManager
+  gateway: GatewayPoolLike
   routingBus: RoutingChangeBus
   quota: QuotaService
   quotaRefresher: AccountQuotaRefresher
@@ -221,13 +223,13 @@ export function createAgyAdapterForHost(opts: {
     },
     bindBridgeRoute: (processRoute, stepRoute) => bridgeState.bridge?.bindProcessRoute(processRoute, stepRoute) ?? (() => {}),
     getAskBridge: () => (askBridgeState.server ? { url: askBridgeState.server.url, token: askBridgeState.server.token } : null),
-    getConfig, catalog, store: opts.store, pool, geminiKeys: opts.geminiKeys, routingBus: opts.routingBus, bin: opts.bin,
+    getConfig, catalog, store: opts.store, pool, geminiKeys: opts.geminiKeys, gateway: opts.gateway, routingBus: opts.routingBus, bin: opts.bin,
     acquire: (signal) => opts.semaphore.acquire(signal),
     log, runs: opts.runs,
     isMirrorToolAvailable: opts.isMirrorToolAvailable,
     getMediaBaseUrl: () => (opts.webServerPort.current ? `http://127.0.0.1:${opts.webServerPort.current}/plugins/agy-link/media` : null),
-    onAccountUsed: (accountId) => { if (!isGeminiKeyAccountId(accountId)) opts.quotaRefresher.trigger(accountId) },
-    ensureFreshToken: (acc) => isGeminiKeyAccountId(acc.id)
+    onAccountUsed: (accountId) => { if (!isVirtualNonOAuthAccountId(accountId)) opts.quotaRefresher.trigger(accountId) },
+    ensureFreshToken: (acc) => isVirtualNonOAuthAccountId(acc.id)
       ? Promise.resolve(true)
       : prepareAccountTokenForSpawn({ account: acc, quota, poolDir: pool.dir, log, respectExternalSignIn: getConfig().respectExternalSignIn }),
     refreshQuota: async () => {
@@ -289,6 +291,7 @@ export function createAuxFeatureServices(opts: {
   log: (msg: string, level?: 'info' | 'warn') => void
   pool: AccountPoolManager
   geminiKeys: GeminiKeyPoolManager
+  gateway?: GatewayPoolLike
   catalog: ModelCatalog
   semaphore: Semaphore
   store: SessionStore
@@ -334,7 +337,7 @@ export function createAuxFeatureServices(opts: {
     log,
   })
   const btw = createBtwServiceForHost({
-    cfg: getConfig, bin, pool, geminiKeys: opts.geminiKeys, catalog, semaphore: opts.semaphore, log,
+    cfg: getConfig, bin, pool, geminiKeys: opts.geminiKeys, ...(opts.gateway === undefined ? {} : { gateway: opts.gateway }), catalog, semaphore: opts.semaphore, log,
     agyVersion: opts.version, resolveAgyVersion: opts.resolveVersion,
     effortUnsupported: opts.effortUnsupported, onEffortUnsupported: opts.rememberEffortUnsupported,
     sessions: opts.sessionsSvc, activeRun: (id) => opts.adapter.activeRun(id), store: opts.store,

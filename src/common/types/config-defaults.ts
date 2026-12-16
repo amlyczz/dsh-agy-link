@@ -1,5 +1,6 @@
 // Default configuration factory for dsh-agy-link (re-exported by ./config.ts).
 import { DEFAULT_FALLBACK_MODELS, PREFERRED_CLAUDE, PREFERRED_GEMINI_HYDROGEN } from '../model-lineup.ts'
+import { defaultGatewayConfigFields } from '../gateway.ts'
 import type { PluginConfig } from './config.ts'
 
 export function defaultConfig(): PluginConfig {
@@ -85,7 +86,7 @@ export function defaultConfig(): PluginConfig {
     poolFallbackOrder: 'credits_then_key',
     poolSelectionPolicy: 'expiry_first',
     credentialOrder: [],
-    geminiBaseUrl: '',
+    geminiBaseUrl: '', ...defaultGatewayConfigFields(),
     proxyUrl: '',
     cloudCodeUrl: '',
     suppressAgyAutoUpdate: process.platform === 'win32',

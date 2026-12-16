@@ -5,7 +5,13 @@
 // adapter, quota, oneshot, discovery, pool-auth, cli. They drifted.
 import { createHash } from 'node:crypto'
 import { homedir } from 'node:os'
-import { isGeminiKeyAccountId, GEMINI_KEY_ACCOUNT_ID } from '../../common/routing-types.ts'
+import {
+  applyGatewayEnv,
+  resolveGatewayConfig,
+  stripGatewayEnv,
+  type ResolvedGatewayConfig,
+} from '../../common/gateway.ts'
+import { isGatewayAccountId, isGeminiKeyAccountId, GEMINI_KEY_ACCOUNT_ID } from '../../common/routing-types.ts'
 import type { PluginConfig } from '../../common/types.ts'
 import { ensureLoopbackNoProxy, foldProxyEnvCase, isolatedHomeEnv, proxyEnvFor } from '../agy/env.ts'
 import { detectSystemProxy } from './system-proxy.ts'
@@ -18,6 +24,7 @@ export interface GeminiKeyCredentials {
 
 let geminiApiKeyReader: (() => string) | null = null
 let geminiKeyCredentialsReader: ((accountId?: string) => GeminiKeyCredentials | null) | null = null
+let gatewayCredentialsReader: ((cfg?: PluginConfig, base?: NodeJS.ProcessEnv) => ResolvedGatewayConfig | null) | null = null
 
 /** Register the host secret-store reader for `authMode === 'gemini_api_key'`. */
 export function setGeminiApiKeyReader(reader: (() => string) | null): void {
@@ -29,6 +36,21 @@ export function setGeminiKeyCredentialsReader(
   reader: ((accountId?: string) => GeminiKeyCredentials | null) | null,
 ): void {
   geminiKeyCredentialsReader = reader
+}
+
+/** Register the host gateway config+secret reader for `llm_gateway` / `gateway_fallback`. */
+export function setGatewayCredentialsReader(
+  reader: ((cfg?: PluginConfig, base?: NodeJS.ProcessEnv) => ResolvedGatewayConfig | null) | null,
+): void {
+  gatewayCredentialsReader = reader
+}
+
+/** Non-secret fingerprint used as ACP `settingsTag` so gateway edits spawn a fresh process. */
+export function readGatewayFingerprint(cfg?: PluginConfig, base?: NodeJS.ProcessEnv): string | undefined {
+  const gw = gatewayCredentialsReader?.(cfg, base) ?? resolveGatewayConfig(cfg, '', base ?? process.env)
+  if (!gw.configured) return undefined
+  const payload = `${gw.url}|${gw.apiKey}|${gw.wireProtocol}|${gw.models}|${gw.proxyUrl}|${JSON.stringify(gw.extraEnv)}`
+  return createHash('sha256').update(payload).digest('hex').slice(0, 8)
 }
 
 /** Non-secret fingerprint used as ACP `settingsTag` so key/baseUrl/proxy edits spawn a fresh process. */
@@ -101,6 +123,12 @@ export interface BuildAgyEnvWithProxyInput {
   geminiApiKey?: string
   /** Optional `GOOGLE_GEMINI_BASE_URL` endpoint override. */
   geminiBaseUrl?: string
+  /** Resolved LLM Gateway config when spawning in gateway mode. */
+  gateway?: ResolvedGatewayConfig | null
+  /** Strip `AGY_LLM_GATEWAY_*` (default true unless `gateway` is supplied). */
+  stripGateway?: boolean
+  /** Gateway URL used to detect & clear a matching inherited `CLOUD_CODE_URL` on OAuth runs. */
+  gatewayUrlForCloudCodeStrip?: string
 }
 
 /** Same assembly when the caller already resolved the proxy (quota/oneshot). */
@@ -112,13 +140,26 @@ export function buildAgyEnvWithProxy(input: BuildAgyEnvWithProxyInput): NodeJS.P
   }
   const compact = input.autoCompactOverride?.trim()
   if (compact !== undefined && compact !== '') env.AGY_CLI_AUTO_COMPACT_OVERRIDE = compact
-  const apiKey = input.geminiApiKey?.trim()
-  if (apiKey !== undefined && apiKey !== '') {
-    env.GEMINI_API_KEY = apiKey
+  if (input.gateway?.configured) {
+    applyGatewayEnv(env, input.gateway)
+    delete env.GEMINI_API_KEY
     delete env.GOOGLE_API_KEY
-    const baseUrl = input.geminiBaseUrl?.trim()
-    if (baseUrl !== undefined && baseUrl !== '') env.GOOGLE_GEMINI_BASE_URL = baseUrl
-    else delete env.GOOGLE_GEMINI_BASE_URL
+    delete env.GOOGLE_GEMINI_BASE_URL
+  } else {
+    if (input.stripGateway !== false) {
+      stripGatewayEnv(env, {
+        ...(input.gatewayUrlForCloudCodeStrip ? { gatewayUrl: input.gatewayUrlForCloudCodeStrip } : {}),
+        ...(input.cloudCodeUrl ? { explicitCloudCodeUrl: input.cloudCodeUrl } : {}),
+      })
+    }
+    const apiKey = input.geminiApiKey?.trim()
+    if (apiKey !== undefined && apiKey !== '') {
+      env.GEMINI_API_KEY = apiKey
+      delete env.GOOGLE_API_KEY
+      const baseUrl = input.geminiBaseUrl?.trim()
+      if (baseUrl !== undefined && baseUrl !== '') env.GOOGLE_GEMINI_BASE_URL = baseUrl
+      else delete env.GOOGLE_GEMINI_BASE_URL
+    }
   }
   // Applied before the proxy vars so it composes with `proxyUrl`. `agy` reads
   // this as `Overriding CloudCodeServerURL`; it is the only wire-level seam.
@@ -139,18 +180,27 @@ export function buildAgyEnvWithProxy(input: BuildAgyEnvWithProxyInput): NodeJS.P
 }
 
 export function buildAgyEnv(input: BuildAgyEnvInput): NodeJS.ProcessEnv {
-  const isKeyAcc = isGeminiKeyAccountId(input.account?.id)
-  const useKey = isKeyAcc || (input.account === undefined && input.cfg.authMode === 'gemini_api_key')
+  const isGatewayAcc = isGatewayAccountId(input.account?.id)
+  const useGateway = isGatewayAcc || (input.account === undefined && input.cfg.authMode === 'llm_gateway')
+  const gatewayCfg = gatewayCredentialsReader?.(input.cfg, input.base) ?? resolveGatewayConfig(input.cfg, '', input.base ?? process.env)
+  const isKeyAcc = !useGateway && isGeminiKeyAccountId(input.account?.id)
+  const useKey = !useGateway && (isKeyAcc || (input.account === undefined && input.cfg.authMode === 'gemini_api_key'))
   const creds = useKey ? geminiKeyCredentialsReader?.(input.account?.id) : null
   const apiKey = useKey
     ? (input.geminiApiKey ?? creds?.apiKey ?? geminiApiKeyReader?.() ?? '').trim()
     : ''
   const geminiBaseUrl = (creds?.baseUrl ?? '').trim() || input.cfg.geminiBaseUrl
+  const proxy = useGateway
+    ? ((gatewayCfg.proxyUrl || input.account?.proxyUrl || '').trim() || undefined)
+    : resolveProxy(input.account, input.cfg)
   const env = buildAgyEnvWithProxy({
     ...(input.account === undefined ? {} : { account: input.account }),
-    proxy: resolveProxy(input.account, input.cfg),
+    ...(proxy !== undefined ? { proxy } : {}),
     cloudCodeUrl: input.cfg.cloudCodeUrl,
     autoCompactOverride: input.cfg.autoCompactOverride,
+    ...(useGateway
+      ? { gateway: gatewayCfg }
+      : { stripGateway: true, ...(gatewayCfg.url !== '' ? { gatewayUrlForCloudCodeStrip: gatewayCfg.url } : {}) }),
     ...(apiKey !== '' ? { geminiApiKey: apiKey, geminiBaseUrl } : {}),
     ...(input.base === undefined ? {} : { base: input.base }),
     ...(input.sessionId === undefined ? {} : { sessionId: input.sessionId }),

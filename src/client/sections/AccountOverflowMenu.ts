@@ -7,7 +7,7 @@ import { win } from '../api.ts';
 import type { Translator } from '../hooks/useTranslation.ts';
 import { h, useEffect, useRef, useState } from '../react.ts';
 import { Button } from '../ui/Button.ts';
-import type { GeminiKeySavePayload } from '../../common/routing-types.ts';
+import type { GeminiKeySavePayload, LlmGatewaySavePayload } from '../../common/routing-types.ts';
 import { registerEscapeHandler } from '../ui/Modal.ts';
 
 export interface AccountsPanelHandlers {
@@ -26,6 +26,7 @@ export interface AccountsPanelHandlers {
 	setAccountCreditsOverride?: (id: string, useG1Credits: boolean | null) => Promise<void>;
 	refreshAccountCredits?: (id: string) => Promise<void>;
 	saveGeminiKey?: (payload: GeminiKeySavePayload) => Promise<unknown>;
+	saveGateway?: (payload: LlmGatewaySavePayload) => Promise<unknown>;
 }
 
 export interface AccountOverflowMenuProps {

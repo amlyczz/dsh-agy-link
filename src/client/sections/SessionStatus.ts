@@ -162,35 +162,48 @@ function HeaderBadge({ hostId, sessionId, t }: { hostId: string; sessionId: stri
 	const activeAcc = readout.account;
 	const activeAuthRequired = activeAcc ? isAccountCriticalAuth(activeAcc) : false;
 	const health = resolveConsoleHealth(status, now);
-	const tier = readout.routeTier ?? (status?.authMode === 'gemini_api_key' ? 'gemini_api_key' : 'pool_free');
+	const tier = readout.routeTier
+		?? (status?.authMode === 'llm_gateway'
+			? 'llm_gateway'
+			: status?.authMode === 'gemini_api_key'
+				? 'gemini_api_key'
+				: 'pool_free');
+	const isGatewayTier = tier === 'llm_gateway';
 	const isKeyTier = tier === 'gemini_api_key';
 	const isCreditsTier = tier === 'pool_credits';
+	const isVirtualTier = isGatewayTier || isKeyTier;
 	const isGeminiKey = status?.authMode === 'gemini_api_key' || isKeyTier;
 	const color = status === null ? '#64748b' : status.dormantReason ? '#f59e0b' : activeAuthRequired ? '#ef4444' : readout.cooling ? '#f59e0b' : health.color;
 
-	const displayAlias = isKeyTier
-		? (readout.alias || 'Gemini Key')
-		: accountDisplayAlias(t as unknown as AliasTranslator, activeAcc, activeAcc ? accounts.indexOf(activeAcc) : -1);
-	const activePct = (isKeyTier || isCreditsTier) ? null : readout.percent;
+	const displayAlias = isGatewayTier
+		? (readout.alias || status?.llmGateway?.alias || 'LLM Gateway')
+		: isKeyTier
+			? (readout.alias || 'Gemini Key')
+			: accountDisplayAlias(t as unknown as AliasTranslator, activeAcc, activeAcc ? accounts.indexOf(activeAcc) : -1);
+	const activePct = (isVirtualTier || isCreditsTier) ? null : readout.percent;
 	const tierPillText = isCreditsTier
 		? (typeof readout.creditsBalance === 'number' ? `${t('status.tierCredits')} ${readout.creditsBalance}` : t('status.tierCredits'))
-		: (isKeyTier && readout.fallback === true ? t('status.tierKeyFallback') : null);
+		: isGatewayTier
+			? t('status.tierGateway')
+			: (tier === 'pool_free' && status?.authMode === 'gateway_fallback' && readout.fallback === true)
+				? t('status.tierGoogleFallback')
+				: (isKeyTier && readout.fallback === true ? t('status.tierKeyFallback') : null);
 	// A percentage is only printed when it comes from the family in use (or,
 	// with no session context, from an eligible google account).
 	const showPct = activePct !== null && (view !== null || readout.eligible);
 	const inUseLabel = readout.source === 'predicted' ? t('account.predictedInUse') : t('status.inUse');
 	const windowLabel = readout.window === 'weekly' ? t('quota.weekly') : readout.window === 'five-hour' ? t('quota.fiveHour') : '';
-	const detail = isKeyTier && readout.eligible
+	const detail = isVirtualTier && readout.eligible
 		? ` · ${displayAlias}${tierPillText ? ` (${tierPillText})` : ''}${readout.model ? ` · ${t('header.model')}: ${readout.model}` : ''}`
-		: !isGeminiKey && activeAcc !== undefined && readout.eligible
+		: !isVirtualTier && !isGeminiKey && activeAcc !== undefined && readout.eligible
 			? ` · ${inUseLabel}: ${displayAlias}${activeAcc.email ? ` (${activeAcc.email})` : ''}${tierPillText ? ` · ${tierPillText}` : ''}${showPct ? ` · ${windowLabel} ${activePct}%` : ''}${readout.stale ? ` · ${t('header.quotaStale')}` : ''}${readout.model ? ` · ${t('header.model')}: ${readout.model}` : ''}`
-			: !isGeminiKey && readout.family !== null && readout.accountId === null
+			: !isVirtualTier && !isGeminiKey && readout.family !== null && readout.accountId === null
 				? ` · ${t('header.familyNoAccount', { family: FAMILY_LABEL[readout.family] ?? readout.family })}`
 				: '';
 	const keyCount = status?.geminiKeyPool?.keys.length ?? (status?.geminiApiKey?.configured ? 1 : 0);
 	const badgeTitle = status === null
 		? t('header.badgeLoading')
-		: `${t('header.badgeTitle', { count: isKeyTier ? keyCount : accounts.length })}${detail}`;
+		: `${t('header.badgeTitle', { count: isGatewayTier ? 1 : isKeyTier ? keyCount : accounts.length })}${detail}`;
 	const buttonLabel = status === null
 		? 'AGY'
 		: displayAlias ? `AGY · ${displayAlias}` : `AGY (${accounts.length})`;

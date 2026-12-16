@@ -2,7 +2,7 @@
 
 import type { UpstreamRefusalKind } from './upstream-refusal.ts'
 import { EFFORT_SUFFIX_RE } from './reasoning.ts'
-export { GEMINI_KEY_ACCOUNT_ID, GEMINI_KEY_ACCOUNT_PREFIX, extractGeminiKeyId, geminiKeyAccountId, isGeminiKeyAccountId, type RouteTier } from './routing-types.ts'
+export { GEMINI_KEY_ACCOUNT_ID, GEMINI_KEY_ACCOUNT_PREFIX, LLM_GATEWAY_ACCOUNT_ID, extractGeminiKeyId, geminiKeyAccountId, isGatewayAccountId, isGeminiKeyAccountId, isVirtualNonOAuthAccountId, type RouteTier } from './routing-types.ts'
 
 export type ModelFamily = 'google' | 'argon' | 'anthropic' | 'openai' | 'unknown'
 

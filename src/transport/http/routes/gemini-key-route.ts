@@ -1,5 +1,6 @@
 // HTTP handler for POST /plugins/agy-link/config/gemini-key supporting both
 // legacy single-key updates and multi-key pool management without exposing secrets.
+import { asAuthMode } from '../../../common/config-coercers.ts'
 import { GEMINI_KEY_ACCOUNT_ID, geminiKeyAccountId } from '../../../common/pool-types.ts'
 import { syncUnifiedOrderForSubset } from '../../../common/credential-order.ts'
 import { maskHttpUrl, maskProxyUrl, validateHttpBaseUrl, validateProxyUrl } from '../../../common/proxy-validate.ts'
@@ -27,13 +28,8 @@ function validateUrlField(label: string, val: unknown): string | null {
 }
 
 function validateKeyFields(body: Record<string, unknown>): string | null {
-  if (
-    body.authMode !== undefined &&
-    body.authMode !== 'google_pool' &&
-    body.authMode !== 'pool_fallback' &&
-    body.authMode !== 'gemini_api_key'
-  ) {
-    return 'authMode must be google_pool, pool_fallback, or gemini_api_key'
+  if (body.authMode !== undefined && asAuthMode(body.authMode) === undefined) {
+    return 'authMode must be google_pool, pool_fallback, gemini_api_key, llm_gateway, or gateway_fallback'
   }
   const baseErr = validateUrlField('baseUrl', body.baseUrl)
   if (baseErr !== null) return baseErr
@@ -135,10 +131,11 @@ function applyLegacyUpdate(services: HostServices, body: Record<string, unknown>
     setOverride('geminiBaseUrl', clean)
     onConfigWritten?.('geminiBaseUrl', clean)
   }
-  if (body.authMode === 'google_pool' || body.authMode === 'pool_fallback' || body.authMode === 'gemini_api_key') {
-    if (body.authMode === 'gemini_api_key' || body.authMode === 'pool_fallback') ensureGeminiKeyHome()
-    setOverride('authMode', body.authMode)
-    onConfigWritten?.('authMode', body.authMode)
+  const nextAuthMode = asAuthMode(body.authMode)
+  if (nextAuthMode !== undefined) {
+    if (nextAuthMode === 'gemini_api_key' || nextAuthMode === 'pool_fallback') ensureGeminiKeyHome()
+    setOverride('authMode', nextAuthMode)
+    onConfigWritten?.('authMode', nextAuthMode)
   }
 }
 

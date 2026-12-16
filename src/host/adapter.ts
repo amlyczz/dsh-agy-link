@@ -135,10 +135,13 @@ export class AgyAdapter extends LlmAdapter {
    */
   private sharesSingleEgress(): boolean {
     const cfg = this.deps.getConfig()
+    const gwCfg = this.deps.gateway?.resolveConfig(cfg)
+    const gwState = this.deps.gateway?.getState()
     return routingPoolSharesSingleEgress({
       authMode: cfg.authMode,
       accounts: this.deps.pool?.getAccounts() ?? [],
       ...(this.deps.geminiKeys ? { keys: this.deps.geminiKeys.getPool().keys } : {}),
+      ...(gwCfg?.configured ? { gateway: { enabled: gwState?.enabled ?? true, url: gwCfg.url, proxyUrl: gwCfg.proxyUrl } } : {}),
       globalProxy: (cfg.proxyUrl ?? '').trim() || (detectSystemProxy() ?? ''),
       geminiBaseUrl: cfg.geminiBaseUrl,
     })
@@ -154,14 +157,14 @@ export class AgyAdapter extends LlmAdapter {
 
   private claimFailover(sessionKey: string, code: string | undefined): boolean {
     return this.failover.claim(sessionKey, code, {
-      enabledAccounts: () => countRoutingSlots(this.deps.pool, this.deps.geminiKeys, this.deps.getConfig()),
+      enabledAccounts: () => countRoutingSlots(this.deps.pool, this.deps.geminiKeys, this.deps.getConfig(), this.deps.gateway),
       sharesSingleEgress: () => this.sharesSingleEgress(),
     })
   }
 
   /** Retry policy: fail fast on auth/abort, retry transient/account-scoped failures. */
   override providerRetryPolicy(_provider: string) {
-    return providerRetryPolicyFor(this.deps.pool, this.deps.geminiKeys, this.deps.getConfig())
+    return providerRetryPolicyFor(this.deps.pool, this.deps.geminiKeys, this.deps.getConfig(), this.deps.gateway)
   }
 
   override providerInfo(_provider: string): LlmProviderInfo {
@@ -173,6 +176,7 @@ export class AgyAdapter extends LlmAdapter {
       catalog: this.deps.catalog,
       pool: this.deps.pool,
       ...(this.deps.geminiKeys === undefined ? {} : { geminiKeys: this.deps.geminiKeys }),
+      ...(this.deps.gateway === undefined ? {} : { gateway: this.deps.gateway }),
       getConfig: () => this.deps.getConfig(),
       isEffortUnsupported: (model: string) => this.isEffortUnsupported(model),
       warnOnce: (key: string, msg: string) => this.warnOnce(key, msg),
@@ -238,6 +242,7 @@ export class AgyAdapter extends LlmAdapter {
       catalogAdvertisesEffort: (model) => this.deps.catalog.advertisedEfforts(model).length > 0,
       pool: this.deps.pool,
       ...(this.deps.geminiKeys === undefined ? {} : { geminiKeys: this.deps.geminiKeys }),
+      ...(this.deps.gateway === undefined ? {} : { gateway: this.deps.gateway }),
       getConfig: () => this.deps.getConfig(),
       defaultModel: () => this.deps.getConfig().defaultModel,
     }, effective)

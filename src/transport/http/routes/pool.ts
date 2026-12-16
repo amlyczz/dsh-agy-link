@@ -422,7 +422,7 @@ function handlePoolWarmup(services: HostServices, req: unknown, res: unknown): v
 }
 
 function handlePoolClearCooldown(services: HostServices, req: unknown, res: unknown): void {
-  const { pool, notifyPicker } = services
+  const { pool, gateway, notifyPicker } = services
       runRoute(res, async () => {
         if (methodOf(req) !== 'POST') {
           sendJson(res as RawRes, 405, { error: 'POST only' })
@@ -431,7 +431,12 @@ function handlePoolClearCooldown(services: HostServices, req: unknown, res: unkn
         const body = await readBody(req)
         const id = typeof body.id === 'string' ? body.id : undefined
         const family = typeof body.family === 'string' ? body.family : undefined
-        pool.clearCooldown(id, family as never, true)
+        if (id === 'llm_gateway') {
+          gateway?.clearCooldown()
+        } else {
+          pool.clearCooldown(id, family as never, true)
+          if (!id && !family) gateway?.clearCooldown()
+        }
         notifyPicker()
         sendJson(res as RawRes, 200, { ok: true, pool: safePoolSnapshot(pool) })
       })

@@ -150,16 +150,16 @@ export interface EgressKeyEntry {
  * (distinguishing keys by both resolved proxy and upstream `baseUrl`).
  */
 export function routingPoolSharesSingleEgress(opts: {
-  authMode: 'google_pool' | 'pool_fallback' | 'gemini_api_key'
+  authMode: 'google_pool' | 'pool_fallback' | 'gemini_api_key' | 'llm_gateway' | 'gateway_fallback'
   accounts: readonly EgressAccount[]
   keys?: readonly EgressKeyEntry[]
+  gateway?: { enabled?: boolean; url?: string; proxyUrl?: string }
   globalProxy?: string
   geminiBaseUrl?: string
 }): boolean {
   const fallback = (opts.globalProxy ?? '').trim()
-  if (opts.authMode === 'google_pool' || !opts.keys || opts.keys.length === 0) {
-    return opts.authMode === 'gemini_api_key' ? true : accountsShareSingleEgress(opts.accounts, fallback)
-  }
+  if (opts.authMode === 'llm_gateway') return true
+  if (opts.authMode === 'google_pool') return accountsShareSingleEgress(opts.accounts, fallback)
   const egresses = new Set<string>()
   if (opts.authMode !== 'gemini_api_key') {
     for (const acc of opts.accounts) {
@@ -168,8 +168,12 @@ export function routingPoolSharesSingleEgress(opts: {
       if (egresses.size > 1) return false
     }
   }
+  if ((opts.authMode === 'gateway_fallback' || opts.authMode === 'pool_fallback') && opts.gateway?.enabled !== false && (opts.gateway?.url ?? '').trim() !== '') {
+    egresses.add(`gateway|${(opts.gateway?.proxyUrl ?? '').trim() || fallback}|${(opts.gateway?.url ?? '').trim()}`)
+    if (egresses.size > 1) return false
+  }
   const globalBase = (opts.geminiBaseUrl ?? '').trim()
-  for (const k of opts.keys) {
+  for (const k of opts.keys ?? []) {
     if (k.enabled === false) continue
     const proxy = (k.proxyUrl ?? '').trim() || fallback
     const base = (k.baseUrl ?? '').trim() || globalBase

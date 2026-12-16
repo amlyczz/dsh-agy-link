@@ -1,8 +1,9 @@
 import { isEffortId } from '../../../common/reasoning.ts'
-import { validateHttpBaseUrl } from '../../../common/proxy-validate.ts'
+import { maskHttpUrl, maskProxyUrl, validateHttpBaseUrl, validateProxyUrl } from '../../../common/proxy-validate.ts'
 import { MIN_WARMUP_INTERVAL_HOURS } from '../../../common/timeouts.ts'
 import type { HostServices } from '../../../host/services.ts'
 import { runRoute, sendJson, readBody, methodOf, type RawRes, type RouteRegistrar } from '../respond.ts'
+import { handleGatewayConfig } from './gateway-route.ts'
 import { handleGeminiKeyConfig } from './gemini-key-route.ts'
 
 const PERMISSION_MODES = new Set(['skip', 'auto', 'plan', 'accept-edits'])
@@ -24,6 +25,7 @@ const STRING_KEYS = new Set([
   'orchestratorPlannerModel', 'orchestratorExecutorModel',
   'translateModel', 'translateTargetLanguage',
   'imageModel', 'imageOutputDir', 'btwModel', 'printTimeout', 'cloudCodeUrl', 'mcpEagerTools',
+  'gatewayWireProtocol', 'gatewayModels',
 ])
 
 const EFFORT_KEYS = new Set([
@@ -84,9 +86,9 @@ export function validateConfigValue(key: string, value: unknown): string | null 
       : 'permissionMode must be skip, auto, plan, or accept-edits'
   }
   if (key === 'authMode') {
-    return value === 'google_pool' || value === 'pool_fallback' || value === 'gemini_api_key'
+    return value === 'google_pool' || value === 'pool_fallback' || value === 'gemini_api_key' || value === 'llm_gateway' || value === 'gateway_fallback'
       ? null
-      : 'authMode must be google_pool, pool_fallback, or gemini_api_key'
+      : 'authMode must be google_pool, pool_fallback, gemini_api_key, llm_gateway, or gateway_fallback'
   }
   if (key === 'poolFallbackOrder') {
     return value === 'credits_then_key' || value === 'key_then_credits'
@@ -110,6 +112,14 @@ export function validateConfigValue(key: string, value: unknown): string | null 
   if (key === 'geminiBaseUrl') {
     if (typeof value !== 'string') return 'geminiBaseUrl must be a string'
     return validateHttpBaseUrl(value, 'geminiBaseUrl')
+  }
+  if (key === 'gatewayUrl') {
+    if (typeof value !== 'string') return 'gatewayUrl must be a string'
+    return validateHttpBaseUrl(value, 'gatewayUrl')
+  }
+  if (key === 'gatewayProxyUrl') {
+    if (typeof value !== 'string') return 'gatewayProxyUrl must be a string'
+    return validateProxyUrl(value)
   }
   if (key === 'mcpBridgeScope') return value === 'all' || value === 'host-only' ? null : 'mcpBridgeScope must be all or host-only'
   if (key === 'mcpConfigScope') return value === 'global' || value === 'workspace' || value === 'both' || value === 'acp' ? null : 'mcpConfigScope must be global, workspace, both, or acp'
@@ -169,6 +179,7 @@ function handleConfig(services: HostServices, req: unknown, res: unknown): void 
           'quotaPollIntervalMs', 'promptMaxBytes', 'builtInMediaPreviewOnly', 'enhanceMediaLinks', 'scheduleReleaseSeconds', 'reapStrayAcp',
           'printTimeout', 'printTimeoutMs', 'agyIdleKillMs', 'agyReaper', 'cloudCodeUrl',
           'autoCompactOverride', 'useG1Credits', 'lowQuotaCooldown', 'authMode', 'poolFallbackOrder', 'poolSelectionPolicy', 'credentialOrder', 'geminiBaseUrl',
+          'gatewayUrl', 'gatewayWireProtocol', 'gatewayModels', 'gatewayProxyUrl',
         ]
         if (!allowed.includes(key)) {
           sendJson(res as RawRes, 400, { error: 'key not settable' })
@@ -179,8 +190,22 @@ function handleConfig(services: HostServices, req: unknown, res: unknown): void 
           sendJson(res as RawRes, 400, { error: validationError })
           return
         }
-        setOverride(key, body.value)
-        onConfigWritten(key, body.value)
+        const curCfg = services.getConfig()
+        const resolvedGw = (key === 'gatewayUrl' || key === 'gatewayProxyUrl') && services.gateway
+          ? services.gateway.resolveConfig(curCfg)
+          : undefined
+        const preserveMaskedUrl = key === 'gatewayUrl' && typeof body.value === 'string' && resolvedGw?.url
+          ? body.value.trim() === (maskHttpUrl(resolvedGw.url) ?? '')
+          : key === 'gatewayProxyUrl' && typeof body.value === 'string' && resolvedGw?.proxyUrl
+            ? body.value.trim() === (maskProxyUrl(resolvedGw.proxyUrl) ?? '')
+            : false
+        if (!preserveMaskedUrl) {
+          setOverride(key, body.value)
+          onConfigWritten(key, body.value)
+          if ((key === 'gatewayUrl' || key === 'gatewayWireProtocol' || key === 'gatewayModels') && services.gateway) {
+            services.gateway.onEndpointConfigChanged(services.gateway.resolveConfig(services.getConfig()).url)
+          }
+        }
         // Keys that affect the model/effort catalog or scheduler status shown in DSH
         // must invalidate the host snapshot immediately so changes take effect without restart.
         if (
@@ -192,11 +217,18 @@ function handleConfig(services: HostServices, req: unknown, res: unknown): void 
         ) {
           notifyPicker()
         }
-        sendJson(res as RawRes, 200, { ok: true, key, value: body.value })
+        const echoedValue =
+          key === 'gatewayUrl' && typeof body.value === 'string'
+            ? (maskHttpUrl(body.value) ?? body.value)
+            : key === 'gatewayProxyUrl' && typeof body.value === 'string'
+              ? (maskProxyUrl(body.value) ?? body.value)
+              : body.value
+        sendJson(res as RawRes, 200, { ok: true, key, value: echoedValue })
       })
 }
 
 export function register(reg: RouteRegistrar, services: HostServices): void {
   reg({ kind: 'exact', path: '/plugins/agy-link/config', handler: (req, res) => handleConfig(services, req, res) })
   reg({ kind: 'exact', path: '/plugins/agy-link/config/gemini-key', handler: (req, res) => handleGeminiKeyConfig(services, req, res) })
+  reg({ kind: 'exact', path: '/plugins/agy-link/config/gateway', handler: (req, res) => handleGatewayConfig(services, req, res) })
 }

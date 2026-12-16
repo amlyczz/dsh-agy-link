@@ -13,6 +13,7 @@ import {
   isTransportFailure,
   looksLikeAuthFailure,
   looksLikeEligibilityFailure,
+  looksLikeGatewayAuthError,
   looksLikeHardRateLimit,
   looksLikeNetworkError,
   isModelScopedQuotaFailure,
@@ -23,6 +24,7 @@ import {
   looksLikePrepaidBalanceEmpty,
   type PluginConfig,
 } from '../common/types.ts'
+import type { GatewayPoolLike } from '../common/gateway.ts'
 import { modelFamilyOf, type ManagedAccount, type ModelFamily, type RouteTier } from '../common/pool-types.ts'
 import { parseModelNotRecognized } from '../provider/effort-policy.ts'
 import type { AccountPoolManager } from './pool.ts'
@@ -192,6 +194,7 @@ export function settleOneShotAttemptFailure(opts: {
   cfg: PluginConfig
   pool?: AccountPoolManager
   geminiKeys?: GeminiKeyPoolManager
+  gateway?: GatewayPoolLike
   account?: ManagedAccount
   routeTier: RouteTier
   family: ModelFamily
@@ -207,7 +210,7 @@ export function settleOneShotAttemptFailure(opts: {
   sawAuthFailure: boolean
   effortRefusedModel: string | null
 }): SingleOneShotAttemptOutcome | null {
-  const { cfg, pool, geminiKeys, account, routeTier, family, model, canRetry, conversationId, durationMs, rawErr, resultText, resultOk, resultError, text, sawAuthFailure, effortRefusedModel } = opts
+  const { cfg, pool, geminiKeys, gateway, account, routeTier, family, model, canRetry, conversationId, durationMs, rawErr, resultText, resultOk, resultError, text, sawAuthFailure, effortRefusedModel } = opts
   const accountTag = account ? { accountId: account.id } : {}
   const facts = {
     rawErr,
@@ -217,6 +220,40 @@ export function settleOneShotAttemptFailure(opts: {
     text,
     sawAuthFailure,
     effortRefusedModel,
+  }
+  if (routeTier === 'llm_gateway') {
+    const f = settleRunFailure(undefined, undefined, family, model, facts)
+    if (f?.kind === 'effort') return { kind: 'effort-refused', refusedModel: f.refusedModel, durationMs }
+    const gwAuthBad = !looksLikeNetworkError(rawErr) && (
+      looksLikeGatewayAuthError(rawErr)
+      || sawAuthFailure
+      || (resultOk === false && looksLikeGatewayAuthError(resultText))
+    )
+    if (gwAuthBad) {
+      const msg = rawErr || 'LLM Gateway authentication failed'
+      gateway?.markAuthInvalid(msg)
+      return canRetry
+        ? { kind: 'retry', error: msg, durationMs }
+        : { kind: 'done', result: { ok: false, text: '', conversationId, ...accountTag, error: msg, durationMs } }
+    }
+    const unrecog = parseModelNotRecognized(rawErr)
+    if (unrecog !== null || /model_not_found|no available channel for model/i.test(rawErr)) {
+      gateway?.recordModelUnsupported(unrecog ?? model ?? '')
+      return canRetry
+        ? { kind: 'retry', error: rawErr || 'Model unsupported on gateway', durationMs }
+        : { kind: 'done', result: { ok: false, text: '', conversationId, ...accountTag, error: rawErr || 'Model unsupported on gateway', durationMs } }
+    }
+    if (!f) return null
+    if (f.kind === 'transient') return { kind: 'transient-retry', error: f.error, durationMs }
+    if (f.kind === 'quota' || looksLikePrepaidBalanceEmpty(rawErr)) {
+      const resetMs = parseResetDurationMs(rawErr)
+      const resetIso = resetMs && resetMs > 0 ? new Date(Date.now() + resetMs).toISOString() : undefined
+      gateway?.recordFailure(f.error || rawErr, resetIso)
+      return canRetry
+        ? { kind: 'retry', error: f.error, durationMs }
+        : { kind: 'done', result: { ok: false, text: '', conversationId, ...accountTag, error: f.error, durationMs } }
+    }
+    return { kind: 'done', result: { ok: false, text: '', conversationId, ...accountTag, error: f.error, durationMs } }
   }
   if (routeTier === 'gemini_api_key') {
     const f = settleRunFailure(undefined, undefined, family, model, facts)

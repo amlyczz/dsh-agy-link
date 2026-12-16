@@ -23,7 +23,7 @@ import {
   type AgyEvent,
   type PluginConfig,
 } from '../common/types.ts'
-import { isGeminiKeyAccountId } from '../common/pool-types.ts'
+import { isVirtualNonOAuthAccountId } from '../common/pool-types.ts'
 import type { LiveQuotaFailoverState } from './quota-failover.ts'
 import { readAgyRunLogText, type AgyLogSnapshot } from '../host/agy-log.ts'
 import { IDLE_GRACE_NO_REPLY_NOTICE, recoverFinalReply } from './idle-grace-reply.ts'
@@ -107,7 +107,7 @@ async function acquireSlotLease(
   // fake IO and still exercise the handoff directly.
   if (process.env.NODE_TEST_CONTEXT !== undefined) return undefined
   const { cfg, account, signal } = input
-  if (isGeminiKeyAccountId(account?.id)) return undefined
+  if (isVirtualNonOAuthAccountId(account?.id)) return undefined
   // On agy >= 1.5, isolated accounts pass SSH_CONNECTION so agy bypasses the
   // shared Windows Credential Manager completely — lock-free multi-account concurrency!
   if (process.platform === 'win32' && account?.dir && !account.systemHome) {
@@ -319,8 +319,9 @@ function classifyRun(input: {
   runLogHome: string
   runLogsBefore: AgyLogSnapshot
   quotaFailover: LiveQuotaFailoverState | null
+  routeTier?: AttemptInput['routeTier']
 }): { failure: AttemptFailure | null; rawErrText: string; runLogText: string; silentTimeout: boolean } {
-  const { cfg, outcome, parser, rec, runLogHome, runLogsBefore, quotaFailover } = input
+  const { cfg, outcome, parser, rec, runLogHome, runLogsBefore, quotaFailover, routeTier } = input
   // A result envelope the mapper will finish on: ok, or an error that still
   // carries a usable response (excluding terminal TOS_VIOLATION and hard quota
   // refusals, which must enter classifyFailure to cool down & rotate).
@@ -386,6 +387,7 @@ function classifyRun(input: {
     isRateLimit,
     silentTimeout,
     ...(failureBanner !== undefined ? { failureBanner } : {}),
+    ...(routeTier !== undefined ? { routeTier } : {}),
   })
   if (failure && liveQuota && failure.code === Err.RATE_LIMIT && parser.stats.lastResultError === undefined && outcome.stderrTail === '') {
     failure.message = 'Google Antigravity quota / rate limit reached (subagent/tool): ' + quotaFailover.errorText
@@ -450,13 +452,8 @@ export async function handleAttemptOutcome(
     input.agyOnEvent?.(synthResult)
   }
   const { failure, rawErrText, runLogText, silentTimeout } = classifyRun({
-    cfg,
-    outcome,
-    parser,
-    rec,
-    runLogHome,
-    runLogsBefore,
-    quotaFailover,
+    cfg, outcome, parser, rec, runLogHome, runLogsBefore, quotaFailover,
+    ...(input.routeTier !== undefined ? { routeTier: input.routeTier } : {}),
   })
   // Transport failures carry their own backoff. DSH's generic schedule
   // (2s, doubling) cannot outlast an egress outage: the streak resets on
@@ -473,26 +470,18 @@ export async function handleAttemptOutcome(
   const superseded = deps.isSuperseded(sessionKey, rec)
   try {
     await finalizeAttempt({
-      rec,
-      outcome,
-      failure,
-      store: deps.store,
+      rec, outcome, failure, store: deps.store,
       ...(deps.pool === undefined ? {} : { pool: deps.pool }),
       ...(deps.geminiKeys === undefined ? {} : { geminiKeys: deps.geminiKeys }),
+      ...(deps.gateway === undefined ? {} : { gateway: deps.gateway }),
       ...(input.account === undefined ? {} : { account: input.account }),
       family: input.family,
       ...(input.routeTier === undefined ? {} : { routeTier: input.routeTier }),
-      persistBinding: input.persistBinding,
-      sessionAccountKey: input.sessionAccountKey,
+      persistBinding: input.persistBinding, sessionAccountKey: input.sessionAccountKey,
       ...(input.binding === undefined ? {} : { binding: input.binding }),
-      conversationId,
-      cwd: input.binding?.cwd || input.workspaceRoot,
-      messages: input.messages,
-      model: input.model,
-      activeModel: input.activeModel,
-      superseded,
-      systemWatermarks: input.systemWatermarks,
-      newlySentImageIds: input.newlySentImageIds,
+      conversationId, cwd: input.binding?.cwd || input.workspaceRoot,
+      messages: input.messages, model: input.model, activeModel: input.activeModel,
+      superseded, systemWatermarks: input.systemWatermarks, newlySentImageIds: input.newlySentImageIds,
       rawErrText, runLogText, silentTimeout, sessionKey,
       quotaFailover, useG1CreditsGlobal: cfg.useG1Credits, cooledInLiveFamilies,
       clearNetworkStreak: (key) => deps.clearNetworkStreak(key),
@@ -580,6 +569,7 @@ export async function* runAgyAttempt(
   const recorder = createAttemptRecorder(deps, attemptInput.cfg, attemptInput.account, attemptInput.binding?.conversationId, true, {
     family: attemptInput.family,
     activeModel: attemptInput.activeModel,
+    ...(attemptInput.routeTier === undefined ? {} : { routeTier: attemptInput.routeTier }),
   }, attemptInput.isBackgroundAux === true)
   recorder.setTrackerSession?.(attemptInput.sessionKey)
   const spawn = buildSpawnArgs(attemptInput, recorder.printTimeoutMinutes, deps.log)

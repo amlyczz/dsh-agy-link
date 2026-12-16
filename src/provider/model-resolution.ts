@@ -6,7 +6,8 @@
 // advisory effort levels minus learned refusals) is unchanged.
 import type { LlmModelInfo, LlmResolvedModelInfo } from '@deepseek-ai/dsh-llm'
 import { PROVIDER_ID, type PluginConfig, defaultConfig } from '../common/types.ts'
-import { accountSupportsModel, GEMINI_KEY_ACCOUNT_ID, geminiKeyAccountId, modelMatches, type ManagedAccount } from '../common/pool-types.ts'
+import { parseGatewayModelsList, resolveGatewayConfig, type GatewayPoolLike } from '../common/gateway.ts'
+import { accountSupportsModel, GEMINI_KEY_ACCOUNT_ID, geminiKeyAccountId, LLM_GATEWAY_ACCOUNT_ID, modelMatches, type ManagedAccount } from '../common/pool-types.ts'
 import { isGeminiApiKeyCompatibleModel } from '../common/routing-types.ts'
 import { hasGeminiApiKey } from '../host/gemini-key-store.ts'
 import type { GeminiKeyPoolManager } from '../host/gemini-key-pool.ts'
@@ -29,9 +30,26 @@ export interface ModelResolutionDeps {
   catalog: ModelCatalog
   pool?: AccountPoolManager
   geminiKeys?: GeminiKeyPoolManager
+  gateway?: GatewayPoolLike
   getConfig: () => PluginConfig
   isEffortUnsupported: (model: string) => boolean
   warnOnce: (key: string, message: string) => void
+}
+
+function gatewayCatalogEntries(deps: ModelResolutionDeps, cfg: PluginConfig): readonly CatalogEntry[] {
+  const gwCat = deps.catalog.getAccountCatalog(LLM_GATEWAY_ACCOUNT_ID)
+  const gwCfg = deps.gateway ? deps.gateway.resolveConfig(cfg) : resolveGatewayConfig(cfg)
+  const configured = parseGatewayModelsList(gwCfg.models)
+  if (gwCat && gwCat.source === 'discovered' && gwCat.models.length > 0) {
+    if (configured.length === 0) return gwCat.models
+    const seen = new Set(gwCat.models.map((m) => m.id))
+    return [...gwCat.models, ...configured.filter((id) => !seen.has(id)).map((id) => ({ id, name: id, efforts: [] }))]
+  }
+  void deps.catalog.ensureAccountCatalog(LLM_GATEWAY_ACCOUNT_ID).catch(() => undefined)
+  if (configured.length > 0) {
+    return configured.map((id) => ({ id, name: id, efforts: [] }))
+  }
+  return deps.catalog.get().models
 }
 
 export function activeAccount(deps: ModelResolutionDeps): ManagedAccount | undefined {
@@ -54,8 +72,21 @@ export function listAvailableModels(deps: ModelResolutionDeps): readonly LlmMode
   // account is served by that account without a manual switch (issue #107).
   let models: readonly CatalogEntry[]
   const hasEnabledKey = deps.geminiKeys ? deps.geminiKeys.hasEnabledKey() : hasGeminiApiKey()
-  const useKeyCatalog = cfg.authMode === 'gemini_api_key' || (cfg.authMode === 'pool_fallback' && accounts.length === 0 && hasEnabledKey)
-  if (useKeyCatalog) {
+  const gwCfg = deps.gateway ? deps.gateway.resolveConfig(cfg) : resolveGatewayConfig(cfg)
+  const useGatewayOnlyCatalog = cfg.authMode === 'llm_gateway'
+    || (cfg.authMode === 'gateway_fallback' && accounts.length === 0 && gwCfg.configured)
+  const useKeyCatalog = !useGatewayOnlyCatalog
+    && (cfg.authMode === 'gemini_api_key' || (cfg.authMode === 'pool_fallback' && accounts.length === 0 && hasEnabledKey))
+  if (useGatewayOnlyCatalog) {
+    models = gatewayCatalogEntries(deps, cfg)
+  } else if (cfg.authMode === 'gateway_fallback' && gwCfg.configured) {
+    const gwModels = gatewayCatalogEntries(deps, cfg)
+    const poolModels = activeAcc && pool && !cfg.poolWideCatalog
+      ? deps.catalog.getModelsForAccount(activeAcc, pool)
+      : deps.catalog.getUnion(accounts, pool)
+    const seen = new Set(poolModels.map((m) => m.id))
+    models = [...poolModels, ...gwModels.filter((m) => !seen.has(m.id))]
+  } else if (useKeyCatalog) {
     const keyView = deps.geminiKeys?.getPublicView()
     const keyTargetId = keyView?.activeKeyId ?? keyView?.resolvedActiveKeyId ?? keyView?.keys.find((k) => k.enabled)?.id
     const keyCatId = keyTargetId ? geminiKeyAccountId(keyTargetId) : GEMINI_KEY_ACCOUNT_ID
@@ -84,7 +115,7 @@ export function listAvailableModels(deps: ModelResolutionDeps): readonly LlmMode
       'model catalog contained duplicate ids [' + dropped.join(', ') + '] — kept first occurrence so DSH does not drop the whole provider group (INVALID_CATALOG)',
     )
   }
-  const quotaScoped = useKeyCatalog
+  const quotaScoped = (useKeyCatalog || useGatewayOnlyCatalog)
     ? []
     : quotaScopeAccounts(pool, accounts, activeAcc, cfg.poolWideCatalog)
   const visible = visibleEntries(entries, quotaScoped, cfg)
@@ -188,6 +219,7 @@ export function resolveModelInfo(deps: ModelResolutionDeps, model: string): LlmR
   const allModels = deps.catalog.getAllKnownModels(accounts)
   const entry = unionModels.find((m) => m.id === cleanId)
     ?? allModels.find((m) => m.id === cleanId)
+    ?? findEntry(deps.catalog.get(LLM_GATEWAY_ACCOUNT_ID), cleanId)
     ?? findEntry(deps.catalog.get(GEMINI_KEY_ACCOUNT_ID), cleanId)
     ?? findEntry(deps.catalog.get(activeAcc?.id), cleanId)
     ?? findEntry(deps.catalog.get(), cleanId)

@@ -7,8 +7,9 @@ import {
   type AgyEvent,
   type PluginConfig,
 } from '../common/types.ts'
+import { resolveGatewayConfig, type GatewayPoolLike } from '../common/gateway.ts'
 import {
-  isGeminiKeyAccountId,
+  isVirtualNonOAuthAccountId,
   modelFamilyOf,
   type ManagedAccount,
   type ModelFamily,
@@ -16,6 +17,8 @@ import {
 } from '../common/pool-types.ts'
 import { isGeminiApiKeyCompatibleModel } from '../common/routing-types.ts'
 import { resolveWaterfallRoute } from '../domain/accounts/waterfall.ts'
+import { defaultGatewayState } from '../domain/gateway/selection.ts'
+import { buildGatewayAccount } from './gateway-store.ts'
 import type { AccountPoolManager } from './pool.ts'
 import type { GeminiKeyPoolManager } from './gemini-key-pool.ts'
 import {
@@ -74,6 +77,7 @@ export interface OneShotDeps {
   bin: () => string | null
   pool?: () => AccountPoolManager | undefined
   geminiKeys?: () => GeminiKeyPoolManager | undefined
+  gateway?: () => GatewayPoolLike | undefined
   agyVersion?: () => string | null
   resolveAgyVersion?: () => Promise<string | null>
   acquire?: (signal?: AbortSignal) => Promise<() => void>
@@ -91,7 +95,7 @@ export function shouldAcquireOneShotSlot(opts: {
   agyVersion: string | null
 }): boolean {
   if (opts.platform !== 'win32' || !opts.account) return false
-  if (isGeminiKeyAccountId(opts.account.id)) return false
+  if (isVirtualNonOAuthAccountId(opts.account.id)) return false
   if (opts.account.dir && !opts.account.systemHome && supportsSshIsolation(opts.agyVersion)) {
     return false
   }
@@ -111,7 +115,7 @@ async function runSingleOneShotAttempt(opts: {
   timeoutMs: number
   signal?: AbortSignal
   pool?: AccountPoolManager
-  geminiKeys?: GeminiKeyPoolManager
+  geminiKeys?: GeminiKeyPoolManager; gateway?: GatewayPoolLike
   account?: ManagedAccount
   routeTier: RouteTier
   family: ModelFamily
@@ -185,7 +189,7 @@ async function runSingleOneShotAttempt(opts: {
       return { kind: 'done', result: { ok: false, text: '', conversationId: null, ...accountTag, error: e instanceof Error ? e.message : String(e), durationMs: 0 } }
     }
 
-    if (account && account.dir && !isGeminiKeyAccountId(account.id)) ensureIsolatedKeychain(account.dir)
+    if (account && account.dir && !isVirtualNonOAuthAccountId(account.id)) ensureIsolatedKeychain(account.dir)
 
     const parser = new StreamJsonParser()
     let streamedText = ''
@@ -274,7 +278,7 @@ async function runSingleOneShotAttempt(opts: {
     const failure = settleOneShotAttemptFailure({
       cfg,
       ...(pool !== undefined ? { pool } : {}),
-      ...(geminiKeys !== undefined ? { geminiKeys } : {}),
+      ...(geminiKeys !== undefined ? { geminiKeys } : {}), ...(opts.gateway !== undefined ? { gateway: opts.gateway } : {}),
       ...(account !== undefined ? { account } : {}),
       routeTier,
       family,
@@ -300,7 +304,8 @@ async function runSingleOneShotAttempt(opts: {
       return { kind: 'done', result: { ok: false, text: '', conversationId, ...accountTag, error: 'agy exited with code ' + outcome.code + (detail ? ': ' + detail : ''), durationMs: outcome.durationMs } }
     }
     if (text !== '') {
-      if (routeTier === 'gemini_api_key') geminiKeys?.recordSuccess(account?.id ?? '')
+      if (routeTier === 'llm_gateway') opts.gateway?.recordSuccess()
+      else if (routeTier === 'gemini_api_key') geminiKeys?.recordSuccess(account?.id ?? '')
       else if (routeTier === 'pool_credits') pool?.recordCreditsSuccess(account?.id ?? '')
       else if (pool && account) pool.recordSuccess(account.id, family)
       return { kind: 'done', result: { ok: true, text, conversationId, ...accountTag, durationMs: outcome.durationMs } }
@@ -384,22 +389,19 @@ export async function runAgyOnce(
 
   const pool = deps.pool?.()
   const geminiKeys = deps.geminiKeys?.()
+  const gateway = deps.gateway?.()
+  const gwState = gateway ? gateway.getState() : defaultGatewayState()
+  const gwCfg = gateway ? gateway.resolveConfig(cfg) : resolveGatewayConfig(cfg)
   const family = modelFamilyOf(effectiveModel || 'gemini')
   const hasOAuthAccounts = pool ? pool.getAccounts().length > 0 : false
   const hasEnabledKeys = geminiKeys ? geminiKeys.hasEnabledKey() : false
   if (cfg.authMode === 'gemini_api_key' && !hasEnabledKeys) {
-    return {
-      ok: false,
-      text: '',
-      conversationId: null,
-      error: 'No enabled Gemini API Key is configured — add or enable a key via /agy gemini-key add <key> or the console.',
-      durationMs: 0,
-    }
+    return { ok: false, text: '', conversationId: null, error: 'No enabled Gemini API Key is configured — add or enable a key via /agy gemini-key add <key> or the console.', durationMs: 0 }
   }
-  const pooledRouting = cfg.authMode === 'gemini_api_key' || hasOAuthAccounts || (cfg.authMode === 'pool_fallback' && hasEnabledKeys)
+  const pooledRouting = cfg.authMode === 'llm_gateway' || cfg.authMode === 'gateway_fallback' || cfg.authMode === 'gemini_api_key' || hasOAuthAccounts || (cfg.authMode === 'pool_fallback' && hasEnabledKeys)
   const oauthEnabledCount = pool ? pool.getAccounts().filter((a) => a.enabled).length : 0
   const keyEnabledCount = geminiKeys ? geminiKeys.getPool().keys.filter((k) => k.enabled).length : 0
-  const maxAttempts = pooledRouting ? Math.min(Math.max(1, oauthEnabledCount * 2 + keyEnabledCount), 24) : 1
+  const maxAttempts = pooledRouting ? Math.min(Math.max(1, oauthEnabledCount * 2 + keyEnabledCount + (gwCfg.configured ? 1 : 0)), 24) : 1
   const avoidAccounts = new Set<string>()
   const triedTierSlots = new Set<string>()
   let totalDurationMs = 0
@@ -435,8 +437,8 @@ export async function runAgyOnce(
           : undefined
         const decision = resolveWaterfallRoute({
           cfg,
-          ...(pool && cfg.authMode !== 'gemini_api_key' ? { poolData: pool.getPoolData(), poolSource: pool } : {}),
-          ...(geminiKeys ? { keyPool: geminiKeys.getPool() } : {}),
+          ...(pool && cfg.authMode !== 'gemini_api_key' && cfg.authMode !== 'llm_gateway' ? { poolData: pool.getPoolData(), poolSource: pool } : {}),
+          ...(geminiKeys ? { keyPool: geminiKeys.getPool() } : {}), gatewayState: gwState, gatewayConfig: gwCfg,
           family,
           model: effectiveModel,
           avoidAccountIds: [...avoidAccounts],
@@ -454,7 +456,9 @@ export async function runAgyOnce(
           }
         }
         routeTier = decision.tier
-        if (decision.tier === 'gemini_api_key') {
+        if (decision.tier === 'llm_gateway') {
+          account = gateway ? gateway.buildAccount(cfg) : buildGatewayAccount(cfg, gwState)
+        } else if (decision.tier === 'gemini_api_key') {
           geminiKeys?.markActive(decision.key.id)
           account = geminiKeys?.buildAccountForKey(decision.key, cfg.proxyUrl)
         } else {
@@ -499,7 +503,7 @@ export async function runAgyOnce(
         timeoutMs,
         ...(req.signal !== undefined ? { signal: req.signal } : {}),
         ...(pool !== undefined ? { pool } : {}),
-        ...(geminiKeys !== undefined ? { geminiKeys } : {}),
+        ...(geminiKeys !== undefined ? { geminiKeys } : {}), ...(gateway !== undefined ? { gateway } : {}),
         ...(account !== undefined ? { account } : {}),
         routeTier,
         family,

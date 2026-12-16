@@ -240,11 +240,15 @@ All four are opt-out (only an explicit `false` hides anything), settable from **
 | --- | --- | --- | --- |
 | `useG1Credits` | `DSH_AGY_USE_G1_CREDITS` | `false` | Allow falling back to Antigravity AI Credits when quota buckets are depleted |
 | `lowQuotaCooldown` | `DSH_AGY_LOW_QUOTA_COOLDOWN` | `true` | Proactively rotate accounts at 5h quota ≤ 10% or weekly quota ≤ 5%. Turn off to keep using low-quota accounts until an actual 429; real family/model 429 cooldowns remain active. Applies independently to the host pool and `dsh-agy-image` CLI. |
-| `authMode` | `DSH_AGY_AUTH_MODE` | `google_pool` | Primary authentication mode: Google Account Pool (`google_pool`), Pool + AI Credits / Gemini Key Waterfall (`pool_fallback`), or isolated Gemini API Key Pool (`gemini_api_key`) |
+| `authMode` | `DSH_AGY_AUTH_MODE` | `google_pool` | Explicit primary authentication mode: Google Account Pool (`google_pool`, default — never implicitly changed by `AGY_LLM_GATEWAY_URL`), Gateway First + Google Fallback (`gateway_fallback`), LLM Gateway Only (`llm_gateway`), Pool + AI Credits / Gemini Key Waterfall (`pool_fallback`), or isolated Gemini API Key Pool (`gemini_api_key`) |
 | `poolFallbackOrder` | `DSH_AGY_POOL_FALLBACK_ORDER` | `credits_then_key` | Fallback tier order inside `pool_fallback` mode: AI Credits first (`credits_then_key`) or Gemini API Key first (`key_then_credits`) |
 | `poolSelectionPolicy` | `DSH_AGY_POOL_SELECTION_POLICY` | `expiry_first` | Pool candidate ordering strategy: nearest reset expiry first (`expiry_first`) or explicit list priority order (`manual_order`) |
-| `credentialOrder` | `DSH_AGY_CREDENTIAL_ORDER` | `[]` | Unified mixed priority order across OAuth accounts (`accId`) and Gemini API Keys (`gemini_key:<id>`) |
+| `credentialOrder` | `DSH_AGY_CREDENTIAL_ORDER` | `[]` | Unified mixed priority order across OAuth accounts (`accId`), Gemini API Keys (`gemini_key:<id>`), and LLM Gateway (`llm_gateway`) |
 | `geminiBaseUrl` | `DSH_AGY_GEMINI_BASE_URL` | `''` | Default `GOOGLE_GEMINI_BASE_URL` endpoint override for Gemini API Key runs when a key entry does not define its own |
+| `gatewayUrl` | `DSH_AGY_GATEWAY_URL` | `''` | Optional `AGY_LLM_GATEWAY_URL` override for LLM Gateway runs (empty inherits `AGY_LLM_GATEWAY_URL` from the launching environment) |
+| `gatewayWireProtocol` | `DSH_AGY_GATEWAY_WIRE_PROTOCOL` | `''` | Optional `AGY_LLM_GATEWAY_WIRE_PROTOCOL` override (e.g. `openai`, `anthropic`, `gemini`; empty inherits env) |
+| `gatewayModels` | `DSH_AGY_GATEWAY_MODELS` | `''` | Optional comma-separated `AGY_LLM_GATEWAY_MODELS` allowlist (models outside the list automatically fall back to Google Auth in `gateway_fallback` mode) |
+| `gatewayProxyUrl` | `DSH_AGY_GATEWAY_PROXY_URL` | `''` | Optional dedicated proxy URL (`AGY_LLM_GATEWAY_PROXY_URL`) for gateway traffic, isolated from Google OAuth `proxyUrl` |
 
 ## Diagnostics
 

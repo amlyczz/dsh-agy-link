@@ -2,9 +2,13 @@
 // cross-family fallback, instant RoutingChangeBus wake-up, and diagnostics.
 import { LlmError } from '@deepseek-ai/dsh-llm'
 import { Err, type PluginConfig } from '../common/types.ts'
+import { resolveGatewayConfig, type GatewayPoolLike } from '../common/gateway.ts'
 import {
   defaultPoolData,
+  isGatewayAccountId,
   isGeminiKeyAccountId,
+  isVirtualNonOAuthAccountId,
+  LLM_GATEWAY_ACCOUNT_ID,
   modelFamilyOf,
   resolveFamilyPinnedId,
   sharedArgonPeerFamily,
@@ -14,6 +18,7 @@ import {
 } from '../common/pool-types.ts'
 import type { RoutingChangeBus } from '../common/routing-bus.ts'
 import { resolveModelSlug } from '../domain/models/parse.ts'
+import { defaultGatewayState } from '../domain/gateway/selection.ts'
 import { isModelQuotaClear, resolveEligibleActiveAccountId } from '../domain/accounts/selection.ts'
 import { resolveWaterfallRoute, type BankedResetHint, type WaterfallRouteDecision } from '../domain/accounts/waterfall.ts'
 import { buildGeminiKeyAccount } from '../host/gemini-key-store.ts'
@@ -26,11 +31,12 @@ import {
   PREFERRED_GEMINI_HYDROGEN,
   PREFERRED_OPENAI,
 } from '../common/model-lineup.ts'
-import { buildKeyOnlyUnavailableError, buildPoolUnavailableError } from './waterfall-diagnostics.ts'
+import { buildGatewayOnlyUnavailableError, buildKeyOnlyUnavailableError, buildPoolUnavailableError } from './waterfall-diagnostics.ts'
 
 export interface AccountSelectionDeps {
   pool?: AccountPoolManager
   geminiKeys?: GeminiKeyPoolManager
+  gateway?: GatewayPoolLike
   routingBus?: RoutingChangeBus
   getConfig?: () => PluginConfig
   store: SessionStore
@@ -74,6 +80,7 @@ function pruneDeletedSessionBindings(deps: AccountSelectionDeps, sessionKey: str
   for (const k of Object.keys(deps.store.all())) {
     if (!k.startsWith(prefix)) continue
     const targetId = k.slice(prefix.length)
+    if (isGatewayAccountId(targetId)) continue
     if (isGeminiKeyAccountId(targetId)) {
       const hasKey = keyPool ? keyPool.getKeyByAccountId(targetId) !== undefined : readGeminiKeyPoolSnapshot().keys.some((g) => g.id === targetId || `gemini_key:${g.id}` === targetId)
       if (!hasKey) deps.store.delete(k)
@@ -99,7 +106,9 @@ export function stickyAccount(
   let latestUpdated = -1
   for (const [k, b] of Object.entries(deps.store.all())) {
     if (!k.startsWith(prefix)) continue
-    const boundAcc = pool.getAccount(k.slice(prefix.length))
+    const targetId = k.slice(prefix.length)
+    if (isVirtualNonOAuthAccountId(targetId)) continue
+    const boundAcc = pool.getAccount(targetId)
     if (boundAcc === undefined) {
       deps.store.delete(k)
       continue
@@ -299,6 +308,29 @@ function finalizeSelectedDecision(
   activeModel: string,
   quotaModel: string,
 ): AccountSelectionResult {
+  if (decision.tier === 'llm_gateway') {
+    const acc: ManagedAccount = deps.gateway
+      ? deps.gateway.buildAccount(curCfg)
+      : {
+          id: LLM_GATEWAY_ACCOUNT_ID,
+          alias: 'LLM Gateway',
+          dir: '',
+          enabled: true,
+          systemHome: false,
+          quotas: {},
+          cooldowns: {},
+          createdAt: 0,
+        }
+    return {
+      account: acc,
+      family,
+      activeModel,
+      routeTier: 'llm_gateway',
+      routeFallback: decision.fallback,
+      bankedResetHints: decision.bankedResetHints,
+      effectiveCfg: curCfg,
+    }
+  }
   if (decision.tier === 'gemini_api_key') {
     deps.geminiKeys?.markActive(decision.key.id)
     const acc = deps.geminiKeys
@@ -363,6 +395,8 @@ export async function selectSessionAccount(input: AccountSelectionInput): Promis
       ? { ...defaultPoolData(), ...(rawPoolData ?? {}), accounts: [...(rawPoolData?.accounts ?? pool?.getAccounts?.() ?? [])] }
       : undefined
     const keyPool = deps.geminiKeys ? deps.geminiKeys.getPool() : readGeminiKeyPoolSnapshot()
+    const gatewayState = deps.gateway ? deps.gateway.getState() : defaultGatewayState()
+    const gatewayConfig = deps.gateway ? deps.gateway.resolveConfig(curCfg) : resolveGatewayConfig(curCfg)
     const l1Pick = pool
       ? () => {
           const hasAvoid = input.avoidAccountIds !== undefined && input.avoidAccountIds.length > 0
@@ -378,6 +412,8 @@ export async function selectSessionAccount(input: AccountSelectionInput): Promis
       ...(poolData !== undefined ? { poolData } : {}),
       ...(pool !== undefined ? { poolSource: pool } : {}),
       keyPool,
+      gatewayState,
+      gatewayConfig,
       family,
       model: activeModel,
       ...(quotaModel !== '' ? { quotaModel } : {}),
@@ -390,6 +426,18 @@ export async function selectSessionAccount(input: AccountSelectionInput): Promis
   let { decision, curCfg } = evaluate(deps.getConfig?.() ?? cfg)
   if (decision.kind === 'selected') {
     return finalizeSelectedDecision(deps, curCfg, decision, family, activeModel, quotaModel)
+  }
+
+  if (curCfg.authMode === 'llm_gateway') {
+    if (decision.resetCanUnblock && !isAux && curCfg.poolResetWaitMs > 0) {
+      const waited = await waitForPoolReset(deps, decision, evaluate, curCfg, signal)
+      curCfg = waited.curCfg
+      decision = waited.decision
+      if (decision.kind === 'selected') {
+        return finalizeSelectedDecision(deps, curCfg, decision, family, activeModel, quotaModel)
+      }
+    }
+    throw buildGatewayOnlyUnavailableError(activeModel, decision, curCfg.poolResetWaitMs)
   }
 
   if (curCfg.authMode === 'gemini_api_key') {
@@ -419,7 +467,7 @@ export async function selectSessionAccount(input: AccountSelectionInput): Promis
       return { account: fb.account, family: fb.family, activeModel: nextModel, routeTier: 'pool_free', effectiveCfg: curCfg }
     }
   }
-  if ((hasPoolAccounts || curCfg.authMode === 'pool_fallback') && !isAux) {
+  if ((hasPoolAccounts || curCfg.authMode === 'pool_fallback' || curCfg.authMode === 'gateway_fallback') && !isAux) {
     const waited = await waitForPoolReset(deps, decision, evaluate, curCfg, signal)
     curCfg = waited.curCfg
     decision = waited.decision
@@ -433,7 +481,10 @@ export async function selectSessionAccount(input: AccountSelectionInput): Promis
       return { account: healed, family, activeModel, routeTier: 'pool_free', effectiveCfg: curCfg }
     }
   }
-  if (hasPoolAccounts || curCfg.authMode === 'pool_fallback') {
+  if (hasPoolAccounts || curCfg.authMode === 'pool_fallback' || curCfg.authMode === 'gateway_fallback') {
+    if (curCfg.authMode === 'llm_gateway') {
+      throw buildGatewayOnlyUnavailableError(activeModel, decision, curCfg.poolResetWaitMs)
+    }
     throw curCfg.authMode === 'gemini_api_key'
       ? buildKeyOnlyUnavailableError(activeModel, decision, curCfg.poolResetWaitMs)
       : buildPoolUnavailableError(pool, family, activeModel, curCfg, decision)

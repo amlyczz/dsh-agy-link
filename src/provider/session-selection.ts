@@ -33,6 +33,12 @@ function describeTierTransitionNotice(
   const hints = result.bankedResetHints && result.bankedResetHints.length > 0
     ? `（可用重置卡：${result.bankedResetHints.map((h) => `${h.alias} ×${h.count}`).join('、')}）`
     : ''
+  if (tier === 'pool_free' && authMode === 'gateway_fallback' && prevTier !== 'pool_free' && (prevTier === 'llm_gateway' || result.routeFallback === true)) {
+    return `[agy] 中转站额度已用尽或不可用，当前回合已自动切换至 Google OAuth 账号（${label}；中转站恢复后将自动切回）${hints}。\n`
+  }
+  if (tier === 'llm_gateway' && authMode === 'gateway_fallback' && prevTier !== undefined && prevTier !== 'llm_gateway') {
+    return `[agy] 中转站已恢复可用，当前回合已自动切回中转站（${label}）。\n`
+  }
   if (tier === 'pool_credits' && prevTier !== 'pool_credits') {
     return `[agy] 号池免费配额已用尽，当前回合自动启用 AI Credits 兜底（账号：${label}）${hints}。\n`
   }
@@ -62,6 +68,7 @@ export async function* selectSessionAccountWithWait(
     deps: {
       ...(deps.pool === undefined ? {} : { pool: deps.pool }),
       ...(deps.geminiKeys === undefined ? {} : { geminiKeys: deps.geminiKeys }),
+      ...(deps.gateway === undefined ? {} : { gateway: deps.gateway }),
       ...(deps.routingBus === undefined ? {} : { routingBus: deps.routingBus }),
       getConfig: deps.getConfig,
       store: deps.store,

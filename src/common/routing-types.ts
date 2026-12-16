@@ -4,19 +4,22 @@ import { isGeminiFamilyModel } from './model-lineup.ts'
 import { isOrchestratorModel } from './orchestrator.ts'
 import { EFFORT_SUFFIX_RE } from './reasoning.ts'
 
-export type AuthMode = 'google_pool' | 'pool_fallback' | 'gemini_api_key'
+export type AuthMode = 'google_pool' | 'pool_fallback' | 'gemini_api_key' | 'llm_gateway' | 'gateway_fallback'
 
 export type PoolFallbackOrder = 'credits_then_key' | 'key_then_credits'
 
 export type PoolSelectionPolicy = 'expiry_first' | 'manual_order'
 
-export type RouteTier = 'pool_free' | 'pool_credits' | 'gemini_api_key'
+export type RouteTier = 'pool_free' | 'pool_credits' | 'gemini_api_key' | 'llm_gateway'
 
 /** Legacy virtual account id for single-key Gemini API Key mode (`GEMINI_API_KEY`). */
 export const GEMINI_KEY_ACCOUNT_ID = 'gemini_api_key'
 
 /** Account id prefix for multi-key Gemini API Key pool entries (`gemini_key:<keyId>`). */
 export const GEMINI_KEY_ACCOUNT_PREFIX = 'gemini_key:'
+
+/** Virtual account id for the Internal LLM Gateway (`AGY_LLM_GATEWAY_*`). */
+export const LLM_GATEWAY_ACCOUNT_ID = 'llm_gateway'
 
 export function geminiKeyAccountId(keyId: string): string {
   const clean = keyId.trim()
@@ -37,6 +40,48 @@ export function extractGeminiKeyId(accountId?: string): string | undefined {
 
 export function isGeminiKeyAccountId(id?: string): boolean {
   return typeof id === 'string' && (id === GEMINI_KEY_ACCOUNT_ID || id.startsWith(GEMINI_KEY_ACCOUNT_PREFIX))
+}
+
+export function isGatewayAccountId(id?: string): boolean {
+  return id === LLM_GATEWAY_ACCOUNT_ID
+}
+
+/** True for virtual non-OAuth credentials (Gemini API Key or LLM Gateway) that bypass OAuth slots/tokens. */
+export function isVirtualNonOAuthAccountId(id?: string): boolean {
+  return isGeminiKeyAccountId(id) || isGatewayAccountId(id)
+}
+
+export interface LlmGatewaySummary {
+  configured: boolean
+  enabled: boolean
+  source: 'config' | 'env' | 'mixed' | 'none'
+  alias: string
+  url: string
+  hasApiKey: boolean
+  maskedApiKey: string
+  wireProtocol: string
+  models: string
+  proxyUrl: string
+  lastUsedAt?: number
+  cooldownUntil?: number
+  cooldownReason?: string
+  consecutiveFailures?: number
+  authInvalid?: boolean
+  authError?: string
+  unsupportedModels?: readonly string[]
+}
+
+export interface LlmGatewaySavePayload {
+  action?: 'save' | 'enable' | 'clear-cooldown' | 'clear'
+  alias?: string
+  url?: string
+  apiKey?: string
+  clearApiKey?: boolean
+  wireProtocol?: string
+  models?: string
+  proxyUrl?: string
+  enabled?: boolean
+  authMode?: AuthMode
 }
 
 export interface GeminiKeySummary {

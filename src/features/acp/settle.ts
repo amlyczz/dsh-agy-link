@@ -247,6 +247,7 @@ export async function settleAcpOutcome(opts: {
     store: deps.store,
     ...(deps.pool === undefined ? {} : { pool: deps.pool }),
     ...(deps.geminiKeys === undefined ? {} : { geminiKeys: deps.geminiKeys }),
+    ...(deps.gateway === undefined ? {} : { gateway: deps.gateway }),
     ...(account === undefined ? {} : { account }),
     family: input.family,
     ...(input.routeTier === undefined ? {} : { routeTier: input.routeTier }),

@@ -1,11 +1,12 @@
 // Unified mixed credential order across Google OAuth accounts and Gemini API Keys.
 // Leaf module importing only ./routing-types.ts so common -> domain -> host/client
 // dependencies stay strictly acyclic.
-import { extractGeminiKeyId, geminiKeyAccountId, isGeminiKeyAccountId } from './routing-types.ts'
+import { extractGeminiKeyId, geminiKeyAccountId, isGatewayAccountId, isGeminiKeyAccountId, LLM_GATEWAY_ACCOUNT_ID } from './routing-types.ts'
 
 export type UnifiedCredentialRef =
   | { kind: 'oauth'; id: string; token: string }
   | { kind: 'gemini_key'; id: string; token: string }
+  | { kind: 'gateway'; id: string; token: string }
 
 /** Canonical unified-order token for a Gemini API Key pool entry. */
 export function credentialTokenForKey(keyId: string): string {
@@ -21,6 +22,7 @@ export function resolveUnifiedCredentialOrder(
   oauthIds: readonly string[],
   keyIds: readonly string[],
   savedOrder?: readonly string[],
+  includeGateway = false,
 ): UnifiedCredentialRef[] {
   const oauthSet = new Set(oauthIds)
   const keySet = new Set(keyIds)
@@ -30,6 +32,13 @@ export function resolveUnifiedCredentialOrder(
   for (const rawItem of savedOrder ?? []) {
     const raw = typeof rawItem === 'string' ? rawItem.trim() : ''
     if (raw === '') continue
+    if (includeGateway && isGatewayAccountId(raw)) {
+      if (!seenTokens.has(LLM_GATEWAY_ACCOUNT_ID)) {
+        seenTokens.add(LLM_GATEWAY_ACCOUNT_ID)
+        out.push({ kind: 'gateway', id: LLM_GATEWAY_ACCOUNT_ID, token: LLM_GATEWAY_ACCOUNT_ID })
+      }
+      continue
+    }
     if (oauthSet.has(raw)) {
       if (!seenTokens.has(raw)) {
         seenTokens.add(raw)
@@ -45,6 +54,11 @@ export function resolveUnifiedCredentialOrder(
         out.push({ kind: 'gemini_key', id: kid, token })
       }
     }
+  }
+
+  if (includeGateway && !seenTokens.has(LLM_GATEWAY_ACCOUNT_ID)) {
+    seenTokens.add(LLM_GATEWAY_ACCOUNT_ID)
+    out.unshift({ kind: 'gateway', id: LLM_GATEWAY_ACCOUNT_ID, token: LLM_GATEWAY_ACCOUNT_ID })
   }
 
   for (const id of oauthIds) {
@@ -129,7 +143,7 @@ export function syncUnifiedOrderForSubset(
   if (!savedOrder || savedOrder.length === 0) return null
   const isTarget = (raw: string): boolean => {
     const t = raw.trim()
-    if (t === '') return false
+    if (t === '' || isGatewayAccountId(t)) return false
     return kind === 'gemini_key' ? isGeminiKeyAccountId(t) : !isGeminiKeyAccountId(t)
   }
   const normalized = orderedTokens.map((t) => (kind === 'gemini_key' ? geminiKeyAccountId(extractGeminiKeyId(t) ?? t) : t.trim())).filter(Boolean)

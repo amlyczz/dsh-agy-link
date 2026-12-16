@@ -4,7 +4,7 @@ import type { Context } from '@deepseek-ai/cordis'
 import type { PreToolDecision, ToolExecution } from '@deepseek-ai/dsh-tools'
 import { join } from 'node:path'
 import { stateDir } from '../common/config.ts'
-import { AUTH_FAST_REVERIFY_MS } from '../common/pool-types.ts'
+import { AUTH_FAST_REVERIFY_MS, LLM_GATEWAY_ACCOUNT_ID } from '../common/pool-types.ts'
 import { PROVIDER_ID } from '../common/types.ts'
 import { agyNotInstalledMessage } from '../provider/call-context.ts'
 import { stopAgyReaper } from '../runtime/agy/reaper.ts'
@@ -83,9 +83,16 @@ export function mountBootProbes(
     await vp
     if (services.status.dormantReason !== null) return
 
+    const cfg = getConfig()
     const poolData = services.pool.getPoolData()
     const activeId = services.pool.getActiveAccountId('google') ?? poolData.lastActiveAccountId ?? poolData.primaryAccountId
-    await catalog.refreshIfNeeded(activeId).catch(() => undefined)
+    const gwActive = cfg.authMode === 'llm_gateway' || (cfg.authMode === 'gateway_fallback' && Boolean(services.gateway?.resolveConfig(cfg).configured))
+    if (gwActive) {
+      await catalog.refreshIfNeeded(LLM_GATEWAY_ACCOUNT_ID).catch(() => undefined)
+    }
+    if (cfg.authMode !== 'llm_gateway' && activeId) {
+      await catalog.refreshIfNeeded(activeId).catch(() => undefined)
+    }
     notifyPicker()
     if (getConfig().poolWideCatalog) {
       void catalog.warmAccounts(services.pool.getAccounts()).catch(() => undefined)
@@ -113,8 +120,14 @@ export function mountBootProbes(
   })
 
   const catalogPollTimer = setInterval(() => {
+    const cfg = getConfig()
+    if (cfg.authMode === 'llm_gateway' || (cfg.authMode === 'gateway_fallback' && Boolean(services.gateway?.resolveConfig(cfg).configured))) {
+      void catalog.refreshIfNeeded(LLM_GATEWAY_ACCOUNT_ID).catch(() => undefined)
+    }
     const activeId = services.pool.getActiveAccountId('google')
-    void catalog.refreshIfNeeded(activeId).catch(() => undefined)
+    if (cfg.authMode !== 'llm_gateway' && activeId) {
+      void catalog.refreshIfNeeded(activeId).catch(() => undefined)
+    }
   }, 30 * 60_000)
   catalogPollTimer.unref?.()
   ctx.effect(() => () => { clearInterval(catalogPollTimer); stopAgyReaper() })
