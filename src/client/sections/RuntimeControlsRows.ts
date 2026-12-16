@@ -8,6 +8,7 @@ import type { StatusPayload } from '../status.ts';
 import { Button } from '../ui/Button.ts';
 import { Row, rowCaption } from '../ui/Row.ts';
 import { segGroup } from '../ui/SegGroup.ts';
+import { DEFAULT_ACP_MAX_PROCESSES, MIN_ACP_MAX_PROCESSES, MAX_ACP_MAX_PROCESSES } from '../../common/acp-limits.ts';
 
 export interface RuntimeControlsProps {
 	t: Translator;
@@ -115,6 +116,29 @@ function renderTransportRow(props: RuntimeControlsProps): unknown {
 					onClick: () => void setCfg('transport', 'acp'),
 				}, t('config.transportAcp')),
 			]),
+		),
+	});
+}
+
+function AcpPoolRow({ t, status, loadingAction, setCfg }: RuntimeControlsProps): unknown {
+	const saved = status.acpMaxProcesses ?? DEFAULT_ACP_MAX_PROCESSES;
+	const [draft, setDraft] = useState<string | null>(null);
+	const value = Number(draft ?? saved);
+	const valid = Number.isInteger(value) && value >= MIN_ACP_MAX_PROCESSES && value <= MAX_ACP_MAX_PROCESSES;
+	const busy = loadingAction === 'config:acpMaxProcesses';
+	return h(Row, {
+		left: rowCaption(t('config.acpMaxProcesses'), t('config.acpMaxProcessesDesc')),
+		right: h('div', { style: { display: 'flex', alignItems: 'center', gap: '6px' } },
+			h('input', {
+				type: 'number', min: MIN_ACP_MAX_PROCESSES, max: MAX_ACP_MAX_PROCESSES, step: 1,
+				style: { ...S.input, width: '70px' }, value: draft ?? String(saved), disabled: busy,
+				'aria-label': t('config.acpMaxProcesses'), 'aria-invalid': !valid,
+				onChange: (e: { target: { value: string } }) => setDraft(e.target.value),
+			}),
+			h(Button, {
+				variant: 'default', size: 'sm', disabled: busy || !valid || value === saved,
+				onClick: () => void setCfg('acpMaxProcesses', value).then(() => setDraft(null)),
+			}, t('config.save')),
 		),
 	});
 }
@@ -275,6 +299,7 @@ export function RuntimeControlsSection(props: RuntimeControlsProps): unknown {
 			setCfg,
 		}),
 		renderTransportRow(props),
+		status.transport === 'cli' ? null : h(AcpPoolRow, { ...props }),
 		h(AutoCompactOverrideRow, { ...props }),
 		exclude?.imageTool ? null : renderImageToolRow(props),
 		exclude?.syncCustomizations ? null : renderSyncCustomizationsRow(props),

@@ -9,12 +9,13 @@ import { POOL_DATA, fakeWebServer, fakeServices, fakeReq, invoke, routeFor, pool
 
 test('/status answers 200 with the client-visible shape', async () => {
   const webServer = fakeWebServer()
-  registerRoutes(webServer, fakeServices({}, { lowQuotaCooldown: true, bootProbeEnabled: true }))
+  registerRoutes(webServer, fakeServices({}, { lowQuotaCooldown: true, bootProbeEnabled: true, acpMaxProcesses: 17 }))
   const captured = await invoke(routeFor(webServer.routes, '/plugins/agy-link/status'), fakeReq('GET'))
   assert.equal(captured.status(), 200)
   assert.equal(captured.headers()['Content-Type'], 'application/json; charset=utf-8')
   const body = captured.json() as Record<string, unknown>
   assert.equal(body.plugin, 'dsh-agy-link')
+  assert.equal(body.acpMaxProcesses, 17)
   assert.equal(body.bin, null)
   assert.equal(body.version, '1.1.15')
   assert.equal(body.dormantReason, null)

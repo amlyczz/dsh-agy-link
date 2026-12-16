@@ -38,6 +38,7 @@ export interface StatusPayload {
 	agent?: string;
 	agySettings?: string;
 	transport?: 'cli' | 'acp';
+	acpMaxProcesses?: number;
 	acpStatus?: {
 		activeProcesses: number
 		sessions: number

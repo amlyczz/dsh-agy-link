@@ -1,6 +1,7 @@
 // Default configuration factory for dsh-agy-link (re-exported by ./config.ts).
 import { DEFAULT_FALLBACK_MODELS, PREFERRED_CLAUDE, PREFERRED_GEMINI_HYDROGEN } from '../model-lineup.ts'
 import type { PluginConfig } from './config.ts'
+import { DEFAULT_ACP_MAX_PROCESSES } from '../acp-limits.ts'
 
 export function defaultConfig(): PluginConfig {
   return {
@@ -11,8 +12,8 @@ export function defaultConfig(): PluginConfig {
     sandbox: false,
     agent: '',
     agySettings: '',
-    // ACP is the default transport (resident `agy acp` process); pre-stream failure falls back to `-p` CLI.
     transport: 'acp',
+    acpMaxProcesses: DEFAULT_ACP_MAX_PROCESSES,
     imageTool: true,
     syncAccountCustomizations: true,
     mediaMaxFileBytes: 20 * 1024 * 1024,

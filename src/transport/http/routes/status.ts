@@ -168,6 +168,7 @@ function handleStatus(services: HostServices, req: unknown, res: unknown): void 
           agent: cfg.agent,
           agySettings: safeAgySettings,
           transport: cfg.transport,
+          acpMaxProcesses: cfg.acpMaxProcesses,
           acpStatus,
           backgroundWakeup: cfg.backgroundWakeup,
           mcpBridge: cfg.mcpBridge,

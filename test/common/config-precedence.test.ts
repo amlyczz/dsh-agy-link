@@ -3,6 +3,18 @@ import assert from 'node:assert/strict'
 import { resolveConfig } from '../../src/common/config.ts'
 import { defaultConfig } from '../../src/common/types.ts'
 
+test('ACP process target uses env, override, entry and default precedence and stays in range', () => {
+  const entry = { acpMaxProcesses: 8 }
+  const override = { acpMaxProcesses: 16 }
+  const env = (value: string) => ({ DSH_AGY_ACP_MAX_PROCESSES: value })
+  assert.equal(resolveConfig({}, {}, {}).acpMaxProcesses, 12)
+  assert.equal(resolveConfig(entry, {}, {}).acpMaxProcesses, 8)
+  assert.equal(resolveConfig(entry, env('invalid'), override).acpMaxProcesses, 16)
+  assert.equal(resolveConfig(entry, env('25.9'), override).acpMaxProcesses, 25)
+  assert.equal(resolveConfig(entry, env('100'), override).acpMaxProcesses, 32)
+  assert.equal(resolveConfig({ acpMaxProcesses: -1 }, {}, {}).acpMaxProcesses, 4)
+})
+
 for (const permissionMode of ['plan', 'accept-edits', 'skip'] as const) {
   test(`runtime selection ${permissionMode} overrides a configured entry mode`, () => {
     const entry = { permissionMode: permissionMode === 'plan' ? 'accept-edits' : 'plan' }

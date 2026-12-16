@@ -7,7 +7,7 @@ import { slotGuardStats } from '../../domain/credentials/guards.ts'
 import { ActiveWorkGuard } from './active-work.ts'
 import { AcpProcess, type AcpProcessOptions } from './client.ts'
 import { ownedAcpLogDir } from './ownership.ts'
-import { effectiveAcpIdleTtlMs, pickPoolCapacityVictim } from './pool-policy.ts'
+import { AcpPoolCapacityError, effectiveAcpIdleTtlMs, isBridged, pickPoolCapacityVictim, poolLimits } from './pool-policy.ts'
 import { releaseOtherSessionHolders, SessionClaimLock } from './session-handoff.ts'
 import { realStrayDeps, StraySweeper, type StrayDeps } from './strays.ts'
 import type {
@@ -36,9 +36,6 @@ export class AcpSessionPool {
   private readonly draining = new Map<string, DrainingEntry>()
   /** Discarded/closing processes whose OS exit event has not yet fired. */
   private readonly terminating = new Set<AcpProcess>()
-  private readonly maxProcesses: number
-  private readonly maxScopedProcesses: number
-  private readonly idleTtlMs: number
   private sweepTimer: NodeJS.Timeout | null = null
   /** Stray `agy acp` reaper bookkeeping; null when the sweep is disabled. */
   private readonly straySweeper: StraySweeper | null
@@ -49,9 +46,6 @@ export class AcpSessionPool {
   private lastSlotRecoveryAt: number | null = null
 
   constructor(private readonly opts: AcpPoolOptions) {
-    this.maxProcesses = opts.maxProcesses ?? 4
-    this.maxScopedProcesses = opts.maxScopedProcesses ?? Math.max(4, this.maxProcesses)
-    this.idleTtlMs = opts.idleTtlMs ?? 15 * 60_000
     const strays: StrayDeps | null = opts.strays === undefined
       ? (process.env.NODE_TEST_CONTEXT === undefined ? realStrayDeps() : null)
       : opts.strays
@@ -172,18 +166,7 @@ export class AcpSessionPool {
     }
     if (existing) this.procs.delete(key)
 
-    while (this.procs.size >= this.maxProcesses) {
-      const victimKey = this.pickCapacityVictim()
-      if (victimKey === null) break
-      const victim = this.procs.get(victimKey)
-      if (!victim) break
-      this.procs.delete(victimKey)
-      if (this.hasProtectedSession(victim)) {
-        this.drain(victimKey, victim, 'capacity')
-      } else {
-        this.closeProc(victim, false)
-      }
-    }
+    this.makeRoom()
 
     const procOpts: AcpProcessOptions = {
       bin: req.bin,
@@ -200,7 +183,10 @@ export class AcpSessionPool {
     }
     const proc = this.opts.createProcess ? this.opts.createProcess(procOpts) : new AcpProcess(procOpts)
     if (typeof (proc as { on?: unknown }).on === 'function') {
-      proc.on('idle', () => { this.closeFinishedDrains() })
+      proc.on('idle', () => {
+        this.closeFinishedDrains()
+        if (this.procs.size > poolLimits(this.opts).soft) this.sweepIdlePeers(Date.now())
+      })
     }
     proc.once('exit', () => {
       this.activeWork.noteProcessExit(proc.pid)
@@ -216,20 +202,24 @@ export class AcpSessionPool {
     return proc
   }
 
-  /**
-   * Oldest process first: idle un-scoped > retained un-scoped; idle `|scope:` /
-   * `|session:` peers are evicted once the bridged bound is reached (issue #271 item 3).
-   * Busy peers, peers with live worker children and protected sessions are
-   * never candidates.
-   */
-  private pickCapacityVictim(): string | null {
-    return pickPoolCapacityVictim(this.procs.entries(), {
-      maxProcesses: this.maxProcesses,
-      maxBridgedProcesses: this.maxScopedProcesses,
-      size: this.procs.size,
-      isRetained: (p) => this.hasProtectedSession(p),
-      isBusy: (p) => this.activeWork.hasRecentWorkerChildren(p.pid),
-    })
+  private makeRoom(): void {
+    const limits = poolLimits(this.opts)
+    while (this.procs.size >= limits.soft || this.procs.size + this.draining.size >= limits.hard) {
+      const atHardLimit = this.procs.size + this.draining.size >= limits.hard
+      const key = pickPoolCapacityVictim(this.procs.entries(), {
+        limits, atHardLimit, size: this.procs.size,
+        isRetained: (p) => this.hasProtectedSession(p),
+        isBusy: (p) => this.activeWork.hasRecentWorkerChildren(p.pid),
+      })
+      if (key === null) {
+        if (atHardLimit) throw new AcpPoolCapacityError(`ACP pool busy at limit ${limits.hard}. Retry after a turn finishes.`)
+        break
+      }
+      const victim = this.procs.get(key)!
+      this.procs.delete(key)
+      if (this.hasProtectedSession(victim)) this.drain(key, victim, 'capacity')
+      else this.closeProc(victim, false)
+    }
   }
 
   /**
@@ -448,20 +438,24 @@ export class AcpSessionPool {
   }
 
   // A live turn or standing background work is never idle; otherwise check live worker children before evicting.
-  private shouldEvict(p: AcpProcess, now: number): boolean {
+  private shouldEvict(key: string, p: AcpProcess, now: number): boolean {
     if (p.isBusy || p.hasActivePrompt?.() === true) { p.lastUsedAt = now; return false }
-    const ttlMs = effectiveAcpIdleTtlMs(this.idleTtlMs, this.opts.cfg().agyIdleKillMs)
-    return now - p.lastUsedAt > ttlMs && !this.hasProtectedSession(p, now)
+    const limits = poolLimits(this.opts)
+    const age = now - p.lastUsedAt
+    const excess = isBridged(key) ? this.procs.size > limits.bridged && age >= limits.warmGraceMs : this.procs.size > limits.soft
+    const ttl = effectiveAcpIdleTtlMs(this.opts.idleTtlMs, this.opts.cfg().agyIdleKillMs)
+    return (excess || age > ttl) && !this.hasProtectedSession(p, now)
   }
-  evictIdle(now = Date.now()): number {
+  private sweepIdlePeers(now: number): number {
     let evicted = 0
     const candidates: Array<[string, AcpProcess]> = []
     for (const [k, p] of [...this.procs.entries()]) {
       if (!p.isAlive()) { this.procs.delete(k); this.closeProc(p, false); evicted++; continue }
-      if (this.shouldEvict(p, now)) candidates.push([k, p])
+      if (this.shouldEvict(k, p, now)) candidates.push([k, p])
     }
+    candidates.sort((a, b) => a[1].lastUsedAt - b[1].lastUsedAt)
     evicted += this.activeWork.reconcileIdleCandidates(candidates, now, {
-      canEvict: (k, p, ts) => this.procs.get(k) === p && p.isAlive() && this.shouldEvict(p, ts),
+      canEvict: (k, p, ts) => this.procs.get(k) === p && p.isAlive() && this.shouldEvict(k, p, ts),
       evict: (k, p, ts) => {
         this.opts.log?.(`[acp-pool] evicting idle pid=${p.pid} after ${Math.floor((ts - p.lastUsedAt) / 1_000)}s`)
         this.procs.delete(k)
@@ -469,6 +463,10 @@ export class AcpSessionPool {
         this.stopSweepTimerIfEmpty()
       },
     })
+    return evicted
+  }
+  evictIdle(now = Date.now()): number {
+    let evicted = this.sweepIdlePeers(now)
     evicted += this.closeFinishedDrains(now)
     evicted += this.straySweeper?.reap(now, () => this.trackedPids()) ?? 0
     this.stopSweepTimerIfEmpty()

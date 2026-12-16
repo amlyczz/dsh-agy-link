@@ -117,6 +117,17 @@ test('/config accepts and persists the lowQuotaCooldown boolean', async () => {
   assert.deepEqual(written, [['lowQuotaCooldown', false], ['lowQuotaCooldown', true]])
 })
 
+test('/config persists only integer ACP targets from 4 to 32', async () => {
+  const written: unknown[] = []
+  const s = setup({ setOverride: (_key: string, value: unknown) => written.push(value) })
+  const route = s.route('/plugins/agy-link/config')
+  for (const value of [3, 33, 4.5, '12', null, 4, 12, 32]) {
+    const res = await invoke(route, fakeReq('POST', '/', { key: 'acpMaxProcesses', value }))
+    assert.equal(res.status(), value === 4 || value === 12 || value === 32 ? 200 : 400)
+  }
+  assert.deepEqual(written, [4, 12, 32])
+})
+
 test('/config accepts mcpEagerTools as a comma-separated string', async () => {
   const written: Array<[string, unknown]> = []
   const s = setup({ setOverride: (key: string, value: unknown) => written.push([key, value]) })

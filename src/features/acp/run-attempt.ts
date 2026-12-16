@@ -27,6 +27,7 @@ import { beginOrchestrationTurn, instrumentTurn } from '../orchestration/instrum
 import { noteContextWindow } from './context-window.ts'
 import { AcpBannerGate } from './banner-gate.ts'
 import { AcpSessionHandoffError } from './session-handoff.ts'
+import { AcpPoolCapacityError } from './pool-policy.ts'
 import type { AcpProcess } from './client.ts'
 import type { AcpSessionPool } from './pool.ts'
 import type { AcpStdioMcpServer } from './session-ops.ts'
@@ -512,8 +513,8 @@ export async function runAcpAttempt(
       if (input.signal?.aborted) {
         return settleEarlyAbort(deps, input, slot, input.binding?.conversationId ?? null, msg)
       }
-      if (err instanceof AcpSessionHandoffError) {
-        deps.log?.(`${msg} — refusing concurrent resume and CLI fallback`)
+      if (err instanceof AcpSessionHandoffError || err instanceof AcpPoolCapacityError) {
+        deps.log?.(`${msg} — refusing concurrent resume or CLI fallback`)
         return await settleEarlyFailure(deps, input, slot, input.binding?.conversationId ?? null, { kind: 'error', code: Err.BUSY, message: msg })
       }
       const identityFailure = identityFailureKind(msg)

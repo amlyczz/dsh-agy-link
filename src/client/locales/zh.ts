@@ -255,6 +255,8 @@ export const zh = {
   'config.sandbox': '终端沙箱 (--sandbox)',
   'config.sandboxDesc': '开启 OS 级终端沙箱，隔离 ~/.ssh、凭据等敏感目录',
   'config.transport': '执行传输通道',
+  'config.acpMaxProcesses': 'ACP 常驻进程数',
+  'config.acpMaxProcessesDesc': '可设 4–32，默认 12。桥接会话在最近一次活动后 90 秒内可临时超出此值。数值越大，内存占用越高。',
   'config.transportDesc': 'cli = 单轮短进程 (-p)；acp = 常驻 JSON-RPC 服务（失败自动回退 CLI）',
   'config.transportCli': 'CLI (-p)',
   'config.transportAcp': 'ACP 常驻（默认）',

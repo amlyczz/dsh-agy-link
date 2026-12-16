@@ -1,4 +1,5 @@
 import { isEffortId } from '../../../common/reasoning.ts'
+import { MIN_ACP_MAX_PROCESSES, MAX_ACP_MAX_PROCESSES } from '../../../common/acp-limits.ts'
 import { validateHttpBaseUrl } from '../../../common/proxy-validate.ts'
 import { MIN_WARMUP_INTERVAL_HOURS } from '../../../common/timeouts.ts'
 import type { HostServices } from '../../../host/services.ts'
@@ -40,6 +41,7 @@ const STRING_ARRAY_LABELS: Record<string, string> = {
 }
 
 const INT_BOUNDS: Record<string, [number, number, string]> = {
+  acpMaxProcesses: [MIN_ACP_MAX_PROCESSES, MAX_ACP_MAX_PROCESSES, 'acpMaxProcesses must be an integer between 4 and 32'],
   mcpAlwaysLoadMaxBytes: [0, 100_000, 'mcpAlwaysLoadMaxBytes must be an integer between 0 and 100000 (0 = disabled)'],
   promptMaxBytes: [16_000, 192_000, 'promptMaxBytes must be a whole number of bytes between 16000 and 192000'],
   scheduleReleaseSeconds: [0, 600, 'scheduleReleaseSeconds must be a whole number of seconds between 0 and 600 (0 = keep the turn open)'],
@@ -167,7 +169,7 @@ function handleConfig(services: HostServices, req: unknown, res: unknown): void 
           'btwModel', 'btwEffort',
           'showHeaderBadge', 'showTranslateAction', 'showOrchestration', 'nativeSubagents', 'poolWideCatalog', 'selectedModels',
           'quotaPollIntervalMs', 'promptMaxBytes', 'builtInMediaPreviewOnly', 'enhanceMediaLinks', 'scheduleReleaseSeconds', 'reapStrayAcp',
-          'printTimeout', 'printTimeoutMs', 'agyIdleKillMs', 'agyReaper', 'cloudCodeUrl',
+          'printTimeout', 'printTimeoutMs', 'agyIdleKillMs', 'agyReaper', 'cloudCodeUrl', 'acpMaxProcesses',
           'autoCompactOverride', 'useG1Credits', 'lowQuotaCooldown', 'authMode', 'poolFallbackOrder', 'poolSelectionPolicy', 'credentialOrder', 'geminiBaseUrl',
         ]
         if (!allowed.includes(key)) {

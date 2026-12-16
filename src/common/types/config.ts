@@ -32,6 +32,8 @@ export interface PluginConfig {
   agySettings: string
   /** Execution transport: short-lived `-p` CLI or persistent `agy acp` stdio server. */
   transport: AgyTransportMode
+  /** Resident ACP process target. Warm bridge sessions may temporarily exceed it. */
+  acpMaxProcesses: number
   /** Register the `agy_image` DSH tool so any model can generate images via agy. */
   imageTool: boolean
   /** Automatically mirror primary account MCP/plugins/skills/rules into isolated pool accounts. */

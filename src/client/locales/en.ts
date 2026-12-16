@@ -255,6 +255,8 @@ export const en: AgyDictionary = {
   'config.sandbox': 'Terminal sandbox (--sandbox)',
   'config.sandboxDesc': 'Enable OS terminal sandboxing to protect ~/.ssh and credential directories',
   'config.transport': 'Execution transport',
+  'config.acpMaxProcesses': 'ACP process target',
+  'config.acpMaxProcessesDesc': '4–32, default 12. Recently active bridge sessions can exceed this target for 90 seconds. Higher values use more memory.',
   'config.transportDesc': 'cli = per-turn -p subprocess; acp = persistent JSON-RPC daemon (falls back to CLI on startup failure)',
   'config.transportCli': 'CLI (-p)',
   'config.transportAcp': 'ACP Persistent (default)',

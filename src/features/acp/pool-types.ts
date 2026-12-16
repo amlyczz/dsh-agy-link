@@ -38,8 +38,10 @@ export interface AcpPoolOptions {
   cfg: () => PluginConfig
   log?: (msg: string) => void
   maxProcesses?: number
-  /** Upper bound on total live processes including `|scope:` bridged peers (default `max(4, maxProcesses)`; at the bound the least-recently-used idle, unretained peer is evicted). */
+  /** Legacy explicit bridged capacity override. Production reads acpMaxProcesses on each decision. */
   maxScopedProcesses?: number
+  /** Protect recently idle bridge peers between tool calls. Zero disables grace. */
+  warmGraceMs?: number
   idleTtlMs?: number
   createProcess?: (opts: AcpProcessOptions) => AcpProcess
   /** Called when a drained process hits its deadline and had to be closed. */

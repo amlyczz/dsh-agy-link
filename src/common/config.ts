@@ -3,6 +3,7 @@
 // hot changes and survives restarts; the env is read per call so a changed
 // process environment is honored without reload.
 import { defaultConfig, type PluginConfig } from './types.ts'
+import { acpProcessLimit } from './acp-limits.ts'
 import {
   asAuthMode,
   asAutoCompactOverride,
@@ -134,9 +135,8 @@ export function resolveConfig(
   const base = defaultConfig()
   const e = entry ?? {}
   const layers: Array<Record<string, unknown>> = [overrides, e]
-  // Runtime overrides may explicitly clear a string setting to `''` even when
-  // the Cordis entry supplied a non-empty value; entry layers still skip `''`
-  // because cordis.patch.yml defaults unset env vars to `''`.
+  // Runtime overrides may clear a string with ''. Cordis uses '' for missing
+  // environment variables, so ignore that sentinel in the entry layer.
   const get = (k: string): unknown => {
     if (Object.prototype.hasOwnProperty.call(overrides, k) && overrides[k] !== undefined && overrides[k] !== null) {
       return overrides[k]
@@ -156,6 +156,7 @@ export function resolveConfig(
     agent: asString(get('agent')) ?? base.agent,
     agySettings: asString(get('agySettings')) ?? base.agySettings,
     transport: asTransport(get('transport')) ?? base.transport,
+    acpMaxProcesses: acpProcessLimit(asNum(env.DSH_AGY_ACP_MAX_PROCESSES) ?? asNum(get('acpMaxProcesses'))),
     imageTool: asBool(get('imageTool')) ?? base.imageTool,
     syncAccountCustomizations: asBool(get('syncAccountCustomizations')) ?? base.syncAccountCustomizations,
     mediaMaxFileBytes: asNum(get('mediaMaxFileBytes')) ?? base.mediaMaxFileBytes,
