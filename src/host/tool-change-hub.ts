@@ -140,13 +140,21 @@ export async function waitForToolChange(
   res: ServerResponse,
   timeoutMs: number,
   route = '',
+  pending?: () => boolean,
 ): Promise<void> {
-  const epoch = hub.current(route)
+  const deadline = Date.now() + timeoutMs
   const abort = new AbortController()
   const abortOnClose = (): void => abort.abort()
   res.once('close', abortOnClose)
   try {
-    await hub.waitForChange(epoch, timeoutMs, abort.signal, route)
+    do {
+      if (pending && !pending()) break
+      const epoch = hub.current(route)
+      const remaining = deadline - Date.now()
+      if (remaining <= 0 || res.destroyed) break
+      // Ignore intermediate release/config notifications during the same cut.
+      if (await hub.waitForChange(epoch, remaining, abort.signal, route) === epoch) break
+    } while (pending && !abort.signal.aborted)
   } finally {
     res.off('close', abortOnClose)
   }
@@ -156,7 +164,7 @@ export async function waitForToolChange(
  * Dynamic per-turn alias table mapping a long-lived ACP process's fixed
  * `DSH_MCP_ROUTE` token to the active step's route token. Binding wakes
  * `/tools/wait` waiters; unbinding restores `no-step-binding` / `403` isolation
- * without broadcasting an empty-tool churn event.
+ * and wakes pending ACP requests so they can reject a revoked grant.
  */
 export function createProcessRouteAliases(noteChanged: (route: string) => void): {
   bind: (processRoute: string, stepRoute: string, valid?: () => boolean) => () => void
@@ -173,7 +181,9 @@ export function createProcessRouteAliases(noteChanged: (route: string) => void):
       aliases.set(processRoute, binding)
       noteChanged(processRoute)
       return () => {
-        if (aliases.get(processRoute) === binding) aliases.delete(processRoute)
+        if (aliases.get(processRoute) !== binding) return
+        aliases.delete(processRoute)
+        if (processRoute.startsWith('acp:')) noteChanged(processRoute)
       }
     },
     resolve: (rawRoute: string): string => aliases.get(rawRoute)?.stepRoute ?? rawRoute,

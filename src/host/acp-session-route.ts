@@ -17,6 +17,7 @@ export function acpSessionServer(bridge: McpBridge, sessionKey: string, step?: B
   const owner = sessionKey || randomBytes(32).toString('hex')
   const route = 'acp:' + createHmac('sha256', secret).update(owner).digest('hex')
   const server = acpMcpServer(bridge, route, mcpServerKey(bridge.port, owner))
+  // Only the host can wait on a specific grant. A stdio retry could borrow the next turn.
   server.env.push({ name: 'DSH_MCP_SESSION', value: sessionKey }, { name: 'DSH_MCP_STEP_WAIT_MS', value: '0' })
   return server
 }

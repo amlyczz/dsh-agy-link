@@ -42,10 +42,11 @@ async function harness(t: TestContext) {
   })
   function seat(id: string) {
     const agent = { session: { id } }
-    const signal = new AbortController().signal
     const schema = { name: id, description: id, parameters: { type: 'object' } }
-    steps.capture({ agent, signal, toolSet: { view: () => new Map([[id, schema]]) } })
     return (key: string) => {
+      // Each invocation starts a new turn, even when the account token is reused.
+      const signal = new AbortController().signal
+      steps.capture({ agent, signal, toolSet: { view: () => new Map([[id, schema]]) } })
       const lease = steps.enter(agent, { sessionId: id, tools: [schema], signal }, undefined, bridge.noteToolsChanged)!
       const step = lease.bind(key)
       const server = acpSessionServer(bridge, id, steps.resolve(step))!

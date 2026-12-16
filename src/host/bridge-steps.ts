@@ -34,9 +34,26 @@ interface AssemblyStep {
   admittedNames?: readonly string[]
 }
 export interface BridgeStep extends AssemblyStep {
+  /** Assembly lifetime across agy_tool cuts. The execution signal is step-local. */
+  readonly turnSignal?: AbortSignal
   schemas: StepSchemas
   /** Re-enter the host driver's initiator scope for this validated live step. */
   runInInitiator?: <T>(fn: () => T) => T
+}
+
+/** A disposed set can temporarily hide the step. Never transfer a grant to
+ * another turn, even when the host reuses the account's route token. */
+export function captureTurn(resolve: () => BridgeStep | undefined): () => boolean {
+  const owner = resolve()
+  if (!owner) return () => false
+  const { agent, turnSignal } = owner
+  let valid = true
+  return () => {
+    if (!valid || turnSignal?.aborted) return false
+    const current = resolve()
+    if (current && (current.agent !== agent || (turnSignal && current.turnSignal !== turnSignal))) valid = false
+    return valid
+  }
 }
 
 /**
@@ -189,6 +206,7 @@ export class BridgeSteps {
     const signal = AbortSignal.any([assembly.signal, stop.signal])
     const step: BridgeStep & { stop: AbortController } = {
       ...assembly,
+      turnSignal: assembly.signal,
       schemas: options.tools ?? [],
       signal,
       stop,
