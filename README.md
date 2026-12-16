@@ -75,7 +75,7 @@
 
 - 👥 **多账号池化与独立沙箱**：在 DSH 内添加任意数量的 Google OAuth 账号与 Gemini API Key 凭证卡片，每个备用账号拥有独立 HOME 目录沙箱与 `0600` 原子化凭证（带 `.bak` 自愈备份）。Windows 上以「身份级引用计数租约」接管机器级 `gemini:antigravity` 凭据槽，**同一账号的多会话并行运行**，仅跨账号切换时短暂串行交接。
 - ⚡ **按模型族独立切换与冷却 (`Gemini` / `Claude`)**：控制台每个模型族独立显示「当前使用 / 预计使用 / 设为当前」并支持独立冷却与清除冷却；某个模型族限流不影响其余模型族正常调度。
-- 🔄 **三级瀑布流与凭证混排调度 (`google_pool` / `pool_fallback` / `gemini_api_key`)**：支持 `expiry_first`（快过期优先）与 `manual_order`（严格按 `credentialOrder` OAuth + API Key 混排顺次切换）策略；L1 免费配额耗尽后可按 `credits_then_key` / `key_then_credits` 顺序平滑瀑布流降级至 L2 **AI Credits**（`useG1Credits` / `/agy credits`）或 L3 **Gemini API Key 备用池**，配合 **配额重置卡**（`/agy reset-card`）与 `RoutingChangeBus` 实时唤醒，对话不中断。
+- 🔄 **五态路由与混合瀑布流调度 (`google_pool` / `gateway_fallback` / `llm_gateway` / `pool_fallback` / `gemini_api_key`)**：默认 `google_pool`；支持显式启用内部 LLM 中转站（`AGY_LLM_GATEWAY_*` 环境变量或控制台配置，端点级凭据与 Google OAuth 双向隔离）及 **中转站优先 + Google Auth 自动回退 (`gateway_fallback`)**，中转站限流/额度不足时同轮无缝切换至 Google OAuth 并于冷却期满自动切回；号池内支持 `expiry_first`（快过期优先）与 `manual_order`（严格按 `credentialOrder` 混排顺次切换）策略，L1 免费配额耗尽后可按 `credits_then_key` / `key_then_credits` 顺序平滑瀑布流降级至 L2 **AI Credits**（`useG1Credits` / `/agy credits`）或 L3 **Gemini API Key 备用池**，配合 **配额重置卡**（`/agy reset-card`）与 `RoutingChangeBus` 实时唤醒，对话不中断。
 - 📊 **CLI 优先多 Bucket 配额监控与自动预热**：默认通过官方 `agy -p /usage` 采集配额（`quotaViaCli: true`），同时展示 **5 小时滚动额度** 与 **7 天周额度** 及消耗节奏指示；支持单账号/一键预热及宿主驱动的持久化预热进度条，可按需开启到达重置窗口自动预热（`autoWarmup`）。
 - 🧠 **抖动安全鉴权与风控熔断**：基于 agy 运行日志的 `keyringAuth` 传输证据精准区分代理抖动（自动按 `NETWORK` 重试）与真实登出（粘性 `authRequired` 需二次确认），绝不误伤健康账号；遇 `TOS_VIOLATION` 立即隔离该账号并停止自动故障转移，防止连坐封号。
 - 🔑 **浏览器免粘贴 OAuth、Token 与 API Key 导入**：控制台统一三标签添加弹窗，支持一键唤起系统浏览器 PKCE 回环捕获凭证（含手动回调粘贴兜底）、`refresh_token` / Token JSON 直接导入以及多 Gemini API Key 管理。

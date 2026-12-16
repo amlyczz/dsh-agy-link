@@ -1,5 +1,5 @@
 import { isEffortId } from '../../../common/reasoning.ts'
-import { validateHttpBaseUrl, validateProxyUrl } from '../../../common/proxy-validate.ts'
+import { maskHttpUrl, maskProxyUrl, validateHttpBaseUrl, validateProxyUrl } from '../../../common/proxy-validate.ts'
 import { MIN_WARMUP_INTERVAL_HOURS } from '../../../common/timeouts.ts'
 import type { HostServices } from '../../../host/services.ts'
 import { runRoute, sendJson, readBody, methodOf, type RawRes, type RouteRegistrar } from '../respond.ts'
@@ -190,8 +190,22 @@ function handleConfig(services: HostServices, req: unknown, res: unknown): void 
           sendJson(res as RawRes, 400, { error: validationError })
           return
         }
-        setOverride(key, body.value)
-        onConfigWritten(key, body.value)
+        const curCfg = services.getConfig()
+        const resolvedGw = (key === 'gatewayUrl' || key === 'gatewayProxyUrl') && services.gateway
+          ? services.gateway.resolveConfig(curCfg)
+          : undefined
+        const preserveMaskedUrl = key === 'gatewayUrl' && typeof body.value === 'string' && resolvedGw?.url
+          ? body.value.trim() === (maskHttpUrl(resolvedGw.url) ?? '')
+          : key === 'gatewayProxyUrl' && typeof body.value === 'string' && resolvedGw?.proxyUrl
+            ? body.value.trim() === (maskProxyUrl(resolvedGw.proxyUrl) ?? '')
+            : false
+        if (!preserveMaskedUrl) {
+          setOverride(key, body.value)
+          onConfigWritten(key, body.value)
+          if ((key === 'gatewayUrl' || key === 'gatewayWireProtocol' || key === 'gatewayModels') && services.gateway) {
+            services.gateway.onEndpointConfigChanged(services.gateway.resolveConfig(services.getConfig()).url)
+          }
+        }
         // Keys that affect the model/effort catalog or scheduler status shown in DSH
         // must invalidate the host snapshot immediately so changes take effect without restart.
         if (
@@ -203,7 +217,13 @@ function handleConfig(services: HostServices, req: unknown, res: unknown): void 
         ) {
           notifyPicker()
         }
-        sendJson(res as RawRes, 200, { ok: true, key, value: body.value })
+        const echoedValue =
+          key === 'gatewayUrl' && typeof body.value === 'string'
+            ? (maskHttpUrl(body.value) ?? body.value)
+            : key === 'gatewayProxyUrl' && typeof body.value === 'string'
+              ? (maskProxyUrl(body.value) ?? body.value)
+              : body.value
+        sendJson(res as RawRes, 200, { ok: true, key, value: echoedValue })
       })
 }
 

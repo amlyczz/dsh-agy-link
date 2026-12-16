@@ -44,6 +44,8 @@ export class AuthHelper {
     private readonly bin: () => string | null,
     /** Issue #49: pre-empt agy's auto-updater before probe/login spawns. */
     private readonly preemptAutoUpdate: () => boolean = () => true,
+    /** Panel-configured gateway URL (stripped along with env AGY_LLM_GATEWAY_URL during Google OAuth login/probes). */
+    private readonly gatewayUrl: () => string = () => '',
   ) {}
 
   status(): AuthStatus {
@@ -70,7 +72,10 @@ export class AuthHelper {
     const runner = async () => {
       let value: boolean | null = null
       try {
-        const env = stripGatewayEnv(homeDir ? { ...process.env, HOME: homeDir } : { ...process.env })
+        const env = stripGatewayEnv(
+          homeDir ? { ...process.env, HOME: homeDir } : { ...process.env },
+          { gatewayUrl: this.gatewayUrl() },
+        )
         const out = await probeProcess(bin, ['models'], 15_000, undefined, env, this.preemptAutoUpdate())
         const tail = out.stderrTail + '\n' + out.stdout.slice(0, 2000)
         if (out.code === 0 && !looksLikeAuthFailure(out.stdout)) value = true
@@ -109,7 +114,7 @@ export class AuthHelper {
       ...process.env,
       ...(homeDir ? isolatedHomeEnv(homeDir) : {}),
       ...proxyEnvFor(proxyUrl || detectSystemProxy()),
-    })
+    }, { gatewayUrl: this.gatewayUrl() })
     const proc = startAgyProcess({
       bin,
       args: ['-p', 'ping', '--output-format', 'stream-json', '--print-timeout', '4m'],

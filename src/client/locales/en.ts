@@ -536,6 +536,7 @@ export const en: AgyDictionary = {
   'gateway.modelsPlaceholder': 'Comma-separated; empty inherits env or allows all models',
   'gateway.proxyLabel': 'Gateway Proxy (optional)',
   'gateway.clearCooldown': 'Clear cooldown',
+  'gateway.unsupportedModels': 'Temporarily skipped models: ',
   'gateway.saved': 'Gateway configuration saved',
   'gateway.cleared': 'Gateway configuration cleared',
   'gateway.cooldownCleared': 'Gateway cooldown cleared',

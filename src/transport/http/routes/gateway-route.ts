@@ -34,6 +34,7 @@ function applyGatewaySaveFields(services: HostServices, body: Record<string, unk
   const { getConfig, setOverride, onConfigWritten, gateway } = services
   const cfg = getConfig()
   const resolvedCur = gateway.resolveConfig(cfg)
+  let endpointMutated = false
   if (typeof body.alias === 'string' && body.alias.trim() !== '') {
     gateway.setAlias(body.alias)
   }
@@ -42,17 +43,20 @@ function applyGatewaySaveFields(services: HostServices, body: Record<string, unk
     const preserveMasked = maskedCur !== undefined && body.url.trim() === maskedCur
     if (!preserveMasked) {
       const clean = body.url.trim()
+      if (clean !== cfg.gatewayUrl) endpointMutated = true
       setOverride('gatewayUrl', clean)
       onConfigWritten?.('gatewayUrl', clean)
     }
   }
   if (typeof body.wireProtocol === 'string') {
     const clean = body.wireProtocol.trim()
+    if (clean !== cfg.gatewayWireProtocol) endpointMutated = true
     setOverride('gatewayWireProtocol', clean)
     onConfigWritten?.('gatewayWireProtocol', clean)
   }
   if (typeof body.models === 'string') {
     const clean = body.models.trim()
+    if (clean !== cfg.gatewayModels) endpointMutated = true
     setOverride('gatewayModels', clean)
     onConfigWritten?.('gatewayModels', clean)
   }
@@ -65,10 +69,14 @@ function applyGatewaySaveFields(services: HostServices, body: Record<string, unk
       onConfigWritten?.('gatewayProxyUrl', clean)
     }
   }
+  const nextEffectiveUrl = gateway.resolveConfig(getConfig()).url
+  if (endpointMutated) {
+    gateway.onEndpointConfigChanged(nextEffectiveUrl)
+  }
   if (body.clearApiKey === true) {
     gateway.clearApiKey()
   } else if (typeof body.apiKey === 'string' && body.apiKey.trim() !== '') {
-    gateway.setApiKey(body.apiKey)
+    gateway.setApiKey(body.apiKey, nextEffectiveUrl)
   }
   if (typeof body.enabled === 'boolean') {
     gateway.setEnabled(body.enabled)

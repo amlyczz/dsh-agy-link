@@ -157,7 +157,7 @@ export function looksLikeInvalidGeminiApiKey(text?: string): boolean {
 export function looksLikeGatewayAuthError(text?: string): boolean {
   if (!text) return false
   return looksLikeInvalidGeminiApiKey(text)
-    || /missing authorization header|please provide your api key|incorrect api key|invalid (?:or inactive )?api key|api key (?:is )?(?:invalid|expired|revoked|disabled|inactive)|authentication failed|invalid (?:access )?token|\(code 401\)|\bError code:\s*401\b|HTTP(?:\/[\d.]+)?[ :]?401\b|\bunauthorized\b/i.test(text)
+    || /missing authorization header|please provide your api key|incorrect api key|invalid (?:or inactive )?api key|api key (?:is )?(?:invalid|expired|revoked|disabled|inactive)|authentication failed|\(code 401\)|\bError code:\s*401\b|HTTP(?:\/[\d.]+)?[ :]?401\b/i.test(text)
 }
 
 /**

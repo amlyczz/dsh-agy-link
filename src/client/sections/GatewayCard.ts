@@ -87,7 +87,8 @@ export function GatewayCard(props: GatewayCardProps): unknown {
 	const now = Date.now();
 	const meta = gatewayStatusMeta(t, gateway, now);
 	const srcLabel = sourceBadgeLabel(t, gateway.source);
-	const hasIssue = meta.cooling || gateway.authInvalid === true;
+	const hasUnsupported = (gateway.unsupportedModels?.length ?? 0) > 0;
+	const hasIssue = meta.cooling || gateway.authInvalid === true || hasUnsupported;
 	const cardStyle = {
 		...S.card!,
 		cursor: 'default',
@@ -139,8 +140,8 @@ export function GatewayCard(props: GatewayCardProps): unknown {
 			gateway.wireProtocol ? h('span', null, `· ${gateway.wireProtocol}`) : null,
 			gateway.maskedApiKey ? h('span', null, `· ${gateway.maskedApiKey}`) : null,
 		) : null,
-		(gateway.authError || gateway.cooldownReason) ? h('div', { style: { fontSize: '11px', color: 'var(--agy-status-warn, #f59e0b)', marginTop: '4px', wordBreak: 'break-word' } },
-			gateway.authError || gateway.cooldownReason,
+		(gateway.authError || gateway.cooldownReason || hasUnsupported) ? h('div', { style: { fontSize: '11px', color: 'var(--agy-status-warn, #f59e0b)', marginTop: '4px', wordBreak: 'break-word' } },
+			gateway.authError || gateway.cooldownReason || `${t('gateway.unsupportedModels')}${(gateway.unsupportedModels ?? []).join(', ')}`,
 		) : null,
 		editing ? renderGatewayEditor({
 			t, gateway, busy, urlDraft, setUrlDraft, keyDraft, setKeyDraft, protoDraft, setProtoDraft, modelsDraft, setModelsDraft, proxyDraft, setProxyDraft,

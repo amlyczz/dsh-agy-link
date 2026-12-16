@@ -263,7 +263,7 @@ export function createHostServices(ctx: Context, entryConfig: Record<string, unk
   const bridgeSteps = new BridgeSteps()
   const runs = new RunRegistry()
   const webServerPort: { current?: number } = {}
-  const auth = new AuthHelper(bin, () => getConfig().suppressAgyAutoUpdate)
+  const auth = new AuthHelper(bin, () => getConfig().suppressAgyAutoUpdate, () => getConfig().gatewayUrl)
   const forcedPlan = createForcedPlanGuard()
   const backgroundWakeup = new BackgroundWakeWatcher({
     getConfig, log, getActiveRun: (sessionId) => adapterRef?.getActiveRun(sessionId),

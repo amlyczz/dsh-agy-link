@@ -536,6 +536,7 @@ export const es: AgyDictionary = {
   'gateway.modelsPlaceholder': 'Separados por comas; vacío hereda env o permite todos',
   'gateway.proxyLabel': 'Proxy del Gateway (opcional)',
   'gateway.clearCooldown': 'Limpiar espera',
+  'gateway.unsupportedModels': 'Modelos omitidos temporalmente: ',
   'gateway.saved': 'Configuración del gateway guardada',
   'gateway.cleared': 'Configuración del gateway borrada',
   'gateway.cooldownCleared': 'Espera del gateway limpiada',

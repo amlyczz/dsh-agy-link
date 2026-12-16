@@ -534,6 +534,7 @@ export const zh = {
   'gateway.modelsPlaceholder': '逗号分隔；留空继承环境变量或允许全部模型',
   'gateway.proxyLabel': '中转站代理（可选）',
   'gateway.clearCooldown': '清除冷却',
+  'gateway.unsupportedModels': '暂不可用模型：',
   'gateway.saved': '已保存中转站配置',
   'gateway.cleared': '已清除中转站配置',
   'gateway.cooldownCleared': '已清除中转站冷却状态',

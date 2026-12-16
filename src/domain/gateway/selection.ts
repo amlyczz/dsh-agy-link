@@ -26,12 +26,33 @@ const GATEWAY_COOLDOWN_STEPS_MS = [
 
 const MIN_SERVER_COOLDOWN_MS = 15_000
 const MAX_SERVER_COOLDOWN_MS = 24 * 3_600_000
+/** Auto-recovery TTL for gateway auth errors so a transient 401 never bricks routing forever. */
+export const GATEWAY_AUTH_COOLDOWN_MS = 10 * 60_000
+/** Bounded TTL for gateway model-unsupported entries (cleared immediately on key/config/cooldown reset). */
+export const GATEWAY_UNSUPPORTED_MODEL_TTL_MS = 30 * 60_000
 
 export function defaultGatewayState(): GatewayStateSnapshot {
   return {
     enabled: true,
     alias: 'LLM Gateway',
   }
+}
+
+export function isGatewayAuthInvalid(state: GatewayStateSnapshot | undefined, now = Date.now()): boolean {
+  if (!state || state.authInvalid !== true) return false
+  return state.authInvalidUntil === undefined || state.authInvalidUntil > now
+}
+
+export function activeUnsupportedModels(state: GatewayStateSnapshot | undefined, now = Date.now()): string[] {
+  const map = state?.unsupportedModelUntil
+  if (!map) return []
+  const out: string[] = []
+  for (const [model, until] of Object.entries(map)) {
+    if (typeof until === 'number' && Number.isFinite(until) && until > now && model.trim() !== '') {
+      out.push(model)
+    }
+  }
+  return out
 }
 
 /**
@@ -71,10 +92,10 @@ export function explainGatewayIneligibility(
   if (!cfg || !cfg.configured) return 'not-configured'
   const st = state ?? defaultGatewayState()
   if (!st.enabled) return 'disabled'
-  if (st.authInvalid === true) return 'auth'
+  if (isGatewayAuthInvalid(st, now)) return 'auth'
   if (isGatewayAvoided(avoidAccountIds)) return 'avoided'
   if (typeof st.cooldownUntil === 'number' && st.cooldownUntil > now) return 'cooldown'
-  if (!isGatewayCompatibleModel(model, cfg.models, st.unsupportedModels, discoveredCatalog)) {
+  if (!isGatewayCompatibleModel(model, cfg.models, activeUnsupportedModels(st, now), discoveredCatalog)) {
     return 'model-unsupported'
   }
   return null
@@ -90,6 +111,9 @@ export function gatewayAvailableCountdown(
 ): number | null {
   const reason = explainGatewayIneligibility(state, cfg, model, now, avoidAccountIds, discoveredCatalog)
   if (reason === null) return 0
+  if (reason === 'auth' && typeof state?.authInvalidUntil === 'number' && state.authInvalidUntil > now) {
+    return Math.max(0, state.authInvalidUntil - now)
+  }
   if (reason !== 'cooldown' || typeof state?.cooldownUntil !== 'number') return null
   return Math.max(0, state.cooldownUntil - now)
 }
@@ -101,6 +125,8 @@ export function buildGatewayPublicView(
   now = Date.now(),
 ): LlmGatewaySummary {
   const activeCooldown = typeof state.cooldownUntil === 'number' && state.cooldownUntil > now
+  const authInvalid = isGatewayAuthInvalid(state, now)
+  const unsupported = activeUnsupportedModels(state, now)
   return {
     configured: cfg.configured,
     enabled: state.enabled,
@@ -116,8 +142,8 @@ export function buildGatewayPublicView(
     ...(activeCooldown ? { cooldownUntil: state.cooldownUntil } : {}),
     ...(activeCooldown && state.cooldownReason ? { cooldownReason: state.cooldownReason } : {}),
     ...(activeCooldown && state.consecutiveFailures !== undefined ? { consecutiveFailures: state.consecutiveFailures } : {}),
-    ...(state.authInvalid === true ? { authInvalid: true } : {}),
-    ...(state.authInvalid === true && state.authError ? { authError: state.authError } : {}),
-    ...(state.unsupportedModels && state.unsupportedModels.length > 0 ? { unsupportedModels: [...state.unsupportedModels] } : {}),
+    ...(authInvalid ? { authInvalid: true } : {}),
+    ...(authInvalid && state.authError ? { authError: state.authError } : {}),
+    ...(unsupported.length > 0 ? { unsupportedModels: unsupported } : {}),
   }
 }

@@ -243,10 +243,11 @@ export function resolveSessionView(services: HostServices, sessionId: string): S
   if (model !== '' && sessionId !== '' && fam !== 'unknown') {
     liveInfo = liveSessionInfo(services, accounts, sessionId, fam)
     if (liveInfo && isGatewayAccountId(liveInfo.accountId)) {
+      const gwReason = explainGatewayIneligibility(gwState, gwCfg, model, now)
       return buildGatewaySessionView(model, fam, gwState.alias, {
         source: 'session',
-        eligible: true,
-        cooling: false,
+        eligible: gwReason === null,
+        cooling: gwReason === 'cooldown',
         fallback: cfg.authMode !== 'gateway_fallback',
       })
     }

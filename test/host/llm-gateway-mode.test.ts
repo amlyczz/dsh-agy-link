@@ -52,16 +52,17 @@ function makeOAuthAccount(id: string, overrides: Partial<ManagedAccount> = {}): 
   }
 }
 
-test('resolveConfig auto-selects gateway_fallback when AGY_LLM_GATEWAY_URL is exported and authMode is unset', () => {
+test('resolveConfig keeps authMode=google_pool when AGY_LLM_GATEWAY_URL is exported unless explicitly opted in', () => {
   const plain = resolveConfig({}, {}, {})
   assert.equal(plain.authMode, 'google_pool')
 
-  const autoGw = resolveConfig({}, { AGY_LLM_GATEWAY_URL: 'https://llm-gateway.example.com' }, {})
-  assert.equal(autoGw.authMode, 'gateway_fallback')
+  // Exporting AGY_LLM_GATEWAY_URL alone must NEVER silently rewrite authMode.
+  const exportedOnly = resolveConfig({}, { AGY_LLM_GATEWAY_URL: 'https://llm-gateway.example.com' }, {})
+  assert.equal(exportedOnly.authMode, 'google_pool')
 
-  // Explicit override always wins even when gateway env is present.
-  const explicitGoogle = resolveConfig({}, { AGY_LLM_GATEWAY_URL: 'https://llm-gateway.example.com' }, { authMode: 'google_pool' })
-  assert.equal(explicitGoogle.authMode, 'google_pool')
+  // Explicit override / env opt-in activates gateway_fallback or llm_gateway.
+  const explicitFallback = resolveConfig({}, { AGY_LLM_GATEWAY_URL: 'https://llm-gateway.example.com' }, { authMode: 'gateway_fallback' })
+  assert.equal(explicitFallback.authMode, 'gateway_fallback')
 
   const explicitGwOnly = resolveConfig({}, {
     AGY_LLM_GATEWAY_URL: 'https://llm-gateway.example.com',

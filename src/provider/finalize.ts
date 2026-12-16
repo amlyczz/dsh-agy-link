@@ -245,13 +245,19 @@ function rotateGatewayOnFailure(input: FinalizeInput, failure: AttemptFailure): 
     gateway.markAuthInvalid(failure.message || input.rawErrText || 'Gateway authentication failed')
     return
   }
+  const combinedErr = `${input.rawErrText} ${failure.message}`
   const unrecog = parseModelNotRecognized(input.rawErrText) ?? parseModelNotRecognized(failure.message)
-  if (unrecog !== null || /model_not_found|no available channel for model/i.test(input.rawErrText + ' ' + failure.message)) {
+  const isPermanentModelUnsupported =
+    unrecog !== null
+    || /\bmodel_not_found\b|model\s+["'`][^"'`]+["'`]\s+(?:not found|does not exist|is not supported)|unsupported model|unknown model/i.test(combinedErr)
+  if (isPermanentModelUnsupported) {
     gateway.recordModelUnsupported(unrecog ?? input.activeModel)
     return
   }
   const transientBurst = !qf && isTransientBurstRateLimit(input.rawErrText)
+  const isTransientChannelUnavailable = /no available channel for model/i.test(combinedErr)
   const isQuotaOrRateLimit =
+    isTransientChannelUnavailable ||
     looksLikeHardRateLimit(input.rawErrText) ||
     looksLikeHardRateLimit(failure.message) ||
     looksLikePrepaidBalanceEmpty(input.rawErrText) ||

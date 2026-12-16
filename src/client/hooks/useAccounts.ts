@@ -99,10 +99,12 @@ function reorderActions(
 	};
 
 	const moveCredential = async (token: string, delta: number): Promise<void> => {
+		const hasGatewayToken = (status?.credentialOrder ?? []).includes('llm_gateway');
 		const tokens = resolveUnifiedCredentialOrder(
 			(status?.pool?.accounts ?? []).map((a) => a.id),
 			(status?.geminiKeyPool?.keys ?? []).map((k) => k.id),
 			status?.credentialOrder,
+			hasGatewayToken,
 		).map((r) => r.token);
 		const next = moveUnifiedCredential(tokens, token, delta);
 		if (!next) return;

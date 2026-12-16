@@ -583,6 +583,6 @@ export function resolveConfig(
     if (list) cfg.credentialOrder = list
   }
   if (env.DSH_AGY_GEMINI_BASE_URL !== undefined) cfg.geminiBaseUrl = asGeminiBaseUrl(env.DSH_AGY_GEMINI_BASE_URL) ?? cfg.geminiBaseUrl
-  applyGatewayConfigOverrides(cfg, get, env, asAuthMode(get('authMode')) !== undefined || asAuthMode(env.DSH_AGY_AUTH_MODE) !== undefined)
+  applyGatewayConfigOverrides(cfg, get, env)
   return cfg
 }

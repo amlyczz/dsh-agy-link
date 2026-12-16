@@ -536,6 +536,7 @@ export const ptBR: AgyDictionary = {
   'gateway.modelsPlaceholder': 'Separados por vírgula; vazio herda env ou permite todos',
   'gateway.proxyLabel': 'Proxy do Gateway (opcional)',
   'gateway.clearCooldown': 'Limpar espera',
+  'gateway.unsupportedModels': 'Modelos ignorados temporariamente: ',
   'gateway.saved': 'Configuração do gateway salva',
   'gateway.cleared': 'Configuração do gateway removida',
   'gateway.cooldownCleared': 'Espera do gateway limpa',

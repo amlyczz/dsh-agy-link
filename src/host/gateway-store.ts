@@ -5,6 +5,7 @@ import { join } from 'node:path'
 import { writeFileAtomicSync } from '../common/atomic-write.ts'
 import { stateDir } from '../common/config.ts'
 import {
+  normalizeGatewayUrlForCompare,
   resolveGatewayConfig,
   type GatewayConfigFields,
   type GatewayPoolLike,
@@ -17,6 +18,8 @@ import type { ManagedAccount } from '../common/pool-types.ts'
 import {
   buildGatewayPublicView,
   defaultGatewayState,
+  GATEWAY_AUTH_COOLDOWN_MS,
+  GATEWAY_UNSUPPORTED_MODEL_TTL_MS,
   gatewayCooldownUntil,
 } from '../domain/gateway/selection.ts'
 
@@ -92,19 +95,28 @@ function normalizeGatewayState(raw: unknown): GatewayStateSnapshot {
   if (!raw || typeof raw !== 'object') return base
   const r = raw as Record<string, unknown>
   const alias = typeof r.alias === 'string' && r.alias.trim() !== '' ? r.alias.trim() : base.alias
-  const unsupportedModels = Array.isArray(r.unsupportedModels)
-    ? r.unsupportedModels.filter((m): m is string => typeof m === 'string' && m.trim() !== '').map((m) => m.trim())
-    : undefined
+  const apiKeyUrl = typeof r.apiKeyUrl === 'string' ? normalizeGatewayUrlForCompare(r.apiKeyUrl) : ''
+  const now = Date.now()
+  let unsupportedModelUntil: Record<string, number> | undefined
+  if (r.unsupportedModelUntil && typeof r.unsupportedModelUntil === 'object' && !Array.isArray(r.unsupportedModelUntil)) {
+    const entries: Record<string, number> = {}
+    for (const [k, v] of Object.entries(r.unsupportedModelUntil as Record<string, unknown>)) {
+      if (k.trim() !== '' && typeof v === 'number' && Number.isFinite(v) && v > now) entries[k.trim()] = v
+    }
+    if (Object.keys(entries).length > 0) unsupportedModelUntil = entries
+  }
   return {
     enabled: typeof r.enabled === 'boolean' ? r.enabled : true,
     alias,
+    ...(apiKeyUrl !== '' ? { apiKeyUrl } : {}),
     ...(typeof r.lastUsedAt === 'number' && Number.isFinite(r.lastUsedAt) ? { lastUsedAt: r.lastUsedAt } : {}),
     ...(typeof r.cooldownUntil === 'number' && Number.isFinite(r.cooldownUntil) ? { cooldownUntil: r.cooldownUntil } : {}),
     ...(typeof r.cooldownReason === 'string' ? { cooldownReason: r.cooldownReason } : {}),
     ...(typeof r.consecutiveFailures === 'number' && Number.isFinite(r.consecutiveFailures) ? { consecutiveFailures: r.consecutiveFailures } : {}),
     ...(r.authInvalid === true ? { authInvalid: true } : {}),
+    ...(typeof r.authInvalidUntil === 'number' && Number.isFinite(r.authInvalidUntil) ? { authInvalidUntil: r.authInvalidUntil } : {}),
     ...(typeof r.authError === 'string' ? { authError: r.authError } : {}),
-    ...(unsupportedModels && unsupportedModels.length > 0 ? { unsupportedModels } : {}),
+    ...(unsupportedModelUntil ? { unsupportedModelUntil } : {}),
   }
 }
 
@@ -124,8 +136,8 @@ export function buildGatewayAccount(
   baseDir?: string,
   env: NodeJS.ProcessEnv = process.env,
 ): ManagedAccount {
-  const resolved = resolveGatewayConfig(cfg, readGatewayApiKey(baseDir), env)
   const st = state ?? readGatewayStateSnapshot(baseDir)
+  const resolved = resolveGatewayConfig(cfg, readGatewayApiKey(baseDir), env, st.apiKeyUrl ?? '')
   const dir = ensureGatewayHome(baseDir)
   const proxy = resolved.proxyUrl.trim()
   return {
@@ -181,12 +193,13 @@ export class LlmGatewayManager implements GatewayPoolLike {
     const s = this.ensureFresh()
     return {
       ...s,
-      ...(s.unsupportedModels ? { unsupportedModels: [...s.unsupportedModels] } : {}),
+      ...(s.unsupportedModelUntil ? { unsupportedModelUntil: { ...s.unsupportedModelUntil } } : {}),
     }
   }
 
   resolveConfig(cfg: Partial<GatewayConfigFields>, env: NodeJS.ProcessEnv = process.env): ResolvedGatewayConfig {
-    return resolveGatewayConfig(cfg, readGatewayApiKey(this.resolveBaseDir()), env)
+    const st = this.ensureFresh()
+    return resolveGatewayConfig(cfg, readGatewayApiKey(this.resolveBaseDir()), env, st.apiKeyUrl ?? '')
   }
 
   getPublicView(cfg: Partial<GatewayConfigFields>, now = Date.now(), env: NodeJS.ProcessEnv = process.env): LlmGatewaySummary {
@@ -215,14 +228,19 @@ export class LlmGatewayManager implements GatewayPoolLike {
     this.persist()
   }
 
-  setApiKey(apiKey: string): void {
+  setApiKey(apiKey: string, boundUrl?: string): void {
     writeGatewayApiKey(apiKey, this.resolveBaseDir())
     this.ensureFresh()
+    const norm = normalizeGatewayUrlForCompare(boundUrl)
+    if (norm !== '') this.state.apiKeyUrl = norm
+    else delete this.state.apiKeyUrl
     delete this.state.authInvalid
+    delete this.state.authInvalidUntil
     delete this.state.authError
     delete this.state.cooldownUntil
     delete this.state.cooldownReason
     delete this.state.consecutiveFailures
+    delete this.state.unsupportedModelUntil
     this.persist()
     this.onConfigChanged?.()
   }
@@ -230,8 +248,30 @@ export class LlmGatewayManager implements GatewayPoolLike {
   clearApiKey(): void {
     clearGatewayApiKey(this.resolveBaseDir())
     this.ensureFresh()
+    delete this.state.apiKeyUrl
     delete this.state.authInvalid
+    delete this.state.authInvalidUntil
     delete this.state.authError
+    delete this.state.unsupportedModelUntil
+    this.persist()
+    this.onConfigChanged?.()
+  }
+
+  /** Reset transient state (and drop a stale endpoint-bound key) when gateway endpoint/config changes. */
+  onEndpointConfigChanged(nextEffectiveUrl?: string): void {
+    this.ensureFresh()
+    const nextNorm = normalizeGatewayUrlForCompare(nextEffectiveUrl)
+    if (this.state.apiKeyUrl && this.state.apiKeyUrl !== nextNorm) {
+      clearGatewayApiKey(this.resolveBaseDir())
+      delete this.state.apiKeyUrl
+    }
+    delete this.state.authInvalid
+    delete this.state.authInvalidUntil
+    delete this.state.authError
+    delete this.state.cooldownUntil
+    delete this.state.cooldownReason
+    delete this.state.consecutiveFailures
+    delete this.state.unsupportedModelUntil
     this.persist()
     this.onConfigChanged?.()
   }
@@ -243,6 +283,7 @@ export class LlmGatewayManager implements GatewayPoolLike {
     delete this.state.cooldownReason
     delete this.state.consecutiveFailures
     delete this.state.authInvalid
+    delete this.state.authInvalidUntil
     delete this.state.authError
     this.persist()
   }
@@ -261,16 +302,21 @@ export class LlmGatewayManager implements GatewayPoolLike {
     const clean = model.trim()
     if (clean === '') return
     this.ensureFresh()
-    const cur = new Set(this.state.unsupportedModels ?? [])
-    if (cur.has(clean)) return
-    cur.add(clean)
-    this.state.unsupportedModels = [...cur].slice(-64)
+    const now = Date.now()
+    const next: Record<string, number> = {}
+    for (const [k, until] of Object.entries(this.state.unsupportedModelUntil ?? {})) {
+      if (until > now) next[k] = until
+    }
+    next[clean] = now + GATEWAY_UNSUPPORTED_MODEL_TTL_MS
+    const entries = Object.entries(next).sort((a, b) => b[1] - a[1]).slice(0, 64)
+    this.state.unsupportedModelUntil = Object.fromEntries(entries)
     this.persist()
   }
 
   markAuthInvalid(reason: string): void {
     this.ensureFresh()
     this.state.authInvalid = true
+    this.state.authInvalidUntil = Date.now() + GATEWAY_AUTH_COOLDOWN_MS
     this.state.authError = redactSecretsInText(reason).slice(0, 240)
     this.persist()
   }
@@ -282,15 +328,17 @@ export class LlmGatewayManager implements GatewayPoolLike {
       || this.state.cooldownReason !== undefined
       || this.state.consecutiveFailures !== undefined
       || this.state.authInvalid === true
+      || this.state.authInvalidUntil !== undefined
       || this.state.authError !== undefined
-      || (this.state.unsupportedModels?.length ?? 0) > 0
+      || (this.state.unsupportedModelUntil !== undefined && Object.keys(this.state.unsupportedModelUntil).length > 0)
     if (!hadState) return
     delete this.state.cooldownUntil
     delete this.state.cooldownReason
     delete this.state.consecutiveFailures
     delete this.state.authInvalid
+    delete this.state.authInvalidUntil
     delete this.state.authError
-    delete this.state.unsupportedModels
+    delete this.state.unsupportedModelUntil
     this.persist()
   }
 }
