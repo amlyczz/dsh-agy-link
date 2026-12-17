@@ -1,5 +1,15 @@
 # Changelog
 
+## 0.6.174 (2026-12-17)
+
+### English
+
+- **Fix(provider): keep compaction-card context overhead accurate on resumed and multi-step fresh turns (issue #373 follow-up, PR #381 thanks @yuxuan-fan).** `lastContextOverheadTokens` is now measured only on a fresh conversation (where the prompt carries everything sent) and from the turn's **first** measured step usage rather than a later tool-expanded step; resumed turns preserve the overhead measured when the conversation was fresh. This stops the history itself from being recorded as fixed overhead and fixes cards that reported `afterTokens > beforeTokens` (e.g. `29.9k → 31.4k, -0%`).
+
+### 中文
+
+- **修复(provider)：让压缩卡片的上下文开销在续跑与多步新会话中保持准确（issue #373 后续，PR #381，感谢 @yuxuan-fan）。** `lastContextOverheadTokens` 现在只在新会话（prompt 携带全部发送内容）测量，并取该回合**首个**实测 step usage 而不是被工具输出撑大的后续 step；续跑回合保留新会话时测得的固定开销。这样历史内容不会被误记为固定开销，也修复了卡片出现 `afterTokens > beforeTokens`（如 `29.9k → 31.4k, -0%`）的问题。
+
 ## 0.6.173 (2026-12-16)
 
 ### English

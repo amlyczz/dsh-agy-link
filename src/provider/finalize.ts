@@ -202,6 +202,7 @@ function writeSuccessBinding(input: FinalizeInput): void {
   const watermarkBaseline = input.binding === undefined || input.binding.conversationId === finalId ? prevCount : 0
   const confirmed = input.rec.getResultEvent()?.ok && !input.outcome.idleGraceTerminated
   const measuredInputTokens = confirmed ? resolveInputTokens(input, undefined) : undefined
+  const firstMeasuredInputTokens = confirmed ? resolveFirstInputTokens(input) : undefined
   const inputTokens = measuredInputTokens ?? previous?.lastInputTokens
   const oldTokens = previous?.lastInputTokens ?? 0
   const compacted = oldTokens >= 40_000 && inputTokens !== undefined && inputTokens < oldTokens * 0.55
@@ -216,8 +217,8 @@ function writeSuccessBinding(input: FinalizeInput): void {
   // re-deriving here records the history itself as overhead and the next
   // card reports afterTokens > beforeTokens (#373 regression). Resumed turns
   // keep the value measured when the conversation was fresh.
-  const contextOverheadTokens = previous === undefined && measuredInputTokens !== undefined && typeof input.prompt === 'string'
-    ? Math.max(0, measuredInputTokens - estimatePromptTokens(input.prompt))
+  const contextOverheadTokens = previous === undefined && firstMeasuredInputTokens !== undefined && typeof input.prompt === 'string'
+    ? Math.max(0, firstMeasuredInputTokens - estimatePromptTokens(input.prompt))
     : previous?.lastContextOverheadTokens ?? input.binding?.lastContextOverheadTokens
   input.store.set(input.sessionAccountKey, {
     conversationId: finalId,
@@ -543,6 +544,26 @@ function resolveInputTokens({ rec, acpResultUsage }: FinalizeInput, binding: Ses
     if (measured !== undefined) return measured
   }
   return calcPromptTokens(rec.lastUsage) ?? envelope ?? binding?.lastInputTokens
+}
+
+/** First measured prompt occupancy of a fresh conversation's turn: later steps
+ * include tool outputs accumulated mid-turn and would overstate fixed overhead. */
+function resolveFirstInputTokens({ rec, acpResultUsage }: FinalizeInput): number | undefined {
+  for (let i = 0; i < rec.length; i++) {
+    const event = rec.eventAt(i)
+    if (event?.kind !== 'step' || !event.usage) continue
+    const measured = calcPromptTokens(event.usage)
+    if (measured !== undefined) return measured
+  }
+  if (acpResultUsage) {
+    for (let i = 0; i < rec.length; i++) {
+      const event = rec.eventAt(i)
+      if (event?.kind !== 'result') continue
+      const measured = calcPromptTokens(event.usage)
+      if (measured !== undefined) return measured
+    }
+  }
+  return calcPromptTokens(rec.lastUsage)
 }
 
 export function calcPromptTokens(usage: RawUsage | null | undefined): number | undefined {
