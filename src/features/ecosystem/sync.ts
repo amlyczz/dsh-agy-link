@@ -5,9 +5,10 @@ import { existsSync, lstatSync, mkdirSync, readdirSync, readFileSync, realpathSy
 import { lstat, mkdir, readdir, readFile, realpath, rm, stat, utimes } from 'node:fs/promises'
 import { dirname, join, resolve, sep } from 'node:path'
 import { writeFileAtomic, writeFileAtomicSync } from '../../common/atomic-write.ts'
+import { isInvalidObjectField, readJsonConfigFile, readJsonConfigFileSync, type JsonConfigRead } from '../../common/json-config-file.ts'
 import type { EcosystemSyncReport } from '../../common/ecosystem-types.ts'
 import type { ManagedAccount } from '../../common/pool-types.ts'
-import { isInternalBridgeKey, isInternalHookKey, stripBom } from './inventory.ts'
+import { isInternalBridgeKey, isInternalHookKey } from './inventory.ts'
 
 const SENSITIVE_NAME_RE = /^(?:\.env(?:\.|$)|antigravity-oauth-token(?:\.bak)?$|\.primary-credential\.json$|id_rsa$|id_ed25519$)|(?:\.pem|\.key)$/i
 const SYNC_SUBDIRS = ['plugins', 'skills', 'rules', 'agents'] as const
@@ -39,17 +40,6 @@ function canSkipByStat(srcStat: StatLike, dstStat: StatLike | null, now = Date.n
     Math.abs(dstStat.mtimeMs - srcStat.mtimeMs) < 1 &&
     now - srcStat.mtimeMs > RACY_MTIME_WINDOW_MS
   )
-}
-
-function parseJsonObj(raw: string): Record<string, unknown> | null {
-  try {
-    const parsed = JSON.parse(stripBom(raw))
-    return parsed && typeof parsed === 'object' && !Array.isArray(parsed)
-      ? (parsed as Record<string, unknown>)
-      : null
-  } catch {
-    return null
-  }
 }
 
 function buildMergedMcpJson(primaryObj: Record<string, unknown> | null, targetObj: Record<string, unknown> | null): string | null {
@@ -259,28 +249,54 @@ async function mirrorDirectoryAsync(
   }
 }
 
-function readJsonObjSafe(file: string): Record<string, unknown> | null {
-  try {
-    return existsSync(file) ? parseJsonObj(readFileSync(file, 'utf8')) : null
-  } catch {
+/**
+ * Gate one merged-JSON sync file on the three-state reads of both sides
+ * (issue #379): a primary or target that exists but is unreadable/unparseable
+ * is preserved and reported, never merged as if empty; only a confirmed-
+ * missing target is initialised from the primary. The next sync retries.
+ */
+function mergedJsonOut(
+  label: string,
+  primary: JsonConfigRead,
+  target: JsonConfigRead,
+  warnings: string[],
+  build: (primaryDoc: Record<string, unknown>, targetDoc: Record<string, unknown> | null) => string | null,
+  invalidReason?: (primaryDoc: Record<string, unknown>, targetDoc: Record<string, unknown> | null) => string | null,
+): string | null {
+  if (primary.status === 'missing') return null
+  if (primary.status === 'unreadable') {
+    warnings.push(`preserving target ${label}: primary ${label} is unreadable (${primary.reason}); skipping this file, will retry on next sync`)
     return null
   }
-}
-
-async function readJsonObjSafeAsync(file: string): Promise<Record<string, unknown> | null> {
-  try {
-    return parseJsonObj(await readFile(file, 'utf8'))
-  } catch {
+  if (target.status === 'unreadable') {
+    warnings.push(`preserving existing target ${label} (${target.reason}); skipping this file, will retry on next sync`)
     return null
   }
+  const targetDoc = target.status === 'ok' ? target.doc : null
+  const invalid = invalidReason?.(primary.doc, targetDoc)
+  if (invalid) {
+    warnings.push(`preserving existing target ${label} (${invalid}); skipping this file, will retry on next sync`)
+    return null
+  }
+  return build(primary.doc, targetDoc)
 }
 
-function syncOneAccount(primaryHome: string, primaryRealRoot: string, acc: ManagedAccount): { copied: number; removed: number } {
+function mcpShapeInvalid(primaryDoc: Record<string, unknown>, targetDoc: Record<string, unknown> | null): string | null {
+  if (isInvalidObjectField(primaryDoc.mcpServers)) return 'primary mcpServers is not an object'
+  if (targetDoc !== null && isInvalidObjectField(targetDoc.mcpServers)) return 'target mcpServers is not an object'
+  return null
+}
+
+function pluginsShapeInvalid(primaryDoc: Record<string, unknown>): string | null {
+  return isInvalidObjectField(primaryDoc.plugins) ? 'primary plugins is not an object' : null
+}
+
+function syncOneAccount(primaryHome: string, primaryRealRoot: string, acc: ManagedAccount): { copied: number; removed: number; warnings: string[] } {
   const primaryConfigDir = join(primaryHome, '.gemini', 'config')
   const targetGeminiDir = join(acc.dir, '.gemini')
   const targetConfigDir = join(targetGeminiDir, 'config')
   mkdirSync(targetConfigDir, { recursive: true })
-  const counters = { copied: 0, removed: 0 }
+  const counters = { copied: 0, removed: 0, warnings: [] as string[] }
 
   for (const sub of SYNC_SUBDIRS) {
     const srcDir = join(primaryConfigDir, sub)
@@ -309,11 +325,11 @@ function syncOneAccount(primaryHome: string, primaryRealRoot: string, acc: Manag
     }
   }
 
-  const mcpOut = buildMergedMcpJson(readJsonObjSafe(join(primaryConfigDir, 'mcp_config.json')), readJsonObjSafe(join(targetConfigDir, 'mcp_config.json')))
+  const mcpOut = mergedJsonOut('mcp_config.json', readJsonConfigFileSync(join(primaryConfigDir, 'mcp_config.json')), readJsonConfigFileSync(join(targetConfigDir, 'mcp_config.json')), counters.warnings, buildMergedMcpJson, mcpShapeInvalid)
   if (mcpOut !== null && writeIfChanged(join(targetConfigDir, 'mcp_config.json'), mcpOut)) counters.copied++
-  const hooksOut = buildMergedHooksJson(readJsonObjSafe(join(primaryConfigDir, 'hooks.json')), readJsonObjSafe(join(targetConfigDir, 'hooks.json')))
+  const hooksOut = mergedJsonOut('hooks.json', readJsonConfigFileSync(join(primaryConfigDir, 'hooks.json')), readJsonConfigFileSync(join(targetConfigDir, 'hooks.json')), counters.warnings, buildMergedHooksJson)
   if (hooksOut !== null && writeIfChanged(join(targetConfigDir, 'hooks.json'), hooksOut)) counters.copied++
-  const cfgOut = buildMergedPluginsJson(readJsonObjSafe(join(primaryConfigDir, 'config.json')), readJsonObjSafe(join(targetConfigDir, 'config.json')))
+  const cfgOut = mergedJsonOut('config.json', readJsonConfigFileSync(join(primaryConfigDir, 'config.json')), readJsonConfigFileSync(join(targetConfigDir, 'config.json')), counters.warnings, buildMergedPluginsJson, pluginsShapeInvalid)
   if (cfgOut !== null && writeIfChanged(join(targetConfigDir, 'config.json'), cfgOut)) counters.copied++
   const globalAgentsSkills = join(primaryHome, '.agents', 'skills')
   if (existsSync(globalAgentsSkills)) {
@@ -331,12 +347,12 @@ function syncOneAccount(primaryHome: string, primaryRealRoot: string, acc: Manag
   return counters
 }
 
-async function syncOneAccountAsync(primaryHome: string, primaryRealRoot: string, acc: ManagedAccount): Promise<{ copied: number; removed: number }> {
+async function syncOneAccountAsync(primaryHome: string, primaryRealRoot: string, acc: ManagedAccount): Promise<{ copied: number; removed: number; warnings: string[] }> {
   const primaryConfigDir = join(primaryHome, '.gemini', 'config')
   const targetGeminiDir = join(acc.dir, '.gemini')
   const targetConfigDir = join(targetGeminiDir, 'config')
   await mkdir(targetConfigDir, { recursive: true })
-  const counters = { copied: 0, removed: 0 }
+  const counters = { copied: 0, removed: 0, warnings: [] as string[] }
 
   for (const sub of SYNC_SUBDIRS) {
     const srcDir = join(primaryConfigDir, sub)
@@ -364,20 +380,11 @@ async function syncOneAccountAsync(primaryHome: string, primaryRealRoot: string,
     }
   }
 
-  const mcpOut = buildMergedMcpJson(
-    await readJsonObjSafeAsync(join(primaryConfigDir, 'mcp_config.json')),
-    await readJsonObjSafeAsync(join(targetConfigDir, 'mcp_config.json')),
-  )
+  const mcpOut = mergedJsonOut('mcp_config.json', await readJsonConfigFile(join(primaryConfigDir, 'mcp_config.json')), await readJsonConfigFile(join(targetConfigDir, 'mcp_config.json')), counters.warnings, buildMergedMcpJson, mcpShapeInvalid)
   if (mcpOut !== null && await writeIfChangedAsync(join(targetConfigDir, 'mcp_config.json'), async () => mcpOut)) counters.copied++
-  const hooksOut = buildMergedHooksJson(
-    await readJsonObjSafeAsync(join(primaryConfigDir, 'hooks.json')),
-    await readJsonObjSafeAsync(join(targetConfigDir, 'hooks.json')),
-  )
+  const hooksOut = mergedJsonOut('hooks.json', await readJsonConfigFile(join(primaryConfigDir, 'hooks.json')), await readJsonConfigFile(join(targetConfigDir, 'hooks.json')), counters.warnings, buildMergedHooksJson)
   if (hooksOut !== null && await writeIfChangedAsync(join(targetConfigDir, 'hooks.json'), async () => hooksOut)) counters.copied++
-  const cfgOut = buildMergedPluginsJson(
-    await readJsonObjSafeAsync(join(primaryConfigDir, 'config.json')),
-    await readJsonObjSafeAsync(join(targetConfigDir, 'config.json')),
-  )
+  const cfgOut = mergedJsonOut('config.json', await readJsonConfigFile(join(primaryConfigDir, 'config.json')), await readJsonConfigFile(join(targetConfigDir, 'config.json')), counters.warnings, buildMergedPluginsJson, pluginsShapeInvalid)
   if (cfgOut !== null && await writeIfChangedAsync(join(targetConfigDir, 'config.json'), async () => cfgOut)) counters.copied++
   const globalAgentsSkills = join(primaryHome, '.agents', 'skills')
   try {
@@ -424,6 +431,10 @@ export function syncEcosystemToPool(opts: {
     }
     try {
       const c = syncOneAccount(primaryHome, primaryRealRoot, acc)
+      for (const warning of c.warnings) {
+        errors.push({ accountId: acc.id, error: warning })
+        log?.(`ecosystem sync ${acc.id}: ${warning}`)
+      }
       copiedFiles += c.copied
       removedFiles += c.removed
       syncedAccounts.push(acc.id)
@@ -480,6 +491,10 @@ export async function syncEcosystemToPoolAsync(opts: {
     }
     try {
       const c = await syncOneAccountAsync(primaryHome, primaryRealRoot, acc)
+      for (const warning of c.warnings) {
+        errors.push({ accountId: acc.id, error: warning })
+        log?.(`ecosystem sync ${acc.id}: ${warning}`)
+      }
       copiedFiles += c.copied
       removedFiles += c.removed
       syncedAccounts.push(acc.id)

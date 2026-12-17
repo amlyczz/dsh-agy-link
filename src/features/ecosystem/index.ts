@@ -1,8 +1,9 @@
 // EcosystemService: inspect primary customizations and sync them into isolated pool accounts.
-import { existsSync, mkdirSync, readFileSync } from 'node:fs'
+import { mkdirSync } from 'node:fs'
 import { homedir } from 'node:os'
 import { join } from 'node:path'
 import { writeFileAtomicSync } from '../../common/atomic-write.ts'
+import { isInvalidObjectField, readJsonConfigFileSync } from '../../common/json-config-file.ts'
 import type { EcosystemSnapshot, EcosystemSyncReport } from '../../common/ecosystem-types.ts'
 import type { ManagedAccount } from '../../common/pool-types.ts'
 import type { PluginConfig } from '../../common/types.ts'
@@ -125,17 +126,15 @@ export class EcosystemService {
     const configDir = join(this.primaryHome, '.gemini', 'config')
     const configFile = join(configDir, 'config.json')
     mkdirSync(configDir, { recursive: true })
-    let doc: Record<string, unknown> = {}
-    if (existsSync(configFile)) {
-      try {
-        const parsed = JSON.parse(readFileSync(configFile, 'utf8'))
-        if (parsed && typeof parsed === 'object' && !Array.isArray(parsed)) {
-          doc = parsed as Record<string, unknown>
-        }
-      } catch {
-        doc = {}
-      }
+    // Only a confirmed-missing config.json may be initialised: an existing
+    // but unreadable/truncated one is preserved, never emptied (issue #379).
+    const read = readJsonConfigFileSync(configFile)
+    if (read.status === 'unreadable' || (read.status === 'ok' && isInvalidObjectField(read.doc.plugins))) {
+      const reason = read.status === 'unreadable' ? read.reason : 'plugins is not an object'
+      this.opts.log?.(`ecosystem: preserving existing config.json (${reason}); plugin toggle not applied`)
+      throw new Error(`Refusing to overwrite unreadable config.json (${reason}): ${configFile}`)
     }
+    const doc: Record<string, unknown> = read.status === 'ok' ? read.doc : {}
     const pluginsMap =
       doc.plugins && typeof doc.plugins === 'object' && !Array.isArray(doc.plugins)
         ? { ...(doc.plugins as Record<string, unknown>) }

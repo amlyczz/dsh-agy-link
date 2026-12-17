@@ -3,7 +3,7 @@
 // Split from mcp-bridge.ts: the bridge is a server, this is the bookkeeping of
 // what previous hosts left in agy's registry file. It runs even when the bridge
 // is off (issue #243), so it must not depend on the server half.
-import { existsSync, readFileSync } from 'node:fs'
+import { readJsonConfigFileSync } from '../common/json-config-file.ts'
 import { basename } from 'node:path'
 import { BRIDGE_SERVER_KEY, writePrivateMcpFile } from './mcp-registry.ts'
 
@@ -41,21 +41,15 @@ export function pruneBridgeEntries(servers: Record<string, unknown>, keepKey?: s
 }
 
 export function pruneDeadBridgeEntries(file: string, log?: (message: string) => void): number {
-  let previous: string
-  try {
-    if (!existsSync(file)) return 0
-    previous = readFileSync(file, 'utf8')
-  } catch {
+  // Exists-but-unreadable registries are preserved with a warning, never
+  // treated as empty (issue #379); pruning retries on the next sync.
+  const read = readJsonConfigFileSync(file)
+  if (read.status === 'missing') return 0
+  if (read.status === 'unreadable') {
+    log?.(`[mcp] preserving existing MCP config ${file} (${read.reason}); dead-entry prune skipped, will retry on next sync`)
     return 0
   }
-  let root: Record<string, unknown>
-  try {
-    const parsed = JSON.parse(previous) as unknown
-    if (parsed === null || typeof parsed !== 'object' || Array.isArray(parsed)) return 0
-    root = parsed as Record<string, unknown>
-  } catch {
-    return 0
-  }
+  const root = read.doc
   const servers = root.mcpServers
   if (servers === null || typeof servers !== 'object' || Array.isArray(servers)) return 0
   const removed = pruneBridgeEntries(servers as Record<string, unknown>)
