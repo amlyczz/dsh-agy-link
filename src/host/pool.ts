@@ -26,7 +26,8 @@ import {
 import { accountCanServeModel } from './model-support.ts'
 import { defaultPoolDir } from '../domain/accounts/paths.ts'
 import { PoolAdmin } from '../domain/accounts/admin.ts'
-import { earliestAvailableCountdown, earliestResetCountdown, sweepOldAgyLogs } from '../domain/accounts/countdown.ts'
+import { earliestAvailableCountdown, earliestResetCountdown, sweepOldAgyLogs, sweepOldAgyLogsAsync } from '../domain/accounts/countdown.ts'
+import type { SweepRun } from '../common/dir-sweep.ts'
 import { PoolStore } from '../domain/accounts/store.ts'
 import { reconcileCooldownsFromQuota } from '../domain/accounts/cooldown-reconcile.ts'
 import { freshlyExhaustedFamilies } from '../domain/accounts/quota-exhaustion.ts'
@@ -200,6 +201,10 @@ export class AccountPoolManager {
   cleanupStagingSlot(dir: string): void { this.admin.cleanupStagingSlot(dir) }
   sweepStaleStaging(): number { return this.admin.sweepStaleStaging() }
   sweepOldLogs(maxDays = 7): number { return sweepOldAgyLogs(this.data.accounts, homedir(), maxDays, Date.now(), [join(stateDir(), 'logs')]) }
+  sweepStaleStagingAsync(run: SweepRun): Promise<number> { return this.admin.sweepStaleStagingAsync(run) }
+  sweepOldLogsAsync(maxDays: number, run: SweepRun): Promise<number> {
+    return sweepOldAgyLogsAsync(this.data.accounts, homedir(), maxDays, Date.now(), [join(stateDir(), 'logs')], run)
+  }
   createAccountSlot(alias?: string): ManagedAccount { return this.admin.createAccountSlot(alias) }
 
   deleteAccount(id: string): boolean {

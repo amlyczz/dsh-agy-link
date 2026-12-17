@@ -3,6 +3,7 @@
 // self-contained and keep AccountPoolManager well within the file budget.
 import { existsSync, readdirSync, rmSync, statSync } from 'node:fs'
 import { join } from 'node:path'
+import { sweepDirAsync, type SweepRun } from '../../common/dir-sweep.ts'
 import { baseModelSlug, effectiveFamilyCooldown, effectiveFamilyQuota, type ManagedAccount, type ModelFamily } from '../../common/pool-types.ts'
 import { is5hQuotaBenched, isWeeklyQuotaBenched, effectiveQuotaGateClearedAt, isAccountCriticalAuth } from '../../common/quota-bench.ts'
 import { LOW_QUOTA_5H, LOW_QUOTA_WEEKLY } from './selection.ts'
@@ -76,6 +77,34 @@ export function earliestAvailableCountdown(
   return earliest !== null ? Math.max(0, (earliest as number) - now) : null
 }
 
+function agyLogDirs(accounts: readonly ManagedAccount[], systemHome: string, extraLogDirs: readonly string[]): string[] {
+  const dirs = [join(systemHome, '.gemini', 'antigravity-cli', 'log')]
+  for (const acc of accounts) {
+    if (acc.dir) dirs.push(join(acc.dir, '.gemini', 'antigravity-cli', 'log'))
+  }
+  return [...dirs, ...extraLogDirs]
+}
+
+const isAgyLog = (name: string): boolean => name.endsWith('.log') && (name.startsWith('cli-') || name.startsWith('acp-'))
+
+/** Non-blocking {@link sweepOldAgyLogs} for the deferred maintenance pass; stops when `run` does. */
+export async function sweepOldAgyLogsAsync(
+  accounts: readonly ManagedAccount[],
+  systemHome: string,
+  maxDays: number,
+  now: number,
+  extraLogDirs: readonly string[],
+  run: SweepRun,
+): Promise<number> {
+  const maxAgeMs = Math.max(1, maxDays) * 86_400_000
+  let removed = 0
+  for (const dir of agyLogDirs(accounts, systemHome, extraLogDirs)) {
+    if (run.stopped) break
+    removed += await sweepDirAsync(dir, run, { matches: isAgyLog, expired: (st) => now - st.mtimeMs > maxAgeMs })
+  }
+  return removed
+}
+
 /**
  * Sweep `cli-*.log` files older than `maxDays` across managed account homes
  * plus the system `~/.gemini/antigravity-cli/log` directory.
@@ -94,14 +123,7 @@ export function sweepOldAgyLogs(
 ): number {
   const maxAgeMs = Math.max(1, maxDays) * 86_400_000
   let removed = 0
-  const targetLogDirs = [join(systemHome, '.gemini', 'antigravity-cli', 'log')]
-  for (const acc of accounts) {
-    if (acc.dir) {
-      targetLogDirs.push(join(acc.dir, '.gemini', 'antigravity-cli', 'log'))
-    }
-  }
-  for (const extra of extraLogDirs) targetLogDirs.push(extra)
-  for (const logDir of targetLogDirs) {
+  for (const logDir of agyLogDirs(accounts, systemHome, extraLogDirs)) {
     if (!existsSync(logDir)) continue
     try {
       for (const f of readdirSync(logDir)) {

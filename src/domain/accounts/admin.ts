@@ -7,6 +7,8 @@
 // delegating methods with the original signatures, so callers are unchanged.
 import { existsSync, mkdirSync, readdirSync, renameSync, rmSync, statSync } from 'node:fs'
 import { isAbsolute, join, relative } from 'node:path'
+import type { Stats } from 'node:fs'
+import { sweepDirAsync, type SweepRun } from '../../common/dir-sweep.ts'
 import {
   argonSharesGoogleGroup,
   effectiveFamilyCooldown,
@@ -165,6 +167,16 @@ export class PoolAdmin {
       // Ignore sweep errors
     }
     return removed
+  }
+
+  /** Non-blocking {@link sweepStaleStaging} for the deferred maintenance pass; stops when `run` does. */
+  sweepStaleStagingAsync(run: SweepRun, minAgeMs = 30 * 60_000): Promise<number> {
+    const cutoff = Date.now() - Math.max(0, minAgeMs)
+    return sweepDirAsync(this.deps.baseDir, run, {
+      matches: (name) => name.startsWith('staging_'),
+      ...(minAgeMs > 0 ? { expired: (st: Stats) => st.mtimeMs <= cutoff } : {}),
+      recursive: true,
+    })
   }
 
   /**
