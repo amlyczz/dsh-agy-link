@@ -1,11 +1,20 @@
 # Changelog
 
-# Changelog
+## 0.6.177 (2026-12-17)
 
-## Unreleased
+### English
 
-- **Bridge** — A non-auxiliary step advertising DSH `skill` now receives its inline menu even with `forwardSystemPrompt=false`. This does not grant approval or enable other snapshots. Host-only workspace readers retain their normal permissions. Context transfers support symlinked storage roots.
-- **桥接** — 非辅助步骤实际暴露 DSH `skill` 时，即使 `forwardSystemPrompt=false` 也内联发送技能目录。不会自动批准调用或开启其他快照。仅宿主工具模式保留原生工作区读取权限，传输目录支持外盘根软链。
+- **Fix(quota,models,client): eliminate phantom Argon rows and stale Pro catalogs after Pro → Free downgrade.** `accountHasArgon()` and `collectPlanTierEvidence()` now reject `free`/`plus` tiers, explicit `Gemini 4 Hydrogen`-only group descriptions, and stale pre-downgrade `quotas.argon` timestamps; `AccountsPanel` never renders an empty `Argon · —` bar without a dedicated `quotas.argon` bucket; `buildAccountModelRows()` hides `Orchestrator (Argon)` on starter/Hydrogen-only cards; `setAccountPlanTier()`, REST `no_summary_access` downgrade paths, `runBootHygiene()`, and `ModelCatalog.invalidateAccount()` purge leftover Argon state and stale Pro catalogs automatically.
+- **Feat(acp): multiplex bridged sessions under `mcpConfigScope: acp` (PR #380 thanks @ZhangjiaxinGZS).** Compatible sessions on the same account now share a single ACP process with per-session HMAC routes, step-scoped tool authorization, and `AcpMcpSessionCaches.hold()` protection across in-flight `openSession()` calls (issue #388).
+- **Fix(mcp): reversible >64-char tool aliasing in schema doctor (issue #387) & step-scoped skill catalog forwarding (PR #375 thanks @ZhangjiaxinGZS).** `mcp-sanitize-shim` transparently shortens `mcp_<server>_<tool>` declarations exceeding Gemini's 64-character limit and restores original names on `tools/call`; non-auxiliary turns exposing DSH `skill` receive the inline catalog even when `forwardSystemPrompt=false`, with Windows `context-transfer-file` `utimes` compatibility fixed.
+- **Perf & DX: async maintenance sweeps (PR #368 thanks @xiaobaifly7), `askDefaultEffort` (PR #366 thanks @xiaobaifly7), and coalesced pool writes.** Deferred maintenance sweeps run with `fs/promises` and stop cleanly on dispose/reaping; `agy_ask` honors `askDefaultEffort` when no effort is named; `AccountPoolManager.batch()` coalesces multi-step quota/hygiene writes into a single atomic `pool.json` persist.
+
+### 中文
+
+- **修复(quota,models,client)：彻底清除 Pro 降级 Free 后的幽灵 Argon 栏与陈旧 Pro 目录残留。** `accountHasArgon()` 与 `collectPlanTierEvidence()` 现在否决 `free`/`plus` 套餐、仅含 `Gemini 4 Hydrogen` 的组描述及早于 `quotas.google` 的旧 `quotas.argon` 时间戳；`AccountsPanel` 禁止在缺少 `quotas.argon` 账本时渲染空的 `Argon · —` 配额栏；`buildAccountModelRows()` 对 Starter/仅 Hydrogen 账号隐藏 `Orchestrator (Argon)`；`setAccountPlanTier()`、REST `no_summary_access` 降级路径、`runBootHygiene()` 与 `ModelCatalog.invalidateAccount()` 自动清除残留 Argon 状态并失效旧 Pro 模型目录。
+- **特性(acp)：`mcpConfigScope: acp` 下同账号多会话进程复用（PR #380，感谢 @ZhangjiaxinGZS）。** 同账号且启动参数兼容的会话可共享同一 ACP 进程，结合会话级 HMAC 路由、步骤作用域工具授权与 `openSession()` 期间的 `AcpMcpSessionCaches.hold()` 打开期护栏（issue #388）避免并发误删缓存。
+- **修复(mcp)：schema doctor 超过 64 字符工具名可逆别名映射（issue #387）与按步骤暴露技能目录（PR #375，感谢 @ZhangjiaxinGZS）。** `mcp-sanitize-shim` 对超长 `mcp_<server>_<tool>` 工具名生成防冲突短别名并在 `tools/call` 入站时透明还原；暴露 DSH `skill` 的非辅助步骤即使 `forwardSystemPrompt=false` 也内联发送技能目录，并修复 Windows 下 `context-transfer-file` 的 `utimes` `EPERM` 兼容问题。
+- **性能与配置：异步维护清扫（PR #368，感谢 @xiaobaifly7）、`askDefaultEffort`（PR #366，感谢 @xiaobaifly7）与池写盘合并。** 后台维护改用 `fs/promises` 并支持在退出/收割阶段安全中止；`agy_ask` 支持 `askDefaultEffort` 配置；`AccountPoolManager.batch()` 将单次刷新/自检中的多次状态变更合并为单次原子 `pool.json` 写盘。
 
 ## 0.6.176 (2026-12-17)
 
