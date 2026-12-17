@@ -77,18 +77,39 @@ export function projectBridgeTools<T extends Tool>(
 export interface BridgeDiagnostic {
   hostTools: string[]
   disabledSettings: ('mcpBridge' | 'forwardSystemPrompt')[]
+  /**
+   * The subagent relay is fully configured, but the session approval preset
+   * may still auto-deny it: DSH's Full access preset pairs an unrestricted
+   * sandbox with `approval: never`, so approval-requiring bridged tools
+   * (e.g. `subagent`) are declined without a prompt. The plugin cannot read
+   * the session preset, so this flags the trap instead of claiming health.
+   */
+  approvalPresetHint?: boolean
 }
+
+const DSH_SUBAGENT_TOOLS = new Set(['subagent', 'send_message', 'wait_agent', 'list_agents', 'list_subagent_models'])
 
 export function diagnoseBridge(cfg: PluginConfig, tools: readonly Tool[] | undefined,
   logOnce: (key: string, message: string, level: 'info' | 'warn') => void): BridgeDiagnostic | null {
-  if (!tools?.length || (cfg.mcpBridge && cfg.forwardSystemPrompt)) return null
+  if (!tools?.length) return null
   const hostTools = [...new Set(tools.map(t => t.name).filter(n => !BASIC_TOOLS.has(n) && !INTERNAL_TOOL_NAMES.has(n)))].sort()
   if (!hostTools.length) return null
   const disabledSettings = (['mcpBridge', 'forwardSystemPrompt'] as const).filter(key => !cfg[key])
-  const diagnostic = { hostTools, disabledSettings }
+  const approvalPresetHint = cfg.mcpBridge && cfg.mcpUseHostToolPolicy
+    && cfg.mcpConfigScope === 'acp' && cfg.mcpBridgeScope === 'host-only'
+    && hostTools.some(name => DSH_SUBAGENT_TOOLS.has(name))
+  if (!disabledSettings.length && !approvalPresetHint) return null
+  const diagnostic: BridgeDiagnostic = {
+    hostTools,
+    disabledSettings,
+    ...(approvalPresetHint ? { approvalPresetHint: true } : {}),
+  }
   const issues = []
   if (!cfg.mcpBridge) issues.push('To call these tools (mcpBridge=false), enable Reverse MCP bridge in Settings → Runtime.')
   if (!cfg.forwardSystemPrompt) issues.push('To forward DSH instructions (forwardSystemPrompt=false), enable forwardSystemPrompt in the plugin configuration.')
+  if (approvalPresetHint) {
+    issues.push('DSH subagent tools are bridged, but the Full access preset (approval: never) auto-denies approval-requiring bridged calls without a prompt; select an approval-enabled preset such as Workspace Write (/permission workspace-write) to use them.')
+  }
   const level = !cfg.mcpBridge && !cfg.forwardSystemPrompt ? 'info' : 'warn'
   logOnce('bridge:' + JSON.stringify(diagnostic), 'DSH host tools [' + hostTools.join(', ') + ']: ' + issues.join(' '), level)
   return diagnostic
