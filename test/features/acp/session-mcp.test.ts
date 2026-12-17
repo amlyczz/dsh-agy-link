@@ -152,3 +152,90 @@ test('ACP cache survives while another native session shares its key and cleans 
   replacement.emit('exit')
   assert.equal(existsSync(cache), false)
 })
+
+// Issue #378: a resident session must not keep serving the MCP tool catalog it
+// was opened with after the MCP server config changes under the same
+// account+workspace. Reuse is keyed by a normalized config fingerprint.
+function mcpReuseProcess(logs: string[] = []) {
+  const proc = new AcpProcess({ bin: 'unused', cwd: '/workspace', permissionMode: 'auto', log: (m) => logs.push(m) })
+  const requests: Array<{ method: string; params: Record<string, unknown> }> = []
+  proc.ensureInitialized = async () => ({})
+  // Pretend the child is resident so confirmed-close takes the RPC path.
+  Object.assign(proc, { alive: true, exited: false, child: { pid: 378, stdin: { write: () => true, end: () => {} } } })
+  proc.request = async (method, params) => {
+    requests.push({ method, params })
+    return { sessionId: params.sessionId ?? 'sid-378' }
+  }
+  const opens = () => requests.filter(({ method }) => ['session/new', 'session/resume', 'session/load', 'session/close'].includes(method))
+  return { proc, requests, opens }
+}
+
+const catalogA = [{
+  name: 'catalog-a', command: 'node', args: ['a.mjs'],
+  env: [{ name: 'API_KEY', value: 'secret-a-value' }, { name: 'DSH_MCP_ROUTE', value: 'route-1' }],
+}]
+const catalogB = [{
+  name: 'catalog-b', command: 'node', args: ['b.mjs'],
+  env: [{ name: 'API_KEY', value: 'secret-b-value' }],
+}]
+
+test('MCP config switch A→B→empty closes the cached session and reopens with only the new catalog (#378)', async () => {
+  const logs: string[] = []
+  const { proc, opens } = mcpReuseProcess(logs)
+  const first = await proc.openSession({ cwd: '/workspace', mcpServers: catalogA })
+  assert.equal(first.status, 'created')
+
+  const switched = await proc.openSession({ cwd: '/workspace', resumeId: first.sessionId, mcpServers: catalogB })
+  assert.notEqual(switched.status, 'cached', 'changed MCP config must not reuse the stale session')
+  assert.deepEqual(opens().map(({ method }) => method), ['session/new', 'session/close', 'session/resume'])
+  assert.deepEqual(opens()[2]?.params.mcpServers, catalogB)
+
+  const emptied = await proc.openSession({ cwd: '/workspace', resumeId: first.sessionId, mcpServers: [] })
+  assert.notEqual(emptied.status, 'cached', 'clearing the MCP config must not keep the old catalog')
+  assert.deepEqual(opens().map(({ method }) => method),
+    ['session/new', 'session/close', 'session/resume', 'session/close', 'session/resume'])
+  assert.deepEqual(opens()[4]?.params.mcpServers, [])
+
+  const before = opens().length
+  const reused = await proc.openSession({ cwd: '/workspace', resumeId: first.sessionId })
+  assert.equal(reused.status, 'cached', 'unchanged (empty) config reuses the session; undefined ≡ []')
+  assert.equal(opens().length, before)
+
+  for (const secret of ['secret-a-value', 'secret-b-value']) {
+    assert.ok(!logs.some((line) => line.includes(secret)), 'logs must not expose MCP config plaintext')
+  }
+})
+
+test('equivalent MCP config (key/env/server reorder, route rebind) reuses the cached session (#378)', async () => {
+  const other = { name: 'catalog-c', command: 'node', args: ['c.mjs'], env: [] as Array<{ name: string; value: string }> }
+  const { proc, opens } = mcpReuseProcess()
+  const first = await proc.openSession({ cwd: '/workspace', mcpServers: [...catalogA, other] })
+  // Same servers, list order swapped; catalog-a rebuilt with keys and env
+  // entries in a different order and a fresh (hot-swappable) route token.
+  const equivalent = [
+    other,
+    {
+      env: [{ name: 'DSH_MCP_ROUTE', value: 'route-2' }, { value: 'secret-a-value', name: 'API_KEY' }],
+      args: ['a.mjs'], command: 'node', name: 'catalog-a',
+    },
+  ]
+  const reused = await proc.openSession({ cwd: '/workspace', resumeId: first.sessionId, mcpServers: equivalent })
+  assert.equal(reused.status, 'cached')
+  assert.deepEqual(opens().map(({ method }) => method), ['session/new'])
+})
+
+test('unconfirmed close on MCP config change fails closed instead of serving the stale catalog (#378)', async () => {
+  const { proc, opens } = mcpReuseProcess()
+  const first = await proc.openSession({ cwd: '/workspace', mcpServers: catalogA })
+  const inner = proc.request
+  proc.request = async (method, params) => {
+    if (method === 'session/close') throw new Error('close refused')
+    return inner(method, params)
+  }
+  await assert.rejects(
+    proc.openSession({ cwd: '/workspace', resumeId: first.sessionId, mcpServers: catalogB }),
+    /MCP config changed/,
+  )
+  assert.deepEqual(opens().map(({ method }) => method), ['session/new'],
+    'no resume/new may run while the stale-catalog session is unconfirmed-closed')
+})
