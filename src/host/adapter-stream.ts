@@ -340,6 +340,7 @@ export function buildAttemptDispatch(opts: {
       cfg.mcpBridgeScope,
       cfg.mcpToolAllowlist,
     ])),
+    ...(opts.lease?.sealTurn ? { bridgeTurn: opts.lease.sealTurn() } : {}),
     askBridge: !ctx.isAux && cfg.askQuestionBridge ? (deps.getAskBridge?.() ?? null) : null,
     cfg,
     bin: ctx.bin,

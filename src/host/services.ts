@@ -181,14 +181,7 @@ function wirePoolAndAccountRuntime(opts: {
   const isArchived = (sid: string) => isSessionArchivedInCtx(ctx, sid)
   const acpPool = new AcpSessionPool({
     bin, cfg: getConfig, log, isArchived,
-    onDrainExpired: (info) => {
-      for (const target of info.targets) {
-        appendAcpNotice(target.sessionKey, {
-          kind: 'acp-drain-aborted',
-          text: '因账号切换，旧账号上仍在运行的后台任务已被中止。\nBackground tasks on the previous account were stopped because the credential slot switched accounts.',
-        })
-      }
-    },
+    onDrainExpired: info => log(`[acp] drain overdue (${info.reason}); preserving background work`, 'warn'),
     onDrainClosed: () => { void restorePrimarySlot('drain-closed') },
     onIdle: () => { void restorePrimarySlot('idle') },
   })

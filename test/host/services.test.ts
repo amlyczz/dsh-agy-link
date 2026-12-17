@@ -529,49 +529,50 @@ test('ACP service wires the same session key through the lease and prompt, descr
     await teardownBridgeState(services.bridgeState)
     services.acpPool.dispose()
   })
-
   const expectedServer = mcpServerKey(bridge.port, sessionId)
+  const bindings = t.mock.method(bridge, 'bindProcessRoute')
   const otherServer = mcpServerKey(bridge.port, 'session-other')
   const cacheFile = join(accountHome, 'config', 'mcp_config.json')
   const cacheRoot = join(accountHome, 'antigravity-cli', 'mcp')
-  const proc = new AcpProcess({ bin: 'unused', cwd: root, permissionMode: 'auto' })
+  let proc!: AcpProcess
   let declared: AcpStdioMcpServer[] = []
   let prompt = ''
-  let leasedSession: string | undefined
   let envCacheFile = ''
   let approval: Parameters<AcpProcess['setPermissionHandler']>[1] | undefined
   let decisions: unknown[] = []
   let failClose = true
-  proc.ensureInitialized = async () => ({})
-  proc.hasExited = () => false
-  proc.isAlive = () => true
-  proc.cancelSession = () => {}
-  proc.request = async (method, params) => {
-    if (method === 'session/new') declared = params.mcpServers as AcpStdioMcpServer[]
-    if (method === 'session/close' && failClose) throw new Error('transport unavailable')
-    return { sessionId: nativeSid }
-  }
-  proc.setPermissionHandler = (_sid, handler) => {
-    approval = handler
-    return () => {}
-  }
-  t.mock.method(services.acpPool, 'acquireProcess', ({ env }: Parameters<typeof services.acpPool.acquireProcess>[0]) => {
-    envCacheFile = agyMcpConfigPath('', env)
+  const acquire = services.acpPool.acquireProcess.bind(services.acpPool)
+  t.mock.method(services.acpPool, 'acquireProcess', (req: Parameters<typeof acquire>[0]) => {
+    envCacheFile = agyMcpConfigPath('', req.env)
+    proc = acquire(req)
+    proc.ensureInitialized = async () => ({})
+    proc.hasExited = () => false
+    proc.isAlive = () => true
+    proc.cancelSession = () => {}
+    proc.request = async (method, params) => {
+      if (method === 'session/new') declared = params.mcpServers as AcpStdioMcpServer[]
+      if (method === 'session/close' && failClose) throw new Error('transport unavailable')
+      return { sessionId: nativeSid }
+    }
+    proc.setPermissionHandler = (_sid, handler) => {
+      approval = handler
+      return () => {}
+    }
+    proc.prompt = async ({ text, onUpdate }) => {
+      prompt = text
+      const route = declared[0]?.env.find(item => item.name === 'DSH_MCP_ROUTE')?.value
+      const binding = bindings.mock.calls.find(call => call.arguments[0] === route)
+      assert.equal(binding && services.bridgeSteps.resolve(binding.arguments[1])?.agent.session.id, sessionId)
+      const ask = (name: string) => approval?.({
+        sessionId: nativeSid, toolCall: { toolCallId: 'test-call', name },
+        options: [{ kind: 'allow_once', optionId: 'once' }, { kind: 'reject_once', optionId: 'deny' }],
+      })
+      decisions = [await ask(`mcp_${expectedServer}_send_message`), await ask(`mcp_${otherServer}_send_message`)]
+      onUpdate({ sessionUpdate: 'agent_message_chunk', content: { type: 'text', text: 'ACP response' } })
+      return { stopReason: 'end_turn' }
+    }
     return proc
   })
-  proc.prompt = async ({ text, onUpdate }) => {
-    prompt = text
-    const route = declared[0]?.env.find(item => item.name === 'DSH_MCP_ROUTE')?.value
-    leasedSession = route ? services.bridgeSteps.resolve(route)?.agent.session.id : undefined
-    const ask = (name: string) => approval?.({
-      sessionId: nativeSid, toolCall: { toolCallId: 'test-call', name },
-      options: [{ kind: 'allow_once', optionId: 'once' }, { kind: 'reject_once', optionId: 'deny' }],
-    })
-    decisions = [await ask(`mcp_${expectedServer}_send_message`), await ask(`mcp_${otherServer}_send_message`)]
-    onUpdate({ sessionUpdate: 'agent_message_chunk', content: { type: 'text', text: 'ACP response' } })
-    return { stopReason: 'end_turn' }
-  }
-
   const options: GenerateOptions = {
     provider: 'antigravity' as GenerateOptions['provider'], model: 'gemini-3-flash',
     sessionId: sessionId as GenerateOptions['sessionId'], signal, tools: schemas, messages: [
@@ -580,7 +581,6 @@ test('ACP service wires the same session key through the lease and prompt, descr
     ],
   }
   for await (const _ of services.adapter.stream(options)) { /* drive the real host adapter */ }
-  assert.equal(leasedSession, sessionId)
   assert.match(prompt, new RegExp(`MCP server ${expectedServer}\\b`))
   assert.equal(declared.length, 1)
   assert.equal(declared[0]?.name, expectedServer)

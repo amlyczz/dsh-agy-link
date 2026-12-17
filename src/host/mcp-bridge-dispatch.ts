@@ -45,6 +45,8 @@ export interface BridgeCallDispatchInput {
   clientSignal: AbortSignal
   toolChanges: ToolChangeHub
   route?: string
+  grant?: () => string | undefined
+  waitForStep?: () => Promise<void>
   resolveBoundStep?: () => BridgeStep | undefined
   callRebindWaitMs: number
   ptcConflictRetryDelaysMs?: readonly number[]
@@ -87,10 +89,20 @@ export function settledToolResult(result: unknown, callId: string): unknown {
   return inner
 }
 
-function stillAdmitted(step: BridgeStep | undefined, svc: DispatchToolsService, agent: unknown, target: string): boolean {
+function stillAdmitted(step: BridgeStep | undefined, { svc, agent, grant }: BridgeCallDispatchInput, target: string): boolean {
   if (!step) return true
   if (step.agent !== agent || step.signal.aborted) return false
-  return (!svc.getAll && !step.toolStep) || resolveStepSchemas(step, svc).some(tool => tool.name === target)
+  return (!grant && !svc.getAll && !step.toolStep) || resolveStepSchemas(step, svc).some(tool => tool.name === target)
+}
+
+function staleDispatch(
+  step: BridgeStep | undefined, resolve: () => BridgeStep | undefined, name: string,
+  attempt: { err?: unknown; settled?: unknown }, text: string,
+): boolean {
+  // A clean handoff can replace the step while the old call is still valid.
+  if (!isStepDisposed(step) && !step?.signal.aborted && resolve()) return false
+  return (attempt.err !== undefined && /unknown tool/i.test(text))
+    || (name === 'run_code' && isStalePtcToolError(attempt.settled, text))
 }
 
 export async function executeBridgeToolCall(
@@ -103,9 +115,12 @@ export async function executeBridgeToolCall(
   const currentExecSignal = (): AbortSignal =>
     step ? AbortSignal.any([clientSignal, step.signal]) : clientSignal
 
+  const revoked = () => opts.grant !== undefined && !opts.grant()
+  const waitForStep = opts.waitForStep ?? (() => waitForToolChange(toolChanges, res, callRebindWaitMs, opts.route))
+
   const refreshStepForCall = (): boolean => {
     if (!resolveBoundStep) return true
-    if (step && !svc.getAll && !step.toolStep && !step.signal.aborted && !isStepDisposed(step)) return true
+    if (!opts.grant && step && !svc.getAll && !step.toolStep && !step.signal.aborted && !isStepDisposed(step)) return true
     step = resolveBoundStep()
     return Boolean(step && !step.signal.aborted && !isStepDisposed(step))
   }
@@ -126,10 +141,11 @@ export async function executeBridgeToolCall(
       const attemptCallId = attemptIdx === 0 ? cid : 'agy-mcp-' + randomUUID()
       attemptIdx += 1
       if (!refreshStepForCall()) {
-        await waitForToolChange(toolChanges, res, callRebindWaitMs, opts.route)
+        if (revoked()) return { stepUnavailable: true }
+        await waitForStep()
         if (!refreshStepForCall()) return { stepUnavailable: true }
       }
-      if (!allows(dshName) || !allows(targetName) || !stillAdmitted(step, svc, agent, targetName)) {
+      if (!allows(dshName) || !allows(targetName) || !stillAdmitted(step, opts, targetName)) {
         return { err: new Error('tool unavailable for this session step'), stepUnavailable: true }
       }
       const call = resolveBridgeCallTarget(step, targetName, targetArgs)
@@ -163,27 +179,23 @@ export async function executeBridgeToolCall(
         && !clientSignal.aborted
         && conflictIdx < conflictDelays.length
       ) {
+        if (revoked()) return { stepUnavailable: true }
         const delayMs = conflictDelays[conflictIdx++] ?? 0
         audit(`ptc-conflict: retry ${conflictIdx}/${conflictDelays.length}`)
         await abortableSleep(delayMs, clientSignal)
         continue
       }
-      // A clean lease handoff changes the route object while the old call is still valid.
-      const stepStale = resolveBoundStep !== undefined
-        && (isStepDisposed(step) || Boolean(step?.signal.aborted) || resolveBoundStep() === undefined)
-      const staleError = stepStale && (
-        (attempt.err !== undefined && /unknown tool/i.test(errText))
-        || (call.name === 'run_code' && isStalePtcToolError(attempt.settled, errText))
-      )
-      if (!retriedStale && staleError && !clientSignal.aborted && resolveBoundStep !== undefined) {
+      if (!retriedStale && !clientSignal.aborted && resolveBoundStep && staleDispatch(step, resolveBoundStep, call.name, attempt, errText)) {
         retriedStale = true
         const next = resolveBoundStep()
         if (next && next !== step && !next.signal.aborted && !isStepDisposed(next)) {
           step = next
         } else {
-          await waitForToolChange(toolChanges, res, callRebindWaitMs, opts.route)
+          if (revoked()) return { stepUnavailable: true }
+          await waitForStep()
           step = resolveBoundStep()
         }
+        if (revoked()) return { stepUnavailable: true }
         if (step) continue
       }
       return attempt

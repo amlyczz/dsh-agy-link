@@ -1,6 +1,6 @@
 /**
  * [INPUT]: DSH tool steps, AGY capability probes, scope, and allowlist.
- * [OUTPUT]: Route-scoped tool discovery and authorized dispatch over loopback.
+ * [OUTPUT]: Turn-scoped tool discovery and dispatch across replay cuts.
  * [POS]: Host transport for the reverse MCP bridge. See .spec/security-hardening.md.
  * [PROTOCOL]: 变更时更新此头部，然后检查 CLAUDE.md
  */
@@ -8,7 +8,7 @@
 import { bridgeAllows, projectBridgeTools, INTERNAL_TOOL_NAMES, toolNameBudget } from '../common/bridge-tools.ts'
 import type { PluginConfig } from '../common/types.ts'
 export { toMcpName } from '../common/bridge-tools.ts'
-import type { BridgeStep } from './bridge-steps.ts'
+import { captureTurn, type BridgeStep, type TurnOwner } from './bridge-steps.ts'
 import { type BridgeExecutePayload } from './bridge-execute-payload.ts'
 import { type BridgeReadyGate } from './bridge-ready.ts'
 export { createBridgeReadyGate, DEFAULT_BRIDGE_READY_TIMEOUT_MS, type BridgeReadyGate } from './bridge-ready.ts'
@@ -77,7 +77,7 @@ export interface McpBridge {
   /** Latest eager/lazy/pruned split reported to the model-facing catalog. */
   toolReport?(): McpToolReport | null
   /** Bind a persistent process route token to the active step route for one turn. */
-  bindProcessRoute(processRoute: string, stepRoute: string): () => void
+  bindProcessRoute(processRoute: string, stepRoute: string, owner?: TurnOwner): () => void
   close(): Promise<void>
 }
 
@@ -169,12 +169,16 @@ async function respondWithTools(
   req: IncomingMessage,
   res: ServerResponse,
   opts: McpBridgeOptions,
-  route: { resolveBoundStep: () => BridgeStep | undefined; rawRoute: string; toolChanges: ToolChangeHub; publishReport: (report: McpToolReport) => void },
+  route: { resolveBoundStep: () => BridgeStep | undefined; waitForStep?: () => Promise<void>; rawRoute: string; toolChanges: ToolChangeHub; publishReport: (report: McpToolReport) => void },
   port: number,
   log: ((message: string) => void) | undefined,
 ): Promise<void> {
   const { resolveBoundStep, rawRoute, toolChanges, publishReport } = route
   let step = resolveBoundStep()
+  if (!step && route.waitForStep) {
+    await route.waitForStep()
+    step = resolveBoundStep()
+  }
   let noStep = !!opts.resolveStep && !step
   const svc = opts.tools()
   if (!svc) {
@@ -205,7 +209,11 @@ async function respondWithTools(
     const epoch = toolChanges.current(rawRoute)
     lazyMcpTools = await Promise.resolve().then(() => opts.lazyMcpTools?.() ?? true).catch(() => false)
     // A step or the allowlist can change while the version probe is pending.
-    const currentStep = resolveBoundStep()
+    let currentStep = resolveBoundStep()
+    if (!currentStep && route.waitForStep) {
+      await route.waitForStep()
+      currentStep = resolveBoundStep()
+    }
     if (svc.getAll || currentStep !== step || toolChanges.current(rawRoute) !== epoch) {
       step = currentStep
       noStep = !!opts.resolveStep && !step
@@ -249,7 +257,8 @@ export function startMcpBridge(opts: McpBridgeOptions): Promise<McpBridge> {
     }
     for (const target of routeAliases.targetsFor(route)) toolChanges.noteChanged(target)
   }
-  const bindProcessRoute = routeAliases.bind
+  const bindProcessRoute = (alias: string, route: string, owner?: TurnOwner) => routeAliases.bind(alias, route,
+    alias.startsWith('acp:') ? captureTurn(() => opts.resolveStep?.(route), owner) : undefined)
   const server: Server = createServer((req, res) => {
     void (async () => {
       const parsedUrl = new URL(req.url ?? '/', 'http://127.0.0.1')
@@ -261,17 +270,23 @@ export function startMcpBridge(opts: McpBridgeOptions): Promise<McpBridge> {
       }
       if (await handleToolChangeRoute(toolChanges, req, res, parsedUrl, sendJson)) return
       const rawRoute = String(req.headers['x-dsh-route'] ?? '')
+      const grant = rawRoute.startsWith('acp:') ? routeAliases.capture(rawRoute) : undefined
+      if (grant && !opts.resolveStep) return sendJson(res, 403, { error: 'ACP step unavailable' })
       let requestedName: string | undefined
       const resolveBoundStep = () => {
-        const step = opts.resolveStep?.(routeAliases.resolve(rawRoute))
+        const route = grant ? grant() : routeAliases.resolve(rawRoute)
+        const step = route && opts.resolveStep?.(route)
         if (!step) return undefined
         const svc = opts.tools()
         return svc && registryGap(step, svc, requestedName) ? undefined : step
       }
+      // Park on the host, where the original grant is pinned across the wait.
+      const waitForStep = () => waitForToolChange(toolChanges, res, opts.callRebindWaitMs ?? 1_500, rawRoute,
+        grant && (() => !!grant() && !resolveBoundStep()))
       if ((req.method === 'GET' || req.method === 'POST') && (url === '/tools' || url === '/mcp/tools')) {
         const addr = server.address()
         const port = typeof addr === 'object' && addr !== null ? addr.port : 0
-        return respondWithTools(req, res, opts, { resolveBoundStep, rawRoute, toolChanges, publishReport: report => { lastToolReport = report } }, port, toolLog)
+        return respondWithTools(req, res, opts, { resolveBoundStep, ...(grant && { waitForStep }), rawRoute, toolChanges, publishReport: report => { lastToolReport = report } }, port, toolLog)
       }
       if (req.method === 'POST' && (url === '/call' || url === '/mcp/call')) {
         const allows = requestPolicy(opts)
@@ -289,18 +304,14 @@ export function startMcpBridge(opts: McpBridgeOptions): Promise<McpBridge> {
         }
         const parsed = body.value as { dshName?: unknown; arguments?: unknown }
         requestedName = typeof parsed.dshName === 'string' ? parsed.dshName : ''
-        // `/tools` admitted this call a moment ago, so an unbound route here is
-        // the DSH 0.2.2 `step/end` dispose window, not a dead session: wait for
-        // the next bind instead of failing a call the client already holds a
-        // route for (issue #291). Bounded, and skipped when the bridge has no
-        // step resolver at all.
         if (opts.resolveStep) {
           // Re-resolve AFTER the body: a large payload lets a sibling cut the span (issue #297).
           step = resolveBoundStep()
-          if (!step) {
-            await waitForToolChange(toolChanges, res, opts.callRebindWaitMs ?? 1_500, rawRoute)
+          if (!step && (!grant || grant())) {
+            await waitForStep()
             step = resolveBoundStep()
           }
+          if (grant && !grant()) return sendJson(res, 403, { error: 'inactive ACP session route' })
           noStep = !step
         }
         const svc = opts.tools()
@@ -320,11 +331,7 @@ export function startMcpBridge(opts: McpBridgeOptions): Promise<McpBridge> {
           return
         }
         const callId = 'agy-mcp-' + randomUUID()
-        // Audit trail: the bridge is the only path from an external agent
-        // runtime into DSH tools, and it used to log nothing per call, so a
-        // failed run could only be reconstructed from transcripts. Log the
-        // tool, the caller and the outcome - never the arguments, which may
-        // carry file contents or secrets.
+        // Audit the tool, caller and outcome. Arguments can contain file contents or secrets.
         const startedAt = Date.now()
         const audit = (outcome: string): void => {
           try {
@@ -333,27 +340,16 @@ export function startMcpBridge(opts: McpBridgeOptions): Promise<McpBridge> {
             /* logging must never break the call */
           }
         }
-        // Enforce the allowlist at EXECUTION time, not just when listing tools.
-        // The agy child holds the bridge token, so it is exactly the party that
-        // mcpToolAllowlist constrains; filtering only /tools would let a
-        // (possibly prompt-injected) child POST /call with an arbitrary dshName
-        // and reach tools outside the allowlist. Empty allowlist = all allowed.
+        // Check the allowlist again because a child can call /call directly.
         if (!allows(dshName)) {
           audit('denied: bridge scope or allowlist')
           sendJson(res, 403, { error: 'tool not allowed' })
           return
         }
         try {
-          // Carry the caller: the session that spawned agy is the agent on
-          // whose behalf this call runs (issue #55). Without it, tools that
-          // enforce `exec.agent` reject the call.
-          // The spawning session's agent (see resolveSessionAgent): without it
-          // a call runs anonymously and `agent_teams` tools reject it.
+          // Dispatch as the spawning agent (#55).
           const agent = step?.agent ?? await resolveSessionAgent(req, opts.resolveAgent)
-          // Every DSH tool receives `exec.signal`; tools that await inside their
-          // body read it, so a call without one throws
-          // `Cannot read properties of undefined (reading 'aborted')`.
-          // Abort when the MCP client goes away so the tool can stop early.
+          // Every DSH tool needs exec.signal, including on client disconnect.
           const controller = new AbortController()
           const abortIfOpen = (): void => {
             if (!res.writableEnded) controller.abort()
@@ -398,6 +394,7 @@ export function startMcpBridge(opts: McpBridgeOptions): Promise<McpBridge> {
             route: rawRoute,
             ...(opts.resolveStep ? { resolveBoundStep } : {}),
             callRebindWaitMs: opts.callRebindWaitMs ?? 1_500,
+            ...(grant && { grant, waitForStep }),
             ...(opts.ptcConflictRetryDelaysMs ? { ptcConflictRetryDelaysMs: opts.ptcConflictRetryDelaysMs } : {}),
             audit, ...(opts.readImage ? { readImage: opts.readImage } : {}),
           })

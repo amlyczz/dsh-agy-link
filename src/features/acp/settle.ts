@@ -319,7 +319,8 @@ export async function finishAcpAttempt(opts: {
     deps.clearInFlightPrompt(sessionKey, input.prompt)
     recorder.rec.settle(result.failure)
     if (input.isAux && !input.persistBinding && typeof proc.closeSession === 'function') {
-      void proc.closeSession(sid)
+      if (pool) await pool.retireSession(proc, sid, 'aux')
+      else await proc.closeSession(sid)
     }
     if (!input.isAux && sessionKey !== '') {
       const superseded = deps.isSuperseded(sessionKey, recorder.rec)
@@ -431,11 +432,7 @@ function isTurnPoisoned(proc: AcpProcess, sid: string, res: AcpPromptOutcome): b
   return res.failure?.code === Err.TIMEOUT || (typeof proc.hasPendingPromptFor === 'function' ? proc.hasPendingPromptFor(sid) : proc.isBusy)
 }
 
-function retirePoisonedProc(pool: AcpSessionPool, proc: AcpProcess, sid: string, res: AcpPromptOutcome): void {
-  if (!isTurnPoisoned(proc, sid, res)) return
-  if (res.failure?.code === Err.TIMEOUT || proc.hasPendingPromptFor?.(sid)) proc.cancelSession?.(sid)
-  pool.retireProcess(proc, res.failure?.code === Err.TIMEOUT ? 'timeout' : 'busy-leftover')
-}
+
 
 function shouldRetryEmptyAcpOnCli(input: AttemptInput, result: AcpPromptOutcome): boolean {
   const failure = result.failure
@@ -468,37 +465,43 @@ export async function settleDispatchedAcpAttempt(opts: {
   proc: AcpProcess
   sid: string
   started: 'stream' | 'done' | 'timeout'
+  release: () => void
   promptPromise: Promise<AcpPromptOutcome>
 }): Promise<RunRecording | null> {
   const { pool, deps, input, recorder, slot, handoff, proc, sid, started, promptPromise } = opts
   const { sessionKey } = input
-  if (started === 'done') {
+  const finish = async (result: AcpPromptOutcome) => {
+    const poisoned = isTurnPoisoned(proc, sid, result)
+    if (poisoned) proc.cancelSession?.(sid)
+    try { await finishAcpAttempt({ pool, deps, input, recorder, slot, proc, sid, result }) }
+    finally {
+      if (poisoned && (!input.isAux || input.persistBinding)) {
+        await pool.retireSession(proc, sid, result.failure?.code === Err.TIMEOUT ? 'timeout' : 'busy-leftover')
+      }
+    }
+  }
+  if (started === 'done') return settleImmediate().finally(opts.release)
+  async function settleImmediate() {
     const result = await promptPromise
-    // A turn that never emitted anything and then failed is a dead transport,
-    // not a model answer. Drop the bad process and let the caller re-run the
-    // same prompt over the CLI instead of surfacing a fake empty reply.
+    // A fallback only owns this session. Siblings may still be streaming.
     if (result.failure !== null && shouldRetryEmptyAcpOnCli(input, result)) {
-      deps.log?.(`acp turn produced no output (${result.failure.code}) — retiring process and retrying over CLI -p`)
+      deps.log?.(`acp turn produced no output (${result.failure.code}) — retiring session and retrying over CLI -p`)
       recorder.stop()
       deps.unregisterActiveRun(sessionKey, recorder.rec)
       recorder.rec.settle(result.failure)
-      pool.retireProcess(proc, 'empty-fallback')
+      await pool.retireSession(proc, sid, 'empty-fallback')
       // Keep the slot held: the CLI re-run is the same turn and must read the
       // same account. releaseOnce() in the caller is the single release point.
       return null
     }
     handoff?.onFirstEvent()
-    retirePoisonedProc(pool, proc, sid, result)
-    await finishAcpAttempt({ pool, deps, input, recorder, slot, proc, sid, result })
+    await finish(result)
     return recorder.rec
   }
 
   handoff?.onFirstEvent()
   void promptPromise
-    .then((result) => {
-      retirePoisonedProc(pool, proc, sid, result)
-      return finishAcpAttempt({ pool, deps, input, recorder, slot, proc, sid, result })
-    })
+    .then(finish)
     .catch((e: unknown) => {
       recorder.stop()
       deps.unregisterActiveRun(sessionKey, recorder.rec)
@@ -506,5 +509,6 @@ export async function settleDispatchedAcpAttempt(opts: {
       deps.clearInFlightPrompt(sessionKey, input.prompt)
       recorder.rec.settle({ kind: 'error', code: Err.AGY_ERROR, message: String(e) })
     })
+    .finally(opts.release)
   return recorder.rec
 }

@@ -257,8 +257,8 @@ test('account switch drains retained processes and reports the expiry to the ses
     assert.equal(procs[0]!.closed, false, 'the old account keeps running its background work')
     assert.equal(pool.status().drainingProcesses, 1)
 
-    assert.equal(pool.evictIdle(Date.now() + 10 * 60_000), 1)
-    assert.equal(procs[0]!.closed, true)
+    assert.equal(pool.evictIdle(Date.now() + 10 * 60_000), 0)
+    assert.equal(procs[0]!.closed, false, 'a drain deadline must not kill retained work')
     assert.equal(expired.length, 1)
     assert.deepEqual(expired[0]!.sessions, ['acp-old'])
     assert.equal(expired[0]!.reason, 'account-switch')

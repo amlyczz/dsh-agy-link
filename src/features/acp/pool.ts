@@ -1,14 +1,13 @@
-import { createHash } from 'node:crypto'
+import { processKey, exitDecision, type ProcessRequest, type ExitCause } from './process-policy.ts'
 import type { ReadableRecordingLike, ResolvedBackgroundWork } from '../../common/background-types.ts'
-import type { PermissionMode } from '../../common/types.ts'
 import { GEMINI_KEY_ACCOUNT_ID, GEMINI_KEY_ACCOUNT_PREFIX } from '../../common/routing-types.ts'
-import { isWslUncPath } from '../../domain/credentials/docs.ts'
 import { slotGuardStats } from '../../domain/credentials/guards.ts'
 import { ActiveWorkGuard } from './active-work.ts'
+import { hasSharedAttempt, reachedRouteLimit, pinProcess } from './session-routes.ts'
 import { AcpProcess, type AcpProcessOptions } from './client.ts'
 import { ownedAcpLogDir } from './ownership.ts'
 import { effectiveAcpIdleTtlMs, pickPoolCapacityVictim } from './pool-policy.ts'
-import { releaseOtherSessionHolders, SessionClaimLock } from './session-handoff.ts'
+import { AcpSessionHandoffError, releaseOtherSessionHolders, SessionClaimLock } from './session-handoff.ts'
 import { realStrayDeps, StraySweeper, type StrayDeps } from './strays.ts'
 import type {
   AcpDrainClosedInfo,
@@ -20,7 +19,7 @@ import type {
 } from './pool-types.ts'
 export type { AcpDrainClosedInfo, AcpDrainExpiredInfo, AcpDrainSession, AcpPoolOptions } from './pool-types.ts'
 
-/** Default grace window before a draining process is force-closed. */
+/** Diagnostic deadline; expiry is not permission to kill a sibling. */
 const DEFAULT_DRAIN_MS = 10 * 60_000
 /**
  * How long a closed process gets to flush its own state before the tree is
@@ -101,14 +100,9 @@ export class AcpSessionPool {
     try { this.opts.onIdle?.() } catch { /* a failing idle hook must not break the pool */ }
   }
 
-  private keyFor(opts: { env?: NodeJS.ProcessEnv; sessionKey?: string; accountId?: string; mode: PermissionMode; sandbox: boolean; agent: string; settingsTag?: string; cwd?: string }): string {
-    const scope = opts.env?.DSH_MCP_ROUTE
-    const wsl = process.platform === 'win32' && isWslUncPath(opts.cwd) ? '|wsl' : ''
-    const base = `${opts.accountId || 'primary'}|${opts.mode}|${opts.sandbox ? '1' : '0'}|${opts.agent}|${opts.settingsTag ?? ''}${wsl}`
-    if (!scope) return base
-    const sessionId = opts.sessionKey?.trim() || ''
-    return base + (sessionId !== '' ? '|session:' + createHash('sha256').update(sessionId).digest('hex') : '|scope:' + createHash('sha256').update(scope).digest('hex'))
-  }
+  private readonly drainingSessions = new WeakSet<AcpProcess>()
+  private readonly generations = new WeakMap<AcpProcess, string>()
+  private disposed = false
 
   private drainBudgetMs(): number {
     let minutes = 0
@@ -142,47 +136,27 @@ export class AcpSessionPool {
     this.opts.log?.(`[acp-pool] draining ${key} (${reason}) — background work keeps running`)
   }
 
-  acquireProcess(req: {
-    bin: string
-    cwd: string
-    env?: NodeJS.ProcessEnv
-    sessionKey?: string
-    accountId?: string
-    mode: PermissionMode
-    sandbox: boolean
-    agent: string
-    addDirs?: readonly string[]
-    preemptAutoUpdate?: boolean
-    /** Account this process must authenticate as (gate 2 identity check). */
-    expectedEmail?: string
-    /** Account has its own isolated HOME; keyring fallback means wrong account. */
-    expectedIsolated?: boolean
-    /** True when this process depends on the shared Windows Credential Manager slot (legacy agy < 1.5). */
-    usesSharedSlot?: boolean
-    settingsTag?: string // different startup settings must not reuse this process
-  }): AcpProcess {
+  acquireProcess(req: ProcessRequest): AcpProcess {
+    if (this.disposed) throw new AcpSessionHandoffError('ACP pool is closed')
     if (process.platform === 'win32' && req.usesSharedSlot === true) {
       this.evictOtherAccounts(req.accountId)
     }
-    const key = this.keyFor(req)
+    const key = processKey(req)
     const existing = this.procs.get(key)
-    if (existing && existing.isAlive()) {
+    if (existing && (existing.isAlive() || (existing.pid === null && hasSharedAttempt(existing)))) {
       existing.lastUsedAt = Date.now()
       return existing
     }
-    if (existing) this.procs.delete(key)
+    if (existing) this.requestExit(existing, 'opening')
+    // Limit accumulated drains without constraining compatible sessions on a healthy child.
+    if (this.draining.size >= Math.max(4, this.maxProcesses * 2)) throw new AcpSessionHandoffError('ACP pool is draining')
 
     while (this.procs.size >= this.maxProcesses) {
       const victimKey = this.pickCapacityVictim()
       if (victimKey === null) break
       const victim = this.procs.get(victimKey)
       if (!victim) break
-      this.procs.delete(victimKey)
-      if (this.hasProtectedSession(victim)) {
-        this.drain(victimKey, victim, 'capacity')
-      } else {
-        this.closeProc(victim, false)
-      }
+      if (!this.requestExit(victim, 'capacity')) break
     }
 
     const procOpts: AcpProcessOptions = {
@@ -199,10 +173,17 @@ export class AcpSessionPool {
       ...(this.opts.log ? { log: this.opts.log } : {}),
     }
     const proc = this.opts.createProcess ? this.opts.createProcess(procOpts) : new AcpProcess(procOpts)
+    this.generations.set(proc, key)
     if (typeof (proc as { on?: unknown }).on === 'function') {
-      proc.on('idle', () => { this.closeFinishedDrains() })
+      const recycle = () => {
+        if (reachedRouteLimit(proc, this.opts.maxSessionRoutes) && !hasSharedAttempt(proc)) this.evictIdle()
+      }
+      const idle = () => { this.closeFinishedDrains(); recycle() }
+      proc.on('idle', idle)
+      proc.on('routes-idle', idle)
     }
     proc.once('exit', () => {
+      this.generations.delete(proc)
       this.activeWork.noteProcessExit(proc.pid)
       this.terminating.delete(proc)
       if (this.procs.get(key) === proc) this.procs.delete(key)
@@ -228,23 +209,56 @@ export class AcpSessionPool {
       maxBridgedProcesses: this.maxScopedProcesses,
       size: this.procs.size,
       isRetained: (p) => this.hasProtectedSession(p),
-      isBusy: (p) => this.activeWork.hasRecentWorkerChildren(p.pid),
+      isBusy: (p) => hasSharedAttempt(p) || this.activeWork.hasRecentWorkerChildren(p.pid),
     })
   }
 
-  /**
-   * Close a process, optionally skipping the flush window.
-   */
-  private closeProc(proc: AcpProcess, force: boolean): void {
-    const exited = typeof proc.hasExited === 'function' ? proc.hasExited() : !proc.isAlive()
-    if (!exited) this.terminating.add(proc)
-    if (force || !proc.isAlive()) { proc.close(); return }
-    const graceful = (proc as { closeGracefully?: (ms: number) => Promise<void> }).closeGracefully
-    if (typeof graceful === 'function') {
-      void graceful.call(proc, GRACEFUL_EXIT_MS).catch(() => { try { proc.close() } catch { /* already gone */ } })
-      return
+  assertGeneration(proc: AcpProcess): void {
+    if (!this.generations.has(proc) || this.terminating.has(proc)) {
+      throw new AcpSessionHandoffError('ACP child generation was retired during session open')
     }
-    proc.close()
+  }
+
+  private occupied(proc: AcpProcess, now: number): boolean {
+    return !!(proc.isBusy || proc.hasActivePrompt?.() || hasSharedAttempt(proc) ||
+      this.hasProtectedSession(proc, now) || this.activeWork.hasRecentWorkerChildren(proc.pid))
+  }
+
+  // Object identity is the generation. A late callback must never evict a replacement by key.
+  private requestExit(proc: AcpProcess, cause: ExitCause, now = Date.now()): boolean {
+    const key = this.generations.get(proc)
+    if (!key) return false
+    const drain = [...this.draining.values()].find(entry => entry.proc === proc)
+    if (this.procs.get(key) !== proc && !drain) return false
+    const occupied = this.occupied(proc, now)
+    const action = exitDecision(proc, cause, occupied)
+    if (action === 'keep') return false
+    if (action === 'drain') {
+      if (!drain) this.drain(key, proc, cause)
+      if (!occupied && !this.drainingSessions.has(proc)) this.closeResidents(proc)
+      return !drain
+    }
+    if (drain) this.draining.delete(drain.id)
+    if (this.procs.get(key) === proc) this.procs.delete(key)
+    if (action !== 'exited') {
+      this.terminating.add(proc)
+      if (action === 'revoke' || !proc.isAlive() || !proc.closeGracefully) proc.close()
+      else void proc.closeGracefully(GRACEFUL_EXIT_MS).catch(() => { if (!proc.hasExited?.()) proc.close() })
+    }
+    if (drain) this.fireDrainClosed([key], drain.sessions, drain.reason, false)
+    return true
+  }
+
+  private closeResidents(proc: AcpProcess): void {
+    this.drainingSessions.add(proc)
+    void (async () => {
+      for (const sid of proc.residentIds) {
+        if (!this.generations.has(proc) || this.terminating.has(proc) || this.occupied(proc, Date.now())) return
+        if (!await proc.closeSessionConfirmed(sid)) return
+      }
+      if (!proc.sessionCount) this.requestExit(proc, 'drain')
+    })().catch(() => this.opts.log?.('[acp] close not confirmed; keeping draining owner'))
+      .finally(() => this.drainingSessions.delete(proc))
   }
 
   /**
@@ -252,43 +266,28 @@ export class AcpSessionPool {
    * turn adopts an already-initialized stdio server with zero startup delay.
    * Performs only the local JSON-RPC `initialize` handshake (zero model calls).
    */
-  async warmSpare(req: {
-    bin: string
-    cwd: string
-    env?: NodeJS.ProcessEnv
-    accountId?: string
-    mode: PermissionMode
-    sandbox: boolean
-    agent: string
-    addDirs?: readonly string[]
-    preemptAutoUpdate?: boolean
-    expectedEmail?: string
-    usesSharedSlot?: boolean
-  }): Promise<boolean> {
-    const key = this.keyFor(req)
+  async warmSpare(req: ProcessRequest): Promise<boolean> {
+    const key = processKey(req)
     const existing = this.procs.get(key)
     if (existing && existing.isAlive()) return true
     try {
       const proc = this.acquireProcess(req)
-      await proc.ensureInitialized()
-      return proc.isAlive()
+      const pin = pinProcess(proc)
+      try { await proc.ensureInitialized(); return this.procs.get(key) === proc && proc.isAlive() }
+      finally { pin.release() }
     } catch {
       return false
     }
   }
 
-  private evictMatching(match: (key: string) => boolean, reason: string): number {
-    let evicted = 0
-    for (const [k, p] of [...this.procs.entries()]) {
-      if (!match(k)) continue
-      if (this.hasProtectedSession(p)) this.drain(k, p, reason)
-      else {
-        this.procs.delete(k)
-        this.closeProc(p, false)
-      }
-      evicted++
+  private evictMatching(match: (key: string) => boolean, reason: ExitCause): number {
+    const candidates = [...this.procs.entries()]
+    if (reason === 'deleted' || reason === 'shutdown') {
+      for (const entry of this.draining.values()) candidates.push([entry.key, entry.proc])
     }
-    if (evicted > 0) this.ensureSweepTimer()
+    let evicted = 0
+    for (const [k, p] of candidates) if (match(k) && this.requestExit(p, reason)) evicted++
+    this.stopSweepTimerIfEmpty()
     return evicted
   }
 
@@ -297,27 +296,9 @@ export class AcpSessionPool {
     return this.evictMatching((k) => !k.startsWith(prefix), 'account-switch')
   }
 
-  private forceEvictMatching(pred: (k: string) => boolean): number {
-    let evicted = 0
-    for (const [k, p] of [...this.procs.entries()]) {
-      if (!pred(k)) continue
-      this.procs.delete(k)
-      this.closeProc(p, true)
-      evicted++
-    }
-    for (const [id, entry] of [...this.draining.entries()]) {
-      if (!pred(entry.key)) continue
-      this.draining.delete(id)
-      this.closeProc(entry.proc, true)
-      evicted++
-    }
-    this.stopSweepTimerIfEmpty()
-    return evicted
-  }
-
   evictGeminiKeys(force = false): number {
     const matchesKey = (k: string) => k.startsWith(GEMINI_KEY_ACCOUNT_ID + '|') || k.startsWith(GEMINI_KEY_ACCOUNT_PREFIX)
-    return force ? this.forceEvictMatching(matchesKey) : this.evictMatching(matchesKey, 'mode-switch')
+    return this.evictMatching(matchesKey, force ? 'deleted' : 'mode-switch')
   }
 
   /**
@@ -327,9 +308,7 @@ export class AcpSessionPool {
    */
   evictAccount(accountId?: string, force = false): number {
     const prefix = `${accountId || 'primary'}|`
-    return force
-      ? this.forceEvictMatching((k) => k.startsWith(prefix))
-      : this.evictMatching((k) => k.startsWith(prefix), 'reauth')
+    return this.evictMatching(k => k.startsWith(prefix), force ? 'deleted' : 'reauth')
   }
 
   /**
@@ -407,28 +386,15 @@ export class AcpSessionPool {
   /** Draining processes whose last retained session let go can be closed at once. */
   private closeFinishedDrains(now = Date.now()): number {
     let closed = 0
-    for (const [id, entry] of [...this.draining.entries()]) {
-      if (!entry.proc.isAlive()) {
-        this.draining.delete(id)
-        continue
-      }
-      if (!this.hasProtectedSession(entry.proc, now) && entry.proc.hasActivePrompt?.() !== true) {
-        this.draining.delete(id)
-        const targets = entry.sessions
-        this.closeProc(entry.proc, false)
-        this.opts.log?.(`[acp-pool] closed drained ${entry.key} — no background work left`)
-        this.fireDrainClosed([entry.key], targets, entry.reason, false)
-        closed++
-      } else if (now >= entry.deadline) {
-        this.draining.delete(id)
-        const targets = entry.sessions
-        this.closeProc(entry.proc, true)
-        this.opts.log?.(`[acp-pool] drained ${entry.key} hit its ${Math.round((now - entry.startedAt) / 1000)}s budget — force-closed`)
+    for (const entry of [...this.draining.values()]) {
+      if (this.requestExit(entry.proc, 'drain', now)) { closed++; continue }
+      if (now >= entry.deadline) {
+        entry.deadline = Infinity
+        this.opts.log?.('[acp-pool] drain overdue; preserving occupied process')
+        const targets = this.sessionsOn(entry.proc)
         try {
-          this.opts.onDrainExpired?.({ keys: [entry.key], sessions: targets.map((t) => t.acpSessionId), targets, reason: entry.reason })
-        } catch { /* a failing notice hook must not break the pool sweep */ }
-        this.fireDrainClosed([entry.key], targets, entry.reason, true)
-        closed++
+          this.opts.onDrainExpired?.({ keys: [entry.key], sessions: targets.map(t => t.acpSessionId), targets, reason: entry.reason })
+        } catch { /* diagnostics cannot affect ownership */ }
       }
     }
     this.stopSweepTimerIfEmpty()
@@ -444,28 +410,28 @@ export class AcpSessionPool {
     for (const entry of this.draining.values()) {
       if (entry.proc.pid !== null && entry.proc.pid !== undefined) out.add(entry.proc.pid)
     }
+    for (const proc of this.terminating) if (proc.pid != null) out.add(proc.pid)
     return out
   }
 
   // A live turn or standing background work is never idle; otherwise check live worker children before evicting.
   private shouldEvict(p: AcpProcess, now: number): boolean {
-    if (p.isBusy || p.hasActivePrompt?.() === true) { p.lastUsedAt = now; return false }
+    if (p.isBusy || p.hasActivePrompt?.() === true || hasSharedAttempt(p)) { p.lastUsedAt = now; return false }
     const ttlMs = effectiveAcpIdleTtlMs(this.idleTtlMs, this.opts.cfg().agyIdleKillMs)
-    return now - p.lastUsedAt > ttlMs && !this.hasProtectedSession(p, now)
+    return (now - p.lastUsedAt > ttlMs || reachedRouteLimit(p, this.opts.maxSessionRoutes)) && !this.hasProtectedSession(p, now)
   }
   evictIdle(now = Date.now()): number {
     let evicted = 0
     const candidates: Array<[string, AcpProcess]> = []
     for (const [k, p] of [...this.procs.entries()]) {
-      if (!p.isAlive()) { this.procs.delete(k); this.closeProc(p, false); evicted++; continue }
+      if (!p.isAlive()) { if (this.requestExit(p, 'idle', now)) evicted++; continue }
       if (this.shouldEvict(p, now)) candidates.push([k, p])
     }
     evicted += this.activeWork.reconcileIdleCandidates(candidates, now, {
       canEvict: (k, p, ts) => this.procs.get(k) === p && p.isAlive() && this.shouldEvict(p, ts),
       evict: (k, p, ts) => {
         this.opts.log?.(`[acp-pool] evicting idle pid=${p.pid} after ${Math.floor((ts - p.lastUsedAt) / 1_000)}s`)
-        this.procs.delete(k)
-        this.closeProc(p, false)
+        this.requestExit(p, 'idle', ts)
         this.stopSweepTimerIfEmpty()
       },
     })
@@ -475,29 +441,19 @@ export class AcpSessionPool {
     return evicted
   }
 
-  /** Stop routing new turns to `proc`; drain while sibling prompts run, else discard immediately. */
-  retireProcess(proc: AcpProcess, reason = 'retire'): void {
-    if (proc.isAlive() && proc.hasActivePrompt?.() === true) {
-      for (const entry of this.draining.values()) if (entry.proc === proc) return
-      let procKey = 'retired'
-      for (const [k, p] of this.procs) if (p === proc) { procKey = k; break }
-      this.drain(procKey, proc, reason)
-      this.ensureSweepTimer()
-      return
-    }
-    this.discardProcess(proc)
+  openingFailed(proc: AcpProcess, reason: 'mismatch' | 'unproven' | 'unauthenticated' | 'opening'): void {
+    if (reason !== 'opening' || !proc.isAlive() || !proc.sessionCount) this.requestExit(proc, reason)
   }
 
-  /** Drop a broken process immediately and free its pool slot. */
-  discardProcess(proc: AcpProcess): void {
-    for (const [k, p] of [...this.procs.entries()]) {
-      if (p === proc) this.procs.delete(k)
-    }
-    for (const [id, entry] of [...this.draining.entries()]) {
-      if (entry.proc === proc) this.draining.delete(id)
-    }
-    this.closeProc(proc, true)
-    this.stopSweepTimerIfEmpty()
+  /** A local failure owns one SID. Leave healthy siblings in the accepting pool. */
+  async retireSession(proc: AcpProcess, sid: string, reason: 'timeout' | 'busy-leftover' | 'empty-fallback' | 'aux' | 'opening'): Promise<void> {
+    if (!this.generations.has(proc) || this.terminating.has(proc) || this.isSessionProtected(sid)) return
+    this.opts.log?.(`[acp] retiring session (${reason})`)
+    if (proc.closeSessionConfirmed) {
+      const confirmed = await proc.closeSessionConfirmed(sid).catch(() => false)
+      if (!confirmed) this.opts.log?.('[acp] unconfirmed session close; retaining quarantined owner')
+    } else if (proc.closeSession) await proc.closeSession(sid)
+    else if (proc.sessionCount <= 1) this.requestExit(proc, 'opening')
   }
 
   /** Pool-local per-session claim serializing release -> openSession({ resumeId }). */
@@ -513,7 +469,7 @@ export class AcpSessionPool {
     const candidates = [...this.procs.values(), ...[...this.draining.values()].map((e) => e.proc), ...this.terminating]
     const released = await releaseOtherSessionHolders(candidates, sessionId, {
       ...(except ? { except } : {}), ...(signal ? { signal } : {}), ...(this.opts.log ? { log: this.opts.log } : {}),
-      forceTerminate: (p) => this.discardProcess(p),
+      forceTerminate: p => p.hasOpenSession(sessionId) && this.requestExit(p, 'handoff'),
     })
     if (released > 0) this.closeFinishedDrains()
     return released
@@ -545,10 +501,10 @@ export class AcpSessionPool {
     for (const [k, p] of this.procs) {
       if (!p.isAlive()) continue
       sessions += p.sessionCount
-      keys.push(k)
+      keys.push(k.split('|startup:')[0]!)
       for (const c of p.advertisedCommands ?? []) cmdMap.set(c.name, c)
     }
-    const drainingKeys = [...this.draining.values()].map((e) => e.key)
+    const drainingKeys = [...this.draining.values()].map((e) => e.key.split('|startup:')[0]!)
     // Never blocks on the real (async) table read: hands back the last
     // observation and refreshes it in the background (issue #229). Strays are
     // only killed from an empty pool; a stray is a DIRECT child of this host, so
@@ -579,17 +535,20 @@ export class AcpSessionPool {
     signal?: AbortSignal
   }): Promise<{ sessionId: string; planTier?: import('../../common/pool-types.ts').AccountPlanTier } | null> {
     const alive = [...this.procs.values()].filter((p) => p.isAlive())
-    const holder = alive.find((p) => p.hasOpenSession(opts.sessionId))
-      ?? alive.find((p) => p.canForkSession)
+    // An unrelated fork-capable child may belong to another account or sandbox.
+    const holder = alive.find(p => p.hasOpenSession(opts.sessionId) && p.canForkSession)
     if (!holder) return null
-    return holder.forkSession(opts).catch(() => null)
+    const pin = pinProcess(holder, opts.sessionId)
+    try {
+      const result = await holder.forkSession(opts)
+      return this.generations.has(holder) && !this.terminating.has(holder) ? result : null
+    } catch { return null } finally { pin.release() }
   }
 
   dispose(): void {
     this.straySweeper?.dispose(); this.activeWork.dispose()
     if (this.sweepTimer) { clearInterval(this.sweepTimer); this.sweepTimer = null }
-    for (const p of this.procs.values()) p.close(); this.procs.clear()
-    for (const entry of this.draining.values()) entry.proc.close(); this.draining.clear()
-    this.terminating.clear()
+    this.disposed = true
+    this.evictMatching(() => true, 'shutdown')
   }
 }

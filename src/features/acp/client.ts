@@ -24,7 +24,7 @@ import {
   AcpRpcError,
   applyAcpSessionConfig,
   forkAcpSession,
-  mcpConfigFingerprint,
+  sessionFingerprint, type OpenOptions,
   restoreAcpSession,
   type AcpOpenSessionResult,
   type AcpProcessOptions,
@@ -62,6 +62,7 @@ export class AcpProcess extends EventEmitter {
   private readonly permissionDeniers = new Map<string, (toolName: string) => boolean>()
   private readonly openSessions = new Set<string>()
   private readonly closing = new ClosingSessionGuard()
+  private readonly closeRequests = new Map<string, Promise<boolean>>()
   private readonly openClaim = new SessionClaimLock()
   // Last applied mode/model/effort per session (`set_config_option` is not idempotent, #167).
   private readonly sessionConfigs = new Map<string, AcpSessionConfigState>()
@@ -123,6 +124,7 @@ export class AcpProcess extends EventEmitter {
     }
     return false
   }
+  get residentIds(): readonly string[] { return [...this.openSessions] }
   get sessionCount(): number { return this.openSessions.size }
   /** Tail of the process stderr (diagnostics / crash messages). */
   get stderr(): string { return this.stderrBuffer.slice(-4096) }
@@ -432,26 +434,20 @@ export class AcpProcess extends EventEmitter {
     }
   }
 
-  async openSession(opts: {
-    cwd: string; resumeId?: string; addDirs?: readonly string[]; model?: string; effort?: string
-    mode?: PermissionMode; systemPromptAppend?: string; signal?: AbortSignal; mcpServers?: readonly AcpStdioMcpServer[]
-  }): Promise<AcpOpenSessionResult> {
+  async openSession(opts: OpenOptions): Promise<AcpOpenSessionResult> {
     if (opts.resumeId) {
       return this.openClaim.run(opts.resumeId, opts.signal, () => this.openSessionInner(opts))
     }
     return this.openSessionInner(opts)
   }
 
-  private async openSessionInner(opts: {
-    cwd: string; resumeId?: string; addDirs?: readonly string[]; model?: string; effort?: string
-    mode?: PermissionMode; systemPromptAppend?: string; signal?: AbortSignal; mcpServers?: readonly AcpStdioMcpServer[]
-  }): Promise<AcpOpenSessionResult> {
+  private async openSessionInner(opts: OpenOptions): Promise<AcpOpenSessionResult> {
     if (opts.signal?.aborted) throw new Error('ACP openSession aborted')
     await this.ensureInitialized(opts.signal)
     let sid = ''
     let status: AcpSessionOpenStatus = 'created'
     let resumeFailed = false
-    const mcpFingerprint = mcpConfigFingerprint(opts.mcpServers)
+    const mcpFingerprint = sessionFingerprint(opts)
     if (opts.resumeId) {
       if (this.closing.isClosing(opts.resumeId) && this.openSessions.has(opts.resumeId)) {
         throw new AcpSessionHandoffError(`ACP session ${opts.resumeId} is quarantined after an unresolved close on pid=${this.pid ?? '?'}`)
@@ -460,8 +456,7 @@ export class AcpProcess extends EventEmitter {
         sid = opts.resumeId; status = 'cached'
       } else {
         if (this.openSessions.has(opts.resumeId)) {
-          // MCP config changed under a resident session (#378): its catalog is frozen at open
-          // time, so confirmed-close it and reopen below with the new mcpServers; fail closed.
+          // A frozen catalog or directory grant changed. Confirm close before reopening.
           const prev = this.sessionMcpFingerprints.get(opts.resumeId)
           this.opts.log?.(`[acp] MCP config changed for session ${opts.resumeId} (fingerprint ${prev?.slice(0, 12) ?? 'unknown'} -> ${mcpFingerprint.slice(0, 12)}) — closing cached session and reopening with the new tool catalog`)
           if (!await this.closeSessionConfirmed(opts.resumeId, 10_000, opts.signal)) throw new AcpSessionHandoffError(`ACP session ${opts.resumeId} MCP config changed but the stale-catalog session could not be confirmed closed on pid=${this.pid ?? '?'} — refusing to reuse it`)
@@ -485,6 +480,7 @@ export class AcpProcess extends EventEmitter {
     }
     if (status !== 'cached') this.closing.clearTombstone(sid)
     this.openSessions.add(sid); this.sessionMcpFingerprints.set(sid, mcpFingerprint)
+    opts.onOpening?.(sid, resumeFailed)
     const reqModel = opts.model?.trim() ?? '', reqEffort = opts.effort?.trim() ?? ''
     const prevConfig = this.sessionConfigs.get(sid) ?? prefillSessionConfigFromCurrentModel(this.sessionCurrentModels.get(sid), this.sessionModels.get(sid), reqModel, reqEffort)
     const nextConfig = await applyAcpSessionConfig(this.sessionOpsHost(), sid, prevConfig, { mode: opts.mode ?? this.opts.permissionMode, model: reqModel, effort: reqEffort }, opts.signal)
@@ -511,7 +507,7 @@ export class AcpProcess extends EventEmitter {
     if (!this.supportsSessionFork) return null
     const forked = await forkAcpSession(this.sessionOpsHost(), opts)
     if (!forked) return null
-    this.openSessions.add(forked.sessionId); this.sessionMcpFingerprints.set(forked.sessionId, mcpConfigFingerprint(opts.mcpServers))
+    this.openSessions.add(forked.sessionId); this.sessionMcpFingerprints.set(forked.sessionId, sessionFingerprint(opts))
     return { ...forked, ...(this.observedTier !== undefined ? { planTier: this.observedTier } : {}) }
   }
 
@@ -550,17 +546,16 @@ export class AcpProcess extends EventEmitter {
   }
 
   async closeSession(sessionId: string): Promise<void> {
-    this.closing.markClosing(sessionId, (sid) => this.openSessions.has(sid))
-    this.clearSessionState(sessionId)
-    if (!this.isAlive()) return
-    await this.request('session/close', { sessionId }, 10_000).then(() => this.emit('session-closed', sessionId),
-      err => { if (err instanceof AcpRpcError && err.code === -32002) this.emit('session-closed', sessionId) })
+    await this.closeSessionConfirmed(sessionId, 10_000)
   }
 
   /** Fail-closed close for ownership handoff: waits for active prompt settle and confirms `session/close`. */
   async closeSessionConfirmed(sessionId: string, timeoutMs = 3_000, signal?: AbortSignal): Promise<boolean> {
+    const existing = this.closeRequests.get(sessionId)
+    if (existing) return existing
+    this.emit('session-closing', sessionId)
     this.closing.markClosing(sessionId, (sid) => this.openSessions.has(sid))
-    return confirmSessionClose({
+    const close = confirmSessionClose({
       isAlive: () => this.isAlive(),
       hasExited: () => this.hasExited(),
       waitForExit: (ms, sig) => this.waitForExit(ms, sig),
@@ -570,10 +565,13 @@ export class AcpProcess extends EventEmitter {
       requestClose: async (sid, ms, sig) => { await this.request('session/close', { sessionId: sid }, ms, sig) },
       clearSessionState: (sid) => { this.clearSessionState(sid); this.emit('session-closed', sid) },
     }, sessionId, timeoutMs, signal)
+    this.closeRequests.set(sessionId, close)
+    try { return await close } finally { this.closeRequests.delete(sessionId) }
   }
 
   /** Graceful close: end stdin and let agy flush SQLite, then kill remainder. */
   async closeGracefully(timeoutMs: number): Promise<void> {
+    this.emit('closing')
     if (!this.isAlive()) { this.close(); return }
     try { this.child?.stdin?.end() } catch { /* ignore */ }
     const exited = await new Promise<boolean>((resolve) => {
@@ -586,6 +584,7 @@ export class AcpProcess extends EventEmitter {
   }
 
   close(): void {
+    this.emit('closing')
     this.alive = false
     const c = this.child
     this.initPromise = null
