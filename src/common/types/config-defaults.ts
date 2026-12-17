@@ -58,7 +58,7 @@ export function defaultConfig(): PluginConfig {
     fallbackModels: DEFAULT_FALLBACK_MODELS,
     hiddenModels: [],
     selectedModels: [],
-    askTool: false,
+    askTool: false, askDefaultEffort: '',
     mediaDir: '',
     mediaTtlMs: 86_400_000,
     mediaMaxBytes: 10 * 1024 * 1024,
