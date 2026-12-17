@@ -13,7 +13,7 @@ import { isValidationRequiredText } from '../../common/upstream-refusal.ts'
 import { acquireCredentialSlot } from '../../host/credential-slot.ts'
 import { StreamJsonParser } from '../../host/parser.ts'
 import type { AccountPoolManager } from '../../host/pool.ts'
-import { resolveAgyBin } from '../../runtime/agy/bin.ts'
+import { resolveAgyBinOrHeal } from '../../runtime/agy/self-heal.ts'
 import { ensureIsolatedKeychain } from '../../runtime/agy/keychain.ts'
 import { probeProcess } from '../../runtime/agy/process.ts'
 import { parseEffortUnsupported, sameModelId } from '../../provider/effort-policy.ts'
@@ -81,7 +81,7 @@ export function supportsProbeEffort(cliModel: string): boolean {
 function resolveBin(ctx: WarmupProbeContext): string | null {
   const injected = ctx.bin?.()
   if (injected) return injected
-  return resolveAgyBin(ctx.cfg())
+  return resolveAgyBinOrHeal(ctx.cfg())
 }
 
 function classifyProbe(account: ManagedAccount, ctx: WarmupProbeContext, cliModel: string, raw: CliProbeOutcome): WarmupProbeResult {

@@ -53,6 +53,16 @@ spawn 之前必须先定位 `agy`。`resolveAgyBin()` 返回 `null` 时，**必�
 - 测试必须**注入 PATH**（`process.env.PATH` 临时替换）而不是假设宿主 PATH 的形态，否则在不同机器/CI 上会假失败。
 - 锚点：`test/common/agy-not-installed-diagnostics.test.ts`（候选顺序、PATH 探测、平台安装位置、`agyBin` 优先级、诊断载荷、错误文案、doctor 段落）。
 
+### 自更新中断自愈（`src/runtime/agy/self-heal.ts`，2026-12-17 实机）
+
+现象（session-9a931ef9）：agy 自己的更新器把运行中的 `agy.exe` 改名为 `agy.exe.<FILETIME ticks>.old` 并写出 `.new` 后没有完成换回，而且那次的 `.new` 本身起不来（Go runtime `minpc or maxpc invalid`）。常驻 `agy acp` 仍靠内存里的旧映像服务，直到切模型要重建进程时才失败，此后每一轮都是 `AGY_NOT_INSTALLED`（探测 115 个位置）。
+
+- `resolveAgyBin()` 保持纯探测不变；`resolveAgyBinOrHeal()` 先走正常解析，结果为 `null` 时才调用 `healAgyBinAfterFailedUpdate()`。
+- 只扫描 `agyBinCandidates()` 能推导出的安装目录里的 `<exe>.<纯数字>.old` 备份（按 ticks 新→旧）。**永不把 `.new` 当作安装源**：每个候选先复制成同目录临时 `exe`（Windows 必须带 `.exe` 扩展名才能被 CreateProcess 启动），再用真正的 `--version` 证明可运行（退出码 0 且 `parseVersion` 解出版本号，10s 超时、`AGY_CLI_DISABLE_AUTO_UPDATE=1`、`windowsHide`）；通过后才 `rename` 为正式可执行文件名。校验失败的备份原样保留并记入 `rejected`；正式 exe 已存在时绝不覆盖。
+- 恢复成功且 `.new` 的 mtime 已超过 `STAGED_UPDATE_SETTLE_MS`（60s）时，将它改名为同目录 `.new.corrupt-<时间戳>-<pid>` 隔离，防止下一次更新重试盲换；新鲜的 `.new` 视为仍在下载，不触碰。
+- 宿主 `services.ts` 的 `bin()`、warmup probe 与 `dsh-agy-image` 均走 `resolveAgyBinOrHeal()`；宿主恢复成功时打印一行 `[agy-bin] restored agy <version> from <backup> ...`。`binCache` 为 `null` 时本来就会重解析，所以恢复后无需重启 DSH 或插件。
+- 锚点：`test/runtime/agy-bin-self-heal.test.ts`（备份名匹配与排序、跳过校验失败的新备份、用临时副本做 `--version` 证明、过期/新鲜 `.new`、无可用备份、已有 exe 不覆盖、默认校验器真/假样本）。
+
 ## 后台等待收割器（`src/runtime/agy/process.ts`, `idle-line.ts`, issues #124/#144）
 
 agy 在等待自己派发的工作时会打印 `root agent idle; waiting for N background task(s)`。收割器的唯一目的是回收**僵尸等待**，绝不能误伤健康轮次。

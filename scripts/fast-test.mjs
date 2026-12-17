@@ -135,7 +135,7 @@ const PREFIX_TEST_MAP = [
   ['src/provider/mirror/', ['test/provider/mirror-tool.test.ts', 'test/client/run-code-view.test.ts']],
   ['src/provider/', ['test/provider/adapter-*.test.ts', 'test/provider/failure-classifier.test.ts', 'test/host/models.test.ts', 'test/host/host-branches.test.ts']],
   ['src/runtime/agy/db/', ['test/runtime/agy-db.test.ts', 'test/runtime/agy-db-extract.test.ts']],
-  ['src/runtime/agy/', ['test/runtime/cross-platform.test.ts', 'test/runtime/proxy-keychain.test.ts', 'test/features/background/background-task-hang.test.ts', 'test/runtime/updater-preempt.test.ts']],
+  ['src/runtime/agy/', ['test/runtime/cross-platform.test.ts', 'test/runtime/proxy-keychain.test.ts', 'test/features/background/background-task-hang.test.ts', 'test/runtime/updater-preempt.test.ts', 'test/runtime/agy-bin-self-heal.test.ts']],
   ['src/runtime/net/', ['test/runtime/account-env.test.ts']],
   ['src/transport/http/', ['test/transport/http-contract-*.test.ts', 'test/transport/route-guard.test.ts', 'test/transport/media-route.test.ts']],
   ['src/host/commands/', ['test/integration/commands.test.ts', 'test/host/commands-gemini-and-extras.test.ts', 'test/features/translation/tsl-command.test.ts', 'test/features/image/slash-bridge-and-image-tool.test.ts', 'test/features/ecosystem/ecosystem.test.ts']],

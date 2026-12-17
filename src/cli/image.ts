@@ -31,7 +31,7 @@ import { ModelCatalog } from '../host/models.ts'
 import { AccountPoolManager } from '../host/pool.ts'
 import { RunRegistry } from '../host/run-registry.ts'
 import { SessionStore } from '../host/sessions.ts'
-import { resolveAgyBin } from '../host/runner.ts'
+import { resolveAgyBinOrHeal } from '../host/runner.ts'
 import { createPoolQuotaHooks } from '../provider/quota-failover.ts'
 
 const USAGE = `dsh-agy-image — 用 agy 内置的 generate_image 生成图片（无需交互式会话）
@@ -260,7 +260,7 @@ export function createImageAdapter(
     catalog,
     store: new SessionStore(join(stateDir(), 'cli-image-sessions.json')),
     pool,
-    bin: () => resolveAgyBin(cfg),
+    bin: () => resolveAgyBinOrHeal(cfg),
     acquire: () => Promise.resolve(() => undefined),
     runs: new RunRegistry(),
     log: (m: string) => log?.(m),
@@ -299,7 +299,7 @@ export function createDefaultImageService(
   // No DSH session backs the CLI: pin the workspace so the adapter does not
   // warn about an unresolved session cwd and agy runs somewhere predictable.
   if (cfg.workspaceRoot === '') cfg.workspaceRoot = process.cwd()
-  const bin = resolveAgyBin(cfg)
+  const bin = resolveAgyBinOrHeal(cfg)
   const catalog = createImageCatalog(cfg)
   const pool = new AccountPoolManager()
   const adapter = createImageAdapter(cfg, args.quiet ? undefined : (m) => writeErr('[agy] ' + m + '\n'), catalog, pool)

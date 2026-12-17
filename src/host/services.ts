@@ -36,7 +36,7 @@ import { PoolAuthFlow } from './pool-auth.ts'
 import { QuotaService } from './quota.ts'
 import { buildCliQuotaDeps } from './quota-cli-deps.ts'
 import { RunRegistry } from './run-registry.ts'
-import { isolatedHomeEnv, parseVersion, probeProcess, resolveAgyBin } from './runner.ts'
+import { healAgyBinAfterFailedUpdate, isolatedHomeEnv, parseVersion, probeProcess, resolveAgyBin } from './runner.ts'
 import { ACP_REPORT_RECORD_TYPE, createSessionRecords } from './session-records.ts'
 import { SessionStore } from './sessions.ts'
 import {
@@ -90,7 +90,21 @@ function createCoreHostHelpers(ctx: Context, entryConfig: Record<string, unknown
     try { ctx.emit('llm/adapters-updated') } catch { /* host optional */ }
   }
   const bin = (): string | null => {
-    if (state.binCache === undefined || state.binCache === null) state.binCache = resolveAgyBin(getConfig())
+    if (state.binCache === undefined || state.binCache === null) {
+      state.binCache = resolveAgyBin(getConfig())
+      if (state.binCache === null) {
+        // agy's own updater can rename the running exe away and fail to swap
+        // the staged build back in (see self-heal.ts). Restore the newest
+        // backup that proves it runs before giving up with AGY_NOT_INSTALLED.
+        const healed = healAgyBinAfterFailedUpdate(getConfig())
+        if (healed.bin !== null) {
+          log('[agy-bin] restored agy ' + (healed.version ?? 'unknown') + ' from ' + (healed.from ?? '?') +
+            ' after an interrupted self-update' +
+            (healed.quarantined === null ? '' : ' (quarantined staged update at ' + healed.quarantined + ')'))
+          state.binCache = healed.bin
+        }
+      }
+    }
     return state.binCache
   }
   const version = () => state.versionCache

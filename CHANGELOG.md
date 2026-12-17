@@ -1,5 +1,15 @@
 # Changelog
 
+## 0.6.178 (2026-12-17)
+
+### English
+
+- **Fix(agy-bin): self-heal a Windows `agy` self-update that leaves `agy.exe` missing.** agy's own updater renames the running executable to `agy.exe.<FILETIME ticks>.old` and stages `.new`; the 2026-12-17 incident left the swap unfinished with a `.new` that crashes in the Go runtime (`minpc or maxpc invalid`). The resident `agy acp` kept serving from memory until the next respawn (model switch), after which every attempt failed with `AGY_NOT_INSTALLED` (115 probed locations). `resolveAgyBin()` stays a pure probe; the new `resolveAgyBinOrHeal()` falls back to `healAgyBinAfterFailedUpdate()`, which scans the install directories derived from `agyBinCandidates()` for `<exe>.<digits>.old` backups (newest ticks first), copies each candidate to a scratch executable, proves it with a real `--version` run (exit 0 + parsed version, 10 s timeout, `AGY_CLI_DISABLE_AUTO_UPDATE=1`, `windowsHide`) and only then renames it to `agy.exe`. Verification failures are left on disk and reported in `rejected`; an existing executable is never overwritten; a staged `.new` is never used as an install source and, once stale (≥ 60 s), is quarantined as `.new.corrupt-<stamp>-<pid>` while fresh ones (possibly still downloading) are left alone. Host `bin()`, warmup probes and `dsh-agy-image` all use the healing resolver, and the host logs `[agy-bin] restored agy <version> from <backup> ...`. Spec updated in `.spec/process-lifecycle.md`.
+
+### 中文
+
+- **修复(agy-bin)：Windows 下 `agy` 自更新中断导致 `agy.exe` 消失时自动自愈。** agy 自己的更新器会把运行中的可执行文件改名为 `agy.exe.<FILETIME ticks>.old` 并写出 `.new`；2026-12-17 实机遇到换回未完成、且留下的 `.new` 无法启动（Go runtime `minpc or maxpc invalid`）——常驻 `agy acp` 靠内存里的旧进程继续服务，直到下一次重建进程（切模型）后每一轮都报 `AGY_NOT_INSTALLED`（探测 115 个位置）。`resolveAgyBin()` 保持纯探测；新增的 `resolveAgyBinOrHeal()` 在探测为空时回退到 `healAgyBinAfterFailedUpdate()`：从 `agyBinCandidates()` 推导出的安装目录里按 ticks 新→旧找 `<exe>.<纯数字>.old` 备份，先把候选复制成同目录临时可执行文件、用真正的 `--version` 证明可运行（退出码 0 且解析出版本号，10 秒超时、`AGY_CLI_DISABLE_AUTO_UPDATE=1`、`windowsHide`），通过后才改名为 `agy.exe`；校验失败的备份原样保留并计入 `rejected`，已有可执行文件绝不覆盖；`.new` 永不作为安装源，且仅在过期（≥ 60 秒）时改名为 `.new.corrupt-<时间戳>-<pid>` 隔离，新鲜的（可能仍在下载）不触碰。宿主 `bin()`、warmup probe 与 `dsh-agy-image` 都改走自愈解析器，宿主恢复成功时打印 `[agy-bin] restored agy <版本> from <备份> ...`。规格同步到 `.spec/process-lifecycle.md`。
+
 ## 0.6.177 (2026-12-17)
 
 ### English

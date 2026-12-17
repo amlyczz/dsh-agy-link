@@ -266,6 +266,9 @@ Windows 上所有 `agy.exe` 共用同一个凭据管理器条目 `gemini:antigra
 ### `agy` 自己的自动更新子进程也会闪窗？
 `agy >= 1.4.2` 会在距上次更新检查满 15 分钟后派生可见控制台检查链。插件默认在 Windows 上启用 `suppressAgyAutoUpdate`（环境变量 `DSH_AGY_SUPPRESS_AUTOUPDATE`），每次 spawn 前刷新对应 `agy home` 的 `last_check.timestamp`，避免派生可见窗口链；手动运行 `agy update` 完全不受影响。
 
+### Windows 下 `agy` 自更新到一半后所有对话都报 `AGY_NOT_INSTALLED`（`agy binary not found`）？
+这是 `agy` 自身更新器的换名流程：它先把运行中的 `agy.exe` 改名为 `agy.exe.<时间戳>.old`，写出 `.new` 后再换回。2026-12-17 实机遇到过换回没完成、且留下的 `.new` 自己都起不来（Go runtime 直接 panic）——常驻的 `agy acp` 仍靠内存里的旧进程继续服务，直到切模型或重启要拉起新进程时才集体失败。`>= 0.6.178` 起，插件正常探测不到 `agy` 时会自动从安装目录的 `agy.exe.<数字>.old` 备份里按新→旧挑一个，用真正的 `--version` 证明能跑后再恢复为 `agy.exe`，并把已过期的 `.new` 改名为 `.new.corrupt-*` 隔离（新鲜 `.new` 视为仍在下载，不碰）；宿主日志会打印 `[agy-bin] restored agy ...`，回来后直接重发消息即可，无需重启 DSH。没有任何备份通过校验时仍按原样报 `AGY_NOT_INSTALLED`，也可手动把任一 `agy.exe.*.old` 复制回 `agy.exe` 或重装 agy。
+
 ### 某个模型选定思考强度后提示 `--effort is not supported`？
 插件内置思考强度自适应学习：遇到模型拒绝 `--effort` 时自动无参数原样重放确保本轮完成，并将该模型记入 `~/.dsh/agy-link/effort-unsupported.json`，后续自动隐藏该模型的档位选择。
 

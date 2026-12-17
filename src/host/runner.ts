@@ -30,6 +30,17 @@ export {
   type AgyBinDiagnostics,
 } from '../runtime/agy/bin.ts'
 export {
+  AGY_EXE_NAME,
+  agyInstallDirsFor,
+  healAgyBinAfterFailedUpdate,
+  listAgySelfUpdateBackups,
+  resolveAgyBinOrHeal,
+  STAGED_UPDATE_SETTLE_MS,
+  verifyAgyExecutable,
+  type AgyHealOptions,
+  type AgyHealResult,
+} from '../runtime/agy/self-heal.ts'
+export {
   isolatedHomeEnv,
   linuxDbusDisabledEnv,
   nodeScriptEnv,
