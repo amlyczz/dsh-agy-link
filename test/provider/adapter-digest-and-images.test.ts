@@ -285,7 +285,7 @@ test('multimodal: stages attached images and forwards path with view_file instru
   const prompt1 = argv1[argv1.indexOf('-p') + 1] ?? ''
   assert.ok(prompt1.includes('what is this image?'))
   assert.ok(prompt1.includes('[image attached: "diagram.png"'))
-  assert.ok(prompt1.includes('Inspect it using the view_file tool'))
+  assert.match(prompt1, /AGY built-in view_file for this exact file only, never DSH MCP/)
   assert.ok(argv1.includes('--add-dir'))
 
   // 2. Image only (no text)
@@ -309,7 +309,7 @@ test('multimodal: stages attached images and forwards path with view_file instru
   const argv2 = JSON.parse(readFileSync(argsFile, 'utf8')) as string[]
   const prompt2 = argv2[argv2.indexOf('-p') + 1] ?? ''
   assert.ok(prompt2.includes('[image attached: "img_test_2"'))
-  assert.ok(prompt2.includes('[Please inspect the attached image(s) using view_file and assist the user.]'))
+  assert.match(prompt2, /Inspect the staged attachments using their indicated AGY built-in readers/)
 })
 
 // --- NUL-byte hardening -----------------------------------------------------

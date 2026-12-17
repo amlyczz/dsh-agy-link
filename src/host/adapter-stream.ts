@@ -298,7 +298,7 @@ export function buildAttemptDispatch(opts: {
   prompt: string
   binding: SessionBinding | undefined
   plan: PromptPlan
-  planPrompt: (fresh: boolean) => Promise<PromptPlan>
+  planPrompt: (fresh: boolean, cli?: boolean) => Promise<PromptPlan>
   lease: BridgeLease | undefined
 }): { attemptDeps: AttemptDeps; attemptInput: AttemptInput } {
   const { deps, options, cfg, ctx } = opts
@@ -309,7 +309,8 @@ export function buildAttemptDispatch(opts: {
     ...(deps.geminiKeys === undefined ? {} : { geminiKeys: deps.geminiKeys }),
     ...(deps.onAccountUsed === undefined ? {} : { onAccountUsed: deps.onAccountUsed }),
     ...(deps.ensureFreshToken === undefined ? {} : { ensureFreshToken: deps.ensureFreshToken }),
-    clearInFlightPrompt: opts.clearInFlightPrompt,
+    clearInFlightPrompt: (key, sent) => opts.clearInFlightPrompt(key,
+      opts.lease && cfg.mcpConfigScope === 'acp' && key === ctx.sessionKey ? opts.prompt : sent),
     ...opts.activeRuns.attemptHooks(),
     noteNetworkFailure: (key: string) => opts.failover.noteNetworkFailure(key),
     clearNetworkStreak: (key: string) => opts.failover.clearNetworkStreak(key),
@@ -360,7 +361,9 @@ export function buildAttemptDispatch(opts: {
     messages: options.messages,
     newlySentImageIds: opts.plan.newlySentImageIds,
     systemWatermarks: plannedWatermarks(opts.plan),
-    freshPromptPlan: cfg.forwardSystemPrompt ? () => opts.planPrompt(true) : undefined,
+    freshPromptPlan: cfg.forwardSystemPrompt || opts.plan.nextSnapshotHashes ? () => opts.planPrompt(true) : undefined,
+    cliPromptPlan: opts.lease && cfg.mcpConfigScope === 'acp' && (options.agyTransport ?? cfg.transport) === 'acp'
+      ? (fresh) => opts.planPrompt(fresh, true) : undefined,
     ...(opts.plan.stagedImages.length > 0 ? { stagedImages: opts.plan.stagedImages } : {}),
     sessionAccountKey: opts.plan.sessionAccountKey,
     family: opts.family,

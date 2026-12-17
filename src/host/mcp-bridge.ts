@@ -5,7 +5,7 @@
  * [PROTOCOL]: 变更时更新此头部，然后检查 CLAUDE.md
  */
 
-import { bridgeAllows, projectBridgeTools, INTERNAL_TOOL_NAMES, toolNameBudget } from '../common/bridge-tools.ts'
+import { bridgeAllows, projectStepTools, INTERNAL_TOOL_NAMES } from '../common/bridge-tools.ts'
 import type { PluginConfig } from '../common/types.ts'
 export { toMcpName } from '../common/bridge-tools.ts'
 import { captureTurn, type BridgeStep, type TurnOwner } from './bridge-steps.ts'
@@ -194,8 +194,8 @@ async function respondWithTools(
     const schemas = projectMcpAskSchemas(baseSchemas.map(schema => withToolMetadata(schema,
       definitions ? definitions.get(schema.name) : svc.get?.(schema.name, sessionAgent),
     )), canDirectAsk(opts), !noStep)
-    const allows = bridgeAllows(opts.scope?.() ?? 'all', opts.allowlist())
-    return projectBridgeTools(schemas, name => allows(name) && (name !== 'run_code' || !!step), toolNameBudget(serverKey)).map(({ name, tool }) => ({
+    const policy = { mcpBridgeScope: opts.scope?.() ?? 'all', mcpToolAllowlist: opts.allowlist() }
+    return projectStepTools(policy, serverKey, step ? schemas : schemas.filter(t => t.name !== 'run_code')).map(({ name, tool }) => ({
       name,
       dshName: tool.name,
       description: tool.description,

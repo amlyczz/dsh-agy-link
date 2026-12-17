@@ -2,29 +2,35 @@ import { createHash } from 'node:crypto'
 import type { Message } from '@deepseek-ai/dsh-llm'
 import type { SessionBinding } from '../host/sessions.ts'
 import { cloakPromptText } from './prompt-cloak.ts'
-import { snapshotSource, textOf, utf8Bytes } from './prompt-text.ts'
+import { snapshotSource, textOf, trimToUtf8Bytes, utf8Bytes } from './prompt-text.ts'
 
 export interface SystemWatermarks {
   nextSystemHash?: string
   nextSnapshotHashes?: Record<string, string>
   nextPrefixFilesExpireAt?: number
+  nextPrefixDirectoryHash?: string
 }
 
-export function plannedWatermarks({ nextSystemHash, nextSnapshotHashes, nextPrefixFilesExpireAt }: SystemWatermarks): SystemWatermarks {
-  return { nextSystemHash, nextSnapshotHashes, nextPrefixFilesExpireAt }
+export function plannedWatermarks({ nextSystemHash, nextSnapshotHashes, nextPrefixFilesExpireAt, nextPrefixDirectoryHash }: SystemWatermarks): SystemWatermarks {
+  return { nextSystemHash, nextSnapshotHashes, nextPrefixFilesExpireAt, nextPrefixDirectoryHash }
 }
 
 /** Interim and failed attempts can only retain receipts for the very same conversation. */
 export function confirmedPrefix(binding: SessionBinding | undefined, conversationId: string) {
   if (binding?.conversationId !== conversationId) return {}
-  const { sentSystemHash, sentSnapshotHashes, prefixFilesExpireAt } = binding
-  return { sentSystemHash, sentSnapshotHashes, prefixFilesExpireAt }
+  const { sentSystemHash, sentSnapshotHashes, prefixFilesExpireAt, prefixDirectoryHash } = binding
+  return { sentSystemHash, sentSnapshotHashes, prefixFilesExpireAt, prefixDirectoryHash }
 }
 
 export interface SystemDelta extends SystemWatermarks {
   system: string
   snapshots: string[]
+  /** Pending inline delivery, never part of a file-backed snapshot. */
+  skillCatalog?: { text: string; digest: string }
 }
+
+// A legacy ['skill-catalog', null] receipt might only acknowledge a file path.
+export const INLINE_CATALOG_KEY = JSON.stringify(['skill-catalog', 'inline'])
 
 function hash(text: string): string {
   return createHash('sha256').update(text).digest('hex')
@@ -54,7 +60,7 @@ export function collectEffectiveSystem(messages: readonly Message[]): string {
 /** Only hashes of the latest snapshot per source are useful to the next turn. */
 export function systemDelta(
   rawSystem: string | undefined, messages: readonly Message[], cloak: boolean,
-  includeSnapshots: boolean, binding?: SessionBinding,
+  includeSnapshots: boolean, binding?: SessionBinding, skillCatalog?: Message,
 ): SystemDelta {
   const fallback = rawSystem === undefined ? collectEffectiveSystem(messages) : ''
   const system = cloakPromptText(rawSystem ?? fallback, cloak)
@@ -74,10 +80,68 @@ export function systemDelta(
     hashes.push([key, digest])
     if (binding?.sentSnapshotHashes?.[key] !== digest) snapshots.push(text)
   }
+  const text = skillCatalog ? renderSkillCatalog(textOf(skillCatalog), cloak) : ''
+  let pending: SystemDelta['skillCatalog']
+  if (text) {
+    const digest = hash(text)
+    if (binding?.sentSnapshotHashes?.[INLINE_CATALOG_KEY] === digest) hashes.push([INLINE_CATALOG_KEY, digest])
+    else pending = { text, digest }
+  }
   return {
     system: binding?.sentSystemHash === nextSystemHash ? '' : system,
-    snapshots, nextSystemHash, nextSnapshotHashes: Object.fromEntries(hashes.slice(-32)),
+    snapshots, nextSystemHash, skillCatalog: pending,
+    nextSnapshotHashes: Object.fromEntries(hashes.slice(pending ? -31 : -32)),
   }
+}
+
+// Only the outer list in the DSH envelope declares skills. Indented bullets
+// belong to the preceding description and never acquire a callable identity.
+function catalogEntries(body: string) {
+  const entries: { name: string; description: string }[] = []
+  for (const line of body.split(/\r?\n/)) {
+    const declaration = /^-[ \t]+(?:`([^`\s]+)`|([^\s`:]+)):[ \t]*(.*)$/.exec(line)
+    if (declaration) {
+      entries.push({ name: (declaration[1] ?? declaration[2])!, description: declaration[3]!.trim() })
+    } else if (/^-[ \t]/.test(line)) {
+      return [] // Unknown top-level grammar: never publish a partial menu.
+    } else if (entries.length && line.trim()) {
+      entries.at(-1)!.description += ' ' + line.trim()
+    }
+  }
+  return entries
+}
+
+// Legacy free-form snapshots are opaque. For the structured menu, confine
+// multi-line cloak rules to individual lines, excluding declaration prefixes.
+function renderSkillCatalog(text: string, cloak: boolean): string {
+  if (!cloak) return text
+  return text.replace(/<available_skills>([\s\S]*?)<\/available_skills>/g, (_, body: string) => {
+    const rendered = body.replace(/[^\r\n]+/g, line => {
+      const prefix = /^-[ \t]+(?:`[^`\s]+`|[^\s`:]+):[ \t]*/.exec(line)?.[0] ?? ''
+      return prefix + cloakPromptText(line.slice(prefix.length), true)
+    })
+    return '<available_skills>' + rendered + '</available_skills>'
+  })
+}
+
+/** DSH renders one bullet per skill. Never split a name or advertise a partial list. */
+export function fitSkillCatalog(text: string, room: number): string {
+  if (room <= 0) return ''
+  if (utf8Bytes(text) <= room) return text
+  const body = /<available_skills>([\s\S]*?)<\/available_skills>/.exec(text)?.[1] ?? text
+  const entries = catalogEntries(body)
+  if (!entries.length) return ''
+  const heading = 'DSH skills (use exact names):\n'
+  const names = entries.map(m => m.name).join('\n')
+  const remaining = room - utf8Bytes(heading + names)
+  if (remaining < 0) return utf8Bytes(names) <= room ? names : ''
+  // Share the space after "- name: " equally so one description cannot crowd out later skills.
+  const width = Math.floor(remaining / entries.length) - 4
+  if (width < 8) return heading + names
+  return heading + entries.map(({ name, description }) => {
+    const summary = utf8Bytes(description) <= width ? description : trimToUtf8Bytes(description, width - 3, false) + '…'
+    return '- ' + name + ': ' + summary
+  }).join('\n')
 }
 
 /** Reserve framing space for delimiters and an interruption notice added after planning. */

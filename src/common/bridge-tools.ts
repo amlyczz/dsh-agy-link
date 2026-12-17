@@ -74,6 +74,21 @@ export function projectBridgeTools<T extends Tool>(
   })
 }
 
+type BridgePolicy = Pick<PluginConfig, 'mcpBridgeScope' | 'mcpToolAllowlist'> &
+  Partial<Pick<PluginConfig, 'mcpBridge' | 'mcpConfigScope'>>
+
+/** Input schemas are already step-scoped (including PTC expansion). Never union
+ * a lease with the original request: even an empty lease is authoritative. */
+export function projectStepTools<T extends Tool>(
+  policy: BridgePolicy, server: string | undefined, schemas: readonly T[],
+  request?: { transport: PluginConfig['transport']; lease?: readonly T[]; aux?: boolean },
+) {
+  if (!server || policy.mcpBridge === false || request?.aux ||
+    (policy.mcpConfigScope === 'acp' && request?.transport === 'cli')) return []
+  const allows = bridgeAllows(policy.mcpBridgeScope, policy.mcpToolAllowlist)
+  return projectBridgeTools(request?.lease ?? schemas, allows, toolNameBudget(server))
+}
+
 export interface BridgeDiagnostic {
   hostTools: string[]
   disabledSettings: ('mcpBridge' | 'forwardSystemPrompt')[]

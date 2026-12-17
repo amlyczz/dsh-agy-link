@@ -105,7 +105,7 @@
     "src/provider/attempt-outcome.ts": 1,
     "src/provider/attempt-slot.ts": 2,
     "src/provider/attempt.ts": 1,
-    "src/provider/context-transfer-file.ts": 2,
+    "src/provider/context-transfer-file.ts": 1,
     "src/provider/effort-policy.ts": 1,
     "src/provider/mirror/args.ts": 2,
     "src/provider/mirror/brief.ts": 1,

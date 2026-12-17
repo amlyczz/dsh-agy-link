@@ -7,6 +7,7 @@
 
 import { mkdir, readdir, readFile, stat, unlink, writeFile } from 'node:fs/promises'
 import { join } from 'node:path'
+import { transferReader } from '../common/transfer-routing.ts'
 import {
   mediaExtFor,
   mediaKindFor,
@@ -142,9 +143,9 @@ export async function stageMedia(opts: {
       staged.push({ path, name: label, width: w, height: h, bytes, attachmentId: ref.attachmentId, kind, mediaType: normType })
       stagedIds.push(ref.attachmentId)
       if (kind === 'image') {
-        lines.push('[image attached: "' + label + '" — staged at ' + path + ' (' + w + 'x' + h + ', ' + bytes + ' bytes). Inspect it using the view_file tool with AbsolutePath: "' + path + '"]')
+        lines.push('[image attached: "' + label + '" — staged at ' + path + ' (' + w + 'x' + h + ', ' + bytes + ' bytes). ' + transferReader('view_file') + ' AbsolutePath: "' + path + '"]')
       } else {
-        lines.push('[' + kind + ' attached: "' + label + '" (' + normType + ', ' + bytes + ' bytes) — staged at ' + path + '. Inspect it using read_file with Path: "' + path + '"]')
+        lines.push('[' + kind + ' attached: "' + label + '" (' + normType + ', ' + bytes + ' bytes) — staged at ' + path + '. ' + transferReader('read_file') + ' Path: "' + path + '"]')
       }
     }
   }

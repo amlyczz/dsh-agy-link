@@ -32,6 +32,7 @@ export interface SessionBinding {
   sentSnapshotHashes?: Record<string, string>
   /** Earliest expiry of a referenced system/snapshot archive. */
   prefixFilesExpireAt?: number
+  prefixDirectoryHash?: string
   /**
    * The last turn on this conversation was cut mid-flight (Stop button, steer
    * preemption, idle watchdog). agy's server-side turn has no finalized reply,

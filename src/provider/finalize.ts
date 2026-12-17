@@ -229,6 +229,7 @@ function writeSuccessBinding(input: FinalizeInput): void {
     sentImageIds: mergeSentImageIds(input.binding?.sentImageIds, input.newlySentImageIds),
     sentSystemHash: compacted ? undefined : acknowledged?.nextSystemHash ?? previous?.sentSystemHash,
     sentSnapshotHashes: acknowledged?.nextSnapshotHashes ?? previous?.sentSnapshotHashes,
+    prefixDirectoryHash: acknowledged?.nextSystemHash ? acknowledged.nextPrefixDirectoryHash : previous?.prefixDirectoryHash,
     prefixFilesExpireAt: acknowledged?.nextSystemHash ? acknowledged.nextPrefixFilesExpireAt : previous?.prefixFilesExpireAt,
     ...(typeof inputTokens === 'number' && inputTokens > 0 ? { lastInputTokens: inputTokens } : {}),
     ...(typeof contextOverheadTokens === 'number' ? { lastContextOverheadTokens: contextOverheadTokens } : {}),

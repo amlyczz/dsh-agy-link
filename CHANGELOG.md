@@ -1,5 +1,12 @@
 # Changelog
 
+# Changelog
+
+## Unreleased
+
+- **Bridge** — A non-auxiliary step advertising DSH `skill` now receives its inline menu even with `forwardSystemPrompt=false`. This does not grant approval or enable other snapshots. Host-only workspace readers retain their normal permissions. Context transfers support symlinked storage roots.
+- **桥接** — 非辅助步骤实际暴露 DSH `skill` 时，即使 `forwardSystemPrompt=false` 也内联发送技能目录。不会自动批准调用或开启其他快照。仅宿主工具模式保留原生工作区读取权限，传输目录支持外盘根软链。
+
 ## 0.6.176 (2026-12-17)
 
 ### English

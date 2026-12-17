@@ -1,6 +1,7 @@
-import { bridgeAllows, projectBridgeTools, toolNameBudget } from '../common/bridge-tools.ts'
+import { projectStepTools } from '../common/bridge-tools.ts'
 import { NATIVE_SUBAGENTS_DISABLED_NOTICE } from '../common/subagent-policy.ts'
 import { lastHistoryIndex } from './history-boundary.ts'
+import { transferReceipt } from './context-transfer-file.ts'
 // Prompt assembly (ADR-7): turn DSH messages into the single agy prompt for
 // this hop (trailing user/tool selection, binding lookup/invalidation, history
 // digest delivery, image staging, and final prompt branches).
@@ -28,6 +29,7 @@ import { currentTurnHumanMessages } from './prompt-identity.ts'
 import {
   buildDigest,
   isForeignAssistant,
+  isSkillCatalog,
   isSyntheticHarnessMessage,
   isToolResultMessage,
   latestUserMessageAny,
@@ -52,7 +54,7 @@ export interface PromptPlanInput {
 
 export interface PromptPlan extends SystemWatermarks {
   prompt: string
-  /** Roots added because the prompt staged images (mirrors the old stagedDirs). */
+  /** Directories needed to read staged context and media. */
   stagedDirs: string[]
   /** Final --add-dir list (workspace root + stagedDirs, deduped). */
   addDirs: string[]
@@ -76,16 +78,25 @@ const AGY_BUILTIN_TOOLS = new Set([
   'manage_task', 'update_steps', 'update_focus', 'search_web', 'read_url_content', 'generate_image',
 ])
 
-function bridgeRouting(server: string, tools: NonNullable<AgyGenerateOptions['tools']>, cfg: PluginConfig): string {
-  const exposed = projectBridgeTools(tools, bridgeAllows(cfg.mcpBridgeScope, cfg.mcpToolAllowlist), toolNameBudget(server))
-  if (!exposed.length) return ''
+function bridgeRouting({ bridgeServer: server, routingTools, cfg, options, ctx }: PromptPlanInput) {
+  const exposed = projectStepTools(cfg, server, options.tools ?? [], {
+    transport: options.agyTransport ?? cfg.transport, lease: routingTools, aux: ctx.isAux,
+  })
+  if (!exposed.length) return
   const colliding = exposed.filter(({ tool, name }) => AGY_BUILTIN_TOOLS.has(tool.name) || AGY_BUILTIN_TOOLS.has(name))
-  let hint = `For this DSH session, use the tools exposed on MCP server ${server}. Use its advertised tool names and schemas for the current step. If a DSH tool is unavailable or its permission is denied, report it. Do not retry a denied call or route it through another tool. Do not read MCP configuration files to discover tools.`
+  const names = exposed.map(t => t.name).join(', ')
+  // Bound the hint for large registries. The server's actual catalog remains authoritative.
+  const listed = names.length <= 640 ? names : 'the operations listed by this server'
+  const scope = cfg.mcpBridgeScope === 'all' && !cfg.mcpToolAllowlist.trim() ? ' in workspace and DSH tasks' : ''
+  let hint = `Only for ${listed}${scope} always use MCP server ${server} with its advertised tool names and schemas.`
+  if (cfg.mcpBridgeScope === 'host-only') hint += ' Use native AGY workspace readers where permitted.'
+  hint += ' Respect plan limits. Report missing tools or denials. Never bypass restrictions or read MCP config files.'
   if (colliding.length) {
     const labels = colliding.map(({ tool, name }) => tool.name === name ? name : `${tool.name} (MCP name ${name})`)
-    hint += ` For ${labels.join(', ')}, you MUST use MCP server ${server} in this DSH session. Never call AGY's same-named built-in tools for these operations.`
+    hint += ` For workspace operations with ${labels.join(', ')}, you MUST use MCP server ${server}. Never call AGY's same-named built-in tools for these operations.`
   }
-  return hint + '\n\n'
+  hint += ' Only for exact context-transfer or media files staged by the adapter, use AGY built-in read_file/view_file as indicated, never DSH MCP. Do not browse adjacent files.'
+  return { hint: hint + '\n\n', skill: exposed.some(({ tool }) => tool.name === 'skill') }
 }
 
 type DigestMode = 'none' | 'first' | 'foreign'
@@ -113,6 +124,14 @@ function resolveAddDirs(workspaceRoot: string, stagedDirs: string[], neutralAuxW
   if (neutralAuxWorkspace) return [...stagedDirs]
   if (workspaceRoot === '') return stagedDirs
   return stagedDirs.includes(workspaceRoot) ? stagedDirs : [workspaceRoot, ...stagedDirs]
+}
+
+/** Never reuse a mounted prefix across a root switch. Expired legacy
+ * receipts authorize no directory: refresh archives silently as before. */
+async function prefixBinding(bound: SessionBinding | undefined, sessionKey: string) {
+  if (!bound?.prefixFilesExpireAt) return bound
+  if (!bound.prefixDirectoryHash) return bound.prefixFilesExpireAt > Date.now() ? undefined : bound
+  return bound.prefixDirectoryHash === await transferReceipt(sessionKey) ? bound : undefined
 }
 
 /**
@@ -143,6 +162,10 @@ export async function buildPromptPlan(input: PromptPlanInput, freshConversation 
   const branch = buildBranchPrompt({
     options, cfg, ctx, translateSession, isTranslateSession, isImage, binding, lastAssistantIdx, messages,
   })
+  const catalogTail = trailingUser.some(isSkillCatalog) && trailingUser.every(isSyntheticHarnessMessage)
+  if (catalogTail && !isImage && !isAux && deps.getActiveRun(sessionKey)?.isSettled !== false) {
+    throw new LlmError('request carries no user text or images to forward to agy', Err.AGY_ERROR)
+  }
   let prompt = branch.prompt
   const leadingSlash = !isAux && !isImage && !isTranslateSession ? extractLeadingAgySlash(prompt) : null
   if (leadingSlash) prompt = leadingSlash.rest
@@ -160,49 +183,57 @@ export async function buildPromptPlan(input: PromptPlanInput, freshConversation 
 
   const newlySentImageIds: string[] = [...historicalStagedIds]
   const stagedImages: Array<{ path: string; mediaType: string }> = []
+  let liveMedia = false
   if (!isAux) {
     const staged = await stageLivePromptMedia({
       cfg, sessionKey, messages, trailingUser, lastAssistantIdx, binding,
       coveredHistory, extraSentIds: historicalStagedIds, prompt,
       ...(deps.readImage ? { readImage: deps.readImage } : {}),
     })
+    liveMedia = staged.prompt !== prompt
     prompt = staged.prompt
     if (staged.stagedDir !== null && !stagedDirs.includes(staged.stagedDir)) stagedDirs.push(staged.stagedDir)
     newlySentImageIds.push(...staged.stagedIds)
     stagedImages.push(...staged.stagedImages)
   }
-  const routingTools = input.routingTools ?? options.tools
-  const bridgeHint = input.bridgeServer && routingTools?.length ? bridgeRouting(input.bridgeServer, routingTools, cfg) : ''
+  if (!branch.prompt.trim() && !liveMedia) {
+    throw new LlmError(isAux ? 'request carries no user text to forward to agy' : 'request carries no user text or images to forward to agy', Err.AGY_ERROR)
+  }
+  const bridge = bridgeRouting(input)
   const subagentHint = !cfg.nativeSubagents && !isAux ? `${NATIVE_SUBAGENTS_DISABLED_NOTICE}\n\n` : ''
-  const routing = bridgeHint + subagentHint
+  const routing = (bridge?.hint ?? '') + subagentHint
   // A host-declared auxiliary purpose (issue #262) gets its system slot only
   // when it explicitly supplied one: dsh-timeline's level-0 report forbids
   // tools and must not inherit the main prompt, while its level-1+ summaries
   // carry their JSON-schema/style instructions in `options.system`.
   const forward = (cfg.forwardSystemPrompt && !isAux) || ctx.isReview || ctx.isTitle
     || (ctx.isCustomAux && typeof options.system === 'string' && options.system.trim() !== '')
-  const bindingForDelta = persistBinding ? binding : undefined
-  const delta = forward ? systemDelta(options.system, messages, cfg.cloakSystemPrompt, !isAux, bindingForDelta) : undefined
+  const bound = persistBinding ? binding : undefined
+  const bindingForDelta = isAux ? bound : await prefixBinding(bound, sessionKey)
+  // The skill menu follows the exposed tool, independently of host instructions.
+  // An explicit empty system prevents fallback to system messages in catalog-only mode.
+  const skillCatalog = !isAux && bridge?.skill ? messages.findLast(isSkillCatalog) : undefined
+  const makeDelta = (previous?: SessionBinding) => systemDelta(
+    forward ? options.system : '', messages, cfg.cloakSystemPrompt, forward && !isAux, previous, skillCatalog,
+  )
+  const delta = forward || skillCatalog ? makeDelta(bindingForDelta) : undefined
   const maxBytes = promptBudgetBytes(cfg)
   if (delta && !isAux) {
     const prefixExpired = Boolean(bindingForDelta?.prefixFilesExpireAt && bindingForDelta.prefixFilesExpireAt <= Date.now())
     delta.nextPrefixFilesExpireAt = prefixExpired ? undefined : bindingForDelta?.prefixFilesExpireAt
-    const refreshDelta = prefixExpired
-      ? systemDelta(options.system, messages, cfg.cloakSystemPrompt, !isAux, undefined)
-      : undefined
+    const refreshDelta = prefixExpired ? makeDelta() : undefined
     const slashBytes = leadingSlash ? utf8Bytes(leadingSlash.commandLine) + 2 : 0
     const latest = utf8Bytes(prompt) + slashBytes + utf8Bytes(routing) > maxBytes ? latestUserTaskText(messages) : undefined
     const delivered = await deliverSystemPrompt(delta, prompt, routing, sessionKey, stagedDirs, slashBytes, maxBytes, latest, refreshDelta)
     prompt = delivered.prompt
+    delta.nextSnapshotHashes = delivered.nextSnapshotHashes
     delta.nextPrefixFilesExpireAt = delivered.expiresAt
+    if (delivered.expiresAt) delta.nextPrefixDirectoryHash = await transferReceipt(sessionKey)
   } else {
     const prefix = delta ? systemPrefix(delta.system, delta.snapshots) : ''
     prompt = routing + [prefix, prompt].filter(Boolean).join('\n\n')
   }
   if (leadingSlash) prompt = formatWithLeadingAgySlash({ ...leadingSlash, rest: '' }, prompt)
-  if (prompt.trim() === '') {
-    throw new LlmError(isAux ? 'request carries no user text to forward to agy' : 'request carries no user text or images to forward to agy', Err.AGY_ERROR)
-  }
 
   // "Live-last" requests (no assistant anchor: DSH's auto-review, session titles)
   // carry their decisive content at the tail. Fit them to the budget here, as the
@@ -252,7 +283,7 @@ function buildBranchPrompt(input: BranchPromptInput): { prompt: string; digest: 
     // The persona (role, the DSH session id, where its history lives and how to
     // read it) travels with the FIRST message only. Once agy owns the
     // conversation, every later translation is just the source text.
-    const lastMessage = messages[messages.length - 1] ?? messages[0]
+    const lastMessage = messages.findLast(m => !isSkillCatalog(m))
     const text = translateSession !== null && translateSession.text !== ''
       ? translateSession.text
       : lastMessage === undefined ? '' : textOf(lastMessage)

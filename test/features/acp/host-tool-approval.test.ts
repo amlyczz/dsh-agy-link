@@ -55,3 +55,16 @@ test('send only the one-time ACP option and preserve the existing path for all o
   assert.deepEqual(await ask({ name: 'read_file', title: bridgeTool }), { outcome: 'selected', optionId: 'deny' })
   assert.deepEqual(reviewed, [bridgeTool, 'read_file'])
 })
+
+test('folded approval uses the same disambiguated step projection and rejects replaced definitions', () => {
+  const tools = [schema('list.agents'), schema('list_agents')]
+  const scoped = { ...cfg, mcpToolAllowlist: '' }
+  const live = { ...step, signal: new AbortController().signal, schemas: [schema('run_code')],
+    toolSet: { view: () => new Map(tools.map(t => [t.name, t])) } }
+  const owns = (name: string) => ownsNativeSubagentApproval(scoped, live, 'session-a', server,
+    'mcp_' + server + '_' + name, { schemas: () => tools })
+  assert.equal(owns('list_agents'), false)
+  assert.equal(owns('list_agents__2'), true)
+  assert.equal(ownsNativeSubagentApproval(scoped, { ...live, schemas: tools }, 'session-a', server,
+    'mcp_' + server + '_list_agents', { getAll: () => [schema('list_agents')] }), false)
+})
