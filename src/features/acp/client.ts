@@ -24,6 +24,7 @@ import {
   AcpRpcError,
   applyAcpSessionConfig,
   forkAcpSession,
+  mcpConfigFingerprint,
   restoreAcpSession,
   type AcpOpenSessionResult,
   type AcpProcessOptions,
@@ -64,6 +65,7 @@ export class AcpProcess extends EventEmitter {
   private readonly openClaim = new SessionClaimLock()
   // Last applied mode/model/effort per session (`set_config_option` is not idempotent, #167).
   private readonly sessionConfigs = new Map<string, AcpSessionConfigState>()
+  private readonly sessionMcpFingerprints = new Map<string, string>() // MCP fingerprint per open session (#378)
   /** Advertised model ids per session (atomic `${model}-${effort}` switch). */
   private readonly sessionModels = new Map<string, Set<string>>()
   private readonly modelLabels = new Map<string, string>()
@@ -222,7 +224,7 @@ export class AcpProcess extends EventEmitter {
         p.reject(err)
       }
       this.pending.clear(); this.openSessions.clear(); this.closing.clearAll()
-      this.sessionConfigs.clear(); this.sessionModels.clear(); this.modelLabels.clear(); this.sessionCurrentModels.clear()
+      this.sessionConfigs.clear(); this.sessionModels.clear(); this.modelLabels.clear(); this.sessionCurrentModels.clear(); this.sessionMcpFingerprints.clear()
       this.emit('rpc-settled', '')
       emitExit(code, sig)
     })
@@ -449,12 +451,21 @@ export class AcpProcess extends EventEmitter {
     let sid = ''
     let status: AcpSessionOpenStatus = 'created'
     let resumeFailed = false
+    const mcpFingerprint = mcpConfigFingerprint(opts.mcpServers)
     if (opts.resumeId) {
       if (this.closing.isClosing(opts.resumeId) && this.openSessions.has(opts.resumeId)) {
         throw new AcpSessionHandoffError(`ACP session ${opts.resumeId} is quarantined after an unresolved close on pid=${this.pid ?? '?'}`)
       }
-      if (this.openSessions.has(opts.resumeId)) { sid = opts.resumeId; status = 'cached' }
-      else {
+      if (this.openSessions.has(opts.resumeId) && this.sessionMcpFingerprints.get(opts.resumeId) === mcpFingerprint) {
+        sid = opts.resumeId; status = 'cached'
+      } else {
+        if (this.openSessions.has(opts.resumeId)) {
+          // MCP config changed under a resident session (#378): its catalog is frozen at open
+          // time, so confirmed-close it and reopen below with the new mcpServers; fail closed.
+          const prev = this.sessionMcpFingerprints.get(opts.resumeId)
+          this.opts.log?.(`[acp] MCP config changed for session ${opts.resumeId} (fingerprint ${prev?.slice(0, 12) ?? 'unknown'} -> ${mcpFingerprint.slice(0, 12)}) — closing cached session and reopening with the new tool catalog`)
+          if (!await this.closeSessionConfirmed(opts.resumeId, 10_000, opts.signal)) throw new AcpSessionHandoffError(`ACP session ${opts.resumeId} MCP config changed but the stale-catalog session could not be confirmed closed on pid=${this.pid ?? '?'} — refusing to reuse it`)
+        }
         const restored = await restoreAcpSession(this.sessionOpsHost(), opts.resumeId, opts.cwd, opts.addDirs, opts.signal, opts.mcpServers)
         if (restored !== null) { sid = restored.sessionId; status = restored.status }
         else resumeFailed = true
@@ -473,7 +484,7 @@ export class AcpProcess extends EventEmitter {
       if (opts.resumeId && sid !== opts.resumeId) this.rebuiltSessions.add(sid)
     }
     if (status !== 'cached') this.closing.clearTombstone(sid)
-    this.openSessions.add(sid)
+    this.openSessions.add(sid); this.sessionMcpFingerprints.set(sid, mcpFingerprint)
     const reqModel = opts.model?.trim() ?? '', reqEffort = opts.effort?.trim() ?? ''
     const prevConfig = this.sessionConfigs.get(sid) ?? prefillSessionConfigFromCurrentModel(this.sessionCurrentModels.get(sid), this.sessionModels.get(sid), reqModel, reqEffort)
     const nextConfig = await applyAcpSessionConfig(this.sessionOpsHost(), sid, prevConfig, { mode: opts.mode ?? this.opts.permissionMode, model: reqModel, effort: reqEffort }, opts.signal)
@@ -500,7 +511,7 @@ export class AcpProcess extends EventEmitter {
     if (!this.supportsSessionFork) return null
     const forked = await forkAcpSession(this.sessionOpsHost(), opts)
     if (!forked) return null
-    this.openSessions.add(forked.sessionId)
+    this.openSessions.add(forked.sessionId); this.sessionMcpFingerprints.set(forked.sessionId, mcpConfigFingerprint(opts.mcpServers))
     return { ...forked, ...(this.observedTier !== undefined ? { planTier: this.observedTier } : {}) }
   }
 
@@ -532,7 +543,7 @@ export class AcpProcess extends EventEmitter {
   }
 
   private clearSessionState(sessionId: string): void {
-    this.openSessions.delete(sessionId); this.sessionConfigs.delete(sessionId)
+    this.openSessions.delete(sessionId); this.sessionConfigs.delete(sessionId); this.sessionMcpFingerprints.delete(sessionId)
     this.sessionModels.delete(sessionId); this.sessionCurrentModels.delete(sessionId)
     this.rebuiltSessions.delete(sessionId); this.sessionListeners.delete(sessionId)
     this.permissionHandlers.delete(sessionId); this.permissionDeniers.delete(sessionId)
