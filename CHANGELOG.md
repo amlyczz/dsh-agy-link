@@ -1,5 +1,15 @@
 # Changelog
 
+## 0.6.179 (2026-12-17)
+
+### English
+
+- **Fix(host): resolve DSH worktree session workspaces via the `workingDirectory` service (issue #390).** `sessionWorkspace` now prefers `workingDirectory.get(session)` (DSH worktree sessions switch directories without changing `session.header.cwd`) and falls back to the legacy header cwd; `collectSessionCwds` / `activeCwds` include live workingDirectory paths alongside header paths so worktree media and `/open` confinement allow the active worktree. Spec updated in `.spec/security-hardening.md`.
+
+### 中文
+
+- **修复(host)：通过 `workingDirectory` 服务解析 DSH worktree 会话工作区（issue #390）。** `sessionWorkspace` 优先读取 `workingDirectory.get(session)`（DSH worktree 会话切换目录时不会修改 `session.header.cwd`），服务缺失或异常时回落到旧的 header cwd；`collectSessionCwds` / `activeCwds` 同时收录实时 workingDirectory 路径与 header 路径，使 worktree 内的媒体与 `/open` 白名单生效。规格同步到 `.spec/security-hardening.md`。
+
 ## 0.6.178 (2026-12-17)
 
 ### English
