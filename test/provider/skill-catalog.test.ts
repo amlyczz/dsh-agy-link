@@ -208,3 +208,69 @@ test('a pre-upgrade receipt may represent an unreadable file and must not suppre
   f.store.set('upgrade', { ...bound, sentSnapshotHashes, updatedAt: Date.now() })
   assert.ok((await f.send([msg('user', 'next'), catalog()])).includes(menu))
 })
+
+test('host-only keeps native readers; all constrains only projected, normalized names', async () => {
+  const messages = [msg('user', 'task'), catalog()]
+  const host = await fixture('host-only', { mcpBridgeScope: 'host-only' }).send(messages, ['skill', 'read', 'bash'])
+  assert.match(host, /Only for skill always use MCP server .*Use native AGY workspace readers where permitted/)
+  assert.doesNotMatch(host, /workspace and DSH tasks|\bbash\b/)
+  const long = 'read_' + 'ticket'.repeat(20)
+  const limited = fixture('limited', { mcpToolAllowlist: long + ',send.message,send_message' })
+  const actual = await limited.send(messages, ['read', long, 'send.message', 'send_message', 'skill'])
+  assert.match(actual, /Only for read_\w+?, send_message, send_message__2 always use MCP server/)
+  assert.ok(('mcp_dsh-tools-4242_' + /Only for (\w+),/.exec(actual)![1]).length <= 64)
+  assert.doesNotMatch(actual, /workspace and DSH tasks|role-exp-|native AGY workspace/)
+  assert.match(actual, /Respect plan limits.*Never bypass restrictions/)
+})
+
+test('catalog alone cannot replay an old task, create an empty turn or earn a receipt', async () => {
+  for (const before of [[], [msg('user', 'old'), msg('assistant', 'done')]]) {
+    const f = fixture('empty-' + before.length)
+    await assert.rejects(f.send([...before, catalog()]), /no user text/)
+    assert.equal(f.binding(), undefined)
+  }
+})
+
+test('structured descriptions stay with their parent and cloaking cannot consume the next skill', () => {
+  const raw = ['<available_skills>', '- `alpha.v1`: first', '  continued', '  - fake: nested',
+    '  Tokens prefixed with @ are paths inside the workspace.', '- beta: You are an AI agent powered by DeepSeek Harness.',
+    '  尾'.repeat(100), '</available_skills>'].join('\n')
+  const rendered = systemDelta('', [], true, false, undefined, catalog(raw)).skillCatalog!
+  assert.equal(rendered.digest, hash(rendered.text))
+  assert.match(rendered.text, /Paths prefixed with @.*\n- beta: You're an AI agent/)
+  assert.equal(systemDelta('', [], false, false, undefined, catalog(raw)).skillCatalog?.text, raw)
+  assert.equal(fitSkillCatalog(rendered.text, 14), 'alpha.v1\nbeta')
+  const short = fitSkillCatalog(rendered.text, 150)
+  assert.match(short, /alpha\.v1: first continued - fake: nested/)
+  assert.doesNotMatch(short, /\n- fake:|�/)
+  assert.ok(Buffer.byteLength(short) <= 150)
+})
+
+for (const path of ['explicit CLI', 'schema', 'settings', 'prestream fallback']) {
+  test('ACP-only bridge leaves no prompt or receipt on CLI via ' + path, async () => {
+    process.env.FAKE_AGY_MODE = 'ok'
+    const session = 'cli-' + path
+    let attempts = 0
+    const { adapter, store, argsFile } = makeAdapter({
+      transport: path === 'explicit CLI' ? 'cli' : 'acp', mcpBridge: true, mcpConfigScope: 'acp',
+      forwardSystemPrompt: true, agySettings: path === 'settings' ? '{"custom":true}' : '',
+    }, {
+      enterBridgeStep: () => ({ serverName: 'dsh-tools-4321', bind: () => 'token', resume() {}, close: () => true }),
+      runAcp: async (_deps, input) => {
+        attempts++
+        assert.ok(input.prompt.includes(menu))
+        return null
+      },
+    })
+    process.env.FAKE_AGY_ARGS_FILE = argsFile
+    await runTurn(adapter, [msg('user', 'task'), catalog()], {
+      sessionId: session as never, system: 'policy', tools: [{ name: 'skill', description: '', parameters: {} }],
+      ...(path === 'schema' ? { agyJsonSchema: '{"type":"object"}' } : {}),
+    })
+    assert.equal(attempts, path === 'prestream fallback' ? 1 : 0)
+    const args: string[] = JSON.parse(readFileSync(argsFile, 'utf8'))
+    assert.equal(args[args.indexOf('-p') + 1], 'System instructions:\npolicy\n\ntask')
+    const bound = await waitFor(() => store.get(session)?.sentSystemHash ? store.get(session) : undefined)
+    assert.equal(bound.sentSnapshotHashes?.[key], undefined)
+  })
+}

@@ -310,8 +310,8 @@ export class AgyAdapter extends LlmAdapter {
       try { options.agyOnAccount({ id: account.id, home: account.dir || process.env.HOME || homedir() }) } catch { /* contained */ }
     }
 
-    const planPrompt = (fresh = false) => buildPromptPlan({
-      bridgeServer: lease?.serverName, routingTools: lease?.bridgeTools, options, cfg, ctx, policy, account, model, activeModel,
+    const planPrompt = (fresh = false, cli = false) => buildPromptPlan({
+      bridgeServer: cli ? undefined : lease?.serverName, routingTools: lease?.bridgeTools, options, cfg, ctx, policy, account, model, activeModel,
       deps: {
         store: this.deps.store,
         ...(this.deps.readImage === undefined ? {} : { readImage: this.deps.readImage }),

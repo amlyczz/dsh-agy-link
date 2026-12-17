@@ -59,7 +59,7 @@ import {
   type AttemptSlot,
   type SpawnPlan,
 } from './attempt.ts'
-import { startAttemptProcess, type SpawnedAttempt } from './attempt-spawn.ts'
+import { prepareCliFallback, startAttemptProcess, type SpawnedAttempt } from './attempt-spawn.ts'
 
 function describeDispatchTimeoutNotice(cfg: PluginConfig, attempt: number, maxAttempts: number, backoffMs: number): string {
   return '[agy] 等待 agy 凭据槽已超过 ' + cfg.dispatchTimeoutMinutes + ' 分钟，正在重新排队（' +
@@ -575,9 +575,8 @@ export async function* runAgyAttempt(
       }
     }
   }
-  // Allocate the CLI recorder + conversation snapshot ONLY when CLI actually runs
-  // (prevents leaking an unsettled RunRecording on every ACP turn and ensures the
-  // recorder binds to the post-failover account).
+  if (attemptInput.cliPromptPlan) await prepareCliFallback(attemptInput, deps, slot)
+  // Bind the recorder only once CLI actually runs, on the post-failover account.
   const recorder = createAttemptRecorder(deps, attemptInput.cfg, attemptInput.account, attemptInput.binding?.conversationId, true, {
     family: attemptInput.family,
     activeModel: attemptInput.activeModel,

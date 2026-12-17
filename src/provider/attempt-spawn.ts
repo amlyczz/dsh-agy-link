@@ -6,6 +6,9 @@
 // path for spawn failures.
 import { LlmError } from '@deepseek-ai/dsh-llm'
 import { isGeminiKeyAccountId } from '../common/pool-types.ts'
+import { plannedWatermarks } from './system-budget.ts'
+import { promptBudgetBytes } from './prompt-budget.ts'
+import { INTERRUPTION_NOTICE, MID_TURN_STEER_NOTICE, withInterruptionNotice, withMidTurnSteerNotice } from './prompt-identity.ts'
 import { Err } from '../common/types.ts'
 import { ensureIsolatedKeychain } from '../runtime/agy/keychain.ts'
 import { startAgyProcess, type RunningProcess } from '../runtime/agy/process.ts'
@@ -193,4 +196,29 @@ export async function startAttemptProcess(
     }
   }
   return { proc, runLogHome, runLogsBefore }
+}
+
+/** CLI never installs session-scoped ACP servers. Rebudget from source instead
+ * of editing user text or acknowledging an ACP-only catalog on the fallback. */
+export async function prepareCliFallback(input: AttemptInput, deps: AttemptDeps, slot: AttemptSlot) {
+  if (!input.cliPromptPlan) return
+  const previous = input.prompt
+  try {
+    const plan = await input.cliPromptPlan(!input.binding)
+    const budget = promptBudgetBytes(input.cfg)
+    let prompt = plan.prompt
+    if (previous.includes(MID_TURN_STEER_NOTICE) && !prompt.includes(MID_TURN_STEER_NOTICE)) {
+      prompt = withMidTurnSteerNotice(prompt, budget)
+    } else if (previous.includes(INTERRUPTION_NOTICE) && !prompt.includes(INTERRUPTION_NOTICE)) {
+      prompt = withInterruptionNotice(prompt, budget)
+    }
+    Object.assign(input, {
+      prompt, addDirs: plan.addDirs, stagedImages: plan.stagedImages, newlySentImageIds: plan.newlySentImageIds,
+      systemWatermarks: plannedWatermarks(plan), bridgeRoute: undefined,
+    })
+  } catch (error) {
+    slot.releaseOnce()
+    deps.clearInFlightPrompt(input.sessionKey, previous)
+    throw error
+  }
 }

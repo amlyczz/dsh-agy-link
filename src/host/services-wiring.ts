@@ -14,6 +14,7 @@ import type { TranslationSessionLike } from '../features/translation/types.ts'
 import { TranslationWorkerPool } from '../features/translation/worker.ts'
 import { createPoolQuotaHooks } from '../provider/quota-failover.ts'
 import { supportsSshIsolation } from '../runtime/agy/env.ts'
+import type { PtcToolsServiceView } from './mcp-ptc.ts'
 import { ownsNativeSubagentApproval } from './acp-mcp-approval.ts'
 import { AcpMcpSessionCaches } from './acp-mcp-session-cache.ts'
 import { AgyAdapter } from './adapter.ts'
@@ -257,7 +258,7 @@ export function createAgyAdapterForHost(opts: {
         requestApproval: (req) => requestDshApproval(ctx, req),
         ...(server && bridge && route ? { hostOwnsMcpApproval: (name: string) =>
           bridgeState.bridge === bridge && ownsNativeSubagentApproval(
-            getConfig(), bridgeSteps.resolve(route), attemptInput.sessionKey, server.name, name,
+            getConfig(), bridgeSteps.resolve(route), attemptInput.sessionKey, server.name, name, ctx.get('tools') as PtcToolsServiceView | undefined,
           ),
         } : {}),
       }, attemptInput, slot, server ? [server] : undefined, server ? (proc, sid, env) => {

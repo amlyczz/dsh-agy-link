@@ -55,6 +55,7 @@ export interface AttemptPromptInput {
 /** Session binding & context-transfer inputs for one attempt. */
 export interface AttemptContextInput {
   systemWatermarks?: SystemWatermarks
+  cliPromptPlan?: (fresh: boolean) => Promise<PromptPlan>
   freshPromptPlan?: () => Promise<PromptPlan>
   persistBinding: boolean
   binding: SessionBinding | undefined
