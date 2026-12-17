@@ -140,3 +140,26 @@ test('finalizeAttempt keeps measured overhead on a resumed turn instead of count
     rmSync(dir, { recursive: true, force: true })
   }
 })
+
+test('fresh-conversation overhead uses the first step usage instead of a tool-expanded later step', async () => {
+  const dir = mkdtempSync(join(tmpdir(), 'agy-373-first-step-'))
+  try {
+    const store = new SessionStore(join(dir, 'sessions.json'))
+    const rec = new RunRecording('r-first-step')
+    rec.append({ kind: 'step', stepKey: 's1', stepKind: 'tool', state: 'DONE', text: '', usage: { input_tokens: 20_000 }, raw: {} } as never)
+    rec.append({ kind: 'step', stepKey: 's2', stepKind: 'tool', state: 'DONE', text: '', usage: { input_tokens: 35_000 }, raw: {} } as never)
+    rec.append({ kind: 'result', ok: true, conversationId: 'c1', response: 'done', usage: { input_tokens: 35_000 }, raw: {} } as never)
+    await finalizeAttempt({
+      rec, store, outcome: { code: 0, signal: null, timedOut: false, aborted: false, capped: false, stdout: '', stderrTail: '', durationMs: 1 },
+      failure: null, family: 'google', persistBinding: true, sessionKey: 'sess', sessionAccountKey: 'sess:acc',
+      conversationId: 'c1', binding: { conversationId: 'c0', updatedAt: 1, lastMessageCount: 20, lastInputTokens: 40_000 },
+      acpResultUsage: false, messages: [msg('user', 'hi')], model: 'm', activeModel: 'm', superseded: false,
+      newlySentImageIds: [], rawErrText: '', runLogText: '', silentTimeout: false, prompt: 'a'.repeat(3500),
+      clearNetworkStreak() {}, dropFailoverBudget() {}, clearRateLimitFailover() {}, sharesSingleEgress: () => false,
+    })
+    assert.equal(store.get('sess:acc')?.lastInputTokens, 35_000)
+    assert.equal(store.get('sess:acc')?.lastContextOverheadTokens, 19_000, 'first step 20000 - estimated prompt 1000; not 35000 - 1000')
+  } finally {
+    rmSync(dir, { recursive: true, force: true })
+  }
+})
