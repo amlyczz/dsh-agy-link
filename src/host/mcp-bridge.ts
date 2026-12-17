@@ -13,15 +13,13 @@ import { type BridgeExecutePayload } from './bridge-execute-payload.ts'
 import { type BridgeReadyGate } from './bridge-ready.ts'
 export { createBridgeReadyGate, DEFAULT_BRIDGE_READY_TIMEOUT_MS, type BridgeReadyGate } from './bridge-ready.ts'
 import { createServer, type IncomingMessage, type Server, type ServerResponse } from 'node:http'
-import { existsSync, mkdirSync, readFileSync } from 'node:fs'
-import { basename, dirname, join } from 'node:path'
 import { randomBytes, randomUUID, timingSafeEqual } from 'node:crypto'
 import { readJsonBody } from './read-json-body.ts'
 import { AGY_MCP_EAGER_TOKEN_BUDGET, AGY_MCP_SAFE_TOKEN_BUDGET, prepareMcpTools, type McpToolReport } from './mcp-schema.ts'
 import { hostToolSchemas, registryGap, resolveStepSchemas, type BridgeImageReader, type PtcStepSchemas, type PtcToolsServiceView } from './mcp-ptc.ts'
 import { parseMcpEagerTools } from './mcp-toolbox.ts'
 import { executeBridgeToolCall } from './mcp-bridge-dispatch.ts'
-import { agyConfigHome, agyMcpConfigPath, applySchemaDoctor, BRIDGE_SERVER_KEY, fallbackMcpServerKey, invalidateToolStateCaches, makeRegistryRestore, matchesBridgeServerKey, mcpRegistryTargets, mcpServerKey, pruneBridgeToolStateCaches, sanitizeShimPath, syncStandaloneSchemaDoctor, writePrivateMcpFile } from './mcp-registry.ts'
+import { agyConfigHome, agyMcpConfigPath, attemptRestores, BRIDGE_SERVER_KEY, fallbackMcpServerKey, hasPendingRestoreFor, matchesBridgeServerKey, mcpRegistryTargets, mcpServerKey, pruneBridgeToolStateCaches, retryPendingRestores, sanitizeShimPath, syncStandaloneSchemaDoctor, writeBridgeRegistryConfig, type ConfigRestore } from './mcp-registry.ts'
 export { agyConfigHome, agyMcpConfigPath, mcpRegistryTargets, mcpServerKey, pruneStaleBridgeToolStateCaches } from './mcp-registry.ts'
 import { pruneBridgeEntries, pruneDeadBridgeEntries } from './mcp-registry-prune.ts'
 import { createProcessRouteAliases, handleToolChangeRoute, ToolChangeHub, waitForToolChange } from './tool-change-hub.ts'
@@ -33,7 +31,6 @@ import {
 } from './user-questions-bridge.ts'
 
 export { pruneDeadBridgeEntries } from './mcp-registry-prune.ts'
-import { unwrapForeignServers } from './mcp-sanitize.ts'
 import { homedir } from 'node:os'
 
 const MCP_SERVER_KEY = BRIDGE_SERVER_KEY
@@ -485,34 +482,46 @@ export interface BridgeRegistryState {
   bridge: McpBridge | null
   /** In-flight startup readiness gate (leak-free Set of waiters). */
   ready?: BridgeReadyGate | null
-  restores: Array<() => void>
+  /** Registry restores; a failed one stays here as the file's one pending record (issue #379). */
+  restores: Array<() => boolean | void>
   /** ACP sessions create descriptor caches without writing registry files. */
   acpToolCacheFiles?: Set<string>
-  doctorRestores?: Array<() => void>
+  doctorRestores?: Array<() => boolean | void>
   /** Optional host logger (schema-doctor wrap decisions are worth a line). */
   log?: (message: string) => void
 }
 
 /** Absolute path of the schema-doctor shim that ships next to the bridge. */
 export { sanitizeShimPath, syncStandaloneSchemaDoctor }
+export type { ConfigRestore } from './mcp-registry.ts'
 
 const registeredFilesByBridge = new WeakMap<McpBridge, Map<string, boolean>>()
 
 /**
  * Idempotently register the MCP bridge into `file` and record its restore
  * hook on `state.restores` at most once per `(state.bridge, file, schemaDoctor)`.
+ * Pending restores from an earlier teardown are retried first; a target whose
+ * existing config is unreadable is preserved and left unregistered so the
+ * next sync retries it (issue #379).
  */
 export function registerBridgeMcpConfig(state: BridgeRegistryState, file: string, schemaDoctor = true): void {
   const bridge = state.bridge
   if (bridge === null) return
+  state.restores = retryPendingRestores(state.restores)
+  if (hasPendingRestoreFor(state.restores, file)) {
+    state.log?.(`[mcp] MCP config ${file} still has a pending restore; bridge entry not written, will retry on next sync`)
+    return
+  }
   let files = registeredFilesByBridge.get(bridge)
   if (files === undefined) {
     files = new Map<string, boolean>()
     registeredFilesByBridge.set(bridge, files)
   }
   if (files.get(file) === schemaDoctor) return
+  const restore = writeMcpConfig(file, bridge, state.log, schemaDoctor)
+  if (!restore.written) return
   files.set(file, schemaDoctor)
-  state.restores.push(writeMcpConfig(file, bridge, state.log, schemaDoctor))
+  state.restores.push(restore)
   // Registering a registry target changes what agy can see on its next spawn.
   bridge.noteToolsChanged()
 }
@@ -528,20 +537,21 @@ export function pruneBridgeRegistryTargets(targets: readonly string[], log: (mes
   }
 }
 
-/** Restore every registered MCP config file and close the active bridge. */
+/**
+ * Restore every registered MCP config file and close the active bridge.
+ * Restores that fail (unreadable/truncated registry) stay on the state as
+ * pending records — one per file — for the next sync/teardown to retry,
+ * instead of being dropped (issue #379).
+ */
 export async function teardownBridgeState(state: BridgeRegistryState): Promise<void> {
-  if (state.doctorRestores) {
-    for (const undo of state.doctorRestores) undo()
-    state.doctorRestores = []
-  }
-  for (const undo of state.restores) undo()
+  state.doctorRestores = attemptRestores(state.doctorRestores ?? [])
+  state.restores = attemptRestores(state.restores)
   const bridge = state.bridge
   const acpToolCacheFiles = state.acpToolCacheFiles
   delete state.acpToolCacheFiles
   state.bridge = null
   state.ready?.settle()
   state.ready = null
-  state.restores = []
   if (bridge !== null) {
     const registeredFiles = registeredFilesByBridge.get(bridge)
     registeredFilesByBridge.delete(bridge)
@@ -550,50 +560,20 @@ export async function teardownBridgeState(state: BridgeRegistryState): Promise<v
   }
 }
 
-export function writeMcpConfig(file: string, bridge: McpBridge, log?: (message: string) => void, schemaDoctor = true): () => void {
-  const key = mcpServerKey(bridge.port)
-  let previous: string | null = null
-  try {
-    if (existsSync(file)) previous = readFileSync(file, 'utf8')
-  } catch {
-    previous = null
-  }
-  let root: Record<string, unknown> = {}
-  if (previous !== null) {
-    try {
-      const v = JSON.parse(previous)
-      if (v && typeof v === 'object') root = v as Record<string, unknown>
-    } catch {
-      root = {}
-    }
-  }
-  const servers = (root.mcpServers && typeof root.mcpServers === 'object' ? root.mcpServers : {}) as Record<string, unknown>
-  pruneBridgeEntries(servers, key)
-  servers[key] = mcpServerEntry(bridge, process.execPath, process.versions.electron !== undefined)
-  // Foreign stdio servers (godot, blender, chrome-devtools, …) are declared to
-  // Google verbatim by `agy`: ONE array without `items` fails every turn with
-  // `400 INVALID_ARGUMENT … items: missing field`, so they are routed through
-  // the schema doctor that ships next to the bridge (see mcp-registry.ts).
-  const wrappedNames = schemaDoctor
-    ? applySchemaDoctor(servers, {
-        shimScript: sanitizeShimPath(bridge.bridgeScript),
-        nodeBin: process.execPath,
-        isElectron: process.versions.electron !== undefined,
-        ...(log === undefined ? {} : { log }),
-      })
-    : (unwrapForeignServers(servers), [])
-  root.mcpServers = servers
-  let writtenBytes = ''
-  try {
-    mkdirSync(dirname(file), { recursive: true })
-    writtenBytes = JSON.stringify(root, null, 2) + '\n'
-    writePrivateMcpFile(file, writtenBytes)
-    const cleared = invalidateToolStateCaches(file, wrappedNames)
-    if (cleared.length > 0) {
-      log?.('[mcp] dropped stale agy tool state for: ' + cleared.join(','))
-    }
-  } catch {
-    return () => {}
-  }
-  return makeRegistryRestore({ file, key, previous, writtenBytes })
+export function writeMcpConfig(file: string, bridge: McpBridge, log?: (message: string) => void, schemaDoctor = true): ConfigRestore {
+  return writeBridgeRegistryConfig({
+    file,
+    key: mcpServerKey(bridge.port),
+    entry: mcpServerEntry(bridge, process.execPath, process.versions.electron !== undefined),
+    doctor: schemaDoctor
+      ? {
+          shimScript: sanitizeShimPath(bridge.bridgeScript),
+          nodeBin: process.execPath,
+          isElectron: process.versions.electron !== undefined,
+          ...(log === undefined ? {} : { log }),
+        }
+      : null,
+    prune: pruneBridgeEntries,
+    ...(log === undefined ? {} : { log }),
+  })
 }
