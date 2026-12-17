@@ -166,6 +166,48 @@ export function reinstallAccountCredentialSlot(opts: {
   return ok
 }
 
+function runAcpAttemptForHost(
+  ctx: Context,
+  deps: {
+    getConfig: () => PluginConfig
+    catalog: ModelCatalog
+    acpPool: AcpSessionPool
+    bridgeState: BridgeRegistryState
+    bridgeSteps: BridgeSteps
+    acpMcpCaches: AcpMcpSessionCaches
+  },
+  attemptDeps: Parameters<typeof runAcpAttempt>[1],
+  attemptInput: Parameters<typeof runAcpAttempt>[2],
+  slot: Parameters<typeof runAcpAttempt>[3],
+) {
+  const { getConfig, catalog, acpPool, bridgeState, bridgeSteps, acpMcpCaches } = deps
+  const bridge = bridgeState.bridge
+  const route = attemptInput.bridgeRoute
+  const owner = bridge && route ? acpTurnOwner(bridge, route, attemptInput.bridgeTurn) : undefined
+  const server = attemptInput.cfg.mcpConfigScope === 'acp' && bridge && route
+    ? acpSessionServer(bridge, attemptInput.sessionKey, owner) : undefined
+  const trackFile = (env: NodeJS.ProcessEnv): string => {
+    const file = agyMcpConfigPath('', env)
+    const files = bridgeState.acpToolCacheFiles ??= new Set()
+    files.add(file)
+    return file
+  }
+  return runAcpAttempt(acpPool, {
+    ...attemptDeps,
+    ...(server && bridge && owner && route ? { bindBridgeRoute: bindAcpTurn(bridge, owner, route, () => bridgeState.bridge === bridge) } : {}),
+    onAcpModels: (models, accId) => catalog.ingestAcpModels(models, accId),
+    requestApproval: (req) => requestDshApproval(ctx, req),
+    ...(server && bridge && route ? { hostOwnsMcpApproval: (name: string) =>
+      bridgeState.bridge === bridge && !!owner?.valid?.() && ownsNativeSubagentApproval(
+        getConfig(), bridgeSteps.resolve(route), attemptInput.sessionKey, server.name, name, ctx.get('tools') as PtcToolsServiceView | undefined,
+      ),
+    } : {}),
+  }, attemptInput, slot, server ? [server] : undefined,
+    server ? (proc, sid, env) => acpMcpCaches.track(proc, sid, trackFile(env), server.name) : undefined,
+    server ? (env) => acpMcpCaches.hold(trackFile(env), server.name) : undefined,
+  )
+}
+
 export function createAgyAdapterForHost(opts: {
   ctx: Context
   getConfig: () => PluginConfig
@@ -251,29 +293,9 @@ export function createAgyAdapterForHost(opts: {
     onRun: opts.onRun,
     onParser: opts.onParser,
     readImage: (ref) => readSessionImage(ctx, dshHome(), ref),
-    runAcp: (attemptDeps, attemptInput, slot) => {
-      const bridge = bridgeState.bridge
-      const route = attemptInput.bridgeRoute
-      const owner = bridge && route ? acpTurnOwner(bridge, route, attemptInput.bridgeTurn) : undefined
-      const server = attemptInput.cfg.mcpConfigScope === 'acp' && bridge && route
-        ? acpSessionServer(bridge, attemptInput.sessionKey, owner) : undefined
-      return runAcpAttempt(acpPool, {
-        ...attemptDeps,
-        ...(server && bridge && owner && route ? { bindBridgeRoute: bindAcpTurn(bridge, owner, route, () => bridgeState.bridge === bridge) } : {}),
-        onAcpModels: (models, accId) => catalog.ingestAcpModels(models, accId),
-        requestApproval: (req) => requestDshApproval(ctx, req),
-        ...(server && bridge && route ? { hostOwnsMcpApproval: (name: string) =>
-          bridgeState.bridge === bridge && !!owner?.valid?.() && ownsNativeSubagentApproval(
-            getConfig(), bridgeSteps.resolve(route), attemptInput.sessionKey, server.name, name, ctx.get('tools') as PtcToolsServiceView | undefined,
-          ),
-        } : {}),
-      }, attemptInput, slot, server ? [server] : undefined, server ? (proc, sid, env) => {
-        const file = agyMcpConfigPath('', env)
-        const files = bridgeState.acpToolCacheFiles ??= new Set()
-        files.add(file)
-        acpMcpCaches.track(proc, sid, file, server.name)
-      } : undefined)
-    },
+    runAcp: (attemptDeps, attemptInput, slot) => runAcpAttemptForHost(
+      ctx, { getConfig, catalog, acpPool, bridgeState, bridgeSteps, acpMcpCaches }, attemptDeps, attemptInput, slot,
+    ),
     agyVersion: opts.version,
     resolveAgyVersion: opts.resolveVersion,
     backgroundObserver: opts.backgroundWakeup,

@@ -1,10 +1,5 @@
 // Account-pool administration and scheduling, extracted from AccountPoolManager.
-//
-// Everything here operates on the pool's `AccountPoolData` (the manager's
-// in-memory cache) and persists through injected callbacks, so this module
-// needs no host dependencies: the keychain hook, the scheduler and the
-// persistence/store are supplied by the caller. AccountPoolManager keeps thin
-// delegating methods with the original signatures, so callers are unchanged.
+// Operates on `AccountPoolData` and persists through injected callbacks.
 import { existsSync, mkdirSync, readdirSync, renameSync, rmSync, statSync } from 'node:fs'
 import { isAbsolute, join, relative } from 'node:path'
 import type { Stats } from 'node:fs'
@@ -35,6 +30,7 @@ import {
   clearAccountCooldownOne,
   markCreditsAccountActiveInData,
   peekActiveAccountIdInData,
+  pruneStarterArgonResidue,
   recordCreditsFailureInData,
   recordCreditsSuccessInData,
   reorderAccountsInData,
@@ -262,17 +258,18 @@ export class PoolAdmin {
   setAccountPlanTier(id: string, tier: AccountPlanTier | undefined, source: AccountPlanTierSource = 'inferred', opts?: { allowDowngrade?: boolean }): boolean {
     const acc = this.account(id)
     if (!acc) return false
-    const now = Date.now()
     const next = resolvePlanTierMutation(acc, tier, source, opts)
-    if (source === 'acp') acc.planTierVerifiedAt = now
+    if (source === 'acp') acc.planTierVerifiedAt = Date.now()
     if (!next.changed) {
-      if (source === 'acp') this.deps.persist()
+      const pruned = pruneStarterArgonResidue(acc, this.deps.getData())
+      if (source === 'acp' || pruned) this.deps.persist()
       return true
     }
     if (next.planTier === undefined) delete acc.planTier
     else acc.planTier = next.planTier
     if (next.planTierSource === undefined) delete acc.planTierSource
     else acc.planTierSource = next.planTierSource
+    pruneStarterArgonResidue(acc, this.deps.getData())
     this.deps.persist()
     return true
   }

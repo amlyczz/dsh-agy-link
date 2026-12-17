@@ -165,10 +165,14 @@ export function collectPlanTierEvidence(input: {
   const now = input.now ?? Date.now()
   const quotas = input.quotas ?? {}
 
+  const googleTs = quotaUpdatedAt(quotas.google)
+  const googleDesc = (quotas.google?.description ?? '').toLowerCase()
+  const googleVetoArgon = /gemini\s*4|hydrogen/i.test(googleDesc) && !googleDesc.includes('argon')
+  const liveArgonQuota = quotas.argon !== undefined && !googleVetoArgon && quotaUpdatedAt(quotas.argon) >= googleTs
   const argonDedicated =
     groups.some(isDedicatedArgonGroup) ||
-    quotas.argon !== undefined ||
-    (input.dedicatedGroups?.includes('argon') === true)
+    liveArgonQuota ||
+    (!googleVetoArgon && input.dedicatedGroups?.includes('argon') === true)
 
   const geminiGroup = groups.find(isGeminiGroup)
   const hasGoogleQuota =

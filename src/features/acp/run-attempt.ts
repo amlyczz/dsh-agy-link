@@ -29,7 +29,7 @@ import { AcpSessionHandoffError } from './session-handoff.ts'
 import type { AcpProcess } from './client.ts'
 import type { AcpSessionPool } from './pool.ts'
 import type { AcpStdioMcpServer } from './session-ops.ts'
-import { bindAttemptRoute, configureRouteEnv } from './session-routes.ts'
+import { bindAttemptRoute, configureRouteEnv, openOwnedSession } from './session-routes.ts'
 import { buildEmptyAcpTurnMessage, buildPromptFailure } from './prompt-failure.ts'
 import { acpPromptResultToAgyEvent, acpUpdateToAgyEvents, createAcpStreamState } from './protocol.ts'
 import { rebuildAcpSession } from './rebuild.ts'
@@ -403,6 +403,7 @@ export async function runAcpAttempt(
   slot: AttemptSlot,
   mcpServers?: readonly AcpStdioMcpServer[],
   onSessionOpened?: (proc: AcpProcess, sid: string, env: NodeJS.ProcessEnv) => void,
+  onSessionOpening?: (env: NodeJS.ProcessEnv) => (() => void) | undefined,
 ): Promise<RunRecording | null> {
   const { cfg, account, sessionKey, workspaceRoot } = input
   if (input.signal?.aborted) {
@@ -467,27 +468,17 @@ export async function runAcpAttempt(
       grant = bindAttemptRoute(proc, multiplex, mcpServers, input.bridgeRoute, deps.bindBridgeRoute, input.signal)
       const onOpening = (id: string, rebuilding: boolean) => { sid = id; if (!rebuilding) grant?.opened(id) }
       const resumeId = input.persistBinding ? input.binding?.conversationId : undefined
-      // Returning to the original cwd preserves agy's system-prompt prefix and cache hit rate.
       const sessionCwd = resumeId && input.binding?.cwd ? input.binding.cwd : workspaceRoot
-      const openOwned = async () => {
-        if (resumeId && typeof pool.releaseSessionOwnership === 'function') {
-          await pool.releaseSessionOwnership(resumeId, proc, input.signal)
-        }
-        pool.assertGeneration?.(proc)
-        const opened = await proc.openSession({
-          onOpening, cwd: sessionCwd, ...(resumeId ? { resumeId } : {}), addDirs: mergedSessionDirs, ...(mcpServers ? { mcpServers } : {}),
-          model: resolveModelSlug(input.activeModel || cfg.defaultModel),
-          ...(input.effort ? { effort: input.effort } : {}), mode: input.permissionMode,
-          ...(input.systemPromptAppend ? { systemPromptAppend: input.systemPromptAppend } : {}),
-          ...(input.signal ? { signal: input.signal } : {}),
-        })
-        if (!opened.resumeFailed) grant?.opened(opened.sessionId)
-        onSessionOpened?.(proc, opened.sessionId, env)
-        return opened
-      }
+      const runOpen = () => openOwnedSession({
+        pool, proc, env, resumeId, sessionCwd, mergedSessionDirs, mcpServers,
+        model: resolveModelSlug(input.activeModel || cfg.defaultModel),
+        effort: input.effort, permissionMode: input.permissionMode,
+        systemPromptAppend: input.systemPromptAppend, signal: input.signal,
+        onOpening, grant, onSessionOpened, onSessionOpening,
+      })
       const opened = resumeId && typeof pool.withSessionClaim === 'function'
-        ? await pool.withSessionClaim(resumeId, input.signal, openOwned)
-        : await openOwned()
+        ? await pool.withSessionClaim(resumeId, input.signal, runOpen)
+        : await runOpen()
       sid = opened.sessionId
       openedStatus = opened.resumeFailed ? 'rebuilt' : opened.status
       if (opened.resumeFailed) {

@@ -427,3 +427,53 @@ test('AccountsPanel prefers fresh quotaUnavailable.actionUrl over stale authErro
   assert.ok(noteHtml.includes('authuser=g98%40example.com'))
   assert.ok(noteHtml.includes('quota.copyVerifyLink'))
 })
+
+test('downgraded Free account with stale Pro catalog never renders phantom Argon row or label', () => {
+  const t = ((k: string) => k) as never
+  const now = Date.now()
+  const downgradedJack = {
+    id: 'acc_jack_free',
+    alias: 'jack',
+    dir: '/tmp/jack',
+    enabled: true,
+    createdAt: 1,
+    planTier: 'free',
+    planTierSource: 'acp',
+    cooldowns: {},
+    quotas: {
+      google: {
+        weeklyFraction: 0.99,
+        weeklyResetTime: new Date(now + 6 * 86_400_000).toISOString(),
+        description: 'Models within this group: Gemini 4 Hydrogen',
+        updatedAt: now,
+      },
+    },
+  }
+  const tree = JSON.stringify(AccountsPanel({
+    t,
+    pool: { mode: 'sequential', accounts: [downgradedJack], primaryAccountId: downgradedJack.id } as never,
+    accounts: [downgradedJack] as never,
+    accountModels: {
+      [downgradedJack.id]: [
+        { id: 'gemini-4-hydrogen', name: 'Gemini 4 Hydrogen' },
+        { id: 'gemini-pro-orchestrator-argon', name: 'Orchestrator (Argon)' },
+      ] as never,
+    },
+    loadingAction: null,
+    proxyInputs: {},
+    setProxyInputs: () => {},
+    editingProxyId: null,
+    setEditingProxyId: () => {},
+    aliasInputs: {},
+    setAliasInputs: () => {},
+    editingAliasId: null,
+    setEditingAliasId: () => {},
+    expandedModels: { [downgradedJack.id]: true },
+    toggleExpand: () => {},
+    optimisticActiveByFamily: {},
+    warmupState: null,
+    handlers: noopHandlers,
+  }))
+  assert.equal(tree.includes('"data-family":"argon"'), false, 'Free card with stale catalog must not render Argon bar')
+  assert.equal(tree.includes('Argon'), false, 'no Argon label anywhere on downgraded Free card')
+})

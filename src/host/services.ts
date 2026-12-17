@@ -24,6 +24,7 @@ import { GeminiKeyPoolManager } from './gemini-key-pool.ts'
 import { createCatalogDiscoverFn, readGeminiApiKey } from './gemini-key-store.ts'
 import { createForcedPlanGuard } from './host-aux-runners.ts'
 import { agyMcpConfigPath, registerBridgeMcpConfig, type BridgeRegistryState } from './mcp-bridge.ts'
+import { isStaleAccountCatalog } from '../domain/models/catalog-merge.ts'
 import { defaultMediaDir } from './media.ts'
 import { ModelCatalog } from './models.ts'
 import { setRuntimeAgyVersion } from './oauth.ts'
@@ -240,7 +241,18 @@ export function createHostServices(ctx: Context, entryConfig: Record<string, unk
     bin, effortUnsupported: () => effortStore.read(), onEffortUnsupported: rememberEffortGuarded,
     isBusy: () => (adapterRef?.activeRunCount() ?? 0) > 0,
   })
-  pool.onQuotaUpdated = (acc) => { warmup.observeAccountQuotas(acc) }
+  pool.onPlanTierChanged = (acc) => {
+    if (catalog.invalidateAccount(acc.id)) {
+      notifyPicker()
+      if (pool.getActiveAccountId('google') === acc.id) void catalog.forceRefreshAndNotify(acc.id).catch(() => undefined)
+    }
+  }
+  pool.onQuotaUpdated = (acc) => {
+    if (isStaleAccountCatalog(acc, catalog.getAccountCatalog(acc.id)) && catalog.invalidateAccount(acc.id)) {
+      notifyPicker()
+    }
+    warmup.observeAccountQuotas(acc)
+  }
 
   const semaphore = new Semaphore(() => getConfig().maxConcurrent)
   const sessionWorkspace = (sessionId: string): string | undefined => {

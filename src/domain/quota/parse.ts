@@ -302,8 +302,14 @@ function fallbackFamilyRow(params: {
       prevWeeklyActive &&
       typeof prevFamily?.weeklyFraction === 'number' &&
       prevFamily.weeklyFraction <= remaining
+    const prev5hExpired = Boolean(prevFamily?.resetTime && Date.parse(prevFamily.resetTime) <= now)
+    const base = prevFamily ? { ...prevFamily } : {}
+    if (prev5hExpired) {
+      delete base.remainingFraction
+      delete base.resetTime
+    }
     return {
-      ...(prevFamily ?? {}),
+      ...base,
       weeklyFraction: keptWeekly ? prevFamily?.weeklyFraction : remaining,
       weeklyResetTime: keptWeekly ? prevFamily?.weeklyResetTime ?? resetTime : resetTime,
       updatedAt: now,

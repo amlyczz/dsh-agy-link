@@ -326,3 +326,87 @@ test('writeMcpConfig leaves foreign servers unwrapped when schemaDoctor is false
     rmSync(dir, { recursive: true, force: true, maxRetries: 10, retryDelay: 30 })
   }
 })
+
+test('sanitizeTools shortens >64-char mcp_<server>_<tool> names and shim translates tools/call back (#387)', async () => {
+  const serverName = 'research-knowledge-mcp'
+  const longTool = 'rcsb_get_polymer_entity_instances' // mcp_research-knowledge-mcp_rcsb_get_polymer_entity_instances = 60? test 65+:
+  const over64Tool = 'rcsb_rcsb_get_polymer_entity_instances' // 4 + 22 + 1 + 38 = 65 chars
+  const collisionSibling = 'rcsb_rcsb_get_polymer_entity_instance2'
+  const { tools, repaired, aliases } = sanitizeTools([
+    { name: over64Tool, inputSchema: { type: 'object', properties: {} } },
+    { name: collisionSibling, inputSchema: { type: 'object', properties: {} } },
+    { name: 'short_tool', inputSchema: { type: 'object', properties: {} } },
+  ], serverName)
+
+  const exposed = (tools as Array<{ name: string }>).map((x) => x.name)
+  assert.equal(exposed[2], 'short_tool')
+  assert.notEqual(exposed[0], exposed[1])
+  for (const name of exposed) {
+    const full = `mcp_${serverName}_${name}`
+    assert.ok(full.length <= 64, `expected <= 64 chars, got ${full.length}: ${full}`)
+    assert.match(full, /^[a-zA-Z0-9_-]{1,64}$/)
+  }
+  assert.equal(aliases.get(exposed[0]!), over64Tool)
+  assert.equal(aliases.get(exposed[1]!), collisionSibling)
+  assert.ok(repaired.some((r) => r.startsWith(`${over64Tool}->`)))
+
+  // End-to-end through the built dist/mcp-sanitize.mjs shim:
+  const dir = mkdtempSync(join(tmpdir(), 'agy-name-alias-'))
+  try {
+    const fixture = join(dir, 'long-name-mcp.mjs')
+    writeFileSync(
+      fixture,
+      `import { createInterface } from 'node:readline'
+const rl = createInterface({ input: process.stdin })
+const send = (o) => process.stdout.write(JSON.stringify(o) + '\\n')
+rl.on('line', (line) => {
+  const msg = JSON.parse(line)
+  if (msg.method === 'tools/list') {
+    send({ jsonrpc: '2.0', id: msg.id, result: { tools: [{ name: ${JSON.stringify(over64Tool)}, inputSchema: { type: 'object' } }] } })
+  } else if (msg.method === 'tools/call') {
+    send({ jsonrpc: '2.0', id: msg.id, result: { content: [{ type: 'text', text: 'orig:' + msg.params.name }] } })
+  }
+})
+`,
+      'utf8',
+    )
+    const wrapped = wrapServerSpec(
+      { command: NODE, args: [fixture] },
+      { shimScript: join(process.cwd(), 'dist', 'mcp-sanitize.mjs'), nodeBin: NODE, isElectron: false },
+      serverName,
+    )!
+    const child = spawn(wrapped.command, wrapped.args as string[], {
+      env: { ...process.env, ...(wrapped.env as Record<string, string>) },
+      stdio: ['pipe', 'pipe', 'pipe'],
+    })
+    const replies: Array<Record<string, unknown>> = []
+    let buf = ''
+    child.stdout.on('data', (c) => {
+      buf += c.toString('utf8')
+      let nl: number
+      while ((nl = buf.indexOf('\n')) >= 0) {
+        replies.push(JSON.parse(buf.slice(0, nl)) as Record<string, unknown>)
+        buf = buf.slice(nl + 1)
+      }
+    })
+    child.stdin.write(JSON.stringify({ jsonrpc: '2.0', id: 1, method: 'tools/list', params: {} }) + '\n')
+    const waitReply = async (id: number) => {
+      const deadline = Date.now() + 5_000
+      while (Date.now() < deadline) {
+        const found = replies.find((r) => r.id === id)
+        if (found) return found
+        await new Promise((r) => setTimeout(r, 15))
+      }
+      throw new Error('timed out waiting for reply ' + id)
+    }
+    const listRes = await waitReply(1)
+    const aliased = ((listRes.result as { tools: Array<{ name: string }> }).tools[0]!).name
+    assert.ok(`mcp_${serverName}_${aliased}`.length <= 64)
+    child.stdin.write(JSON.stringify({ jsonrpc: '2.0', id: 2, method: 'tools/call', params: { name: aliased, arguments: {} } }) + '\n')
+    const callRes = await waitReply(2)
+    assert.equal((callRes.result as { content: Array<{ text: string }> }).content[0]!.text, 'orig:' + over64Tool)
+    child.kill()
+  } finally {
+    rmSync(dir, { recursive: true, force: true, maxRetries: 10, retryDelay: 30 })
+  }
+})

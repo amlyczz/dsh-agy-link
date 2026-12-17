@@ -1,6 +1,7 @@
 import { AcpSessionHandoffError } from './session-handoff.ts'
 import type { AcpProcess } from './client.ts'
 import type { AcpStdioMcpServer } from './session-ops.ts'
+import type { PermissionMode } from '../../common/types.ts'
 
 // WeakMap key = child generation, claim object = unique opening/attempt id.
 // A revoked grant still pins its child until settlement hands off background work.
@@ -100,5 +101,52 @@ export function bindAttemptRoute(
       revoke()
       pin.release()
     },
+  }
+}
+
+export async function openOwnedSession(opts: {
+  pool: {
+    releaseSessionOwnership?: (resumeId: string, proc: AcpProcess, signal?: AbortSignal) => Promise<unknown>
+    assertGeneration?: (proc: AcpProcess) => void
+  }
+  proc: AcpProcess
+  env: NodeJS.ProcessEnv
+  resumeId: string | undefined
+  sessionCwd: string
+  mergedSessionDirs: readonly string[]
+  mcpServers: readonly AcpStdioMcpServer[] | undefined
+  model: string
+  effort: string | undefined
+  permissionMode: PermissionMode
+  systemPromptAppend: string | undefined
+  signal: AbortSignal | undefined
+  onOpening: (id: string, rebuilding: boolean) => void
+  grant: ReturnType<typeof bindAttemptRoute> | undefined
+  onSessionOpened?: (proc: AcpProcess, sid: string, env: NodeJS.ProcessEnv) => void
+  onSessionOpening?: (env: NodeJS.ProcessEnv) => (() => void) | undefined
+}) {
+  if (opts.resumeId && typeof opts.pool.releaseSessionOwnership === 'function') {
+    await opts.pool.releaseSessionOwnership(opts.resumeId, opts.proc, opts.signal)
+  }
+  opts.pool.assertGeneration?.(opts.proc)
+  const releaseOpeningHold = opts.onSessionOpening?.(opts.env)
+  try {
+    const opened = await opts.proc.openSession({
+      onOpening: opts.onOpening,
+      cwd: opts.sessionCwd,
+      ...(opts.resumeId ? { resumeId: opts.resumeId } : {}),
+      addDirs: opts.mergedSessionDirs,
+      ...(opts.mcpServers ? { mcpServers: opts.mcpServers } : {}),
+      model: opts.model,
+      ...(opts.effort ? { effort: opts.effort } : {}),
+      mode: opts.permissionMode,
+      ...(opts.systemPromptAppend ? { systemPromptAppend: opts.systemPromptAppend } : {}),
+      ...(opts.signal ? { signal: opts.signal } : {}),
+    })
+    if (!opened.resumeFailed) opts.grant?.opened(opened.sessionId)
+    opts.onSessionOpened?.(opts.proc, opened.sessionId, opts.env)
+    return opened
+  } finally {
+    releaseOpeningHold?.()
   }
 }

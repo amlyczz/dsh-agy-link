@@ -168,6 +168,8 @@ export interface MaintenanceDeps {
   log: (msg: string, level?: 'info' | 'warn') => void
   /** Opt-out for operators who do not want the plugin touching any process. */
   reapOrphans: boolean
+  /** Optional seam for testing async orphan reaping. */
+  reapOrphansAsync?: (now: number) => Promise<number[]>
   now?: () => number
 }
 
@@ -256,8 +258,12 @@ async function collectMaintenanceStepsAsync(
   let presence = 0
   for (const acc of accounts) {
     if (run.stopped) break
-    if (!acc.dir || acc.systemHome === true) continue
-    presence += await sweepStalePresenceLocksAsync(acc.dir, run, now)
+    if (typeof acc?.dir !== 'string' || acc.dir === '' || acc.systemHome === true) continue
+    try {
+      presence += await sweepStalePresenceLocksAsync(acc.dir, run, now)
+    } catch (err) {
+      warn(err)
+    }
   }
   let staging = 0
   try {
@@ -285,11 +291,12 @@ export async function runMaintenancePassAsync(
   let reaped: number[] = []
   if (deps.reapOrphans) {
     try {
-      reaped = await reapOrphanedMcpServersAsync(now)
+      reaped = await (deps.reapOrphansAsync?.(now) ?? reapOrphanedMcpServersAsync(now))
     } catch {
       reaped = []
     }
   }
+  if (run.stopped) return { presence, staging, logs, reaped }
   try {
     await deps.syncEcosystem?.()
   } catch {

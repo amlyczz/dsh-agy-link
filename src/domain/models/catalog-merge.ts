@@ -6,6 +6,7 @@
 // (ACP pre-announce vs `agy models` vs disk hydration) is table-tested as a
 // pure function and `ModelCatalog` writes `this.current` through one chokepoint.
 import type { FallbackModelDef } from '../../common/types.ts'
+import type { ManagedAccount } from '../../common/pool-types.ts'
 import { normalizeEfforts } from '../../common/reasoning.ts'
 import {
   isPlaceholderModelName,
@@ -200,4 +201,25 @@ export function mergeDiscoveredCatalog(opts: {
     }
   }
   return { newCatalog, changed }
+}
+
+const PRO_ONLY_CATALOG_MODEL_RE = /(?:^|[-/])(?:gemini-4-(?:neon|carbon|argon)|gemini-pro-orchestrator(?:-neon|-argon)?$)|^claude-/i
+
+/** True when a cached per-account catalog still lists Pro-only/retired Argon models on a starter/Hydrogen-only account. */
+export function isStaleAccountCatalog(
+  acc: Pick<ManagedAccount, 'planTier' | 'quotas'>,
+  catalog?: { source?: string; models?: readonly { id: string }[] } | null,
+): boolean {
+  if (!catalog || catalog.source !== 'discovered' || !Array.isArray(catalog.models) || catalog.models.length === 0) {
+    return false
+  }
+  if (!catalog.models.some((m) => PRO_ONLY_CATALOG_MODEL_RE.test(m.id.trim().toLowerCase()))) return false
+  if (acc.planTier === 'free' || acc.planTier === 'plus') return true
+  const desc = acc.quotas?.google?.description
+  return (
+    typeof desc === 'string' &&
+    /gemini\s*4|hydrogen/i.test(desc) &&
+    !/(?:neon|carbon|argon|orchestrator)/i.test(desc) &&
+    acc.quotas?.anthropic === undefined
+  )
 }

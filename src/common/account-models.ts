@@ -2,7 +2,7 @@
 // Reconciles each account's real discovered catalog (`agy models`) or raw REST
 // quota breakdown into a clean, deduplicated list without effort-tier duplicates
 // or internal `-sonar` / `-image` / bare `-tiered` noise.
-import { effectiveFamilyQuota, modelFamilyOf, type ManagedAccount, type ModelFamily, type ModelQuotaInfo } from './pool-types.ts'
+import { effectiveFamilyQuota, isArgonModel, modelFamilyOf, type ManagedAccount, type ModelFamily, type ModelQuotaInfo } from './pool-types.ts'
 import { normalizeEfforts, splitEffortSuffix } from './reasoning.ts'
 
 export interface AccountModelCatalogItem {
@@ -113,6 +113,12 @@ function projectFromAuthoritativeCatalog(
   catalogModels: readonly AccountModelCatalogItem[],
 ): AccountModelDisplayItem[] {
   const quotaModels = collectAccountQuotaModels(acc)
+  const googleDesc = acc.quotas?.google?.description
+  const starterOrHydrogenOnly =
+    acc.planTier === 'free' ||
+    acc.planTier === 'plus' ||
+    (acc.quotas?.argon === undefined && typeof googleDesc === 'string' && /gemini\s*4|hydrogen/i.test(googleDesc) && !isArgonModel(googleDesc))
+  const allowArgon = !starterOrHydrogenOnly
   const seenIds = new Set<string>()
   const rows: AccountModelDisplayItem[] = []
   for (const entry of catalogModels) {
@@ -120,6 +126,7 @@ function projectFromAuthoritativeCatalog(
     const id = entry.id.trim()
     const lowerId = id.toLowerCase()
     if (id === '' || seenIds.has(lowerId)) continue
+    if (!allowArgon && isArgonModel(id)) continue
     seenIds.add(lowerId)
     const name = typeof entry.name === 'string' && entry.name.trim() !== '' ? entry.name.trim() : id
     const family = modelFamilyOf(id)

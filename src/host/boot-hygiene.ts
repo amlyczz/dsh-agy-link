@@ -9,6 +9,7 @@ import { writeFileAtomicSync } from '../common/atomic-write.ts'
 import { macFileAuthOnly } from '../common/config.ts'
 import { detectSystemProxy } from './wincred.ts'
 import { resolveAccountPlanTier } from '../common/plan-tier.ts'
+import { isStaleAccountCatalog } from '../domain/models/catalog-merge.ts'
 import { findDuplicateEmailGroups } from '../common/account-duplicates.ts'
 import {
   ensureIsolatedKeychain,
@@ -74,14 +75,25 @@ export function runBootHygiene(services: HostServices): void {
   // the very first render, not after a quota refresh.
   try {
     let healed = 0
-    for (const acc of pool.getAccounts()) {
-      const resolved = resolveAccountPlanTier(acc)
-      if (resolved !== undefined && resolved !== acc.planTier) {
-        pool.setAccountPlanTier(acc.id, resolved)
-        healed++
+    let invalidatedCats = 0
+    const batch = <T>(fn: () => T): T => (pool.batch ? pool.batch(fn) : fn())
+    batch(() => {
+      pool.pruneStarterResidue?.()
+      for (const acc of pool.getAccounts()) {
+        const resolved = resolveAccountPlanTier(acc)
+        if (resolved !== undefined && resolved !== acc.planTier) {
+          pool.setAccountPlanTier(acc.id, resolved)
+          healed++
+        }
+        const latest = pool.getAccount(acc.id) ?? acc
+        if (isStaleAccountCatalog(latest, services.catalog?.getAccountCatalog?.(acc.id))) {
+          if (services.catalog?.invalidateAccount?.(acc.id)) invalidatedCats++
+        }
       }
-    }
+      pool.pruneStarterResidue?.()
+    })
     if (healed > 0) log('corrected ' + healed + ' stale plan-tier badge(s)')
+    if (invalidatedCats > 0) log('invalidated ' + invalidatedCats + ' stale per-account model catalog(s)')
   } catch {
     // best-effort
   }

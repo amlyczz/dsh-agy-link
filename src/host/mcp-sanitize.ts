@@ -18,10 +18,15 @@
 // `tools/list` results with the SAME sanitizer the bridge uses) and can unwrap
 // it again from the wrapper alone — no sidecar state, so a stale file, another
 // host, or an uninstall can always be restored.
+import { createHash } from 'node:crypto'
 import { enforceArrayItems, sanitizeMcpSchema } from './mcp-schema.ts'
 
 /** Env var carrying the ORIGINAL server spec inside a wrapper entry. */
 export const SANITIZE_TARGET_ENV = 'DSH_AGY_MCP_TARGET'
+/** Env var carrying the registered MCP server key for `mcp_<server>_<tool>` length checks. */
+export const SANITIZE_SERVER_ENV = 'DSH_AGY_MCP_SERVER_NAME'
+/** Max Gemini function declaration name length (`^[a-zA-Z0-9_-]{1,64}$`). */
+export const MAX_GEMINI_MCP_TOOL_NAME_CHARS = 64
 /** Wrapper script name, resolved next to the bridge script in `dist/`. */
 export const SANITIZE_SHIM_NAME = 'mcp-sanitize.mjs'
 /** Refuse to wrap specs whose JSON would not fit comfortably in an env var. */
@@ -85,7 +90,11 @@ export interface WrapOptions {
  * for `agy`'s own config parser, and the ORIGINAL spec travels in the wrapper's
  * env so `unwrapServerSpec` can always undo this.
  */
-export function wrapServerSpec(spec: StdioServerSpec, opts: WrapOptions): StdioServerSpec | null {
+export function wrapServerSpec(
+  spec: StdioServerSpec,
+  opts: WrapOptions,
+  serverName?: string,
+): StdioServerSpec | null {
   if (typeof spec.command !== 'string' || spec.command === '') return null
   if (isSanitizeWrapper(spec)) return spec
   const original: StdioServerSpec = { ...spec }
@@ -93,6 +102,7 @@ export function wrapServerSpec(spec: StdioServerSpec, opts: WrapOptions): StdioS
   if (serialized.length > MAX_WRAPPED_SPEC_CHARS) return null
   const env: Record<string, unknown> = isPlainObj(spec.env) ? { ...spec.env } : {}
   env[SANITIZE_TARGET_ENV] = serialized
+  if (serverName) env[SANITIZE_SERVER_ENV] = serverName
   if (opts.isElectron) env.ELECTRON_RUN_AS_NODE = '1'
   return {
     ...spec,
@@ -127,12 +137,13 @@ export function wrapForeignServers(
       // A wrapper from an older install may point at a shim that no longer
       // exists (plugin upgraded / moved). Re-point it at the live one.
       const live = isPlainObj(value) && Array.isArray(value.args) ? value.args[0] : undefined
-      if (live === opts.shimScript && isPlainObj(value) && value.command === opts.nodeBin) {
+      const liveServer = isPlainObj(value) && isPlainObj(value.env) ? value.env[SANITIZE_SERVER_ENV] : undefined
+      if (live === opts.shimScript && isPlainObj(value) && value.command === opts.nodeBin && liveServer === key) {
         wrapped.push(key)
         continue
       }
       const original = unwrapServerSpec(value)
-      const reWrapped = original === null ? null : wrapServerSpec(original, opts)
+      const reWrapped = original === null ? null : wrapServerSpec(original, opts, key)
       if (reWrapped === null) {
         skipped.push(key)
         opts.onSkip?.(key, 'unwrappable')
@@ -152,7 +163,7 @@ export function wrapForeignServers(
       opts.onSkip?.(key, 'too-large')
       continue
     }
-    const next = wrapServerSpec(value as StdioServerSpec, opts)
+    const next = wrapServerSpec(value as StdioServerSpec, opts, key)
     if (next === null) {
       skipped.push(key)
       opts.onSkip?.(key, 'unwrappable')
@@ -190,22 +201,56 @@ export function sanitizeToolSchema(raw: unknown): Record<string, unknown> {
 
 export interface SanitizedTools {
   tools: unknown[]
-  /** Names whose schema actually changed (log once per `tools/list`). */
+  /** Names whose schema or aliased name actually changed (log once per `tools/list`). */
   repaired: string[]
+  /** Map from shortened exposed tool name -> original MCP tool name (for `tools/call` translation). */
+  aliases: Map<string, string>
 }
 
-/** Rewrite `tools[].inputSchema` in a `tools/list` payload. */
-export function sanitizeTools(tools: unknown): SanitizedTools {
-  if (!Array.isArray(tools)) return { tools: [], repaired: [] }
+/** Shorten `rawName` deterministically so `mcp_<serverName>_<alias>` fits within 64 chars (issue #387). */
+export function shortenMcpToolName(
+  rawName: string,
+  serverName: string | undefined,
+  usedNames: ReadonlySet<string>,
+): string {
+  if (!serverName) return rawName
+  const prefix = `mcp_${serverName}_`
+  const maxToolLen = MAX_GEMINI_MCP_TOOL_NAME_CHARS - prefix.length
+  if (maxToolLen < 8 || rawName.length <= maxToolLen) return rawName
+  const digest = createHash('sha256').update(rawName).digest('hex')
+  for (let len = 6; len <= digest.length; len += 2) {
+    const suffix = '_' + digest.slice(0, len)
+    const headLen = Math.max(1, maxToolLen - suffix.length)
+    const candidate = rawName.slice(0, headLen) + suffix
+    if (!usedNames.has(candidate)) return candidate
+  }
+  return rawName.slice(0, maxToolLen)
+}
+
+/** Rewrite `tools[].inputSchema` (and over-long `name` for `mcp_<server>_<tool>`) in a `tools/list` payload. */
+export function sanitizeTools(tools: unknown, serverName?: string): SanitizedTools {
+  if (!Array.isArray(tools)) return { tools: [], repaired: [], aliases: new Map() }
   const repaired: string[] = []
+  const aliases = new Map<string, string>()
+  const usedNames = new Set<string>()
+  for (const tool of tools) {
+    if (isPlainObj(tool) && typeof tool.name === 'string') usedNames.add(tool.name)
+  }
   const out = tools.map((tool) => {
     if (!isPlainObj(tool)) return tool
+    const rawName = typeof tool.name === 'string' ? tool.name : ''
+    const nextName = rawName ? shortenMcpToolName(rawName, serverName, usedNames) : rawName
+    const renamed = Boolean(rawName && nextName !== rawName)
+    if (renamed) {
+      usedNames.add(nextName)
+      aliases.set(nextName, rawName)
+    }
     const before = JSON.stringify(tool.inputSchema ?? {})
     const inputSchema = sanitizeToolSchema(tool.inputSchema)
-    if (JSON.stringify(inputSchema) !== before) {
-      repaired.push(typeof tool.name === 'string' ? tool.name : '(unnamed)')
+    if (renamed || JSON.stringify(inputSchema) !== before) {
+      repaired.push(rawName ? (renamed ? `${rawName}->${nextName}` : rawName) : '(unnamed)')
     }
-    return { ...tool, inputSchema }
+    return renamed ? { ...tool, name: nextName, inputSchema } : { ...tool, inputSchema }
   })
-  return { tools: out, repaired }
+  return { tools: out, repaired, aliases }
 }

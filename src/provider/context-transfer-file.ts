@@ -101,7 +101,7 @@ async function renewFile(dir: string, file: string, body: string): Promise<boole
   })
   if (!info) return false
   if (!info.isFile() || info.nlink !== 1 || info.size !== Buffer.byteLength(body)) throw new Error('Invalid transfer file')
-  const fd = await open(file, constants.O_RDONLY | (constants.O_NOFOLLOW ?? 0))
+  const fd = await open(file, (process.platform === 'win32' ? constants.O_RDWR : constants.O_RDONLY) | (constants.O_NOFOLLOW ?? 0))
   try {
     const target = await fd.stat()
     if (target.ino !== info.ino || target.dev !== info.dev || !target.isFile() || target.nlink !== 1 ||
@@ -120,7 +120,7 @@ async function publish(dir: string, file: string, body: string) {
   const parent = await directory(dir)
   if (await renewFile(dir, file, body)) return
   const temp = atomicTmpPath(file)
-  const fd = await open(temp, 'wx', 0o400)
+  const fd = await open(temp, 'wx', process.platform === 'win32' ? 0o600 : 0o400)
   try {
     try {
       const current = await directory(dir)

@@ -13,6 +13,19 @@ export class AcpMcpSessionCaches {
   private readonly sessions = new WeakMap<EventEmitter, Map<string, Cache>>()
   private readonly owners = new Map<string, number>()
 
+  /** Hold a descriptor cache open across an in-flight `openSession` so a closing sibling cannot prune it mid-open. */
+  hold(file: string, server: string): () => void {
+    const cache = { file, server }
+    const key = JSON.stringify(cache)
+    this.owners.set(key, (this.owners.get(key) ?? 0) + 1)
+    let released = false
+    return () => {
+      if (released) return
+      released = true
+      this.release(cache)
+    }
+  }
+
   track(proc: EventEmitter, sid: string, file: string, server: string): void {
     let sessions = this.sessions.get(proc)
     if (!sessions) {

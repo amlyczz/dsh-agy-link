@@ -13,7 +13,7 @@
 // so this process can start the real server and stay invisible otherwise.
 // Everything except `tools/list` responses is forwarded byte for byte.
 import { spawn, type ChildProcess } from 'node:child_process'
-import { SANITIZE_TARGET_ENV, sanitizeTools, unwrapServerSpec } from './mcp-sanitize.ts'
+import { SANITIZE_SERVER_ENV, SANITIZE_TARGET_ENV, sanitizeTools, unwrapServerSpec } from './mcp-sanitize.ts'
 
 /** Strip wrapper-only keys before the real server inherits the environment. */
 function childEnv(extra: Record<string, unknown> | undefined): NodeJS.ProcessEnv {
@@ -23,6 +23,7 @@ function childEnv(extra: Record<string, unknown> | undefined): NodeJS.ProcessEnv
     else if (typeof v === 'number' || typeof v === 'boolean') env[k] = String(v)
   }
   delete env[SANITIZE_TARGET_ENV]
+  delete env[SANITIZE_SERVER_ENV]
   // `ELECTRON_RUN_AS_NODE` was set so that OUR launcher (the Electron binary)
   // behaves as Node. A child that happens to be Electron must not inherit it.
   delete env.ELECTRON_RUN_AS_NODE
@@ -82,25 +83,65 @@ child.stderr?.on('data', (chunk: Buffer | string) => {
   }
 })
 
-// Client -> server: byte-for-byte, including notifications.
-process.stdin.on('data', (chunk: Buffer) => {
+const serverName = process.env[SANITIZE_SERVER_ENV]?.trim() || undefined
+const aliasToOriginal = new Map<string, string>()
+
+function writeChild(text: string): void {
   if (child.stdin && !child.stdin.destroyed && child.stdin.writable) {
-    child.stdin.write(chunk)
+    child.stdin.write(text)
+  }
+}
+
+function forwardInbound(line: string): void {
+  const trimmed = line.replace(/\r$/, '')
+  if (trimmed === '' || aliasToOriginal.size === 0) {
+    writeChild(line + '\n')
+    return
+  }
+  try {
+    const msg = JSON.parse(trimmed) as Record<string, unknown>
+    if (msg.method === 'tools/call' && msg.params && typeof msg.params === 'object') {
+      const params = msg.params as Record<string, unknown>
+      const orig = typeof params.name === 'string' ? aliasToOriginal.get(params.name) : undefined
+      if (orig) {
+        writeChild(JSON.stringify({ ...msg, params: { ...params, name: orig } }) + '\n')
+        return
+      }
+    }
+  } catch {
+    // pass non-JSON through untouched
+  }
+  writeChild(line + '\n')
+}
+
+let inboundPending = ''
+process.stdin.on('data', (chunk: Buffer | string) => {
+  inboundPending += typeof chunk === 'string' ? chunk : chunk.toString('utf8')
+  let nl: number
+  while ((nl = inboundPending.indexOf('\n')) >= 0) {
+    const line = inboundPending.slice(0, nl)
+    inboundPending = inboundPending.slice(nl + 1)
+    forwardInbound(line)
   }
 })
-process.stdin.on('end', () => {
+function endChildStdin(): void {
   try {
     child.stdin?.end()
-  } catch {
-    /* ignore */
+  } catch (err) {
+    if (err instanceof Error && err.message === 'EPIPE') return
   }
+}
+
+process.stdin.on('end', () => {
+  if (inboundPending !== '') {
+    const line = inboundPending
+    inboundPending = ''
+    forwardInbound(line)
+  }
+  endChildStdin()
 })
 process.stdin.on('error', () => {
-  try {
-    child.stdin?.end()
-  } catch {
-    /* ignore */
-  }
+  endChildStdin()
 })
 
 let repairedReports = 0
@@ -138,11 +179,13 @@ function forward(line: string): void {
   if (msg.method === undefined && msg.result !== undefined) {
     const result = msg.result
     if (result !== null && typeof result === 'object' && Array.isArray((result as { tools?: unknown }).tools)) {
-      const { tools, repaired } = sanitizeTools((result as { tools: unknown[] }).tools)
+      const { tools, repaired, aliases } = sanitizeTools((result as { tools: unknown[] }).tools, serverName)
+      aliasToOriginal.clear()
+      for (const [alias, orig] of aliases) aliasToOriginal.set(alias, orig)
       if (repaired.length > 0) {
         repairedReports += 1
         log(
-          'repaired ' + String(repaired.length) + ' tool schema(s) for Gemini'
+          'repaired ' + String(repaired.length) + ' tool schema/name(s) for Gemini'
             + (repairedReports === 1 ? ': ' + repaired.slice(0, 12).join(', ') : ''),
         )
         msg.result = { ...(result as Record<string, unknown>), tools }

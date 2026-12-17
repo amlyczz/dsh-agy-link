@@ -115,3 +115,46 @@ test('stopping the schedule ends an in-flight pass between steps and waits for i
   assert.equal(logsSwept, false, 'no further step runs after stop')
   assert.equal(synced, false)
 })
+
+test('async maintenance isolates malformed account dirs and stops before syncEcosystem when stopped during reaping', async (t) => {
+  const dir = tempDir(t)
+  const validAccDir = join(dir, 'acc-valid')
+  const presence = presenceDirOf(validAccDir)
+  mkdirSync(presence, { recursive: true })
+  writeFileSync(join(presence, 'old.lock'), '')
+  age(join(presence, 'old.lock'), PRESENCE_LOCK_MAX_AGE_MS + 60_000)
+
+  let releaseReap = (): void => {}
+  const reapStarted = new Promise<void>((resolve) => { releaseReap = resolve })
+  let unblockReap = (): void => {}
+  const reapBlocked = new Promise<void>((resolve) => { unblockReap = resolve })
+  let synced = false
+
+  const stop = scheduleBootMaintenance(
+    {
+      accounts: () => [{ id: 'bad', dir: 123 as never } as never, { id: 'good', dir: validAccDir } as never],
+      sweepStaging: () => 0,
+      sweepLogs: () => 0,
+      sweepStagingAsync: async () => 0,
+      sweepLogsAsync: async () => 0,
+      reapOrphans: true,
+      reapOrphansAsync: async () => {
+        releaseReap()
+        await reapBlocked
+        return []
+      },
+      syncEcosystem: () => {
+        synced = true
+      },
+      log: () => {},
+    },
+    { initialDelayMs: 1, intervalMs: 60_000 },
+  )
+
+  await reapStarted
+  const stopping = stop()
+  unblockReap()
+  await stopping
+  assert.equal(existsSync(join(presence, 'old.lock')), false, 'malformed sibling account did not abort valid presence sweep')
+  assert.equal(synced, false, 'stop during reaping must not start ecosystem sync')
+})

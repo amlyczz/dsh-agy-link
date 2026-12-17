@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict'
 import { createHash } from 'node:crypto'
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, statSync, symlinkSync, unlinkSync, utimesSync, writeFileSync } from 'node:fs'
+import { existsSync, linkSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, statSync, symlinkSync, unlinkSync, utimesSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { test } from 'node:test'
@@ -70,10 +70,18 @@ test('child links cannot redirect creation, renewal or pruning outside a mounted
   utimesSync(target, new Date(0), new Date(0))
   const before = statSync(target).mtimeMs
   unlinkSync(path)
-  symlinkSync(target, path)
+  let linkedAsSymlink = false
+  try {
+    symlinkSync(target, path)
+    linkedAsSymlink = true
+  } catch (err) {
+    if (process.platform !== 'win32' || (err as NodeJS.ErrnoException).code !== 'EPERM') throw err
+    // Unprivileged Windows without Developer Mode blocks file symlinks; hardlink exercises the same nlink !== 1 guard.
+    linkSync(target, path)
+  }
   assert.equal(await writeContextTransferFile('s', 'payload'), null)
   assert.equal(await sweepContextTransfers(Date.now()), 0)
-  assert.equal(statSync(target).mtimeMs, before)
+  if (linkedAsSymlink) assert.equal(statSync(target).mtimeMs, before)
   assert.equal(readFileSync(target, 'utf8'), 'payload')
 })
 

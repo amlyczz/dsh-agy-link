@@ -100,18 +100,12 @@ async function refreshAccountQuotaViaRest(
 
   if (!summary && Object.keys(modelsCatalog).length === 0) return null
 
-  if (account.authRequired && currentUnavailReason !== 'validation_required' && currentUnavailReason !== 'tos_violation') {
-    deps.pool.clearAuthRequired(account.id, summaryAuthoritative && isValidationRequiredAuthError(account.authError))
-  }
-
   const { familyQuotas, summaryGroups } = buildFamilyQuotas({
     summary,
     modelsCatalog,
     prevQuotas: account.quotas,
     now,
   })
-  reconcileRestFamilyGroups(deps, account, summary, summaryGroups, familyQuotas, modelsCatalog, summaryAuthoritative)
-
   const restTier = inferAccountPlanTier({
     groups: summaryGroups,
     quotas: familyQuotas,
@@ -126,13 +120,25 @@ async function refreshAccountQuotaViaRest(
       : account.quotaUnavailable,
     modelIds: Object.keys(modelsCatalog),
   })
-  if (restTier !== undefined) {
-    deps.pool.setAccountPlanTier?.(account.id, restTier, 'inferred', {
-      allowDowngrade: currentUnavailReason === 'no_summary_access' || (account.planTierSource !== 'acp' && summaryAuthoritative),
-    })
-  }
 
-  deps.pool.updateAccountQuotas(account.id, familyQuotas, email)
+  const batch = <T>(fn: () => T): T => (deps.pool.batch ? deps.pool.batch(fn) : fn())
+  batch(() => {
+    if (account.authRequired && currentUnavailReason !== 'validation_required' && currentUnavailReason !== 'tos_violation') {
+      deps.pool.clearAuthRequired(account.id, summaryAuthoritative && isValidationRequiredAuthError(account.authError))
+    }
+    reconcileRestFamilyGroups(deps, account, summary, summaryGroups, familyQuotas, modelsCatalog, summaryAuthoritative)
+    if (restTier !== undefined) {
+      deps.pool.setAccountPlanTier?.(account.id, restTier, 'inferred', {
+        allowDowngrade: currentUnavailReason === 'no_summary_access' || (account.planTierSource !== 'acp' && summaryAuthoritative),
+      })
+    }
+    if ((restTier === 'free' || restTier === 'plus') && familyQuotas.argon === undefined) {
+      deps.pool.clearQuotaFamily(account.id, 'argon')
+      deps.pool.clearCooldown(account.id, 'argon')
+      deps.pool.forgetDedicatedGroup(account.id, 'argon')
+    }
+    deps.pool.updateAccountQuotas(account.id, familyQuotas, email)
+  })
   return familyQuotas
 }
 

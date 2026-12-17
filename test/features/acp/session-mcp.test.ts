@@ -252,3 +252,36 @@ test('session directory grants are part of reuse even for unchanged MCP servers'
   assert.equal((await proc.openSession({ ...resume, cwd: '/other' })).status, 'resumed')
   assert.equal(opens().filter(r => r.method === 'session/close').length, 2)
 })
+
+test('AcpMcpSessionCaches.hold protects shared cache when a sibling closes mid-openSession (#388)', t => {
+  const dir = mkdtempSync(join(tmpdir(), 'agy-open-hold-'))
+  t.after(() => rmSync(dir, { recursive: true, force: true }))
+  const file = join(dir, 'config', 'mcp_config.json')
+  const serverName = mcpServerKey(40337, 'dsh-session')
+  const cacheDir = join(dir, 'antigravity-cli', 'mcp', serverName)
+  mkdirSync(cacheDir, { recursive: true })
+
+  const caches = new AcpMcpSessionCaches()
+  const proc = new EventEmitter()
+  caches.track(proc, 'sid-a', file, serverName)
+
+  // Session B acquires a hold before awaiting openSession().
+  const releaseHold = caches.hold(file, serverName)
+  proc.emit('session-closed', 'sid-a')
+  assert.equal(existsSync(cacheDir), true, 'shared descriptor cache must survive while B is still opening')
+
+  // B finishes opening and registers via track(), then releases the pre-open hold.
+  caches.track(proc, 'sid-b', file, serverName)
+  releaseHold()
+  assert.equal(existsSync(cacheDir), true, 'tracked session B still owns the cache')
+
+  proc.emit('session-closed', 'sid-b')
+  assert.equal(existsSync(cacheDir), false, 'cache is pruned once the last owner closes')
+
+  // Failed openSession still releases its hold cleanly when no tracked owners remain.
+  mkdirSync(cacheDir, { recursive: true })
+  const failedHold = caches.hold(file, serverName)
+  assert.equal(existsSync(cacheDir), true)
+  failedHold()
+  assert.equal(existsSync(cacheDir), false, 'failed openSession hold releases cleanly')
+})

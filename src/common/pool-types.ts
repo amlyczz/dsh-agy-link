@@ -348,6 +348,7 @@ export function accountHasArgon(
   catalog?: { source?: string; models?: readonly { id: string }[] } | null,
 ): boolean {
   if (!acc) return false
+  if (acc.planTier === 'free' || acc.planTier === 'plus') return false
 
   // 1. Authoritative quota bucket explicitly exists
   if (acc.quotas?.argon !== undefined) return true
@@ -360,8 +361,13 @@ export function accountHasArgon(
   if (acc.quotas?.google?.models?.some((m) => isArgonModel(m.modelId))) return true
   if (isArgonModel(acc.quotas?.google?.description)) return true
 
-  // 4. Authoritative negative only when the Google group reported a PER-MODEL breakdown
+  // 4. Authoritative negative when Google reported a per-model breakdown OR
+  //    explicitly enumerated Gemini 4 / Hydrogen members without Argon.
   if (Array.isArray(acc.quotas?.google?.models)) {
+    return false
+  }
+  const googleDesc = acc.quotas?.google?.description
+  if (typeof googleDesc === 'string' && /gemini\s*4|hydrogen/i.test(googleDesc)) {
     return false
   }
 
@@ -554,25 +560,13 @@ export interface AccountPoolData {
   primaryAccountId?: string
   /** True after deleting the system-HOME primary while other accounts remain. */
   primaryDismissed?: boolean
-  /**
-   * Set once the primary (system-HOME) slot has been seeded. A missing primary
-   * while this is true means the user deleted it on purpose, so boot must NOT
-   * re-create it (first install is the only time the slot is auto-added).
-   */
+  /** Set once primary is seeded so a user-deleted primary is not auto-recreated. */
   primarySeeded?: boolean
   /** Currently active account id per model family for sticky sequential drain */
   activeAccountIds?: Partial<Record<ModelFamily, string>>
   /** Active account id while serving L2 AI Credits overage fallback. */
   activeCreditsAccountId?: string
-  /**
-   * Account of the most recent agy spawn that belonged to the `google` family.
-   *
-   * NOT the account a session is using: selection is per family, so the
-   * console reads `activeAccountIds[family]` (a real per-family pin) and the
-   * conversation header reads `/session-view` (family of the selected model).
-   * Kept for the `google` readouts that predate family scoping and for
-   * last-resort fallbacks.
-   */
+  /** Last agy spawn account for `google`; console reads `activeAccountIds[family]`. */
   lastActiveAccountId?: string
   /** Timestamp of the most recent explicit user account switch/pin (overrides older session stickiness) */
   manualPinAt?: number

@@ -300,6 +300,15 @@ export class ModelCatalog {
     return this.accountCatalogs.has(accountId)
   }
 
+  /** Drop one account's cached catalog (e.g. on plan-tier downgrade) and persist the removal. */
+  invalidateAccount(accountId: string): boolean {
+    if (!accountId) return false
+    const hadCatalog = this.accountCatalogs.delete(accountId)
+    this.accountAttemptAt.delete(accountId)
+    if (hadCatalog) this.persistToDisk()
+    return hadCatalog
+  }
+
   advertisedEfforts(modelId: string): readonly string[] {
     const out = new Set<string>()
     for (const cat of [this.current, ...this.accountCatalogs.values()]) {

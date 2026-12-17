@@ -163,7 +163,7 @@ function renderOAuthAccountCard(params: {
 	const hasOpenAi = accountHasFamilyAccess(acc, 'openai', accountModels?.[acc.id], now);
 	const hasArgon = accountHasArgon(acc, undefined, accountModels?.[acc.id] !== undefined ? { source: 'discovered', models: accountModels[acc.id] } : undefined);
 	const frameFamilies = QUOTA_FAMILIES.filter((fam) =>
-		(fam !== 'argon' || (!argonSharesGoogleGroup(acc) && acc.quotas.argon !== undefined)) &&
+		(fam !== 'argon' || (!argonSharesGoogleGroup(acc) && acc.quotas.argon !== undefined && hasArgon)) &&
 		(fam !== 'anthropic' || hasClaude) &&
 		(fam !== 'openai' || hasOpenAi) &&
 		acc.enabled && !isAuthRequired && !isFamilyCooling(acc, fam, now, lowQuotaCooldown) && activeIds[fam] === acc.id,
@@ -202,7 +202,7 @@ function renderOAuthAccountCard(params: {
 			renderCardWarmupNote(t, accWarmup),
 			renderBankedResetsBar(t, acc, loadingAction, handlers),
 			renderQuotaBar('Gemini', 'google'),
-			(!argonSharesGoogleGroup(acc) && hasArgon) ? renderQuotaBar('Argon', 'argon') : null,
+			(!argonSharesGoogleGroup(acc) && acc.quotas.argon !== undefined && hasArgon) ? renderQuotaBar('Argon', 'argon') : null,
 			canExpand ? h(Button, {
 				variant: 'dashed',
 				style: { color: isExpanded ? 'var(--dsw-alias-state-business-primary, #3b82f6)' : 'var(--agy-text-secondary)', padding: '3px 8px', fontSize: '11px', margin: '4px 0 2px 0', gap: '4px' },

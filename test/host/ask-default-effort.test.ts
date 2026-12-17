@@ -50,6 +50,8 @@ test('agy_ask uses askDefaultEffort only when the call names no level', async (t
     await tool.execute({ prompt: 'x', ...args }, { signal: new AbortController().signal })
     const argv = JSON.parse(readFileSync(logFile, 'utf8').trim().split('\n')[0]!) as string[]
     const at = argv.indexOf('--effort')
+    const modelAt = argv.indexOf('--model')
+    assert.ok(modelAt >= 0 && argv[modelAt + 1], 'outgoing --model must be populated')
     return at < 0 ? null : argv[at + 1]!
   }
 
@@ -57,7 +59,7 @@ test('agy_ask uses askDefaultEffort only when the call names no level', async (t
   assert.equal(await efforts({ askDefaultEffort: 'low' }, { model: 'flash' }), 'low')
   assert.equal(await efforts({ askDefaultEffort: 'low', defaultEffort: 'medium' }, { model: 'flash' }), 'low', 'wins over defaultEffort for agy_ask')
   assert.equal(await efforts({ askDefaultEffort: 'low' }, { model: 'flash', effort: 'high' }), 'high', 'an explicit effort argument wins')
-  assert.equal(await efforts({ askDefaultEffort: 'low' }, { model: 'flash medium' }), 'medium', 'a level in the model word wins')
+  assert.equal(await efforts({ askDefaultEffort: 'low' }, { model: 'gemini medium' }), 'medium', 'a level in the model word wins')
   assert.equal(await efforts({ askDefaultEffort: 'ultra', defaultEffort: 'medium' }, { model: 'flash' }), 'medium', 'a level the model does not offer falls back to defaultEffort')
   assert.equal(await efforts({ askDefaultEffort: 'low' }, { model: 'claude' }), null, 'fixed-effort models get no flag')
 })

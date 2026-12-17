@@ -149,7 +149,7 @@ export function accountKnownFamilies(acc: ManagedAccount): QuotaFamily[] {
       // can never serve again (reported 2026-12-04: a Free-tier card rendered a
       // phantom "Argon · — · 冷却中" row). Treat a family the account cannot
       // serve as unknown instead of cooling.
-      return !argonSharesGoogleGroup(acc) && accountHasArgon(acc)
+      return !argonSharesGoogleGroup(acc) && acc.quotas?.argon !== undefined && accountHasArgon(acc)
     }
     return acc.quotas?.[fam] !== undefined || acc.cooldowns?.[fam] !== undefined
   })
