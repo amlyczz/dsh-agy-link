@@ -1,6 +1,9 @@
+import { AcpSessionHandoffError } from './session-handoff.ts'
 import type { AcpProcess } from './client.ts'
 import type { AcpStdioMcpServer } from './session-ops.ts'
 
+// WeakMap key = child generation, claim object = unique opening/attempt id.
+// A revoked grant still pins its child until settlement hands off background work.
 interface Claim {
   sid?: string
   revoke: () => void
@@ -21,16 +24,29 @@ function track(proc: AcpProcess): SharedState {
   const revoke = (sid?: string) => {
     for (const claim of state.active) if (!sid || sid === claim.sid) claim.revoke()
   }
-  proc.on('session-closing', revoke)
-  proc.on('session-closed', revoke)
-  proc.once('closing', () => revoke())
-  proc.once('exit', () => revoke())
+  proc.on?.('session-closing', revoke)
+  proc.on?.('session-closed', revoke)
+  proc.once?.('closing', () => revoke())
+  proc.once?.('exit', () => revoke())
   shared.set(proc, state)
   return state
 }
 
 export function hasSharedAttempt(proc: AcpProcess): boolean {
   return Boolean(shared.get(proc)?.active.size)
+}
+
+export function pinProcess(proc: AcpProcess, sid?: string, revoke = () => {}) {
+  const state = track(proc)
+  const claim: Claim = { revoke }
+  if (sid) claim.sid = sid
+  state.active.add(claim)
+  return {
+    opened: (id: string) => { claim.sid = id },
+    release() {
+      if (state.active.delete(claim) && !state.active.size) proc.emit?.('routes-idle')
+    },
+  }
 }
 
 export function reachedRouteLimit(proc: AcpProcess, limit = 32): boolean {
@@ -47,7 +63,7 @@ export function configureRouteEnv(env: NodeJS.ProcessEnv, multiplex: boolean, st
   }
 }
 
-/** Pin from acquisition through prompt completion, including session/new and
+/** Pin from acquisition through settlement, including session/new and
  * session/load where isBusy is still false. Authorization can end earlier. */
 export function bindAttemptRoute(
   proc: AcpProcess, multiplex: boolean, servers: readonly AcpStdioMcpServer[] | undefined,
@@ -59,27 +75,30 @@ export function bindAttemptRoute(
     : proc.processRoute
   const state = multiplex ? track(proc) : undefined
   if (state && route) state.seen.add(route)
-  let unbind = route && step && route !== step ? bind?.(route, step) : undefined
+  let unbind: (() => void) | undefined
   const revoke = () => {
     unbind?.()
     unbind = undefined
     signal?.removeEventListener('abort', revoke)
   }
-  const claim: Claim = { revoke }
-  state?.active.add(claim)
+  const pin = pinProcess(proc, undefined, revoke)
+  try {
+    if (route && step && route !== step) unbind = bind?.(route, step)
+  } catch (error) {
+    pin.release()
+    if (!multiplex) throw error
+    throw new AcpSessionHandoffError('ACP bridge lease changed before binding')
+  }
   if (state && signal) {
     if (signal.aborted) revoke()
     else signal.addEventListener('abort', revoke, { once: true })
   }
   return {
-    opened: (sid: string) => { claim.sid = sid },
+    opened: pin.opened,
     revoke,
     release() {
       revoke()
-      if (state?.active.delete(claim) && !state.active.size && state.seen.size) {
-        // Recheck after the settlement handlers have installed background pins.
-        setImmediate(() => { if (proc.isAlive() && !state.active.size) proc.emit('routes-idle') })
-      }
+      pin.release()
     },
   }
 }

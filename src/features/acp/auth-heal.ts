@@ -5,16 +5,30 @@
 // auth error (`auth_required`, `invalid_grant`, "not logged into Antigravity"),
 // the process has latched onto an unauthenticated backend state and must be
 // discarded, refreshed once on disk / Credential Manager, and respawned cleanly.
-import type { ManagedAccount } from '../../common/pool-types.ts'
-import { looksLikeAuthFailure } from '../../common/types.ts'
-import type { AttemptDeps } from '../../provider/attempt.ts'
+import { isGeminiKeyAccountId, type ManagedAccount } from '../../common/pool-types.ts'
+import type { AttemptDeps, AttemptInput } from '../../provider/attempt.ts'
+import { supportsSshIsolation } from '../../runtime/agy/env.ts'
+import { raceAbort } from '../../common/types.ts'
+
+export async function needsSharedSlot(deps: AttemptDeps, input: AttemptInput) {
+  const { account } = input
+  let agyVer = deps.agyVersion?.() ?? null
+  if (process.platform === 'win32' && account?.dir && !account.systemHome && agyVer === null && deps.resolveAgyVersion) {
+    agyVer = await raceAbort(deps.resolveAgyVersion(), input.signal, 'aborted').catch(() => null)
+  }
+  return (
+    !isGeminiKeyAccountId(account?.id)
+    && process.platform === 'win32'
+    && !(account?.dir && !account.systemHome && supportsSshIsolation(agyVer)))
+}
 
 const ACP_AUTH_ERROR_RE =
-  /\bauth_required\b|authentication required|invalid_grant|not logged into antigravity|silent sign-in failed/i
+  /\bauth_required\b|authentication required|invalid_grant|not logged into antigravity/i
 
 /** True when a pre-stream ACP JSON-RPC error indicates unauthenticated or revoked credentials. */
 export function isAcpPreStreamAuthError(message: string): boolean {
-  return looksLikeAuthFailure(message) || ACP_AUTH_ERROR_RE.test(message)
+  const auth = message.split(/\r?\n/).filter(line => !/\bmcp\b/i.test(line)).join('\n')
+  return ACP_AUTH_ERROR_RE.test(auth)
 }
 
 /**

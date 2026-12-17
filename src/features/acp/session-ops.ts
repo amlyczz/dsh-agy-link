@@ -68,6 +68,20 @@ export function mcpConfigFingerprint(servers: readonly AcpStdioMcpServer[] | und
   return createHash('sha256').update(JSON.stringify(normalized)).digest('hex')
 }
 
+/** The server fingerprint intentionally ignores hot route aliases (#378).
+ * Directory grants are frozen at open just like the server catalog. */
+export function sessionFingerprint(opts: { cwd: string; addDirs?: readonly string[]; mcpServers?: readonly AcpStdioMcpServer[] }): string {
+  return createHash('sha256').update(JSON.stringify([
+    mcpConfigFingerprint(opts.mcpServers), opts.cwd, [...new Set(opts.addDirs)].filter(dir => dir !== opts.cwd).sort(),
+  ])).digest('hex')
+}
+
+export interface OpenOptions {
+  cwd: string; resumeId?: string; addDirs?: readonly string[]; model?: string; effort?: string
+  mode?: PermissionMode; systemPromptAppend?: string; signal?: AbortSignal; mcpServers?: readonly AcpStdioMcpServer[]
+  onOpening?: (sid: string, rebuilding: boolean) => void
+}
+
 export interface AcpOpenSessionResult {
   sessionId: string
   status: AcpSessionOpenStatus
@@ -167,7 +181,7 @@ export async function restoreAcpSession(
     }
     if (signal?.aborted) throw new Error('ACP session/load aborted')
     if (replayed === 0 && cachedReadTokens === 0) {
-      void host.closeSession(sid)
+      await host.closeSession(sid)
       return null
     }
     return { sessionId: sid, status: 'loaded' }

@@ -8,7 +8,7 @@ import { defaultConfig } from '../../../src/common/types.ts'
 import { AcpProcess } from '../../../src/features/acp/client.ts'
 import { AcpSessionPool } from '../../../src/features/acp/pool.ts'
 import { runAcpAttempt } from '../../../src/features/acp/run-attempt.ts'
-import { bindAttemptRoute, configureRouteEnv, reachedRouteLimit } from '../../../src/features/acp/session-routes.ts'
+import { bindAttemptRoute, configureRouteEnv, reachedRouteLimit, hasSharedAttempt } from '../../../src/features/acp/session-routes.ts'
 import { acpSessionServer } from '../../../src/host/acp-session-route.ts'
 import { BridgeSteps } from '../../../src/host/bridge-steps.ts'
 import { mcpServerKey, startMcpBridge } from '../../../src/host/mcp-bridge.ts'
@@ -224,3 +224,65 @@ test('eight simultaneous ACP seats use one process and stable descriptors across
     await Promise.all(exits)
   }
 })
+
+for (const fault of ['unproven', 'empty', 'pending', 'abort'] as const) {
+  test('runAcpAttempt isolates ' + fault + ' during a sibling turn and settlement', async t => {
+    const { home, seat, bridge } = await harness(t)
+    const s = seat('S1')('fault')
+    t.after(() => { s.lease.close() })
+    const cfg = { ...defaultConfig(), mcpConfigScope: 'acp' as const, suppressAgyAutoUpdate: false }
+    const peer = new Peer()
+    const controller = new AbortController()
+    const sessions = new Set(['S2'])
+    const closed: string[] = []
+    let pending = false
+    let heldAtSettlement = false
+    const proc = Object.assign(peer, {
+      isBusy: true, active: true, logFilePath: null, advertisedCommands: [],
+      stderrOffset: () => 0, readStderrSince: () => '',
+      hasOpenSession: (id: string) => sessions.has(id),
+      hasPendingPromptFor: (id: string) => id === 'S2' || pending,
+      cancelSession: (id: string) => { assert.equal(id, 'S1'); pending = false },
+      closeSessionConfirmed: async (id: string) => { closed.push(id); return sessions.delete(id) },
+      openSession: async (req: { onOpening: (sid: string) => void }) => {
+        sessions.add('S1')
+        req.onOpening('S1')
+        if (fault === 'unproven') throw new Error('ACP identity unproven: userinfo unavailable')
+        if (fault === 'abort') controller.abort()
+        return { sessionId: 'S1', status: 'created' }
+      },
+      prompt: async (opts: { onUpdate: (u: Record<string, unknown>) => void }) => {
+        if (fault === 'empty') return { stopReason: 'end_turn' }
+        pending = true
+        opts.onUpdate({ sessionUpdate: 'agent_message_chunk', content: { type: 'text', text: 'done' } })
+        return { stopReason: 'end_turn' }
+      },
+    }) as unknown as AcpProcess
+    const pool = new AcpSessionPool({ bin: () => 'agy', cfg: () => cfg, strays: null, createProcess: () => proc })
+    t.after(() => pool.dispose())
+    const deps: AttemptDeps = {
+      acquire: async () => () => {}, runs: new RunRegistry(), store: new SessionStore(join(home, 'sessions.json')),
+      clearInFlightPrompt() {}, registerActiveRun() {}, unregisterActiveRun() {}, isSuperseded: () => false,
+      noteNetworkFailure: () => 1, clearNetworkStreak() {}, dropFailoverBudget() {}, clearRateLimitFailover() {},
+      sharesSingleEgress: () => false, lastAccountSpawnTime: new Map(), minSpawnIntervalMs: 0,
+      bindBridgeRoute: bridge.bindProcessRoute,
+    }
+    const settled = pool.noteAttemptSettled.bind(pool)
+    pool.noteAttemptSettled = (...args) => { heldAtSettlement = hasSharedAttempt(proc); settled(...args) }
+    const rec = await runAcpAttempt(pool, deps, {
+      cfg, bin: 'agy', permissionMode: 'skip', sessionKey: s.id, workspaceRoot: home, isAux: false,
+      account: undefined, prompt: 'check', model: 'gemini-4-neon', activeModel: 'gemini-4-neon', effort: '',
+      addDirs: [], bridgeRoute: s.step, persistBinding: true, binding: undefined, messages: [], newlySentImageIds: [],
+      sessionAccountKey: s.id, family: 'google', signal: controller.signal, agyOnEvent: undefined,
+    }, { releaseOnce() {}, armHandoff: () => null }, [s.server])
+    await rec?.whenSettled()
+    await new Promise<void>(resolve => setImmediate(resolve))
+    if (fault === 'pending') assert.ok(heldAtSettlement)
+    if (fault === 'empty') assert.equal(rec, null)
+    assert.equal((await s.request('/call', s.id)).status, 403)
+    assert.deepEqual(closed, ['S1'])
+    assert.deepEqual([...sessions], ['S2'])
+    assert.equal(peer.closed, false)
+    assert.equal(hasSharedAttempt(proc), false)
+  })
+}

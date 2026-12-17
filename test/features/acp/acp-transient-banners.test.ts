@@ -473,7 +473,7 @@ test('ACP split-chunk 503 banner before output stays gated, falls back to CLI wh
           opts.onUpdate?.({ sessionUpdate: 'agent_message_chunk', content: { type: 'text', text: 'The service is currently unavailable.' } })
           return { stopReason: 'end_turn' }
         }
-        base.close = () => {
+        base.close = base.closeGracefully = async () => {
           emptyProcClosed = true
           ;(base as unknown as { alive: boolean }).alive = false
         }

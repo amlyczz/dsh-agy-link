@@ -44,7 +44,7 @@ export interface AcpPoolOptions {
   /** Recycle an idle shared ACP child after this many distinct bridge descriptors. */
   maxSessionRoutes?: number
   createProcess?: (opts: AcpProcessOptions) => AcpProcess
-  /** Called when a drained process hits its deadline and had to be closed. */
+  /** Warn once when a drain exceeds its budget. Occupied sessions stay alive. */
   onDrainExpired?: (info: AcpDrainExpiredInfo) => void
   /**
    * Called whenever a draining process is closed (finished or expired). The

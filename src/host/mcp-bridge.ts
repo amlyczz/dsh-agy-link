@@ -8,7 +8,7 @@
 import { bridgeAllows, projectBridgeTools, INTERNAL_TOOL_NAMES, toolNameBudget } from '../common/bridge-tools.ts'
 import type { PluginConfig } from '../common/types.ts'
 export { toMcpName } from '../common/bridge-tools.ts'
-import { captureTurn, type BridgeStep } from './bridge-steps.ts'
+import { captureTurn, type BridgeStep, type TurnOwner } from './bridge-steps.ts'
 import { type BridgeExecutePayload } from './bridge-execute-payload.ts'
 import { type BridgeReadyGate } from './bridge-ready.ts'
 export { createBridgeReadyGate, DEFAULT_BRIDGE_READY_TIMEOUT_MS, type BridgeReadyGate } from './bridge-ready.ts'
@@ -80,7 +80,7 @@ export interface McpBridge {
   /** Latest eager/lazy/pruned split reported to the model-facing catalog. */
   toolReport?(): McpToolReport | null
   /** Bind a persistent process route token to the active step route for one turn. */
-  bindProcessRoute(processRoute: string, stepRoute: string): () => void
+  bindProcessRoute(processRoute: string, stepRoute: string, owner?: TurnOwner): () => void
   close(): Promise<void>
 }
 
@@ -260,8 +260,8 @@ export function startMcpBridge(opts: McpBridgeOptions): Promise<McpBridge> {
     }
     for (const target of routeAliases.targetsFor(route)) toolChanges.noteChanged(target)
   }
-  const bindProcessRoute = (alias: string, route: string) => routeAliases.bind(alias, route,
-    alias.startsWith('acp:') ? captureTurn(() => opts.resolveStep?.(route)) : undefined)
+  const bindProcessRoute = (alias: string, route: string, owner?: TurnOwner) => routeAliases.bind(alias, route,
+    alias.startsWith('acp:') ? captureTurn(() => opts.resolveStep?.(route), owner) : undefined)
   const server: Server = createServer((req, res) => {
     void (async () => {
       const parsedUrl = new URL(req.url ?? '/', 'http://127.0.0.1')

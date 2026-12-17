@@ -43,13 +43,17 @@ export interface BridgeStep extends AssemblyStep {
 
 /** A disposed set can temporarily hide the step. Never transfer a grant to
  * another turn, even when the host reuses the account's route token. */
-export function captureTurn(resolve: () => BridgeStep | undefined): () => boolean {
-  const owner = resolve()
+export interface TurnOwner {
+  readonly agent: BridgeStep['agent']
+  readonly turnSignal?: AbortSignal
+  readonly valid?: () => boolean
+}
+export function captureTurn(resolve: () => BridgeStep | undefined, owner: TurnOwner | undefined = resolve()): () => boolean {
   if (!owner) return () => false
   const { agent, turnSignal } = owner
   let valid = true
   return () => {
-    if (!valid || turnSignal?.aborted) return false
+    if (!valid || turnSignal?.aborted || owner.valid?.() === false) return false
     const current = resolve()
     if (current && (current.agent !== agent || (turnSignal && current.turnSignal !== turnSignal))) valid = false
     return valid
@@ -283,7 +287,15 @@ export class BridgeSteps {
       onChange?.(token)
       return token
     }
-    return { bind, hold, close, drain: () => drainPtcQueue(agent, 3_000), resume: () => {
+    // Identity survives a disposed step, but never a new assembly signal or route.
+    const owner = (): TurnOwner => {
+      const route = token
+      if (!route || released) throw new Error('Bridge lease is not bound')
+      return Object.freeze({ agent: assembly.agent, turnSignal: assembly.signal, valid: () =>
+        !assembly.signal.aborted && this.assemblies.get(agent)?.signal === assembly.signal &&
+        this.owners.get(agent)?.token === route && this.active.get(route)?.turnSignal === assembly.signal })
+    }
+    return { bind, hold, close, owner, drain: () => drainPtcQueue(agent, 3_000), resume: () => {
       const owner = this.owners.get(agent)
       if (owner) bind(owner.key)
     } }

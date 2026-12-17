@@ -5,14 +5,14 @@ import { createInterface } from 'node:readline'
 import { test, type TestContext } from 'node:test'
 import { setTimeout as sleep } from 'node:timers/promises'
 import { resolve } from 'node:path'
-import { acpSessionServer } from '../../src/host/acp-session-route.ts'
+import { acpSessionServer, acpTurnOwner, bindAcpTurn, sealAcpTurn } from '../../src/host/acp-session-route.ts'
 import { BridgeSteps, captureTurn, type BridgeStep } from '../../src/host/bridge-steps.ts'
 import { startMcpBridge } from '../../src/host/mcp-bridge.ts'
 
 const names = ['bash', 'update_team_brief', 'send_message', 'list_agents']
 const tools = names.map(name => ({ name, description: name, parameters: { type: 'object' } }))
 
-async function setup(t: TestContext) {
+async function setup(t: TestContext, disposeBeforeBinding = false) {
   const steps = new BridgeSteps()
   const agent = { session: { id: 'replay' } }
   const turn = new AbortController()
@@ -50,10 +50,17 @@ async function setup(t: TestContext) {
   }
   let lease = enter()
   const token = lease.bind('same-account')
-  const server = acpSessionServer(bridge, agent.session.id, steps.resolve(token))!
+  const receipt = sealAcpTurn(bridge, token, lease.owner())
+  if (disposeBeforeBinding) dispose!()
+  const owner = acpTurnOwner(bridge, token, receipt)!
+  assert.equal(acpTurnOwner(bridge, token, { ...receipt }), undefined)
+  assert.equal(acpTurnOwner(bridge, 'foreign-route', receipt), undefined)
+  assert.equal(acpTurnOwner({ ...bridge }, token, receipt), undefined)
+  const server = acpSessionServer(bridge, agent.session.id, owner)!
   const env = Object.fromEntries(server.env.map(e => [e.name, e.value]))
   const route = env.DSH_MCP_ROUTE!
-  const unbind = bridge.bindProcessRoute(route, token)
+  if (disposeBeforeBinding) assert.equal(steps.resolve(token), undefined)
+  const unbind = bindAcpTurn(bridge, owner, token, () => true)(route, token)
   t.after(async () => { unbind(); finish(); lease.close(); turn.abort(); await bridge.close() })
   const resume = (signal = turn.signal, admitted = tools) => {
     lease.hold(held)
@@ -188,5 +195,21 @@ for (const revoke of [false, true]) {
     })
     assert.equal((await s.request('bash')).status, revoke ? 403 : 200)
     assert.deepEqual(s.calls, revoke ? ['bash'] : ['bash', 'bash'])
+  })
+}
+
+for (const outcome of ['resume', 'revoke', 'new-turn'] as const) {
+  test('disposed before both descriptor and bind: ' + outcome, async t => {
+    const s = await setup(t, true)
+    const gap = s.gap()
+    const pending = s.request('bash')
+    await gap
+    if (outcome === 'revoke') s.unbind()
+    else if (outcome === 'new-turn') s.resume(new AbortController().signal)
+    else s.resume()
+    assert.equal((await pending).status, outcome === 'resume' ? 200 : 403)
+    assert.deepEqual(s.calls, outcome === 'resume' ? ['bash'] : [])
+    const listing = await (await s.request()).json() as { reason?: string }
+    assert.equal(listing.reason, outcome === 'resume' ? undefined : 'no-step-binding')
   })
 }

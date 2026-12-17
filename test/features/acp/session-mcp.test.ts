@@ -239,3 +239,16 @@ test('unconfirmed close on MCP config change fails closed instead of serving the
   assert.deepEqual(opens().map(({ method }) => method), ['session/new'],
     'no resume/new may run while the stale-catalog session is unconfirmed-closed')
 })
+
+test('session directory grants are part of reuse even for unchanged MCP servers', async () => {
+  const { proc, opens } = mcpReuseProcess()
+  const cwd = '/workspace'
+  const opts = { cwd, mcpServers: catalogA }
+  const first = await proc.openSession({ ...opts, addDirs: ['/one', '/two'] })
+  const resume = { ...opts, resumeId: first.sessionId }
+  assert.equal((await proc.openSession({ ...resume, addDirs: ['/two', cwd, '/one', '/one'] })).status, 'cached')
+  assert.equal((await proc.openSession({ ...resume, addDirs: ['/two'] })).status, 'resumed')
+  assert.deepEqual(opens().at(-1)?.params.additionalDirectories, ['/two'])
+  assert.equal((await proc.openSession({ ...resume, cwd: '/other' })).status, 'resumed')
+  assert.equal(opens().filter(r => r.method === 'session/close').length, 2)
+})

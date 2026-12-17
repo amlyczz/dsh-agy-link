@@ -64,6 +64,7 @@ export interface AttemptContextInput {
 /** Bridge & agy CLI override flags for one attempt. */
 export interface AttemptBridgeInput {
   bridgeRoute?: string
+  bridgeTurn?: object
   askBridge?: { url: string; token: string } | null
   agent?: string
   agySettings?: string

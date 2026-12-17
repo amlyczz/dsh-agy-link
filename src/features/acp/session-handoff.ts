@@ -346,7 +346,7 @@ export async function releaseOtherSessionHolders<P extends SessionHolderLike>(
     log?: (msg: string) => void
     closeTimeoutMs?: number
     exitTimeoutMs?: number
-    forceTerminate?: (proc: P) => void
+    forceTerminate?: (proc: P) => void | boolean
   } = {},
 ): Promise<number> {
   if (sessionId === '') return 0
@@ -364,7 +364,6 @@ export async function releaseOtherSessionHolders<P extends SessionHolderLike>(
   const exitTimeoutMs = opts.exitTimeoutMs ?? DEFAULT_HANDOFF_EXIT_MS
   for (const proc of holders) {
     if (opts.signal?.aborted) throw new Error(`ACP session ownership handoff for ${sessionId} aborted`)
-    const hadOtherSessions = (proc.sessionCount ?? 1) > 1
     opts.log?.(
       `[acp-pool] releasing session ${sessionId} from pid=${proc.pid ?? '?'} before resuming on pid=${opts.except?.pid ?? 'new'}`,
     )
@@ -386,16 +385,17 @@ export async function releaseOtherSessionHolders<P extends SessionHolderLike>(
     if (opts.signal?.aborted) throw new Error(`ACP session ownership handoff for ${sessionId} aborted`)
     if (confirmed || isProcessExited(proc)) continue
 
+    // No await between observing the live sibling count and the pool's generation check.
     // Already terminating (`!isAlive()`, e.g. prior killTree still escalating): await actual exit.
     if (!proc.isAlive() && typeof proc.waitForExit === 'function') {
       const exited = await proc.waitForExit(exitTimeoutMs, opts.signal)
       if (opts.signal?.aborted) throw new Error(`ACP session ownership handoff for ${sessionId} aborted`)
       if (exited && isProcessExited(proc)) continue
-    } else if (!hadOtherSessions && opts.forceTerminate) {
+    } else if ((proc.sessionCount ?? 1) <= 1 && opts.forceTerminate) {
       opts.log?.(
-        `[acp-pool] pid=${proc.pid ?? '?'} did not confirm close for ${sessionId} within ${timeoutMs}ms — forcibly terminating isolated peer and awaiting exit`,
+        `[acp-pool] pid=${proc.pid ?? '?'} did not confirm close for ${sessionId} within ${timeoutMs}ms — requesting retirement of isolated peer and awaiting exit`,
       )
-      opts.forceTerminate(proc)
+      if (opts.forceTerminate(proc) === false) throw new AcpSessionHandoffError('ACP peer acquired another owner during handoff')
       const exited = typeof proc.waitForExit === 'function'
         ? await proc.waitForExit(exitTimeoutMs, opts.signal)
         : isProcessExited(proc)

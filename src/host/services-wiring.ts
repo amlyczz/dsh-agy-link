@@ -36,7 +36,7 @@ import type { GeminiKeyPoolManager } from './gemini-key-pool.ts'
 import { createBtwServiceForHost, runTranslationStream } from './host-aux-runners.ts'
 import { ImageService, runViaAdapter } from './image.ts'
 import { agyMcpConfigPath, mcpServerKey, type BridgeRegistryState } from './mcp-bridge.ts'
-import { acpSessionServer } from './acp-session-route.ts'
+import { acpSessionServer, acpTurnOwner, bindAcpTurn, sealAcpTurn } from './acp-session-route.ts'
 import type { ModelCatalog } from './models.ts'
 import type { StreamJsonParser } from './parser.ts'
 import type { AccountPoolManager } from './pool.ts'
@@ -210,7 +210,10 @@ export function createAgyAdapterForHost(opts: {
       const bridge = bridgeState.bridge
       if (!bridge) return undefined
       const sessionId = getConfig().mcpConfigScope === 'acp' && options.sessionId ? String(options.sessionId) : undefined
-      return enterHostStep(ctx, bridgeSteps, options, mcpServerKey(bridge.port, sessionId), route => bridge.noteToolsChanged(route))
+      const lease = enterHostStep(ctx, bridgeSteps, options, mcpServerKey(bridge.port, sessionId), route => bridge.noteToolsChanged(route))
+      if (!sessionId || !lease) return lease
+      let route: string
+      return { ...lease, bind: key => (route = lease.bind(key)), sealTurn: () => sealAcpTurn(bridge, route, lease.owner()) }
     },
     waitForBridgeReady: async (signal) => {
       const gate = bridgeState.ready
@@ -250,15 +253,16 @@ export function createAgyAdapterForHost(opts: {
     runAcp: (attemptDeps, attemptInput, slot) => {
       const bridge = bridgeState.bridge
       const route = attemptInput.bridgeRoute
+      const owner = bridge && route ? acpTurnOwner(bridge, route, attemptInput.bridgeTurn) : undefined
       const server = attemptInput.cfg.mcpConfigScope === 'acp' && bridge && route
-        ? acpSessionServer(bridge, attemptInput.sessionKey, bridgeSteps.resolve(route)) : undefined
+        ? acpSessionServer(bridge, attemptInput.sessionKey, owner) : undefined
       return runAcpAttempt(acpPool, {
         ...attemptDeps,
-        ...(server && bridge ? { bindBridgeRoute: bridge.bindProcessRoute } : {}),
+        ...(server && bridge && owner && route ? { bindBridgeRoute: bindAcpTurn(bridge, owner, route, () => bridgeState.bridge === bridge) } : {}),
         onAcpModels: (models, accId) => catalog.ingestAcpModels(models, accId),
         requestApproval: (req) => requestDshApproval(ctx, req),
         ...(server && bridge && route ? { hostOwnsMcpApproval: (name: string) =>
-          bridgeState.bridge === bridge && ownsNativeSubagentApproval(
+          bridgeState.bridge === bridge && !!owner?.valid?.() && ownsNativeSubagentApproval(
             getConfig(), bridgeSteps.resolve(route), attemptInput.sessionKey, server.name, name,
           ),
         } : {}),

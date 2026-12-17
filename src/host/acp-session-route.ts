@@ -1,13 +1,34 @@
 import { createHmac, randomBytes } from 'node:crypto'
 import { acpMcpServer, mcpServerKey, type McpBridge } from './mcp-bridge.ts'
-import type { BridgeStep } from './bridge-steps.ts'
+import type { BridgeStep, TurnOwner } from './bridge-steps.ts'
 
 // The bridge bearer token is visible to stdio clients. Keep a separate derivation
 // key inside the host so a sibling that knows a session name cannot derive its route.
 const secrets = new WeakMap<McpBridge, Buffer>()
 
-export function acpSessionServer(bridge: McpBridge, sessionKey: string, step?: BridgeStep) {
-  if (!step || step.signal.aborted || (sessionKey && step.agent.session.id !== sessionKey)) return
+// Only the host can issue these receipts. Do not carry the old tool set across a wait.
+const turns = new WeakMap<object, { bridge: McpBridge; owner: TurnOwner; route: string }>()
+export function sealAcpTurn(bridge: McpBridge, route: string, owner: TurnOwner): object {
+  const receipt = Object.freeze({})
+  turns.set(receipt, { bridge, owner, route })
+  return receipt
+}
+
+export function acpTurnOwner(bridge: McpBridge, route: string, receipt?: object) {
+  const ticket = receipt && turns.get(receipt)
+  if (ticket?.bridge === bridge && ticket.route === route && ticket.owner.valid?.()) return ticket.owner
+  return undefined
+}
+
+export function bindAcpTurn(bridge: McpBridge, owner: TurnOwner, route: string, live: () => boolean) {
+  return (alias: string, token: string) => {
+    if (!live() || !owner.valid?.() || token !== route) throw new Error('Expired ACP bridge lease')
+    return bridge.bindProcessRoute(alias, token, owner)
+  }
+}
+
+export function acpSessionServer(bridge: McpBridge, sessionKey: string, step?: BridgeStep | TurnOwner) {
+  if (!step || ('signal' in step ? step.signal.aborted : step.turnSignal?.aborted || !step.valid?.()) || (sessionKey && step.agent.session.id !== sessionKey)) return
   let secret = secrets.get(bridge)
   if (!secret) {
     secret = randomBytes(32)

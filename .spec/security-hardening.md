@@ -216,14 +216,16 @@ so they are gated more strictly than the console routes:
 - `/tools` 和 `/call` 都需要同一个有效的 `X-DSH-Route`。宿主从当前模型步骤取得会话、投影后的工具目录和已准入的工具集；会话名或进程 ID 不能替代路由。
   - 两个端点必须共用同一路由：只给 `/call` 路由、`/tools` 不路由，会让**注册在 preset 内的工具**（`present`、`todo_write`、`job_*`、`schedule_*`、`office_*`）在列表里完全消失，即使已加入 `mcpToolAllowlist`——调用能成功、列表却看不见，属于最难排查的一类不一致（issue #150）。
   - 仅当宿主未接入步骤解析器（`resolveStep`）时才回落到 `X-DSH-Session` → agent；已接入却无匹配步骤时目录为空，不回落。回落规则只有一处（`resolveSessionAgent()`）：先按原值查（裸子会话 key 不得改写），查不到且未带 `session-` 前缀时再试一次前缀形式。
-- 启用反向桥的 ACP 会话按路由使用独立的进程。步骤结束后，两端停止接受工具请求，直到宿主为该会话绑定新的有效步骤。
+- 仅在 `mcpConfigScope: acp` 下，同信任域且启动参数兼容的会话可共享进程。全局、工作区及 both 模式保留进程路由。会话独享服务名和稳定别名，进程不继承某个席位的路由。宿主只在当前回合授权有效时接受工具调用。
+- **同机信任边界**。HMAC 阻止通过会话名推导别名。stdio 桥的环境仍含 bearer 和本会话路由。同系统用户且能执行 shell 的主体可能读取其他子进程环境并重放凭据。协议层的跨席拒绝不保证这种场景下的隔离。互不信任的席位需要独立系统用户或沙箱、独立凭据及桥实例。不得将凭据或完整路由写入诊断。
 - `mcpConfigScope: acp` 使用 `dsh-tools-<port>-<12hex>` 作为会话专属服务名，避免同账号的并发会话共享工具描述缓存。工具名压缩、模型路由提示和审批都使用该名称及 64 字符上限。全局和工作区注册沿用 `dsh-tools-<port>`。缺失或无效的服务名头按 12 位会话名预留长度。ACP 会话确认关闭或进程退出后清理该会话的缓存，保留其他使用者仍持有的缓存。桥关闭时清理本端口在注册目录及已用 ACP 账号目录中的缓存，启动时只清扫能够独占绑定对应回环端口的旧缓存。
 - **步骤工具集的跨版本字段名**：`system-prompt/assemble` 在 DSH 0.2.2 给的是 `toolSet`（`ResolvedToolSet`，带 `view(scope)`），0.2.3 改名为 `toolStep`（`ToolStep`，带 `declarations`）。`BridgeSteps.capture()` 必须两种都认，`tools.execute()` 的载荷也要同时带上 `toolSet` 与 `toolStep`（各自版本读自己那个字段）——只认旧字段时 capture 静默不存、步骤永不绑定、agy 进程拿不到 `DSH_MCP_ROUTE`、`/tools` 永远返回空列表（issue #260）。从 `toolStep` 适配出的 `view(scope)` 必须继续拒绝非本 agent 的 scope，不得因为改名而放宽准入边界。测试：`test/host/mcp-bridge-toolstep.test.ts`。
 - **步骤租约跨回放切口必须连续绑定，且「干净接管」不得杀掉在途调用（PR #277 / issue #282）**：`agy_tool` 镜像回放期间 recording 仍存活，租约通过 `hold(rec.whenSettled())` 保持路由，直到 recording settle、回合 abort 或下一步原子接管（先 `active.set(token, step)` 再释放旧租约）。接管时**只有准入工具集真正变化才 abort 旧步骤的 `stop`**——旧 `stop` 同时驱动在途 `/call` 的执行信号，干净接管下 abort 会掐断已开始的 MCP 调用（用户与 HTTP 客户端都没取消）。租约释放分两种：`keepStepAlive`（干净接管，旧 step 的 `stop` 不 abort，仅由 `assembly.signal` 兜底）与普通释放（回合结束/收窄，abort）。
 - **步骤续接先核对声明（issue #282）**：DSH 0.2.2 每个 `preStep` 都传新的 `ResolvedToolSet`，没有声明身份检查的 0.2.3 每步重包 `toolStep`；`capture()` 必须在 toolSet 仍打开时快照 `admittedNames`（排序）并以此比较，否则每个续接步骤都会误吊销租约。支持 `toolStep.declares` 的宿主按声明身份核验。同名替换后旧步骤失效，目录返回 `no-step-binding` 等待新步骤。
+- **首次绑定与回放共用回合身份**。宿主在租约 bind 后、异步排队前签发仅凭对象身份可查的回执，关联桥实例、原路由、agent 和组装信号。描述符及首绑都使用该回执，不能从瞬时工具列表反推身份。回执不携带可执行权限。工具集合暂缺时仅已证实的本回合授权可有界等待，恢复后重核原 grant 和当前声明。无权或撤权时 `/tools` 返回 200 空目录和 `no-step-binding`，`/call` 直接 403，不等待下一次绑定。测试见 `test/host/mcp-bridge-acp-replay.test.ts`。
 - **DSH 0.2.2 的 `toolSet.dispose()` 窗口必须读作瞬态 `no-step-binding`（issue #282）**：`step/end` 会先 dispose toolSet，下一个 `preStep` 才 capture 新集合；这期间 `BridgeSteps.resolve()` 若仍返回旧 step，`/tools` 会给出 `[run_code]` 却没有 `reason: no-step-binding`，`bridge.mjs` 因此跳过 `/tools/wait` 并报 `unknown tool`。`resolve()` 对「无 `toolStep` 且快照非空但 `view(agent)` 为空」的步骤返回 `undefined`，让客户端在 `/tools/wait` 上等重新绑定。锚点：`test/host/mcp-bridge-replay-lease.test.ts`（含在途 `/call` 跨接管完成的端到端用例）。
 - `/tools` 的成功响应始终包含当前 `epoch`。若 stdio 的 `tools/list` 曾观察到 `no-step-binding`，首次绑定后发送 `notifications/tools/list_changed`，即使旧的空目录响应晚于 `/tools/wait` 首次拿到绑定后的 epoch，空响应也会触发一次即时核对。测试：`test/host/mcp-bridge-tools-changed.test.ts`。
-- `/tools`、`/tools/version`、`/tools/wait` 和 `/call` 的等待都使用请求的原始 route。步骤绑定与结束仅唤醒同一路由和关联的 ACP 进程监听者，配置和版本变更才会唤醒全部会话。长轮询总上限为 512，每个 route（含空路由）上限为 8。桥接保留最多 1,024 条路由 epoch，优先淘汰最久未使用且没有活跃等待者的条目。被淘汰路由的下一次请求会看到更新的 epoch，从而重新核对工具列表。
+- `/tools`、`/tools/version`、`/tools/wait` 和 `/call` 的等待都使用请求的原始 route。步骤绑定与结束唤醒该路由及其当前关联的进程和会话别名，别名重绑或撤销立即唤醒该别名的等待者，配置和版本变更才会唤醒全部会话。长轮询总上限为 512，每个 route（含空路由）上限为 8。桥接保留最多 1,024 条路由 epoch，优先淘汰最久未使用且没有活跃等待者的条目。被淘汰路由的下一次请求会看到更新的 epoch，从而重新核对工具列表。
 - 测试见 `test/host/mcp-bridge-registry-and-agent.test.ts` 与 `test/features/acp/acp-pool-idle.test.ts`。
 
 ## `--mode auto`、`--sandbox` 与斜杠命令写入边界
@@ -253,7 +255,7 @@ Windows 的 `explorer.exe /select,<路径>` 对**不存在的路径不报错**�
 
 ## ACP 审批委派与 CloudCode 端点覆盖（2026-12-05）
 
-- **`mcpUseHostToolPolicy`（默认 false）**：仅在 `mcpBridge && mcpConfigScope === 'acp' && mcpBridgeScope === 'host-only'` 时生效；对当前存活且未中止的 step、匹配的 session、以及 `step.toolSet.view(agent)` 中真实声明的 5 个 DSH 原生子代理工具，向 agy 返回一次 `allow_once`，把执行授权交给 DSH executor（其工具守卫、审批策略与沙箱仍是权威）。文件/终端/第三方 MCP 工具仍走原 ACP 审批路径。拒绝会被归因到对应工具卡并保留原始 AGY 错误。
+- **`mcpUseHostToolPolicy`（默认 false）**：仅在 `mcpBridge && mcpConfigScope === 'acp' && mcpBridgeScope === 'host-only'` 时生效；对仍匹配本桥回合回执、当前存活且未中止的 step、匹配的 session、以及 `step.toolSet.view(agent)` 中真实声明的 5 个 DSH 原生子代理工具，向 agy 返回一次 `allow_once`，把执行授权交给 DSH executor（其工具守卫、审批策略与沙箱仍是权威）。文件/终端/第三方 MCP 工具仍走原 ACP 审批路径。拒绝会被归因到对应工具卡并保留原始 AGY 错误。
 - **`cloudCodeUrl`（默认空）**：作为 `CLOUD_CODE_URL` 注入 agy 子进程（模型流量，含 oneshot），用于把请求指向 bili 等兼容端点。空值**不删除**启动环境已有的 `CLOUD_CODE_URL`（那是文档化的透传用法）；quota 探测不注入该变量，避免把配额读取也重定向。`/agy doctor` 会打印生效端点（凭据脱敏）。
 - 锚点：`test/features/acp/host-tool-approval.test.ts`、`test/features/acp/session-mcp.test.ts`、`test/runtime/account-env.test.ts`。
 
