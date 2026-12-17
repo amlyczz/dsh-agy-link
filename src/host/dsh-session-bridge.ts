@@ -297,17 +297,64 @@ export async function requestDshApproval(
   }
 }
 
-/** Collect unique workspace cwds from DSH's active session store. */
-export function collectSessionCwds(sessionsSvc: unknown): string[] {
+interface WorkingDirectoryServiceLike {
+  get?(session: unknown): unknown
+}
+
+function pickWorkingDirectory(value: unknown): string | undefined {
+  if (typeof value === 'string') return value.trim() !== '' ? value : undefined
+  if (value !== null && typeof value === 'object') {
+    const rec = value as { cwd?: unknown; path?: unknown; current?: unknown }
+    for (const v of [rec.cwd, rec.path, rec.current]) {
+      if (typeof v === 'string' && v.trim() !== '') return v
+    }
+  }
+  return undefined
+}
+
+function sessionWorkingDirectory(ctx: unknown, session: unknown): string | undefined {
+  if (ctx === undefined || ctx === null) return undefined
+  const wd = optionalService<WorkingDirectoryServiceLike>(ctx as Context, 'workingDirectory')
+  if (!wd || typeof wd.get !== 'function') return undefined
+  try {
+    return pickWorkingDirectory(wd.get(session))
+  } catch {
+    return undefined
+  }
+}
+
+/** Resolve a session's current workspace cwd: DSH's workingDirectory service
+ * first (worktree sessions switch it without touching session.header.cwd),
+ * then the legacy session.header.cwd fallback. */
+export function sessionWorkingCwd(ctx: unknown, sessionsSvc: unknown, sessionId: string): string | undefined {
+  if (sessionId === '') return undefined
+  let session: unknown
+  try {
+    session = (sessionsSvc as { get?: (id: unknown) => unknown } | undefined)?.get?.(sessionId)
+  } catch {
+    session = undefined
+  }
+  const current = sessionWorkingDirectory(ctx, session ?? sessionId)
+  if (current !== undefined) return current
+  const headerCwd = (session as { header?: { cwd?: unknown } } | undefined)?.header?.cwd
+  return typeof headerCwd === 'string' && headerCwd.trim() !== '' ? headerCwd : undefined
+}
+
+/** Collect unique workspace cwds from DSH's active session store, including
+ * each session's live workingDirectory path when the service is mounted. */
+export function collectSessionCwds(sessionsSvc: unknown, ctx?: unknown): string[] {
   const list: string[] = []
+  const add = (cwd: unknown): void => {
+    if (typeof cwd === 'string' && cwd.trim() !== '' && !list.includes(cwd)) list.push(cwd)
+  }
   try {
     const svc = sessionsSvc as
       | { list?: () => Iterable<{ header?: { cwd?: string } }>; values?: () => Iterable<{ header?: { cwd?: string } }> }
       | undefined
     const source = typeof svc?.list === 'function' ? svc.list() : typeof svc?.values === 'function' ? svc.values() : []
     for (const s of source) {
-      const cwd = s?.header?.cwd
-      if (cwd && !list.includes(cwd)) list.push(cwd)
+      add(s?.header?.cwd)
+      add(sessionWorkingDirectory(ctx, s))
     }
     return list
   } catch {

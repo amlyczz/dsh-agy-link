@@ -18,7 +18,7 @@ import { AuthHelper } from './auth.ts'
 import { BridgeSteps } from './bridge-steps.ts'
 import { createCachedConfigResolver } from './config-cache.ts'
 import { readAccountCredential } from './credential-backup.ts'
-import { collectSessionCwds, readSessionImage, resolveSessionGoal } from './dsh-session-bridge.ts'
+import { collectSessionCwds, readSessionImage, resolveSessionGoal, sessionWorkingCwd } from './dsh-session-bridge.ts'
 import { createEffortUnsupportedStore } from './effort-unsupported-store.ts'
 import { GeminiKeyPoolManager } from './gemini-key-pool.ts'
 import { createCatalogDiscoverFn, readGeminiApiKey } from './gemini-key-store.ts'
@@ -269,10 +269,8 @@ export function createHostServices(ctx: Context, entryConfig: Record<string, unk
   }
 
   const semaphore = new Semaphore(() => getConfig().maxConcurrent)
-  const sessionWorkspace = (sessionId: string): string | undefined => {
-    const sessions = ctx.get('sessions') as { get(id: unknown): { header?: { cwd?: string } } | undefined } | undefined
-    return sessions?.get(sessionId)?.header?.cwd
-  }
+  const sessionWorkspace = (sessionId: string): string | undefined =>
+    sessionWorkingCwd(ctx, sessionsSvc(), sessionId)
   const sessionAuto = new Map<string, boolean>()
   const bridgeSteps = new BridgeSteps()
   const runs = new RunRegistry()
@@ -326,7 +324,7 @@ export function createHostServices(ctx: Context, entryConfig: Record<string, unk
     mediaDir: (): string => { const cfg = getConfig(); return cfg.mediaDir !== '' ? cfg.mediaDir : defaultMediaDir(stateDir()) },
     bridgeState, askBridgeState, bridgeSteps, webServerPort,
     mcpToolReport: () => bridgeState.bridge?.toolReport?.() ?? null,
-    activeCwds: (): string[] => collectSessionCwds(sessionsSvc()),
+    activeCwds: (): string[] => collectSessionCwds(sessionsSvc(), ctx),
     connection: () => safeCtxGet<{ requestRejection(req: { readonly headers: Record<string, string | string[] | undefined> }): 401 | 403 | undefined }>(ctx, 'connection'),
     hostDir: '', setMirrorToolCheck: (fn: (sessionId?: string) => boolean): void => { mirrorToolCheck = fn },
     onConfigWritten: (_key: string, _value: unknown): void => undefined,
