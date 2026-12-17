@@ -22,6 +22,7 @@ import {
   pruneBridgeRegistryTargets,
   pruneStaleBridgeToolStateCaches,
   registerBridgeMcpConfig,
+  retryPendingBridgeRestores,
   sanitizeShimPath,
   startMcpBridge,
   syncStandaloneSchemaDoctor,
@@ -390,6 +391,13 @@ export function mountMcpBridgeController(
     const targets = cfg.enabled ? registryTargets(cfg) : []
     pruneBridgeRegistryTargets(targets, log)
     const want = cfg.mcpBridge && cfg.enabled
+    // A pending restore from an earlier teardown is retried on every sync,
+    // including while the bridge stays disabled/absent or has no registry
+    // targets (registerBridgeMcpConfig, its other retry caller, is skipped
+    // then and prune cannot drop our own live-pid entry).
+    if (bridgeState.bridge === null || (want && targets.length === 0)) {
+      retryPendingBridgeRestores(bridgeState)
+    }
     if (!want && bridgeState.bridge !== null) {
       void teardownBridgeState(bridgeState).then(() => { if (!isDisposed()) applyStandaloneDoctor() })
     } else {

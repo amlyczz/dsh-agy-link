@@ -10,6 +10,7 @@ import { test } from 'node:test'
 import {
   mcpServerKey,
   registerBridgeMcpConfig,
+  retryPendingBridgeRestores,
   syncStandaloneSchemaDoctor,
   teardownBridgeState,
   writeMcpConfig,
@@ -226,4 +227,149 @@ test('standalone schema doctor preserves unreadable config and retries its pendi
   assert.equal(readFileSync(file, 'utf8'), unwrapped, 'no duplicate write after settling')
 
   await teardownBridgeState(state)
+})
+
+// PR #384 review (P1): active standalone-doctor wrappers must be undone when
+// their target leaves the configured scope or the shim disappears, not only
+// when the doctor is disabled outright.
+test('standalone schema doctor unwraps targets that leave scope while still enabled (PR #384 P1)', (t) => {
+  const dir = mkdtempSync(join(tmpdir(), 'agy-384-shrink-'))
+  t.after(() => rmSync(dir, { recursive: true, force: true }))
+  const shim = join(dir, 'mcp-sanitize.mjs')
+  writeFileSync(shim, '// dummy shim\n')
+  const opts = { shimScript: shim, nodeBin: process.execPath, isElectron: false, log: () => undefined }
+  const globalFile = join(dir, 'global', 'mcp_config.json')
+  const workspaceFile = join(dir, 'workspace', '.mcp.json')
+  for (const file of [globalFile, workspaceFile]) {
+    mkdirSync(join(file, '..'), { recursive: true })
+    writeFileSync(file, JSON.stringify({ mcpServers: { godot: { command: 'npx', args: ['-y', 'godot-mcp'] } } }, null, 2) + '\n')
+  }
+  const state: BridgeRegistryState = { bridge: null, restores: [] }
+
+  // scope global|both: both registries wrapped, one active restore each.
+  syncStandaloneSchemaDoctor(state, [globalFile, workspaceFile], { ...opts, enabled: true })
+  assert.equal(JSON.parse(readFileSync(globalFile, 'utf8')).mcpServers.godot.command, process.execPath)
+  assert.equal(state.doctorRestores?.length, 2)
+
+  // scope shrinks to workspace (doctor still enabled): the global registry is
+  // unwrapped instead of pointing at the shim forever; workspace stays wrapped.
+  syncStandaloneSchemaDoctor(state, [workspaceFile], { ...opts, enabled: true })
+  assert.equal(JSON.parse(readFileSync(globalFile, 'utf8')).mcpServers.godot.command, 'npx', 'out-of-scope target unwrapped')
+  assert.equal(JSON.parse(readFileSync(workspaceFile, 'utf8')).mcpServers.godot.command, process.execPath, 'in-scope target stays wrapped')
+  assert.equal(state.doctorRestores?.length, 1, 'only the in-scope restore remains active')
+
+  // Re-adding the target re-wraps it and records a fresh restore.
+  syncStandaloneSchemaDoctor(state, [globalFile, workspaceFile], { ...opts, enabled: true })
+  assert.equal(JSON.parse(readFileSync(globalFile, 'utf8')).mcpServers.godot.command, process.execPath)
+  assert.equal(state.doctorRestores?.length, 2)
+})
+
+test('standalone schema doctor unwraps everything when the shim disappears (PR #384 P1)', (t) => {
+  const dir = mkdtempSync(join(tmpdir(), 'agy-384-shim-'))
+  t.after(() => rmSync(dir, { recursive: true, force: true }))
+  const shim = join(dir, 'mcp-sanitize.mjs')
+  writeFileSync(shim, '// dummy shim\n')
+  const opts = { shimScript: shim, nodeBin: process.execPath, isElectron: false, log: () => undefined }
+  const file = join(dir, 'mcp_config.json')
+  writeFileSync(file, JSON.stringify({ mcpServers: { godot: { command: 'npx', args: ['-y', 'godot-mcp'] } } }, null, 2) + '\n')
+  const state: BridgeRegistryState = { bridge: null, restores: [] }
+
+  syncStandaloneSchemaDoctor(state, [file], { ...opts, enabled: true })
+  assert.equal(JSON.parse(readFileSync(file, 'utf8')).mcpServers.godot.command, process.execPath)
+  assert.equal(state.doctorRestores?.length, 1)
+
+  // Shim deleted (plugin upgrade/removal) while the doctor stays enabled:
+  // the wrapper must come off instead of pointing agy at a missing shim.
+  rmSync(shim)
+  syncStandaloneSchemaDoctor(state, [file], { ...opts, enabled: true })
+  assert.equal(JSON.parse(readFileSync(file, 'utf8')).mcpServers.godot.command, 'npx', 'wrapper undone when shim is gone')
+  assert.equal(state.doctorRestores?.length, 0)
+
+  // Shim back: next sync re-wraps and records a restore again.
+  writeFileSync(shim, '// dummy shim\n')
+  syncStandaloneSchemaDoctor(state, [file], { ...opts, enabled: true })
+  assert.equal(JSON.parse(readFileSync(file, 'utf8')).mcpServers.godot.command, process.execPath)
+  assert.equal(state.doctorRestores?.length, 1)
+})
+
+test('out-of-scope unwrap that fails stays pending and retries on later enabled syncs (PR #384 P1)', (t) => {
+  const dir = mkdtempSync(join(tmpdir(), 'agy-384-shrink-pending-'))
+  t.after(() => rmSync(dir, { recursive: true, force: true }))
+  const shim = join(dir, 'mcp-sanitize.mjs')
+  writeFileSync(shim, '// dummy shim\n')
+  const opts = { shimScript: shim, nodeBin: process.execPath, isElectron: false, log: () => undefined }
+  const file = join(dir, 'mcp_config.json')
+  writeFileSync(file, JSON.stringify({ mcpServers: { godot: { command: 'npx', args: ['-y', 'godot-mcp'] } } }, null, 2) + '\n')
+  const state: BridgeRegistryState = { bridge: null, restores: [] }
+
+  syncStandaloneSchemaDoctor(state, [file], { ...opts, enabled: true })
+  const wrapped = readFileSync(file, 'utf8')
+  assert.equal(state.doctorRestores?.length, 1)
+
+  // Target leaves scope while the file is truncated: unwrap fails, one
+  // pending record is kept (file preserved byte-for-byte).
+  writeFileSync(file, TRUNCATED)
+  syncStandaloneSchemaDoctor(state, [], { ...opts, enabled: true })
+  assert.equal(readFileSync(file, 'utf8'), TRUNCATED)
+  assert.equal(state.doctorRestores?.length, 1, 'failed out-of-scope unwrap stays pending')
+
+  // Recovery: a later enabled sync retries the pending unwrap even though
+  // the target is still out of scope.
+  writeFileSync(file, wrapped)
+  syncStandaloneSchemaDoctor(state, [], { ...opts, enabled: true })
+  assert.equal(JSON.parse(readFileSync(file, 'utf8')).mcpServers.godot.command, 'npx')
+  assert.equal(state.doctorRestores?.length, 0)
+})
+
+// PR #384 review (P2): a pending bridge restore must be retried on the next
+// sync even when the bridge stays disabled/absent — prune cannot remove the
+// stale entry because its DSH_MCP_PID is this live process.
+test('pending bridge restore retries while the bridge is disabled/absent (PR #384 P2)', async (t) => {
+  const dir = mkdtempSync(join(tmpdir(), 'agy-384-disabled-retry-'))
+  t.after(() => rmSync(dir, { recursive: true, force: true }))
+  const file = join(dir, 'mcp_config.json')
+  const original = JSON.stringify({ mcpServers: { godot: { command: 'npx' } } }, null, 2) + '\n'
+  writeFileSync(file, original)
+  const state: BridgeRegistryState = { bridge: fakeBridge(4317), restores: [], log: () => undefined }
+  registerBridgeMcpConfig(state, file, false)
+  const published = readFileSync(file, 'utf8')
+  assert.ok(mcpServerKey(4317) in JSON.parse(published).mcpServers)
+
+  // Bridge disabled; teardown restore fails on the truncated file.
+  writeFileSync(file, TRUNCATED)
+  await teardownBridgeState(state)
+  assert.equal(state.bridge, null)
+  assert.equal(state.restores.length, 1, 'pending restore retained after failed teardown')
+
+  // File recovers; the next sync with the bridge still disabled retries the
+  // pending restore (via the same entry point syncMcpBridge calls) instead
+  // of leaving the stale dsh-tools entry behind forever.
+  writeFileSync(file, published)
+  retryPendingBridgeRestores(state)
+  assert.equal(state.restores.length, 0, 'pending record cleared by disabled-state sync retry')
+  assert.equal(readFileSync(file, 'utf8'), original, 'stale bridge entry removed, foreign config restored')
+})
+
+// PR #384 review (non-blocking): toggling schemaDoctor re-registers the same
+// file; if teardown then fails, only one pending record per file may remain.
+test('schemaDoctor toggle does not duplicate the pending restore for one file (PR #384)', async (t) => {
+  const dir = mkdtempSync(join(tmpdir(), 'agy-384-dedupe-'))
+  t.after(() => rmSync(dir, { recursive: true, force: true }))
+  const file = join(dir, 'mcp_config.json')
+  writeFileSync(file, JSON.stringify({ mcpServers: { godot: { command: 'npx' } } }, null, 2) + '\n')
+  const state: BridgeRegistryState = { bridge: fakeBridge(4318), restores: [], log: () => undefined }
+  registerBridgeMcpConfig(state, file, true)
+  registerBridgeMcpConfig(state, file, false)
+  const published = readFileSync(file, 'utf8')
+
+  writeFileSync(file, TRUNCATED)
+  await teardownBridgeState(state)
+  assert.equal(state.restores.length, 1, 'exactly one pending record per file after a toggle')
+
+  writeFileSync(file, published)
+  await teardownBridgeState(state)
+  assert.equal(state.restores.length, 0)
+  const restored = JSON.parse(readFileSync(file, 'utf8'))
+  assert.ok(!(mcpServerKey(4318) in restored.mcpServers), 'bridge entry removed')
+  assert.equal(restored.mcpServers.godot.command, 'npx', 'foreign server intact')
 })

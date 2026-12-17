@@ -246,6 +246,8 @@ export function mcpRegistryTargets(
 export interface ConfigRestore {
   (): boolean
   readonly file: string
+  /** Registry key this restore removes, when it owns one (bridge restores). */
+  readonly key?: string
   /** False when nothing was written because an existing config was preserved. */
   readonly written: boolean
   /** True after a failed attempt, until a retry settles it. */
@@ -254,7 +256,7 @@ export interface ConfigRestore {
 
 type RestoreLike = () => boolean | void
 
-function makeRestore(file: string, written: boolean, attempt: () => boolean): ConfigRestore {
+function makeRestore(file: string, written: boolean, attempt: () => boolean, key?: string): ConfigRestore {
   let settled = false
   const restore = (() => {
     if (settled) return true
@@ -263,7 +265,7 @@ function makeRestore(file: string, written: boolean, attempt: () => boolean): Co
     if (ok) settled = true
     return ok
   }) as ConfigRestore
-  return Object.assign(restore, { file, written, pending: false })
+  return Object.assign(restore, { file, written, pending: false, ...(key === undefined ? {} : { key }) })
 }
 
 /** A restore for a write that never happened (existing config preserved). */
@@ -287,15 +289,34 @@ export function hasPendingRestoreFor(restores: readonly RestoreLike[], file: str
   )
 }
 
+/**
+ * Collapse duplicate pending records for the same `(file, key)`: toggling
+ * `schemaDoctor` re-registers a file under the same bridge key, so a failed
+ * teardown would otherwise keep two pending records whose retries do the
+ * identical removal. Records for different keys in one file are distinct
+ * removals and are all kept.
+ */
+function dedupePendingRestores(restores: RestoreLike[]): RestoreLike[] {
+  const seen = new Set<string>()
+  return restores.filter((restore) => {
+    const { file, key, pending } = restore as Partial<ConfigRestore>
+    if (pending !== true || file === undefined) return true
+    const id = file + '\0' + (key ?? '')
+    if (seen.has(id)) return false
+    seen.add(id)
+    return true
+  })
+}
+
 /** Attempt every restore; return only the ones still pending. */
 export function attemptRestores(restores: readonly RestoreLike[]): RestoreLike[] {
-  return restores.filter((restore) => {
+  return dedupePendingRestores(restores.filter((restore) => {
     try {
       return restore() === false
     } catch {
       return true
     }
-  })
+  }))
 }
 
 /**
@@ -304,14 +325,14 @@ export function attemptRestores(restores: readonly RestoreLike[]): RestoreLike[]
  * records to keep.
  */
 export function retryPendingRestores(restores: readonly RestoreLike[]): RestoreLike[] {
-  return restores.filter((restore) => {
+  return dedupePendingRestores(restores.filter((restore) => {
     if ((restore as Partial<ConfigRestore>).pending !== true) return true
     try {
       return restore() === false
     } catch {
       return true
     }
-  })
+  }))
 }
 
 export interface StandaloneDoctorState {
@@ -347,7 +368,11 @@ function makeStandaloneRestore(file: string, log?: (message: string) => void): C
 /**
  * Apply or tear down foreign MCP schema-doctor wrappers independently of `mcpBridge`.
  * When disabled or handed an empty target list, previous standalone wrappers are
- * unwrapped via `state.doctorRestores`. An existing-but-unreadable registry is
+ * unwrapped via `state.doctorRestores`. The same undo applies while still
+ * enabled when a wrapped target leaves the configured scope (e.g.
+ * `mcpConfigScope` global|both -> workspace/acp) or the shim disappears: an
+ * active wrapper must never be left pointing third-party servers at a stale
+ * or missing shim (PR #384 review). An existing-but-unreadable registry is
  * preserved with a warning (issue #379), a failed unwrap stays pending (one
  * record per file), and the next sync retries it.
  */
@@ -365,8 +390,21 @@ export function syncStandaloneSchemaDoctor(
     }
     return
   }
-  state.doctorRestores = retryPendingRestores(state.doctorRestores ?? [])
-  if (!existsSync(opts.shimScript)) return
+  const shimPresent = existsSync(opts.shimScript)
+  const inScope = new Set(targets)
+  state.doctorRestores = dedupePendingRestores((state.doctorRestores ?? []).filter((restore) => {
+    const { file, pending } = restore as Partial<ConfigRestore>
+    // Active + in scope + shim present: the wrapper is still wanted, keep it
+    // untouched. Everything else — pending retries, targets that left the
+    // scope, a missing shim — is attempted now and kept only while pending.
+    if (pending !== true && shimPresent && file !== undefined && inScope.has(file)) return true
+    try {
+      return restore() === false
+    } catch {
+      return true
+    }
+  }))
+  if (!shimPresent) return
   for (const file of targets) {
     const read = readJsonConfigFileSync(file)
     if (read.status === 'missing') continue
@@ -465,7 +503,7 @@ export function makeRegistryRestore(input: RegistryRestoreInput): ConfigRestore 
       log?.(`[mcp] could not restore MCP config ${file} (${err instanceof Error ? err.message : String(err)}); keeping a pending restore for retry`)
       return false
     }
-  })
+  }, key)
 }
 
 export interface BridgeRegistryWriteInput {

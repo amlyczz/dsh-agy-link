@@ -498,6 +498,17 @@ export type { ConfigRestore } from './mcp-registry.ts'
 const registeredFilesByBridge = new WeakMap<McpBridge, Map<string, boolean>>()
 
 /**
+ * Retry pending bridge restores from an earlier teardown. Sync paths call
+ * this even when the bridge is disabled/absent (or has no registry targets):
+ * `registerBridgeMcpConfig` is skipped then, and dead-entry prune cannot
+ * remove the stale `dsh-tools-<port>` entry because its `DSH_MCP_PID` is
+ * this still-live process (PR #384 review).
+ */
+export function retryPendingBridgeRestores(state: BridgeRegistryState): void {
+  state.restores = retryPendingRestores(state.restores)
+}
+
+/**
  * Idempotently register the MCP bridge into `file` and record its restore
  * hook on `state.restores` at most once per `(state.bridge, file, schemaDoctor)`.
  * Pending restores from an earlier teardown are retried first; a target whose
@@ -505,9 +516,9 @@ const registeredFilesByBridge = new WeakMap<McpBridge, Map<string, boolean>>()
  * next sync retries it (issue #379).
  */
 export function registerBridgeMcpConfig(state: BridgeRegistryState, file: string, schemaDoctor = true): void {
+  retryPendingBridgeRestores(state)
   const bridge = state.bridge
   if (bridge === null) return
-  state.restores = retryPendingRestores(state.restores)
   if (hasPendingRestoreFor(state.restores, file)) {
     state.log?.(`[mcp] MCP config ${file} still has a pending restore; bridge entry not written, will retry on next sync`)
     return
