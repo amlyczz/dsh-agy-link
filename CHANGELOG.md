@@ -1,5 +1,17 @@
 # Changelog
 
+## 0.6.175 (2026-12-17)
+
+### English
+
+- **Fix(acp): key resident session reuse by normalized MCP config fingerprint (#378, PR #383 thanks @yuxuan-fan).** A cached ACP session is reused only when its normalized MCP server config matches (key/server/env order-insensitive, `args` order-sensitive, excluding the hot-swappable `DSH_MCP_ROUTE`); on mismatch the stale session is confirmed-closed and reopened with the new catalog, and an unconfirmed close fails closed instead of serving stale tools. Only a truncated hash prefix is logged, never config plaintext.
+- **Fix(bridge): surface the Full access approval-preset trap in the bridge diagnostic (PR #385 thanks @yuxuan-fan).** When the subagent relay is fully configured (`mcpBridge` + `mcpUseHostToolPolicy` + `acp` + `host-only`) and subagent tools are present, `bridgeDiagnostic.approvalPresetHint` warns that DSH's Full access preset (`approval: never`) auto-denies approval-requiring bridged calls and points to an approval-enabled preset such as Workspace Write. No security default or approval policy was changed.
+
+### 中文
+
+- **修复(acp)：按规范化 MCP 配置指纹复用常驻会话（#378，PR #383，感谢 @yuxuan-fan）。** 仅当规范化后的 MCP server 配置一致时才复用缓存的 ACP 会话（对 key/server/env 顺序不敏感、`args` 顺序敏感、忽略可热切换的 `DSH_MCP_ROUTE`）；配置变化时先确认关闭旧会话再用新目录重开，关闭无法确认则 fail-closed，绝不继续提供陈旧工具目录。日志仅记录截断哈希，不泄露配置明文。
+- **修复(bridge)：在桥接诊断中提示 Full access 审批预设陷阱（PR #385，感谢 @yuxuan-fan）。** 当 subagent relay 完整配置（`mcpBridge` + `mcpUseHostToolPolicy` + `acp` + `host-only`）且存在 subagent 工具时，`bridgeDiagnostic.approvalPresetHint` 会提示 DSH 的 Full access 预设（`approval: never`）会自动拒绝需要审批的桥接调用，并指向 Workspace Write 等启用审批的预设；未改变任何安全默认值或审批策略。
+
 ## 0.6.174 (2026-12-17)
 
 ### English
