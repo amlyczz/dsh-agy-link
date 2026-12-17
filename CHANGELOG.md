@@ -1,5 +1,15 @@
 # Changelog
 
+## 0.6.176 (2026-12-17)
+
+### English
+
+- **Fix(mcp): preserve unreadable MCP config and retry failed restores (issue #379, PR #384 thanks @yuxuan-fan).** MCP config/ecosystem sync now distinguishes missing files (only `ENOENT` may initialize) from unreadable/truncated/BOM-prefixed files, preserving original bytes with a warning instead of overwriting settings. Failed restores keep one deduplicated pending record per `(file, key)` and retry on later syncs/teardown, including while the bridge is disabled/absent; active schema-doctor wrappers are undone when a target leaves the configured scope or the shim disappears; rejected writes are not marked registered. Spec updated in `.spec/security-hardening.md`.
+
+### 中文
+
+- **修复(mcp)：保留不可读的 MCP 配置并重试失败的恢复（issue #379，PR #384，感谢 @yuxuan-fan）。** MCP 配置与生态同步现在区分“文件不存在”（仅 `ENOENT` 才允许初始化）与“存在但不可读/截断/带 BOM”，后者保留原字节并告警而不是覆盖设置。失败的恢复按 `(file, key)` 去重保留一条待恢复记录，在后续同步/退出时重试，即使 bridge 已禁用/不存在也会重试；目标移出当前 `mcpConfigScope` 或 shim 消失时会撤销活跃的 schema-doctor 包装；写入被拒绝不会误记为已注册。规格已同步到 `.spec/security-hardening.md`。
+
 ## 0.6.175 (2026-12-17)
 
 ### English
