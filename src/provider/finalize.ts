@@ -210,9 +210,15 @@ function writeSuccessBinding(input: FinalizeInput): void {
   const resolvedCwd = input.binding?.cwd || input.cwd
   // Fixed context overhead (agy system prompt + tool schemas) = measured total
   // minus the estimated prompt text; persisted for the next compaction card.
-  const contextOverheadTokens = measuredInputTokens !== undefined && typeof input.prompt === 'string'
+  // Only measure it on a fresh conversation, where the prompt carries
+  // everything sent: on a resumed turn the prompt is just the incremental
+  // message while the measured total includes the whole history, so
+  // re-deriving here records the history itself as overhead and the next
+  // card reports afterTokens > beforeTokens (#373 regression). Resumed turns
+  // keep the value measured when the conversation was fresh.
+  const contextOverheadTokens = previous === undefined && measuredInputTokens !== undefined && typeof input.prompt === 'string'
     ? Math.max(0, measuredInputTokens - estimatePromptTokens(input.prompt))
-    : previous?.lastContextOverheadTokens
+    : previous?.lastContextOverheadTokens ?? input.binding?.lastContextOverheadTokens
   input.store.set(input.sessionAccountKey, {
     conversationId: finalId,
     lastMessageCount: Math.max(watermarkBaseline, input.messages.length),
