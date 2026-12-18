@@ -533,3 +533,26 @@ test('DSH 0.3.0 CSS module hash-prefix markdown classes (_8_ESW_markdown / nPIxm
 	assert.equal(dsh03MultiClass.querySelectorAll('li.agy-asklist-item').length, 2, 'multi-class _markdown must enhance choice cards');
 	assert.equal(trajectoryPayload.querySelectorAll('li.agy-asklist-item').length, 0, 'trajectory markdownPayload must not be misidentified');
 });
+
+test('ask-list option parser supports alphanumeric labels ([A]/[B]/[3a]/[b2]) while ignoring markdown checkboxes ([x]/[X]/[ ])', () => {
+	const { ta } = mountComposerForm();
+	const alphaMd = document.createElement('div');
+	alphaMd.className = '_markdown_alpha';
+	alphaMd.innerHTML = '<ul><li>[A] First plan</li><li>[B] Second plan</li><li>[3a] Hybrid variant</li><li>【C2】 Full-width label</li></ul>';
+
+	const checkboxMd = document.createElement('div');
+	checkboxMd.className = '_markdown_checkbox';
+	checkboxMd.innerHTML = '<ul><li>[x] Completed item</li><li>[X] Checked item</li><li>[ ] Pending item</li></ul>';
+
+	document.body.append(alphaMd, checkboxMd);
+	scanAndEnhanceDecisions();
+
+	const items = alphaMd.querySelectorAll<HTMLElement>('li.agy-asklist-item');
+	assert.equal(items.length, 4, 'alphanumeric bracket labels must enhance as ask-list items');
+	assert.equal(checkboxMd.querySelectorAll('li.agy-asklist-item').length, 0, 'markdown task checkboxes must not be enhanced as ask-lists');
+
+	items[2]!.click();
+	alphaMd.querySelector<HTMLButtonElement>('[data-agy-asklist-fill]')!.click();
+	assert.ok(ta.value.includes('[3a] Hybrid variant'), `expected filled composer text to include [3a] Hybrid variant, got: ${ta.value}`);
+
+});
