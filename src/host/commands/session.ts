@@ -395,7 +395,7 @@ export function handleSession(deps: CommandDeps, ctx: CommandContext): CommandRe
     const lines: string[] = ['**DSH Session & agy Bridge Info**']
     if (sessionId) {
       lines.push(`- **Session ID**: \`${sessionId}\``)
-      const cwd = session?.header?.cwd
+      const cwd = (deps.sessionWorkspace?.(sessionId)) ?? session?.header?.cwd
       if (cwd) lines.push(`- **Workspace CWD**: \`${cwd}\``)
       const bindings = deps.store().all()
       const matches = Object.entries(bindings)

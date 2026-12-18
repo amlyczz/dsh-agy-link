@@ -1,6 +1,8 @@
 // Routing strategy, credential scheduling policy, AI Credits, warmup, and
 // global Gemini Base URL rows grouped inside the Routing & Schedule card.
+import type { GeminiAppPoolPolicy } from '../../common/gemini-app-types.ts';
 import type { AuthMode, GeminiKeySavePayload } from '../../common/routing-types.ts';
+import type { GeminiAppPoolController } from './GeminiAppPanel.ts';
 import type { Translator } from '../hooks/useTranslation.ts';
 import { uiIcon } from '../icons.ts';
 import { h, useEffect, useState } from '../react.ts';
@@ -21,6 +23,7 @@ export interface RoutingScheduleRowsProps {
 	loadingAction: string | null;
 	setCfg: (key: string, value: unknown) => Promise<void>;
 	showToast: (text: string, type?: ToastType) => void;
+	geminiApp?: GeminiAppPoolController;
 	onOpenAddApiKey?: () => void;
 	onSaveGeminiKey: (payload: GeminiKeySavePayload) => Promise<unknown>;
 }
@@ -130,6 +133,52 @@ function renderPolicyAndFallbackRows(p: RoutingScheduleRowsProps): unknown[] {
 	];
 }
 
+function renderGeminiAppScheduleRows(t: Translator, geminiApp?: GeminiAppPoolController): unknown[] {
+	const data = geminiApp?.data;
+	if (!geminiApp || !data || (!data.enabled && (data.pool?.accounts?.length ?? 0) === 0)) {
+		return [];
+	}
+	const accountsCount = data.pool?.accounts?.length ?? 0;
+	return [
+		h(Row, {
+			key: 'gemini-app-channel',
+			left: rowCaption(t('geminiApp.channelHeading'), t('geminiApp.desc')),
+			right: segGroup([
+				h(Button, {
+					variant: data.enabled ? 'segActive' : 'seg',
+					size: 'sm',
+					disabled: geminiApp.busy !== null,
+					onClick: () => void geminiApp.setEnabled(true),
+				}, t('config.on')),
+				h(Button, {
+					variant: !data.enabled ? 'segActive' : 'seg',
+					size: 'sm',
+					disabled: geminiApp.busy !== null,
+					onClick: () => void geminiApp.setEnabled(false),
+				}, t('config.off')),
+			]),
+		}),
+		...(accountsCount > 1 ? [h(Row, {
+			key: 'gemini-app-policy',
+			left: rowCaption(t('config.poolSelectionPolicy'), ''),
+			right: segGroup([
+				h(Button, {
+					variant: (data.pool?.policy ?? 'manual_order') === 'manual_order' ? 'segActive' : 'seg',
+					size: 'sm',
+					disabled: geminiApp.busy !== null,
+					onClick: () => void geminiApp.setPolicy('manual_order' as GeminiAppPoolPolicy),
+				}, t('geminiApp.policyManual')),
+				h(Button, {
+					variant: data.pool?.policy === 'least_recently_used' ? 'segActive' : 'seg',
+					size: 'sm',
+					disabled: geminiApp.busy !== null,
+					onClick: () => void geminiApp.setPolicy('least_recently_used' as GeminiAppPoolPolicy),
+				}, t('geminiApp.policyLru')),
+			]),
+		})] : []),
+	];
+}
+
 export function renderRoutingScheduleRows(p: RoutingScheduleRowsProps): unknown[] {
 	const { t, status, curMode, loadingAction, setCfg, showToast, onOpenAddApiKey, onSaveGeminiKey } = p;
 	const geminiKeys = status.geminiKeyPool?.keys ?? [];
@@ -175,6 +224,7 @@ export function renderRoutingScheduleRows(p: RoutingScheduleRowsProps): unknown[
 				onClick: onOpenAddApiKey,
 			}, uiIcon('plus', 11), ` ${t('geminiKey.addBtn')}`) : null,
 		) : null,
+		...renderGeminiAppScheduleRows(t, p.geminiApp),
 		...(curMode !== 'gemini_api_key' ? [
 			...renderPolicyAndFallbackRows(p),
 			renderBoolConfigRow({

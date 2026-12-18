@@ -19,7 +19,7 @@ import { AGY_MCP_EAGER_TOKEN_BUDGET, AGY_MCP_SAFE_TOKEN_BUDGET, prepareMcpTools,
 import { hostToolSchemas, registryGap, resolveStepSchemas, type BridgeImageReader, type PtcStepSchemas, type PtcToolsServiceView } from './mcp-ptc.ts'
 import { parseMcpEagerTools } from './mcp-toolbox.ts'
 import { executeBridgeToolCall } from './mcp-bridge-dispatch.ts'
-import { agyConfigHome, agyMcpConfigPath, attemptRestores, BRIDGE_SERVER_KEY, fallbackMcpServerKey, hasPendingRestoreFor, matchesBridgeServerKey, mcpRegistryTargets, mcpServerKey, pruneBridgeToolStateCaches, retryPendingRestores, sanitizeShimPath, syncStandaloneSchemaDoctor, writeBridgeRegistryConfig, type ConfigRestore } from './mcp-registry.ts'
+import { agyConfigHome, agyMcpConfigPath, attemptRestores, BRIDGE_SERVER_KEY, fallbackMcpServerKey, hasPendingRestoreFor, matchesBridgeServerKey, mcpRegistryTargets, mcpServerKey, pruneBridgeToolStateCaches, reconcileBridgeRestores, retryPendingRestores, sanitizeShimPath, syncStandaloneSchemaDoctor, writeBridgeRegistryConfig, type ConfigRestore } from './mcp-registry.ts'
 export { agyConfigHome, agyMcpConfigPath, mcpRegistryTargets, mcpServerKey, pruneStaleBridgeToolStateCaches } from './mcp-registry.ts'
 import { pruneBridgeEntries, pruneDeadBridgeEntries } from './mcp-registry-prune.ts'
 import { createProcessRouteAliases, handleToolChangeRoute, ToolChangeHub, waitForToolChange } from './tool-change-hub.ts'
@@ -503,6 +503,18 @@ const registeredFilesByBridge = new WeakMap<McpBridge, Map<string, boolean>>()
  */
 export function retryPendingBridgeRestores(state: BridgeRegistryState): void {
   state.restores = retryPendingRestores(state.restores)
+}
+
+/** Retry pending restores AND undo active registrations whose target left `mcpConfigScope`. */
+export function reconcileBridgeScopeRestores(state: BridgeRegistryState, targets: readonly string[]): void {
+  const bridge = state.bridge
+  const registered = bridge !== null ? registeredFilesByBridge.get(bridge) : undefined
+  const settledOutOfScope: string[] = []
+  state.restores = reconcileBridgeRestores(state.restores, targets, (file) => settledOutOfScope.push(file))
+  if (settledOutOfScope.length > 0 && bridge !== null) {
+    for (const file of settledOutOfScope) registered?.delete(file)
+    pruneBridgeToolStateCaches(settledOutOfScope, bridge.port, state.log)
+  }
 }
 
 /**

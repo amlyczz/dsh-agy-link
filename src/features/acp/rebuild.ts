@@ -29,6 +29,7 @@ export async function rebuildAcpSession(opts: {
   previousSid: string
   onOpening?: (sid: string, rebuilding: boolean) => void
   workspaceRoot: string
+  openedCwd?: string
   mcpServers?: readonly AcpStdioMcpServer[]
 }): Promise<{ sid: string; prompt: string }> {
   const { deps, input, proc, previousSid, workspaceRoot } = opts
@@ -58,7 +59,8 @@ export async function rebuildAcpSession(opts: {
     await restoreDigest(input)
   }
   let sid = previousSid
-  if (input.addDirs.some(dir => !previousDirs.includes(dir))) {
+  const cwdChanged = opts.openedCwd !== undefined && opts.openedCwd !== workspaceRoot
+  if (cwdChanged || input.addDirs.some(dir => !previousDirs.includes(dir))) {
     // Close the abandoned initial session before reopening with expanded addDirs.
     if (proc.closeSessionConfirmed) {
       if (!await proc.closeSessionConfirmed(previousSid)) throw new AcpSessionHandoffError('Rebuild close unconfirmed')

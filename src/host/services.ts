@@ -1,5 +1,6 @@
 // Shared host services for dsh-agy-link.
 import type { Context } from '@deepseek-ai/cordis'
+import { existsSync } from 'node:fs'
 import { join } from 'node:path'
 import { writeFileAtomicSync } from '../common/atomic-write.ts'
 import { dshHome, overridesPath, readOverrides, resolveConfig, stateDir } from '../common/config.ts'
@@ -14,12 +15,14 @@ import { AccountQuotaRefresher } from '../features/quota/freshness.ts'
 import { supportsSshIsolation } from '../runtime/agy/env.ts'
 import { buildAgyEnv, setGeminiApiKeyReader, setGeminiKeyCredentialsReader } from '../runtime/net/account-env.ts'
 import type { AgyAdapter } from './adapter.ts'
+import type { GeminiAppBridge } from '../provider/adapter-contract.ts'
 import { AuthHelper } from './auth.ts'
 import { BridgeSteps } from './bridge-steps.ts'
 import { createCachedConfigResolver } from './config-cache.ts'
 import { readAccountCredential } from './credential-backup.ts'
 import { collectSessionCwds, readSessionImage, resolveSessionGoal, sessionWorkingCwd } from './dsh-session-bridge.ts'
 import { createEffortUnsupportedStore } from './effort-unsupported-store.ts'
+import { GeminiAppHostService } from './gemini-app-service.ts'
 import { GeminiKeyPoolManager } from './gemini-key-pool.ts'
 import { createCatalogDiscoverFn, readGeminiApiKey } from './gemini-key-store.ts'
 import { createForcedPlanGuard } from './host-aux-runners.ts'
@@ -36,7 +39,7 @@ import { PoolAuthFlow } from './pool-auth.ts'
 import { QuotaService } from './quota.ts'
 import { buildCliQuotaDeps } from './quota-cli-deps.ts'
 import { RunRegistry } from './run-registry.ts'
-import { healAgyBinAfterFailedUpdate, isolatedHomeEnv, parseVersion, probeProcess, resolveAgyBin } from './runner.ts'
+import { healAgyBinAfterFailedUpdate, isCmdShim, isolatedHomeEnv, parseVersion, probeProcess, resolveAgyBin } from './runner.ts'
 import { ACP_REPORT_RECORD_TYPE, createSessionRecords } from './session-records.ts'
 import { SessionStore } from './sessions.ts'
 import {
@@ -90,19 +93,27 @@ function createCoreHostHelpers(ctx: Context, entryConfig: Record<string, unknown
     try { ctx.emit('llm/adapters-updated') } catch { /* host optional */ }
   }
   const bin = (): string | null => {
+    // Re-probe if a previously cached binary disappeared (e.g. live agy self-update rename).
+    if (state.binCache !== undefined && state.binCache !== null && !existsSync(state.binCache)) {
+      state.binCache = undefined
+    }
     if (state.binCache === undefined || state.binCache === null) {
-      state.binCache = resolveAgyBin(getConfig())
-      if (state.binCache === null) {
+      const hit = resolveAgyBin(getConfig())
+      if (hit === null || isCmdShim(hit)) {
         // agy's own updater can rename the running exe away and fail to swap
         // the staged build back in (see self-heal.ts). Restore the newest
-        // backup that proves it runs before giving up with AGY_NOT_INSTALLED.
+        // backup that proves it runs before giving up or falling back to a shim.
         const healed = healAgyBinAfterFailedUpdate(getConfig())
         if (healed.bin !== null) {
           log('[agy-bin] restored agy ' + (healed.version ?? 'unknown') + ' from ' + (healed.from ?? '?') +
             ' after an interrupted self-update' +
             (healed.quarantined === null ? '' : ' (quarantined staged update at ' + healed.quarantined + ')'))
           state.binCache = healed.bin
+        } else {
+          state.binCache = hit
         }
+      } else {
+        state.binCache = hit
       }
     }
     return state.binCache
@@ -223,6 +234,17 @@ function wirePoolAndAccountRuntime(opts: {
   }
 }
 
+function makeGeminiAppBridge(get: () => GeminiAppHostService | undefined): () => GeminiAppBridge | undefined {
+  return () => {
+    const ga = get()
+    if (ga === undefined) return undefined
+    return {
+      canServe: (options) => ga.canServeAgyModel(options),
+      stream: (options) => ga.adapter.stream(options as unknown as Parameters<typeof ga.adapter.stream>[0]),
+    }
+  }
+}
+
 export function createHostServices(ctx: Context, entryConfig: Record<string, unknown> = {}) {
   const { log, state, getConfig, notifyPicker, bin, version, status, resolveVersion } = createCoreHostHelpers(ctx, entryConfig, () => {
     core.bridgeState.bridge?.noteToolsChanged()
@@ -290,8 +312,10 @@ export function createHostServices(ctx: Context, entryConfig: Record<string, unk
     hasArmedGoal: (sessionId) => resolveSessionGoal(ctx, sessionId) != null,
   })
   let mirrorToolCheck: ((sessionId?: string) => boolean) | undefined = undefined
+  let geminiAppRef: GeminiAppHostService | undefined
   const adapter = createAgyAdapterForHost({
     ctx, getConfig, bin, version, resolveVersion, log, catalog, store, pool, geminiKeys, routingBus,
+    geminiAppBridge: makeGeminiAppBridge(() => geminiAppRef),
     quota, quotaRefresher, semaphore, runs, acpPool, backgroundWakeup, bridgeState, askBridgeState,
     bridgeSteps, webServerPort, effortUnsupported: () => effortStore.read(), onEffortUnsupported: rememberEffortGuarded,
     sessionWorkspace, consumeForcedPlanMode: forcedPlan.consume, appendAcpNotice,
@@ -299,6 +323,13 @@ export function createHostServices(ctx: Context, entryConfig: Record<string, unk
     onRun: (info) => { state.lastRun = info }, onParser: (p) => { state.lastParser = p },
   })
   adapterRef = adapter
+  const geminiApp = new GeminiAppHostService({
+    resolveWorkdir: (sid) => (sid ? sessionWorkspace(sid) : undefined) ?? getConfig().workspaceRoot ?? process.cwd(),
+    resolveGlobalProxy: () => getConfig().proxyUrl.trim() || detectSystemProxy() || undefined,
+    onChanged: notifyPicker,
+    log,
+  })
+  geminiAppRef = geminiApp
   const aux = createAuxFeatureServices({
     ctx, getConfig, bin, version, resolveVersion, log, pool, geminiKeys, catalog, semaphore, store, adapter,
     effortUnsupported: () => effortStore.read(), rememberEffortUnsupported: rememberEffortGuarded,
@@ -313,13 +344,13 @@ export function createHostServices(ctx: Context, entryConfig: Record<string, unk
     try { writeFileAtomicSync(file, JSON.stringify(current, null, 2)); getConfig.invalidate() } catch (e) { log('failed to persist override: ' + String(e)) }
   }
   return {
-    getConfig, log, notifyPicker, bin, version, resolveVersion, status, store, pool, geminiKeys, routingBus,
+    getConfig, log, notifyPicker, bin, version, resolveVersion, status, store, pool, geminiKeys, geminiApp, routingBus,
     quota, quotaRefresher, warmup, semaphore, catalog, auth, poolAuth, runs, adapter, acpPool, backgroundWakeup,
     ecosystem, imageService: aux.imageService, translation: aux.translation, translationWorkers: aux.translationWorkers,
     btw: aux.btw, setOverride, armForcedPlan: forcedPlan.arm, clearForcedPlan: forcedPlan.clear,
     readSessionImage: (ref: import('./media.ts').MediaRefLike) => readSessionImage(ctx, dshHome(), ref),
     readEffortUnsupported: effortStore.read, rememberEffortUnsupported: rememberEffortGuarded,
-    sessionsSvc, sessionAuto,
+    sessionsSvc, sessionAuto, sessionWorkspace,
     get lastRun() { return state.lastRun }, get lastParser() { return state.lastParser },
     mediaDir: (): string => { const cfg = getConfig(); return cfg.mediaDir !== '' ? cfg.mediaDir : defaultMediaDir(stateDir()) },
     bridgeState, askBridgeState, bridgeSteps, webServerPort,

@@ -3,6 +3,7 @@
 // Moved verbatim out of src/host/adapter.ts so the adapter file stays a thin
 // orchestrator. The adapter re-exports this type, so `import type {
 // AgyAdapterDeps } from '.../adapter.ts'` keeps working for hosts and tests.
+import type { StreamChunk } from '@deepseek-ai/dsh-llm'
 import type { AgyGenerateOptions, BridgeLease } from '../common/protocol.ts'
 import type { BackgroundTurnObserver } from '../common/background-types.ts'
 import type { ManagedAccount } from '../common/pool-types.ts'
@@ -19,7 +20,21 @@ import type { StreamJsonParser } from '../host/parser.ts'
 import type { ImageRefLike } from '../common/media-types.ts'
 import type { AcpSessionNotice, AttemptDeps, AttemptInput, AttemptSlot } from './attempt.ts'
 
+export interface GeminiAppBridge {
+  /** Whether the enabled + selected Gemini App channel can serve this agy-provider turn. */
+  canServe: (options: AgyGenerateOptions) => boolean
+  /** Stream the turn through the Gemini App (Task Mode) peer adapter. */
+  stream: (options: AgyGenerateOptions) => AsyncIterable<StreamChunk>
+}
+
 export interface AgyAdapterDeps {
+  /**
+   * Optional Gemini App (Task Mode) peer-channel bridge. When the channel owns
+   * the Gemini route (`geminiApp.config.active`), `AgyAdapter.stream()`
+   * delegates Gemini-family turns to the desktop adapter instead of spawning
+   * the agy CLI for the same model id.
+   */
+  geminiAppBridge?: () => GeminiAppBridge | undefined
   enterBridgeStep?: (options: AgyGenerateOptions) => BridgeLease | undefined
   /** Wait briefly for an in-flight MCP bridge startup so the first turn stays scoped. */
   waitForBridgeReady?: (signal?: AbortSignal) => Promise<void>

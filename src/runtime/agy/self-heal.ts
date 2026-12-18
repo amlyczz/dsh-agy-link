@@ -17,7 +17,7 @@ import { spawnSync } from 'node:child_process'
 import { chmodSync, copyFileSync, existsSync, readdirSync, renameSync, statSync, unlinkSync } from 'node:fs'
 import { basename, dirname, join } from 'node:path'
 import type { PluginConfig } from '../../common/types.ts'
-import { agyBinCandidates, parseVersion, resolveAgyBin } from './bin.ts'
+import { agyBinCandidates, isCmdShim, parseVersion, resolveAgyBin } from './bin.ts'
 
 const IS_WIN = process.platform === 'win32'
 
@@ -197,6 +197,6 @@ export function healAgyBinAfterFailedUpdate(cfg: PluginConfig, opts: AgyHealOpti
  */
 export function resolveAgyBinOrHeal(cfg: PluginConfig, opts: AgyHealOptions = {}): string | null {
   const hit = resolveAgyBin(cfg)
-  if (hit !== null) return hit
-  return healAgyBinAfterFailedUpdate(cfg, opts).bin
+  if (hit !== null && !isCmdShim(hit)) return hit
+  return healAgyBinAfterFailedUpdate(cfg, opts).bin ?? hit
 }

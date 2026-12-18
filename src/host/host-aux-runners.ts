@@ -138,13 +138,15 @@ function resolveMainTranscriptPath(opts: {
 export function resolveBtwContextSnapshot(opts: {
   cfg: () => PluginConfig
   sessions: () => { get(id: unknown): unknown } | undefined
+  sessionWorkspace?: (sessionId: string) => string | undefined
   activeRun: CommandDeps['activeRun']
   store?: SessionStore
   pool?: AccountPoolManager
   sessionId: string
 }): BtwContextSnapshot {
   const session = opts.sessions()?.get(opts.sessionId) as SessionLike | undefined
-  const cwd = resolveDirectoryChain([session?.header?.cwd, opts.cfg().workspaceRoot]) ?? process.cwd()
+  const liveCwd = opts.sessionId ? opts.sessionWorkspace?.(opts.sessionId) : undefined
+  const cwd = resolveDirectoryChain([liveCwd, session?.header?.cwd, opts.cfg().workspaceRoot]) ?? process.cwd()
   const transcriptPath = resolveMainTranscriptPath({
     sessionId: opts.sessionId,
     activeRun: opts.activeRun,
@@ -170,6 +172,7 @@ export function createBtwServiceForHost(opts: {
   effortUnsupported: () => readonly string[]
   onEffortUnsupported: (model: string) => void
   sessions: () => { get(id: unknown): unknown } | undefined
+  sessionWorkspace?: (sessionId: string) => string | undefined
   activeRun: CommandDeps['activeRun']
   store?: SessionStore
   agyVersion?: () => string | null
@@ -181,6 +184,7 @@ export function createBtwServiceForHost(opts: {
     resolveContext: (sessionId) => resolveBtwContextSnapshot({
       cfg: opts.cfg,
       sessions: opts.sessions,
+      ...(opts.sessionWorkspace ? { sessionWorkspace: opts.sessionWorkspace } : {}),
       activeRun: opts.activeRun,
       ...(opts.store !== undefined ? { store: opts.store } : {}),
       pool: opts.pool,

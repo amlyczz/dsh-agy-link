@@ -175,3 +175,31 @@ test('verifyAgyExecutable rejects a file that is not a runnable build', () => {
     assert.equal(verifyAgyExecutable(join(dir, IS_WIN_TEST ? 'missing.exe' : 'missing')), null)
   })
 })
+
+test('resolveAgyBinOrHeal heals from a verified backup even when a .cmd shim shadows it', () => {
+  withTempDir('agy-heal-shim-', (dir) => {
+    const saved = { HOME: process.env.HOME, USERPROFILE: process.env.USERPROFILE, PATH: process.env.PATH, LOCALAPPDATA: process.env.LOCALAPPDATA, APPDATA: process.env.APPDATA }
+    try {
+      process.env.HOME = dir
+      process.env.USERPROFILE = dir
+      process.env.PATH = dir
+      process.env.LOCALAPPDATA = dir
+      process.env.APPDATA = dir
+      const shim = join(dir, 'agy.cmd')
+      const backup = join(dir, AGY_EXE_NAME + '.100.old')
+      writeFileSync(shim, '@echo off\r\n')
+      writeFileSync(backup, 'good-exe')
+      const found = resolveAgyBinOrHeal(cfgWith({ agyBin: shim }), {
+        dirs: [dir],
+        verify: (path) => (readFileSync(path, 'utf8') === 'good-exe' ? '1.6.1' : null),
+      })
+      assert.equal(found, join(dir, AGY_EXE_NAME))
+      assert.ok(existsSync(join(dir, AGY_EXE_NAME)))
+    } finally {
+      for (const [k, v] of Object.entries(saved)) {
+        if (v === undefined) delete process.env[k]
+        else process.env[k] = v
+      }
+    }
+  })
+})

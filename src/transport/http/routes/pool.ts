@@ -456,6 +456,9 @@ function handlePoolSetActive(services: HostServices, req: unknown, res: unknown)
         const prev = pool.peekActiveAccountId?.(targetFamily) ?? pool.getActiveAccountId(targetFamily)
         const ok = id !== '' && pool.setActiveAccount(id, targetFamily)
         if (ok) {
+          // Gemini-family "当前使用" is exclusive across the OAuth pool and the
+          // Gemini App channel: picking an OAuth account hands Gemini back to agy.
+          if (targetFamily === 'google') services.geminiApp?.clearActive()
           const alreadyNotified = typeof pool.onAccountSwitch === 'function' && id !== prev
           if (!alreadyNotified) {
             notifyPicker()

@@ -273,7 +273,7 @@ function unwrittenRestore(file: string): ConfigRestore {
   return makeRestore(file, false, () => true)
 }
 
-function restoreFileOf(restore: RestoreLike): string | undefined {
+export function restoreFileOf(restore: RestoreLike): string | undefined {
   return (restore as Partial<ConfigRestore>).file
 }
 
@@ -296,7 +296,7 @@ export function hasPendingRestoreFor(restores: readonly RestoreLike[], file: str
  * identical removal. Records for different keys in one file are distinct
  * removals and are all kept.
  */
-function dedupePendingRestores(restores: RestoreLike[]): RestoreLike[] {
+export function dedupePendingRestores(restores: RestoreLike[]): RestoreLike[] {
   const seen = new Set<string>()
   return restores.filter((restore) => {
     const { file, key, pending } = restore as Partial<ConfigRestore>
@@ -320,19 +320,33 @@ export function attemptRestores(restores: readonly RestoreLike[]): RestoreLike[]
 }
 
 /**
- * Retry only restores a previous attempt left pending (next-sync path);
- * active restores for live registrations are kept untouched. Returns the
- * records to keep.
+ * Retry pending restores AND optionally undo active restores whose target file
+ * left `targets`. Returns the records to keep.
  */
-export function retryPendingRestores(restores: readonly RestoreLike[]): RestoreLike[] {
+export function reconcileBridgeRestores(
+  restores: readonly RestoreLike[],
+  targets?: readonly string[],
+  onSettledOutOfScope?: (file: string) => void,
+): RestoreLike[] {
+  const inScope = targets ? new Set(targets) : null
   return dedupePendingRestores(restores.filter((restore) => {
-    if ((restore as Partial<ConfigRestore>).pending !== true) return true
+    const file = restoreFileOf(restore)
+    const isPending = (restore as Partial<ConfigRestore>).pending === true
+    const outOfScope = inScope !== null && file !== undefined && !inScope.has(file)
+    if (!isPending && !outOfScope) return true
     try {
-      return restore() === false
+      const stillPending = restore() === false
+      if (!stillPending && outOfScope) onSettledOutOfScope?.(file)
+      return stillPending
     } catch {
       return true
     }
   }))
+}
+
+/** Retry only restores a previous attempt left pending; active ones stay untouched. */
+export function retryPendingRestores(restores: readonly RestoreLike[]): RestoreLike[] {
+  return reconcileBridgeRestores(restores)
 }
 
 export interface StandaloneDoctorState {

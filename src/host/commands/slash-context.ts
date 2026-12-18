@@ -177,7 +177,8 @@ export function resolveSessionWorkspace(deps: CommandDeps, ctx: CommandContext):
   const sessionId = ctx.invocation?.agent?.id ? String(ctx.invocation.agent.id) : undefined
   const session = (ctx.invocation?.agent?.session as SessionLike | undefined)
     ?? (deps.sessions?.() && sessionId ? (deps.sessions()!.get(sessionId) as SessionLike | undefined) : undefined)
-  return resolveDirectoryChain([deps.cfg().workspaceRoot, session?.header?.cwd])
+  const liveCwd = sessionId ? deps.sessionWorkspace?.(sessionId) : undefined
+  return resolveDirectoryChain([deps.cfg().workspaceRoot, liveCwd, session?.header?.cwd])
 }
 
 export function resolveSessionContext(deps: CommandDeps, ctx: CommandContext): {

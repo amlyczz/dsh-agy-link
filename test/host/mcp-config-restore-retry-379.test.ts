@@ -9,6 +9,7 @@ import { join } from 'node:path'
 import { test } from 'node:test'
 import {
   mcpServerKey,
+  reconcileBridgeScopeRestores,
   registerBridgeMcpConfig,
   retryPendingBridgeRestores,
   syncStandaloneSchemaDoctor,
@@ -372,4 +373,35 @@ test('schemaDoctor toggle does not duplicate the pending restore for one file (P
   const restored = JSON.parse(readFileSync(file, 'utf8'))
   assert.ok(!(mcpServerKey(4318) in restored.mcpServers), 'bridge entry removed')
   assert.equal(restored.mcpServers.godot.command, 'npx', 'foreign server intact')
+})
+
+test('reconcileBridgeScopeRestores removes bridge entries from files that leave mcpConfigScope while running', async (t) => {
+  const dir = mkdtempSync(join(tmpdir(), 'agy-scope-shrink-'))
+  t.after(() => rmSync(dir, { recursive: true, force: true }))
+  const globalFile = join(dir, 'global', 'mcp_config.json')
+  const workspaceFile = join(dir, 'workspace', '.mcp.json')
+  const originalGlobal = JSON.stringify({ mcpServers: { godot: { command: 'npx' } } }, null, 2) + '\n'
+  const originalWs = JSON.stringify({ mcpServers: { blender: { command: 'uvx' } } }, null, 2) + '\n'
+  mkdirSync(join(globalFile, '..'), { recursive: true })
+  mkdirSync(join(workspaceFile, '..'), { recursive: true })
+  writeFileSync(globalFile, originalGlobal)
+  writeFileSync(workspaceFile, originalWs)
+
+  const state: BridgeRegistryState = { bridge: fakeBridge(4319), restores: [], log: () => undefined }
+  registerBridgeMcpConfig(state, globalFile, false)
+  registerBridgeMcpConfig(state, workspaceFile, false)
+  assert.equal(state.restores.length, 2)
+
+  // Shrink scope to workspaceFile only (e.g. both -> workspace).
+  reconcileBridgeScopeRestores(state, [workspaceFile])
+  assert.equal(readFileSync(globalFile, 'utf8'), originalGlobal, 'out-of-scope global config restored immediately')
+  assert.ok(mcpServerKey(4319) in JSON.parse(readFileSync(workspaceFile, 'utf8')).mcpServers, 'in-scope workspace stays registered')
+  assert.equal(state.restores.length, 1)
+
+  // Re-adding globalFile re-registers cleanly.
+  registerBridgeMcpConfig(state, globalFile, false)
+  assert.ok(mcpServerKey(4319) in JSON.parse(readFileSync(globalFile, 'utf8')).mcpServers)
+  assert.equal(state.restores.length, 2)
+
+  await teardownBridgeState(state)
 })

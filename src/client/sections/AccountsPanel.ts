@@ -28,6 +28,7 @@ import { h } from '../react.ts';
 import { S } from '../styles.ts';
 import { uiIcon } from '../icons.ts';
 import { Button } from '../ui/Button.ts';
+import type { ToastType } from '../ui/Toast.ts';
 import type { Translator } from '../hooks/useTranslation.ts';
 import { renderFamilyQuotaBar, renderQuotaUnavailableNote } from './QuotaPanel.ts';
 import {
@@ -41,6 +42,7 @@ import {
 	type AccountsPanelHandlers,
 } from './AccountCardParts.ts';
 import { GeminiKeyCard } from './GeminiKeyCard.ts';
+import { renderGeminiAppGridCards, type GeminiAppPoolController } from './GeminiAppPanel.ts';
 
 export type { AccountsPanelHandlers };
 
@@ -74,6 +76,8 @@ export interface AccountsPanelProps {
 	poolSelectionPolicy?: PoolSelectionPolicy;
 	credentialOrder?: readonly string[];
 	authMode?: AuthMode;
+	geminiApp?: GeminiAppPoolController;
+	onShowToast?: (text: string, type?: ToastType) => void;
 	handlers: AccountsPanelHandlers;
 }
 
@@ -253,6 +257,10 @@ export function AccountsPanel(props: AccountsPanelProps): unknown {
 		delete pinnedIds.google;
 		delete activeIds.google;
 	}
+	const geminiAppOwnsGemini = props.geminiApp?.data?.enabled === true
+		&& props.geminiApp.data.active === true
+		&& (props.geminiApp.data.pool?.accounts?.length ?? 0) > 0;
+	if (geminiAppOwnsGemini) { delete activeIds.google; delete pinnedIds.google; }
 	const hasReadyOAuth = accounts.some((a) => a.enabled && accountAuthState(a) === 'healthy' && !isFamilyCooling(a, 'google', now, props.lowQuotaCooldown !== false));
 	const unifiedTotal = unified.length;
 	const isOAuthInactive = authMode === 'gemini_api_key';
@@ -297,6 +305,13 @@ export function AccountsPanel(props: AccountsPanelProps): unknown {
 			pinnedIds,
 			now,
 		});
+	}),
+	...renderGeminiAppGridCards({
+		t,
+		...(props.geminiApp ? { state: props.geminiApp } : {}),
+		startIndex: unifiedTotal,
+		...(pool?.systemProxy ? { systemProxy: pool.systemProxy } : {}),
+		...(props.onShowToast ? { onShowToast: props.onShowToast } : {}),
 	}));
 }
 

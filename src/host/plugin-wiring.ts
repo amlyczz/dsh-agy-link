@@ -4,6 +4,7 @@ import type { Context } from '@deepseek-ai/cordis'
 import type { PreToolDecision, ToolExecution } from '@deepseek-ai/dsh-tools'
 import { join } from 'node:path'
 import { stateDir } from '../common/config.ts'
+import { GEMINI_APP_PROVIDER_ID } from '../common/gemini-app-types.ts'
 import { AUTH_FAST_REVERIFY_MS } from '../common/pool-types.ts'
 import { PROVIDER_ID } from '../common/types.ts'
 import { agyNotInstalledMessage } from '../provider/call-context.ts'
@@ -21,6 +22,7 @@ import {
   mcpRegistryTargets,
   pruneBridgeRegistryTargets,
   pruneStaleBridgeToolStateCaches,
+  reconcileBridgeScopeRestores,
   registerBridgeMcpConfig,
   retryPendingBridgeRestores,
   sanitizeShimPath,
@@ -395,8 +397,10 @@ export function mountMcpBridgeController(
     // including while the bridge stays disabled/absent or has no registry
     // targets (registerBridgeMcpConfig, its other retry caller, is skipped
     // then and prune cannot drop our own live-pid entry).
-    if (bridgeState.bridge === null || (want && targets.length === 0)) {
+    if (bridgeState.bridge === null) {
       retryPendingBridgeRestores(bridgeState)
+    } else if (want) {
+      reconcileBridgeScopeRestores(bridgeState, targets)
     }
     if (!want && bridgeState.bridge !== null) {
       void teardownBridgeState(bridgeState).then(() => { if (!isDisposed()) applyStandaloneDoctor() })
@@ -413,28 +417,56 @@ export function mountMcpBridgeController(
   return { syncMcpBridge, askBridge }
 }
 
-export function createAdapterSync(ctx: Context, services: HostServices): () => void {
-  const { getConfig, log, adapter } = services
-  let adapterHandle: { replace?: (providers: string[]) => void; dispose?: () => void } | null = null
-  return () => {
-    if (getConfig().enabled) {
-      if (adapterHandle === null) {
-        try {
-          adapterHandle = (ctx.llm.registerAdapter([PROVIDER_ID], adapter) as unknown as typeof adapterHandle) ?? {}
-          log('registered provider route: ' + PROVIDER_ID)
-        } catch (e) {
-          log('adapter registration failed: ' + String(e))
-        }
-      } else if (typeof adapterHandle.replace === 'function') {
-        adapterHandle.replace([PROVIDER_ID])
-      }
-    } else if (adapterHandle !== null) {
-      if (typeof adapterHandle.replace === 'function') {
-        adapterHandle.replace([])
-      } else if (typeof adapterHandle.dispose === 'function') {
-        adapterHandle.dispose()
-        adapterHandle = null
+type AdapterHandle = { replace?: (providers: string[]) => void; dispose?: () => void } | null
+
+function syncSingleAdapter(
+  ctx: Context,
+  log: (msg: string, level?: 'info' | 'warn') => void,
+  providerId: string,
+  adapter: unknown,
+  enabled: boolean,
+  current: AdapterHandle,
+): AdapterHandle {
+  if (enabled) {
+    if (current === null) {
+      try {
+        const next = (ctx.llm.registerAdapter([providerId], adapter as never) as unknown as AdapterHandle) ?? {}
+        log('registered provider route: ' + providerId)
+        return next
+      } catch (e) {
+        log(`adapter registration failed (${providerId}): ${String(e)}`)
+        return null
       }
     }
+    if (typeof current.replace === 'function') current.replace([providerId])
+    return current
+  }
+  if (current !== null) {
+    if (typeof current.replace === 'function') {
+      current.replace([])
+      return current
+    }
+    if (typeof current.dispose === 'function') {
+      current.dispose()
+      return null
+    }
+  }
+  return current
+}
+
+export function createAdapterSync(ctx: Context, services: HostServices): () => void {
+  const { getConfig, log, adapter, geminiApp } = services
+  let agyHandle: AdapterHandle = null
+  let geminiAppHandle: AdapterHandle = null
+  return () => {
+    agyHandle = syncSingleAdapter(ctx, log, PROVIDER_ID, adapter, getConfig().enabled, agyHandle)
+    geminiAppHandle = syncSingleAdapter(
+      ctx,
+      log,
+      GEMINI_APP_PROVIDER_ID,
+      geminiApp.adapter,
+      geminiApp.getConfig().enabled,
+      geminiAppHandle,
+    )
   }
 }

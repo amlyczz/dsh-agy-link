@@ -20,6 +20,7 @@ import { Spinner } from '../ui/Spinner.ts';
 import { Toast, type ToastNotice, type ToastType } from '../ui/Toast.ts';
 import type { GeminiKeySavePayload } from '../../common/routing-types.ts';
 import { renderConsoleTabContent, type ConsoleTabId } from './ConsoleTabs.ts';
+import { AddGeminiAppForm, useGeminiAppPool, type AddGeminiAppAccountPayload, type GeminiAppPoolController } from './GeminiAppPanel.ts';
 import { AddGeminiKeyForm } from './GeminiKeyCard.ts';
 import { IMAGE_CLI_SAMPLE } from './ImageSettingsRows.ts';
 
@@ -101,7 +102,7 @@ export function createSettingsSection(
 		const [expandedModels, setExpandedModels] = useState<Record<string, boolean>>({});
 		const [optimisticActiveByFamily, setOptimisticActiveByFamily] = useState<Partial<Record<QuotaFamily, string>>>({});
 		const [activeTab, setActiveTabState] = useState<ConsoleTabId>(() => rememberedConsoleTab);
-		const [addTab, setAddTab] = useState<'browser' | 'token' | 'api_key'>('browser');
+		const [addTab, setAddTab] = useState<'browser' | 'token' | 'api_key' | 'gemini_app'>('browser');
 
 		const selectTab = (tab: ConsoleTabId): void => {
 			rememberedConsoleTab = tab;
@@ -131,9 +132,11 @@ export function createSettingsSection(
 
 		const auth = useAuthFlow({ status, refresh, showToast, setLoadingAction, t });
 		const config = useConfig({ status, refresh, showToast, setLoadingAction, t });
+		const geminiApp = useGeminiAppPool(showToast);
 		const accountActions = useAccounts({
 			status, refresh, showToast, setLoadingAction, t,
 			proxyInputs, setEditingProxyId, aliasInputs, setEditingAliasId, setOptimisticActiveByFamily,
+			onActiveChanged: () => geminiApp.refresh(),
 		});
 
 		const copyImageCommand = (): void => {
@@ -174,7 +177,7 @@ export function createSettingsSection(
 				hiddenModelSet,
 				selectedModelSet,
 				loadingAction, effortLabels: effortLabels(t),
-				addAccountSection: renderAddAccountSection(t, auth, pool, loadingAction, addTab, setAddTab, accountActions.saveGeminiKey),
+				addAccountSection: renderAddAccountSection(t, auth, pool, loadingAction, addTab, setAddTab, accountActions.saveGeminiKey, geminiApp, showToast),
 				proxyInputs, setProxyInputs, editingProxyId, setEditingProxyId,
 				aliasInputs, setAliasInputs, editingAliasId, setEditingAliasId,
 				expandedModels, toggleExpand, optimisticActiveByFamily,
@@ -185,6 +188,7 @@ export function createSettingsSection(
 				addingAccount: auth.addingAccount,
 				isWarmupAllBusy,
 				isRefreshAllBusy,
+				geminiApp,
 				onAddAccount: () => { selectTab('accounts'); setAddTab('browser'); auth.setImportMode(false); auth.setAddingAccount(true); },
 				onAddApiKey: () => { selectTab('accounts'); setAddTab('api_key'); auth.setAddingAccount(true); },
 				onWarmupAll: () => void accountActions.warmupAccount(),
@@ -348,18 +352,23 @@ function renderAddAccountSection(
 	auth: ReturnType<typeof useAuthFlow>,
 	pool: AccountPoolData | undefined,
 	loadingAction: string | null,
-	addTab: 'browser' | 'token' | 'api_key',
-	setAddTab: (tab: 'browser' | 'token' | 'api_key') => void,
+	addTab: 'browser' | 'token' | 'api_key' | 'gemini_app',
+	setAddTab: (tab: 'browser' | 'token' | 'api_key' | 'gemini_app') => void,
 	saveGeminiKey: (payload: GeminiKeySavePayload) => Promise<boolean>,
+	geminiApp: GeminiAppPoolController,
+	showToast: (text: string, type?: ToastType) => void,
 ): unknown {
 	const { addingAccount, flowActive } = auth;
 	if (!addingAccount) return null;
 	const activeAddTab = flowActive ? 'browser' : addTab;
+	const heading = activeAddTab === 'api_key'
+		? t('geminiKey.addBtn')
+		: (activeAddTab === 'gemini_app' ? t('geminiApp.addBtn') : t('account.add'));
 	return h('div', { style: S.authModal, role: 'group', 'aria-label': t('account.addCredential') },
 		h('div', { style: { display: 'flex', alignItems: 'center', justifyContent: 'space-between', marginBottom: '12px', flexWrap: 'wrap', gap: '8px' } },
 			h('div', { style: { fontWeight: 700, fontSize: '13.5px', display: 'flex', alignItems: 'center', gap: '6px', color: 'var(--agy-text-primary)' } },
 				uiIcon('plus', 13, 'var(--agy-bg-btn-primary)'),
-				activeAddTab === 'api_key' ? t('geminiKey.addBtn') : t('account.add'),
+				heading,
 			),
 			!flowActive ? h('div', { style: { display: 'flex', gap: '4px', flexWrap: 'wrap' } },
 				h(Button, {
@@ -380,6 +389,12 @@ function renderAddAccountSection(
 					style: { height: '22px', fontSize: '11px', padding: '1px 8px' },
 					onClick: () => { setAddTab('api_key'); },
 				}, t('auth.apiKeyTab')),
+				h(Button, {
+					variant: activeAddTab === 'gemini_app' ? 'primary' : 'default',
+					size: 'sm', className: 'agy-btn',
+					style: { height: '22px', fontSize: '11px', padding: '1px 8px' },
+					onClick: () => { setAddTab('gemini_app'); },
+				}, t('auth.geminiAppTab')),
 			) : null,
 		),
 		!flowActive
@@ -390,9 +405,32 @@ function renderAddAccountSection(
 					onSave: saveGeminiKey,
 					onCancel: () => { setAddTab('browser'); auth.setAddingAccount(false); },
 				})
-				: (activeAddTab === 'token' || auth.importMode)
-					? renderTokenImportForm(t, auth, pool, loadingAction)
-					: renderBrowserOAuthForm(t, auth, pool, loadingAction))
+				: activeAddTab === 'gemini_app'
+					? h(AddGeminiAppForm, {
+						t,
+						...(geminiApp.data?.defaultDriverKind ? { defaultDriverKind: geminiApp.data.defaultDriverKind } : {}),
+						...(pool?.systemProxy ?? geminiApp.data?.systemProxy
+							? { systemProxy: pool?.systemProxy ?? geminiApp.data?.systemProxy }
+							: {}),
+						...(geminiApp.data?.detectedEmail ? { detectedEmail: geminiApp.data.detectedEmail } : {}),
+						...(geminiApp.data?.capabilities !== undefined ? { capabilities: geminiApp.data.capabilities } : {}),
+						onRefreshProbe: () => geminiApp.refresh(true),
+						busy: geminiApp.busy === 'add' || geminiApp.busy === 'probe',
+						onSave: async (payload: AddGeminiAppAccountPayload) => {
+							const ok = await geminiApp.addAccount(payload);
+							if (ok) {
+								if (geminiApp.data?.enabled !== true) {
+									await geminiApp.setEnabled(true);
+								}
+								showToast(t('geminiApp.added'), 'success');
+							}
+							return ok;
+						},
+						onCancel: () => { setAddTab('browser'); auth.setAddingAccount(false); },
+					})
+					: (activeAddTab === 'token' || auth.importMode)
+						? renderTokenImportForm(t, auth, pool, loadingAction)
+						: renderBrowserOAuthForm(t, auth, pool, loadingAction))
 			: renderWaitingCodeForm(t, auth, loadingAction),
 	);
 }

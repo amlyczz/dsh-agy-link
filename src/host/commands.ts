@@ -58,6 +58,7 @@ export function buildAgyCommandDeps(opts: {
     setOverride,
     notifyPicker,
     sessions: () => sessionsSvc(),
+    sessionWorkspace: services.sessionWorkspace,
     goals,
     agents,
     runDoctor: async () => writeDoctorReport({

@@ -535,3 +535,33 @@ test('collectPlanTierEvidence freshness: fresh google suppresses stale anthropic
     'free',
   )
 })
+
+test('collectPlanTierEvidence preserves live dedicated argon bucket even when google description omits argon', () => {
+  const liveSplit: Partial<Record<ModelFamily, FamilyQuotaInfo>> = {
+    google: {
+      weeklyFraction: 0.9,
+      description: 'Models within this group: Gemini 4 Neon, Gemini 4 Carbon, Gemini 4 Hydrogen',
+      updatedAt: 2_000_000,
+    },
+    argon: {
+      weeklyFraction: 0.8,
+      updatedAt: 2_000_000,
+    },
+  }
+  assert.equal(collectPlanTierEvidence({ quotas: liveSplit }).argonDedicated, true)
+  assert.equal(inferAccountPlanTier({ quotas: liveSplit }), 'pro')
+
+  const staleAfterDowngrade: Partial<Record<ModelFamily, FamilyQuotaInfo>> = {
+    google: {
+      weeklyFraction: 0.99,
+      description: 'Models within this group: Gemini 4 Hydrogen',
+      updatedAt: 2_000_000,
+    },
+    argon: {
+      weeklyFraction: 0.8,
+      updatedAt: 1_000_000,
+    },
+  }
+  assert.equal(collectPlanTierEvidence({ quotas: staleAfterDowngrade, dedicatedGroups: ['argon'] }).argonDedicated, false)
+  assert.equal(inferAccountPlanTier({ quotas: staleAfterDowngrade, dedicatedGroups: ['argon'] }), 'free')
+})

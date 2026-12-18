@@ -29,7 +29,9 @@ import { renderBtwRow } from './BtwSettingsRows.ts';
 import { renderPoolWideCatalogRow } from './CatalogRows.ts';
 import { ConversationsStorageRow } from './ConversationsStorageRow.ts';
 import { EcosystemPanel } from './EcosystemPanel.ts';
+import { type GeminiAppPoolController } from './GeminiAppPanel.ts';
 import { renderImageRow } from './ImageSettingsRows.ts';
+import { GEMINI_APP_MODEL_LINEUP } from '../../common/gemini-app-models.ts';
 import { ModelsPanel } from './ModelsPanel.ts';
 import { renderOrchestratorRows } from './OrchestratorSettingsRows.ts';
 import { renderRoutingScheduleRows } from './RoutingPolicyRows.ts';
@@ -83,6 +85,7 @@ export interface ConsoleTabsProps {
 	onAddApiKey?: () => void;
 	onWarmupAll?: () => void;
 	onRefreshAll?: () => void;
+	geminiApp?: GeminiAppPoolController;
 }
 
 function sectionCard(key: string, title: string, children: unknown[], rightHead?: unknown): unknown {
@@ -221,7 +224,8 @@ function renderAccountsTab(p: ConsoleTabsProps): unknown {
 	const activeGeminiKeyId = status.geminiKeyPool?.activeKeyId ?? status.geminiKeyPool?.resolvedActiveKeyId;
 	const pinnedGeminiKeyId = status.geminiKeyPool?.activeKeyId;
 	const geminiKeyManualPinAt = status.geminiKeyPool?.manualPinAt;
-	const totalCredentials = accounts.length + geminiKeys.length;
+	const geminiAppCount = p.geminiApp?.data?.pool?.accounts?.length ?? 0;
+	const totalCredentials = accounts.length + geminiKeys.length + geminiAppCount;
 
 	return h('div', { style: { display: 'flex', flexDirection: 'column', gap: '10px' } },
 		renderAccountsToolbar(p),
@@ -249,6 +253,8 @@ function renderAccountsTab(p: ConsoleTabsProps): unknown {
 			...(status.poolSelectionPolicy !== undefined ? { poolSelectionPolicy: status.poolSelectionPolicy } : {}),
 			...(status.credentialOrder !== undefined ? { credentialOrder: status.credentialOrder } : {}),
 			authMode: curMode,
+			...(p.geminiApp ? { geminiApp: p.geminiApp } : {}),
+			onShowToast: p.showToast,
 			handlers: p.accountHandlers,
 		}),
 		sectionCard('pool-schedule', t('section.poolSchedule'), renderRoutingScheduleRows({
@@ -258,6 +264,7 @@ function renderAccountsTab(p: ConsoleTabsProps): unknown {
 			loadingAction,
 			setCfg,
 			showToast: p.showToast,
+			...(p.geminiApp ? { geminiApp: p.geminiApp } : {}),
 			...(p.onAddApiKey ? { onOpenAddApiKey: p.onAddApiKey } : {}),
 			onSaveGeminiKey: (payload) => (p.accountHandlers.saveGeminiKey ? p.accountHandlers.saveGeminiKey(payload) : Promise.resolve(false)),
 		})),
@@ -415,11 +422,28 @@ function renderRuntimeTab(p: ConsoleTabsProps): unknown {
 	);
 }
 
+/**
+ * The model universe this console lists: agy's catalog plus, while the Gemini
+ * App channel is on, the desktop models it can serve. Both read the same ids
+ * (`src/common/gemini-app-models.ts`), so one chip, one tick, one deny-list
+ * entry governs both providers — no second model list to keep in sync.
+ */
+export function resolveConsoleCatalogModels(p: ConsoleTabsProps): ReadonlyArray<CatalogModelView> {
+	const base: readonly CatalogModelView[] = p.catalogModels;
+	if (p.geminiApp?.data?.enabled !== true) return base;
+	const known = new Set(base.map((m) => m.id));
+	const extra = GEMINI_APP_MODEL_LINEUP
+		.filter((m) => !known.has(m.id))
+		.map((m) => ({ id: m.id, name: m.name }));
+	return extra.length === 0 ? base : [...base, ...extra];
+}
+
 export function renderConsoleTabContent(p: ConsoleTabsProps): unknown {
 	const showOrch = isUiVisible(p.status, 'showOrchestration');
+	const catalogModels = resolveConsoleCatalogModels(p);
 	const visibleCatalog = showOrch
-		? p.catalogModels
-		: p.catalogModels.filter((m) => !isOrchestratorModel(m.id));
+		? catalogModels
+		: catalogModels.filter((m) => !isOrchestratorModel(m.id));
 	const visible = visibleModelCount(visibleCatalog, p.hiddenModelSet, p.selectedModelSet);
 	const bar = renderConsoleTabBar({
 		t: p.t,

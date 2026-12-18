@@ -482,7 +482,7 @@ export async function runAcpAttempt(
       sid = opened.sessionId
       openedStatus = opened.resumeFailed ? 'rebuilt' : opened.status
       if (opened.resumeFailed) {
-        const rebuilt = await rebuildAcpSession({ deps, input, proc, previousSid: sid, onOpening, workspaceRoot, ...(mcpServers ? { mcpServers } : {}) })
+        const rebuilt = await rebuildAcpSession({ deps, input, proc, previousSid: sid, onOpening, workspaceRoot, openedCwd: sessionCwd, ...(mcpServers ? { mcpServers } : {}) })
         sid = rebuilt.sid
         grant.opened(sid)
         onSessionOpened?.(proc, sid, env)

@@ -6,8 +6,12 @@ import { mkdtempSync, rmSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { test } from 'node:test'
+import { handleSession } from '../../src/host/commands/session.ts'
+import { resolveSessionWorkspace } from '../../src/host/commands/slash-context.ts'
 import { collectSessionCwds, sessionWorkingCwd } from '../../src/host/dsh-session-bridge.ts'
+import { resolveBtwContextSnapshot } from '../../src/host/host-aux-runners.ts'
 import { createHostServices } from '../../src/host/services.ts'
+import { defaultConfig } from '../../src/common/types.ts'
 
 test('sessionWorkingCwd prefers the live workingDirectory service over header.cwd', () => {
   const session = { id: 's1', header: { cwd: '/repo/main' } }
@@ -57,9 +61,48 @@ test('host activeCwds uses the workingDirectory service when mounted', () => {
     }
     const services = createHostServices(ctx as never, {})
     assert.ok(services.activeCwds().includes('/repo/worktrees/w1'))
+    assert.equal(services.sessionWorkspace('s1'), '/repo/worktrees/w1')
   } finally {
     for (const k of Object.keys(process.env)) if (!(k in saved)) delete process.env[k]
     for (const [k, v] of Object.entries(saved)) if (v !== undefined) process.env[k] = v
     rmSync(root, { recursive: true, force: true })
+  }
+})
+
+test('btw, slash-context, and /agy session info prefer live sessionWorkspace over stale header.cwd', () => {
+  const dir = mkdtempSync(join(tmpdir(), 'agy-390-aux-'))
+  const wtDir = join(dir, 'worktree')
+  const mainDir = join(dir, 'main')
+  try {
+    const session = { id: 's-wt', header: { cwd: mainDir } }
+    const sessions = { get: (id: unknown) => (id === 's-wt' ? session : undefined) }
+    const cfg = defaultConfig()
+    const snap = resolveBtwContextSnapshot({
+      cfg: () => cfg,
+      sessions: () => sessions,
+      sessionWorkspace: (id) => (id === 's-wt' ? wtDir : undefined),
+      activeRun: () => undefined,
+      sessionId: 's-wt',
+    })
+    assert.equal(snap.workspaceRoot, wtDir)
+
+    const deps = {
+      cfg: () => cfg,
+      sessions: () => sessions,
+      sessionWorkspace: (id: string) => (id === 's-wt' ? wtDir : undefined),
+      store: () => ({ all: () => ({}) }),
+    }
+    const ctx = {
+      sub: 'session',
+      arg: 'info',
+      parts: ['session', 'info'],
+      raw: 'session info',
+      invocation: { agent: { id: 's-wt', session } },
+    }
+    assert.equal(resolveSessionWorkspace(deps as never, ctx as never), wtDir)
+    const info = handleSession(deps as never, ctx as never)
+    assert.match(info.text ?? '', new RegExp(wtDir.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')))
+  } finally {
+    rmSync(dir, { recursive: true, force: true })
   }
 })

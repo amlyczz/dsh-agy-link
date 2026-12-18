@@ -83,6 +83,7 @@ export interface CommandDeps {
   notifyPicker?: () => void
   runDoctor: () => Promise<string>
   sessions?: () => { get(id: unknown): unknown } | undefined
+  sessionWorkspace?: (sessionId: string) => string | undefined
   goals?: () => GoalServiceLike | undefined
   agents?: () => { get(id: unknown): unknown } | undefined
   imageService?: () => import('../image.ts').ImageService

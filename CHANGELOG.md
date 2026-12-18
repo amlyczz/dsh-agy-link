@@ -1,5 +1,25 @@
 # Changelog
 
+## 0.6.180 (2026-12-18)
+
+### English
+
+- **Feat(gemini-app): real macOS Gemini.app driver, single-owner Gemini routing, and one model lineup.** The macOS driver no longer shells out to a `cua-driver` binary that never existed: it reads the true bundle id (`com.google.GeminiMacOS`) and app version via `defaults`, and drives the live window through the system `osascript` Accessibility bridge (probe composer/model/connected folder, open a new task, set the composer `AXValue`, press 发送, press 停止). `probeCapabilities()` now reports `appRunning` / `accessibilityGranted` / `appVersion` / `activeModel` / `connectedFolder` / `detectedAccountHint` / `diagnosticError`, and the console card renders that live state instead of a hardcoded "就绪"; a disconnected desktop shows `未连接桌面端` with the real diagnostic and can never claim 当前使用.
+- **Fix(gemini-app): "当前使用" is exclusive across the OAuth pool and the Gemini App channel.** `GeminiAppConfig.active` is the single Gemini-family ownership flag: **设为当前** on a Gemini App card claims it, making an OAuth account active (`/pool/set-active`) or disabling the channel clears it, and `AccountsPanel` hides the OAuth Gemini 当前使用/pin while the channel owns the route. While it is set, `AgyAdapter.stream()` delegates Gemini-family chat turns to `GeminiTaskAdapter` instead of spawning the `agy` CLI, so the card and the conversation finally agree.
+- **Fix(gemini-app): correct, shared model lineup.** The provider advertised a non-existent `gemini-4-argon` desktop model. `src/common/gemini-app-models.ts` is now the only source (`gemini-4-hydrogen` / `gemini-4-neon` / `gemini-4-carbon`, with the app's own role labels), consumed by the adapter, the console model catalog and the dispatch guard.
+- **Fix(gemini-app): one stable handoff directory per workspace.** `.gemini-handoff/<jobId>/` made Gemini.app raise a folder-access dialog for every task. Jobs now share `<workdir>/.gemini-handoff/` with job-scoped file names (`prompt-<job>.md`, `progress-<job>.jsonl`, `result-<job>.md`); `cleanupHandoffJob()` removes only that job's files. The folder permission is therefore asked once per workspace.
+- **Fix(gemini-app): local account hint is no longer dressed up as an email.** The badge reads `本机账号 user1 (q***19)` (Gemini.app's local slot plus its own redacted hint) and explains that the real address is encrypted by the app; an explicit email can still be entered in the add form.
+- **Fix(client): `OverflowMenu` and the inline editor are shared primitives** used by OAuth cards, Gemini Key cards and Gemini App cards, so per-card action menus stop diverging.
+
+### 中文
+
+- **特性(gemini-app)：macOS 驱动真正打通 Gemini.app、Gemini 路线单一归属、模型列表单一真源。** macOS 驱动不再调用本机根本不存在的 `cua-driver`：改为读取真实 bundle id（`com.google.GeminiMacOS`）与版本号（`defaults`），并通过系统自带 `osascript` 辅助功能桥真实操作运行中的窗口（探测输入框/模型/已挂载目录、发起新对话、写入 `AXValue`、点「发送」、点「停止」）。`probeCapabilities()` 现在返回 `appRunning` / `accessibilityGranted` / `appVersion` / `activeModel` / `connectedFolder` / `detectedAccountHint` / `diagnosticError`，控制台卡片据此渲染真实状态而不是写死的「就绪」；桌面端不可用时显示「未连接桌面端」与真实诊断，且绝不会误标「当前使用」。
+- **修复(gemini-app)：「当前使用」在 OAuth 账号池与 Gemini App 通道之间互斥。** 新增 `GeminiAppConfig.active` 作为 Gemini 家族唯一归属标记：Gemini App 卡片点「设为当前」即接管，OAuth 账号被设为当前（`/pool/set-active`）或通道关闭时自动清除；归属通道时 `AccountsPanel` 隐藏 OAuth 的 Gemini「当前使用」与 pin。归属期间 `AgyAdapter.stream()` 把 Gemini 家族回合委托给 `GeminiTaskAdapter`，不再启动 `agy` CLI，卡片与会话终于一致。
+- **修复(gemini-app)：模型列表修正并统一复用。** 之前 provider 宣告了桌面端并不存在的 `gemini-4-argon`。现在 `src/common/gemini-app-models.ts` 是唯一真源（`gemini-4-hydrogen` / `gemini-4-neon` / `gemini-4-carbon`，含 app 自己的角色说明），由 adapter、控制台模型目录与调度守卫共同读取。
+- **修复(gemini-app)：每个工作区使用固定交接目录。** 旧布局 `.gemini-handoff/<jobId>/` 会让 Gemini.app 每个任务都弹一次目录授权。改为所有任务共用 `<workdir>/.gemini-handoff/`，文件按 jobId 命名（`prompt-<job>.md`、`progress-<job>.jsonl`、`result-<job>.md`），`cleanupHandoffJob()` 只删本任务的文件，因此每个工作区只需授权一次。
+- **修复(gemini-app)：本机账号提示不再伪装成邮箱。** 徽标改为「本机账号 user1 (q***19)」（Gemini.app 的本机槽位 + 它自己的脱敏提示），并在 tooltip 说明真实邮箱由 app 加密保存；如需展示完整邮箱仍可在添加表单中手填。
+- **修复(client)：`OverflowMenu` 与内联编辑器成为共享基础组件**，被 OAuth 卡片、Gemini Key 卡片与 Gemini App 卡片复用，避免各卡片操作菜单再次分叉。
+
 ## 0.6.179 (2026-12-17)
 
 ### English

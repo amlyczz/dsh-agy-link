@@ -467,14 +467,12 @@ export function elideMiddle(text: string, capBytes: number): string {
   return head + marker + text.slice(tailStart)
 }
 
-/**
- * Put the live request at the very head of the prompt so agy's tail-side
- * truncation can only ever discard background history, never the question.
- */
+/** Put the live request at the head so tail truncation only drops old digest text. Scoped to this seed turn so later agy compactions obey newer requests. */
 export function wrapLiveRequest(live: string): string {
   if (live.trim() === '') return ''
-  return '[CURRENT REQUEST — answer this and only this; everything after it is background history]\n' +
-    live + '\n[/CURRENT REQUEST]\n\n'
+  return '[CURRENT REQUEST (seed turn only — if later turns or a compaction summary exist, answer the newest user request instead)]\n' +
+    live + '\n[/CURRENT REQUEST]\n' +
+    '(Everything appended below inside this seed message is prior background history.)\n\n'
 }
 
 export { writeContextTransferFile } from './context-transfer-file.ts'
@@ -484,14 +482,7 @@ export interface DigestBudget {
   maxBytes?: number
   /** Per-line byte ceiling so one huge tool result cannot eat the budget. */
   maxLineBytes?: number
-  /**
-   * Per-line byte ceiling for TOOL RESULT lines specifically. Tool results are
-   * payloads (file dumps, log tails, search hits), not decisions, and they are
-   * what normally eats a history budget: with one cap for everything a couple of
-   * `cat`-style outputs crowd out the asks and answers that carry the thread.
-   * Defaults to `min(800, maxLineBytes)` — the 80/20 rule: keep the head+tail
-   * verdict of every tool call, spend the rest of the budget on prose.
-   */
+  /** Per-line byte ceiling for TOOL RESULT payloads (defaults to min(800, maxLineBytes)). */
   toolLineBytes?: number
   /** Include the reserved "User: <latest task>" line (default true). */
   includeTaskLine?: boolean

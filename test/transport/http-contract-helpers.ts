@@ -75,6 +75,15 @@ export const EXPECTED_ROUTES: ReadonlyArray<readonly [kind: string, path: string
   ['exact', '/plugins/agy-link/conversations/list'],
   ['exact', '/plugins/agy-link/conversations/clean'],
   ['exact', '/plugins/agy-link/conversations/compact'],
+  ['exact', '/plugins/agy-link/gemini-app/status'],
+  ['exact', '/plugins/agy-link/gemini-app/config'],
+  ['exact', '/plugins/agy-link/gemini-app/accounts/add'],
+  ['exact', '/plugins/agy-link/gemini-app/accounts/remove'],
+  ['exact', '/plugins/agy-link/gemini-app/accounts/enable'],
+  ['exact', '/plugins/agy-link/gemini-app/accounts/proxy'],
+  ['exact', '/plugins/agy-link/gemini-app/accounts/set-active'],
+  ['exact', '/plugins/agy-link/gemini-app/accounts/clear-cooldown'],
+  ['exact', '/plugins/agy-link/gemini-app/accounts/reorder'],
   ['prefix', '/plugins/agy-link/assets'],
 ]
 
@@ -114,6 +123,14 @@ export const POST_ONLY_ROUTES = [
   '/plugins/agy-link/btw/clear',
   '/plugins/agy-link/conversations/clean',
   '/plugins/agy-link/conversations/compact',
+  '/plugins/agy-link/gemini-app/config',
+  '/plugins/agy-link/gemini-app/accounts/add',
+  '/plugins/agy-link/gemini-app/accounts/remove',
+  '/plugins/agy-link/gemini-app/accounts/enable',
+  '/plugins/agy-link/gemini-app/accounts/proxy',
+  '/plugins/agy-link/gemini-app/accounts/set-active',
+  '/plugins/agy-link/gemini-app/accounts/clear-cooldown',
+  '/plugins/agy-link/gemini-app/accounts/reorder',
 ] as const
 
 export type FakeWebServer = {

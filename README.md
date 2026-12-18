@@ -78,7 +78,8 @@
 - 🔄 **三级瀑布流与凭证混排调度 (`google_pool` / `pool_fallback` / `gemini_api_key`)**：支持 `expiry_first`（快过期优先）与 `manual_order`（严格按 `credentialOrder` OAuth + API Key 混排顺次切换）策略；L1 免费配额耗尽后可按 `credits_then_key` / `key_then_credits` 顺序平滑瀑布流降级至 L2 **AI Credits**（`useG1Credits` / `/agy credits`）或 L3 **Gemini API Key 备用池**，配合 **配额重置卡**（`/agy reset-card`）与 `RoutingChangeBus` 实时唤醒，对话不中断。
 - 📊 **CLI 优先多 Bucket 配额监控与自动预热**：默认通过官方 `agy -p /usage` 采集配额（`quotaViaCli: true`），同时展示 **5 小时滚动额度** 与 **7 天周额度** 及消耗节奏指示；支持单账号/一键预热及宿主驱动的持久化预热进度条，可按需开启到达重置窗口自动预热（`autoWarmup`）。
 - 🧠 **抖动安全鉴权与风控熔断**：基于 agy 运行日志的 `keyringAuth` 传输证据精准区分代理抖动（自动按 `NETWORK` 重试）与真实登出（粘性 `authRequired` 需二次确认），绝不误伤健康账号；遇 `TOS_VIOLATION` 立即隔离该账号并停止自动故障转移，防止连坐封号。
-- 🔑 **浏览器免粘贴 OAuth、Token 与 API Key 导入**：控制台统一三标签添加弹窗，支持一键唤起系统浏览器 PKCE 回环捕获凭证（含手动回调粘贴兜底）、`refresh_token` / Token JSON 直接导入以及多 Gemini API Key 管理。
+- 🔑 **统一四标签凭据入口（OAuth / Token / API Key / Gemini App）**：控制台「➕ 添加账号」弹窗统一收纳浏览器免粘贴 PKCE 回环登录（含手动回调粘贴兜底）、`refresh_token` / Token JSON 导入、多 Gemini API Key 管理，以及可选的 **Gemini App (Task Mode)** 桌面端对等通道（按宿主操作系统自动适配）；具备抖动安全 `NETWORK`/`AUTH` 区分与 `TOS_VIOLATION` 熔断。
+- 🖥️ **可选对等通道：Gemini App (Task Mode)**（默认关闭，零开销 opt-in）：与主 `agy` CLI 完全解耦；启用后注册 `gemini-app` Provider，通过 macOS 原生 `osascript` 辅助功能（无需任何第三方二进制）或 Windows UI Automation + 文件交接（`.gemini-handoff/`，自动写入 `.git/info/exclude`）调用本地 macOS/Windows Gemini 桌面端或远端 Worker，支持双层身份引用计数槽、免重启 HTTP/SOCKS5 动态代理网关与被动限流切换。详见 [docs/GEMINI-APP-ARCHITECTURE.md](./docs/GEMINI-APP-ARCHITECTURE.md)。
 - 🌐 **独立账号代理**：每个 OAuth 账号与 API Key 均可单独配置 HTTP(S) / SOCKS 代理，未配置时回退全局代理或自动探测系统代理。
 
 ---
@@ -112,7 +113,9 @@
 | **3. Node.js ≥ 24** | DSH 运行环境；`node --version` 验证 |
 | **4. Google Antigravity `agy` CLI (≥ 1.5)** | 按 [Google 官方安装文档](https://antigravity.google/docs/cli/install) 安装；`agy --version` 验证 |
 
-> 💡 即使 `agy` 尚未登录，也可以直接安装插件；随后点击顶部 `AGY` 徽标或进入「设置 → 插件 → Antigravity」，点击「➕ 添加 Google 账号」即可直接在浏览器中完成登录。
+> 💡 即使 `agy` 尚未登录，也可以直接安装插件；随后点击顶部 `AGY` 徽标或进入「设置 → 插件 → Antigravity」，点击「➕ 添加账号」即可直接在浏览器中完成登录。
+>
+> 💡 **与「Gemini App」通道的区别**：**主通道、`agy` 对话、配额监控及「一键预热 / 自动预热」均仅依赖官方 `agy` CLI，不需要安装 Gemini 桌面端。** 仅当你主动启用可选的 `Gemini App (Task Mode)` 对等通道时，才需要对应条件（控制台自动按宿主平台适配）：macOS 需安装 `/Applications/Gemini.app` 并在系统设置中授予辅助功能权限（驱动使用系统自带 `osascript`，无需 `cua-driver`）；Windows 需安装 `Gemini.exe`；Linux / 无头环境通过填写远端 macOS/Windows Worker 地址接入。
 
 ---
 
@@ -132,7 +135,7 @@ dsh plugin --profile web add dsh-agy-link
 #   /agy status
 
 # 3. 登录与添加账号：
-#   方式 A：点击顶部导航栏的 "AGY (n)" 徽标 → "➕ 添加账号 / 密钥"，支持浏览器一键登录、导入 Token 或添加 Gemini API Key；
+#   方式 A：点击顶部导航栏的 "AGY (n)" 徽标 → "➕ 添加账号"，支持浏览器一键登录、导入 Token、Gemini API Key 或可选 Gemini App；
 #   方式 B：执行 /agy auth 为主账号发起登录，/agy pool 查看账号 ID，
 #           再用 /agy auth <账号 ID|别名|邮箱> 重新登录备用账号，/agy auth-status 查询结果。
 
@@ -294,6 +297,7 @@ DSH 0.3 的 PTC 只公开程序入口 `run_code`。从 DSH 0.2.3 开始，使用
 
 - [docs/CONFIGURATION.md](./docs/CONFIGURATION.md) — 全量配置键、环境变量、默认值与无头最小权限参考（唯一真相源）
 - [docs/ARCHITECTURE.md](./docs/ARCHITECTURE.md) — 分层架构、Provider 流水线、HTTP 路由与开发门禁
+- [docs/GEMINI-APP-ARCHITECTURE.md](./docs/GEMINI-APP-ARCHITECTURE.md) — Gemini App (Task Mode) 跨平台对等通道架构与代理/交接设计
 - [docs/SECURITY-NOTES.md](./docs/SECURITY-NOTES.md) — 认证与凭据隔离、威胁模型、路由限域、`/embed` CSP 与 MCP 桥接边界
 - [docs/README.en.md](./docs/README.en.md) — English documentation
 

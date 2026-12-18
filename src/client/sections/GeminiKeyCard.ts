@@ -2,13 +2,12 @@
 // Google OAuth accounts inside the unified AccountsPanel credential grid.
 import { credentialTokenForKey } from '../../common/credential-order.ts';
 import type { GeminiKeySavePayload, GeminiKeySummary } from '../../common/routing-types.ts';
-import { win } from '../api.ts';
 import type { Translator } from '../hooks/useTranslation.ts';
 import { uiIcon } from '../icons.ts';
-import { h, useEffect, useRef, useState } from '../react.ts';
+import { h, useState } from '../react.ts';
 import { S } from '../styles.ts';
 import { Button } from '../ui/Button.ts';
-import { registerEscapeHandler } from '../ui/Modal.ts';
+import { OverflowMenu } from '../ui/OverflowMenu.ts';
 import { Spinner } from '../ui/Spinner.ts';
 
 export interface AddGeminiKeyFormProps {
@@ -153,94 +152,45 @@ function KeyCardOverflowMenu(props: {
 	onMove?: (token: string, delta: number) => Promise<void>;
 }): unknown {
 	const { t, entry, unifiedIndex, unifiedTotal, busy, reorderBusy, onToggleEdit, onSave, onMove } = props;
-	const [open, setOpen] = useState(false);
-	const wrapRef = useRef<HTMLElement | null>(null);
 	const token = credentialTokenForKey(entry.id);
-
-	useEffect(() => {
-		if (!open) return () => undefined;
-		const doc = (win as unknown as {
-			document?: {
-				addEventListener?: (type: string, fn: (e: unknown) => void) => void;
-				removeEventListener?: (type: string, fn: (e: unknown) => void) => void;
-			};
-		}).document;
-		const unregisterEscape = registerEscapeHandler(() => setOpen(false));
-		const onKey = (e: unknown): void => {
-			const ev = e as { key?: string; defaultPrevented?: boolean; preventDefault?: () => void; stopPropagation?: () => void } | null;
-			if (ev?.key === 'Escape' && !ev.defaultPrevented) {
-				ev.preventDefault?.();
-				ev.stopPropagation?.();
-				setOpen(false);
-			}
-		};
-		const onDown = (e: unknown): void => {
-			const target = (e as { target?: unknown } | null)?.target;
-			const node = wrapRef.current as { contains?: (n: unknown) => boolean } | null;
-			if (node && node.contains?.(target) !== true) setOpen(false);
-		};
-		doc?.addEventListener?.('keydown', onKey);
-		doc?.addEventListener?.('mousedown', onDown);
-		return () => {
-			unregisterEscape();
-			doc?.removeEventListener?.('keydown', onKey);
-			doc?.removeEventListener?.('mousedown', onDown);
-		};
-	}, [open]);
-
-	const item = (
-		key: string,
-		label: string,
-		onClick: () => void,
-		opts?: { disabled?: boolean; danger?: boolean; ariaLabel?: string },
-	): unknown => h('button', {
-		key,
-		type: 'button',
-		role: 'menuitem',
-		className: 'agy-overflow-item',
-		disabled: opts?.disabled,
-		...(opts?.danger ? { 'data-danger': 'true' } : {}),
-		...(opts?.ariaLabel ? { 'aria-label': opts.ariaLabel } : {}),
-		onClick: () => {
-			setOpen(false);
-			onClick();
-		},
-	}, h('span', null, label));
-
-	return h('div', {
-		className: 'agy-overflow-wrap',
-		ref: (el: HTMLElement | null) => { wrapRef.current = el; },
-	},
-		h(Button, {
-			variant: 'default',
-			size: 'sm',
-			className: 'agy-btn',
-			style: { padding: '1px 7px', fontSize: '12px', height: '22px', lineHeight: 1 },
-			title: t('account.moreActions'),
-			'aria-label': t('account.moreActions'),
-			'aria-haspopup': 'menu',
-			'aria-expanded': open,
-			onClick: () => setOpen((v) => !v),
-		}, '⋯'),
-		open ? h('div', { className: 'agy-overflow-menu', role: 'menu', 'aria-label': entry.alias },
-			item('edit', t('geminiKey.editBtn'), onToggleEdit, { disabled: busy }),
-			(unifiedTotal > 1 && onMove) ? h('div', { key: 'sep1', className: 'agy-overflow-sep' }) : null,
-			(unifiedTotal > 1 && onMove) ? item('move-up', t('account.moveUp'), () => void onMove(token, -1), {
+	const canMove = unifiedTotal > 1 && Boolean(onMove);
+	return h(OverflowMenu, {
+		triggerTitle: t('account.moreActions'),
+		menuLabel: entry.alias,
+		items: [
+			{ key: 'edit', label: t('geminiKey.editBtn'), onClick: onToggleEdit, disabled: busy },
+			canMove ? { kind: 'sep', key: 'sep1' } : null,
+			canMove ? {
+				key: 'move-up',
+				label: t('account.moveUp'),
+				onClick: () => void onMove!(token, -1),
 				disabled: unifiedIndex === 0 || reorderBusy,
 				ariaLabel: t('account.moveUp'),
-			}) : null,
-			(unifiedTotal > 1 && onMove) ? item('move-down', t('account.moveDown'), () => void onMove(token, 1), {
+			} : null,
+			canMove ? {
+				key: 'move-down',
+				label: t('account.moveDown'),
+				onClick: () => void onMove!(token, 1),
 				disabled: unifiedIndex >= unifiedTotal - 1 || reorderBusy,
 				ariaLabel: t('account.moveDown'),
-			}) : null,
-			h('div', { key: 'sep2', className: 'agy-overflow-sep' }),
-			item('toggle-en', entry.enabled ? t('account.disable') : t('account.enable'),
-				() => void onSave({ action: 'enable', id: entry.id, enabled: !entry.enabled }), { disabled: busy }),
-			item('remove', t('account.removeTitle'),
-				() => void onSave({ action: 'remove', id: entry.id }),
-				{ danger: true, disabled: busy, ariaLabel: t('account.removeTitle') }),
-		) : null,
-	);
+			} : null,
+			{ kind: 'sep', key: 'sep2' },
+			{
+				key: 'toggle-en',
+				label: entry.enabled ? t('account.disable') : t('account.enable'),
+				onClick: () => void onSave({ action: 'enable', id: entry.id, enabled: !entry.enabled }),
+				disabled: busy,
+			},
+			{
+				key: 'remove',
+				label: t('account.removeTitle'),
+				onClick: () => void onSave({ action: 'remove', id: entry.id }),
+				danger: true,
+				disabled: busy,
+				ariaLabel: t('account.removeTitle'),
+			},
+		],
+	});
 }
 
 /** Peer credential card for a single Gemini API Key in the unified credential grid. */

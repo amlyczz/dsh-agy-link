@@ -100,6 +100,7 @@ export function apply(ctx: Context, entryConfig: Record<string, unknown> = {}): 
     services.quotaRefresher?.dispose()
     services.translationWorkers?.dispose()
     services.btw.dispose()
+    void services.geminiApp.dispose()
     acpPool.dispose()
     auth.dispose()
     void poolAuth.cancel()

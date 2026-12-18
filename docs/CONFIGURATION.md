@@ -146,7 +146,7 @@ In non-interactive `plan` or `accept-edits` mode, directory or file reads outsid
 | `quotaPollIntervalMs` | `DSH_AGY_QUOTA_POLL_INTERVAL_MS` | `3600000` | Background quota poll interval (minimum 60 s) |
 | `poolResetWaitMs` | `—` | `900000` | Upper bound on waiting for a temporarily drained pool's next quota/cooldown reset before picking an account again. The wait is abortable (Stop) and streamed into the session; a reset further away still fails the call with the real state and earliest-reset time. `0` restores the old fail-fast behavior. Auxiliary calls (title / compaction / translation) never wait |
 | `quotaViaCli` | `DSH_AGY_QUOTA_VIA_CLI` | `true` | Prefer the agy CLI path for quota queries. The CLI is only spawned once the account's access token has at least two minutes of life left (refreshed up front when it does not); otherwise that round falls back to the REST quota endpoint |
-| `autoWarmup` | `DSH_AGY_AUTO_WARMUP` | `false` | Opt-in weekly-quota warmup |
+| `autoWarmup` | `DSH_AGY_AUTO_WARMUP` | `false` | Opt-in weekly-quota warmup for the `agy` CLI OAuth account pool (invokes `agy --mode plan -p hi`; does not require Gemini Desktop App) |
 | `warmupModels` | `DSH_AGY_WARMUP_MODELS` | `gemini-4-hydrogen,claude-sonnet-5-5` | Models used for warmup probes. A persisted `gemini-3.8-flash` is rewritten to `gemini-4-hydrogen` (retired 2026-11-30) |
 | `warmupWindows` | `DSH_AGY_WARMUP_WINDOWS` | `'weekly'` | Target bucket windows for warmup (`weekly`, `5h`, `both`) |
 | `warmupDailyTime` | `DSH_AGY_WARMUP_DAILY_TIME` | `''` | Optional daily warmup time (`HH:MM`) |
@@ -246,6 +246,27 @@ All four are opt-out (only an explicit `false` hides anything), settable from **
 | `poolSelectionPolicy` | `DSH_AGY_POOL_SELECTION_POLICY` | `expiry_first` | Pool candidate ordering strategy: nearest reset expiry first (`expiry_first`) or explicit list priority order (`manual_order`) |
 | `credentialOrder` | `DSH_AGY_CREDENTIAL_ORDER` | `[]` | Unified mixed priority order across OAuth accounts (`accId`) and Gemini API Keys (`gemini_key:<id>`) |
 | `geminiBaseUrl` | `DSH_AGY_GEMINI_BASE_URL` | `''` | Default `GOOGLE_GEMINI_BASE_URL` endpoint override for Gemini API Key runs when a key entry does not define its own |
+
+## Gemini App (Task Mode) peer channel
+
+The optional `gemini-app` peer provider is strictly decoupled from `agy` CLI and disabled by default (`enabled: false`). Its settings and account pool live separately under `<stateDir>/gemini-app-accounts/` (`config.json`, `pool.json`, `pool.json.bak`) and are managed through the unified **+ Add Credential → Gemini App** console flow and `/plugins/agy-link/gemini-app/*` HTTP routes.
+
+| Key (`config.json`) | Default | Description |
+| --- | --- | --- |
+| `enabled` | `false` | Opt-in switch that registers the `gemini-app` DSH provider (`gemini-4-hydrogen`, `gemini-4-neon`, `gemini-4-carbon`) |
+| `active` | `false` | The Gemini App channel currently owns the Gemini family route. Set by **设为当前** on a Gemini App card and cleared when an OAuth account is made active or the channel is switched off, so "当前使用" is never shown twice |
+| `poolPolicy` | `'manual_order'` | Account selection order: `'manual_order'` or `'least_recently_used'` |
+| `dispatchTimeoutMs` | `30000` | Timeout (ms) for dispatching a task into the desktop driver or remote worker |
+| `slotWaitTimeoutMs` | `60000` | Timeout (ms) waiting for an identity slot lease during cross-account handoff |
+| `defaultCooldownMs` | `900000` | Cooldown (ms) applied to an account on `RATE_LIMITED` / `QUOTA_EXHAUSTED` (15 min) |
+| `maxConcurrentPerAccount` | `15` | Concurrent Task Mode leases allowed per active account (clamped `1..15`) |
+| `taskIdleTimeoutMs` | `300000` | Idle timeout (ms) while watching `.gemini-handoff/progress-<jobId>.jsonl` and `result-<jobId>.md` (5 min) |
+| `dynamicProxyPort` | `0` (ephemeral) | Optional loopback port (`127.0.0.1`) for the zero-restart HTTP/SOCKS5 dynamic proxy gateway (`0` = OS-assigned) |
+
+- **Host platform auto-detection**: Account creation automatically selects `local-macos` on `darwin`, `local-windows` on `win32`, and `remote-worker` on `linux` (local macOS/Windows hosts can also add `remote-worker` nodes).
+- **Proxy inheritance**: Leaving an account's `proxyUrl` empty inherits the plugin's `proxyUrl` or auto-detected system proxy (`detectSystemProxy()`); dedicated HTTP(S) and SOCKS5 (`socks5://` / `socks5h://`) upstreams are supported through the dynamic proxy gateway.
+- **Route ownership**: `gemini-app` and the `agy` OAuth pool both serve the Gemini family. While `active` is true, Gemini-family turns are delegated to the desktop channel instead of spawning `agy`; the model ids stay the same, so history and model memory keep working.
+- See [GEMINI-APP-ARCHITECTURE.md](./GEMINI-APP-ARCHITECTURE.md) for driver requirements (macOS drives `/Applications/Gemini.app` through native `osascript` Accessibility — no third-party binary; Windows uses UI Automation; Linux/headless uses a Remote Worker) and handoff file contracts.
 
 ## Diagnostics
 

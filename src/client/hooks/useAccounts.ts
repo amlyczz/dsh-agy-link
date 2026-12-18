@@ -23,6 +23,8 @@ export interface AccountsDeps {
 	aliasInputs: Record<string, string>;
 	setEditingAliasId: (id: string | null) => void;
 	setOptimisticActiveByFamily: (updater: (prev: Partial<Record<QuotaFamily, string>>) => Partial<Record<QuotaFamily, string>>) => void;
+	/** Called after an OAuth account becomes active (Gemini App ownership may have changed). */
+	onActiveChanged?: () => Promise<void> | void;
 }
 
 export interface AccountActions {
@@ -154,6 +156,7 @@ function lifecycleActions(
 			const res = await postPool('set-active', { id, family });
 			if (res && res.ok) {
 				await refresh();
+				await deps.onActiveChanged?.();
 				showToast(t('account.activeSet'), 'success');
 			} else {
 				clearOpt();

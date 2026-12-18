@@ -1,0 +1,25 @@
+{
+  "version": 1,
+  "macos": {
+    "appPath": "/Applications/Gemini.app",
+    "bundleId": "com.google.GeminiMacOS",
+    "processName": "Gemini",
+    "taskToggle": ["Task", "任务"],
+    "newThread": ["发起新对话", "New chat", "New task", "新建任务", "新对话"],
+    "foldersMenu": ["添加文件和工具", "Folders", "Connected folders", "文件夹", "已连接的文件夹"],
+    "promptInput": ["接下来做什么？", "Enter a prompt", "Describe the task", "输入提示", "描述任务"],
+    "submitButton": ["发送", "Submit", "Send", "提交"],
+    "stopButton": ["停止", "Stop"],
+    "nextModelButton": ["下一个模型", "Next model"],
+    "accountSwitcher": ["Account", "Switch account", "Google Account", "账号", "切换账号"],
+    "takeoverBanner": ["Take over", "Approve", "Confirm", "接管", "允许", "确认"],
+    "rateLimitBanner": ["reached your limit", "usage limit", "try again later", "Gemini 目前无法回答", "达到上限", "稍后再试"]
+  },
+  "windows": {
+    "exeRelativePath": "Google\\Gemini\\Gemini.exe",
+    "taskToggle": ["Task", "任务"],
+    "promptInput": ["Enter a prompt", "Ask Gemini", "输入提示"],
+    "submitButton": ["Send", "Submit", "发送", "提交"],
+    "copyButton": ["Copy", "复制"]
+  }
+}

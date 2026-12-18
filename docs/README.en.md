@@ -65,7 +65,8 @@ Bring **Google Antigravity models into DeepSeek Harness (DSH)** through the offi
 | 🃏 **Extended tool cards & Generative UI** | Native Terminal/Diff/Read/Search/MCP cards (with `alwaysLoad` byte cap and `run_code` unwrapping) plus dedicated cards for `swarm`, `run_workflow`, `schedule`, `manage_task`, subagent lifecycle, `image-generator`, and DevTools; results lose agy's status envelope, MCP `CallToolResult` payloads are decoded (inline images included); renders `<agent-embed>` HTML widgets inside strict-CSP sandboxed `<iframe>`s. |
 | 🧭 **Orchestrator page (right sidebar)** | A dedicated “Orchestration” page plus a header entry: seat cards (planner / executor with model, call count, latest context), the planner's plan rendered as Markdown, `update_steps` checklist, subagents and background tasks, a seat-coloured tool flow, and this turn's tokens against the real context window (`showOrchestration` / `nativeSubagents` opt-out toggles). |
 | 🎬 **Multimodal inputs & remote-safe preview** | Stages images plus PDF, audio, and video attachments (up to `mediaMaxFileBytes` 20 MiB default via `--add-dir` / `addDirs`), with fullscreen image lightbox (with Copy Image), video preview, inline `<audio>` player, Mermaid diagrams, decision chips, compaction cards, and `builtInMediaPreviewOnly` (auto-enforced on remote browsers). |
-| 🔐 **In-GUI OAuth, token & Gemini Key import** | Unified 3-tab add credential modal: zero-paste browser PKCE OAuth (`127.0.0.1:51121`) with manual code/URL fallback, direct `refresh_token`/JSON import, and multi-key Gemini API Key pool; jitter-safe `NETWORK` vs `AUTH` classification and `TOS_VIOLATION` circuit breaker. |
+| 🔐 **Unified 4-tab add modal (OAuth / Token / API Key / Gemini App)** | Single add-credential flow for zero-paste browser PKCE OAuth (`127.0.0.1:51121`) with manual fallback, direct `refresh_token`/JSON import, multi-key Gemini API Key pool, and optional **Gemini App (Task Mode)** accounts (host platform auto-detected); jitter-safe `NETWORK` vs `AUTH` classification and `TOS_VIOLATION` circuit breaker. |
+| 🖥️ **Optional peer channel: Gemini App (Task Mode)** | Disabled by default (zero-cost opt-in) and strictly decoupled from `agy`. Registers the `gemini-app` provider using file handoff (`.gemini-handoff/`, excluded via `.git/info/exclude`), native macOS Accessibility via `osascript` (no third-party binary) or Windows UI Automation, or Remote Worker HTTP nodes (Linux/multi-VM), identity-refcounted slot leases, and a zero-restart HTTP/SOCKS5 dynamic proxy gateway. See [GEMINI-APP-ARCHITECTURE.md](./GEMINI-APP-ARCHITECTURE.md). |
 | 🗣 **`/tsl` translation & `/atw` side questions** | `/tsl` (`tslEnabled`) renders native DSH Gemini translation cards under replies; `/atw` (`btwEnabled`, formerly `/agy-btw`, #197) streams multi-thread read-only side questions, tool calls, and follow-up threads in a dismissible composer dock card without altering main history. |
 | 🎨 **Image generation (`agy_image` / CLI)** | Exposed via the `agy_image` DSH tool (`imageTool: true`), `/agy image` (`/agy img`) slash command, `image-generator` preview cards, and headless `dsh-agy-image` CLI — all sharing `ImageService` and account failover. |
 | ⚡ **Full `/a*` shortcuts, ecosystem & storage** | Direct conversation commands (`/aplan`, `/agoal`, `/agrill`, `/aboost`, `/aswarm`, `/ateamwork`, `/aschedule`, `/abrowser`, `/acmd` with ACP `available_commands_update` inspection & index-0 slash preservation, gated by `slashCommandsEnabled`) plus meta actions (`/acompact`, `/afork`, `/alearn`), credential-free ecosystem sync, and `/agy conversations` storage inspection/cleanup/compaction. |
@@ -81,6 +82,8 @@ Bring **Google Antigravity models into DeepSeek Harness (DSH)** through the offi
 | Google connectivity | proxy/VPN/TUN where required |
 
 Where Google is unreachable directly, enable system proxy/TUN before starting DSH, or set a per-account proxy in the Antigravity panel.
+
+> **Note on `agy` Warmup vs. Gemini App**: The primary Antigravity channel, quota tracking, and **one-click / automatic warmup** use only the official `agy` CLI — **you do NOT need to install the desktop Gemini App** to use them. Installing `/Applications/Gemini.app` (macOS, plus the Accessibility permission — the driver uses the system `osascript`, not `cua-driver`) or `Gemini.exe` (Windows) — or connecting a Remote Worker on Linux — is required **only** if you opt into the peer `gemini-app` (Task Mode) channel.
 
 ## 🚀 Quick start
 
@@ -204,6 +207,7 @@ Common entry points: `/plugin`, the Antigravity settings panel, `DSH_AGY_*` envi
 
 - [CONFIGURATION.md](./CONFIGURATION.md) — Complete configuration keys, environment variables, defaults, and headless permissions
 - [ARCHITECTURE.md](./ARCHITECTURE.md) — Layering, provider pipeline, HTTP routes, and contribution guardrails
+- [GEMINI-APP-ARCHITECTURE.md](./GEMINI-APP-ARCHITECTURE.md) — Cross-platform Gemini App (Task Mode) peer channel, slot leases, and dynamic proxy gateway
 - [SECURITY-NOTES.md](./SECURITY-NOTES.md) — Authentication & credential isolation, threat model, route confinement, and MCP bridge guardrails
 
 ## 🙏 References & Acknowledgments

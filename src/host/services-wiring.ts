@@ -17,6 +17,7 @@ import { supportsSshIsolation } from '../runtime/agy/env.ts'
 import type { PtcToolsServiceView } from './mcp-ptc.ts'
 import { ownsNativeSubagentApproval } from './acp-mcp-approval.ts'
 import { AcpMcpSessionCaches } from './acp-mcp-session-cache.ts'
+import type { GeminiAppBridge } from '../provider/adapter-contract.ts'
 import { AgyAdapter } from './adapter.ts'
 import { DEFAULT_BRIDGE_READY_TIMEOUT_MS } from './bridge-ready.ts'
 import { enterHostStep, type BridgeSteps } from './bridge-steps.ts'
@@ -211,6 +212,7 @@ function runAcpAttemptForHost(
 export function createAgyAdapterForHost(opts: {
   ctx: Context
   getConfig: () => PluginConfig
+  geminiAppBridge?: () => GeminiAppBridge | undefined
   bin: () => string | null
   version: () => string | null
   resolveVersion: () => Promise<string | null>
@@ -269,6 +271,7 @@ export function createAgyAdapterForHost(opts: {
     bindBridgeRoute: (processRoute, stepRoute) => bridgeState.bridge?.bindProcessRoute(processRoute, stepRoute) ?? (() => {}),
     getAskBridge: () => (askBridgeState.server ? { url: askBridgeState.server.url, token: askBridgeState.server.token } : null),
     getConfig, catalog, store: opts.store, pool, geminiKeys: opts.geminiKeys, routingBus: opts.routingBus, bin: opts.bin,
+    ...(opts.geminiAppBridge === undefined ? {} : { geminiAppBridge: opts.geminiAppBridge }),
     acquire: (signal) => opts.semaphore.acquire(signal),
     log, runs: opts.runs,
     isMirrorToolAvailable: opts.isMirrorToolAvailable,
@@ -366,7 +369,7 @@ export function createAuxFeatureServices(opts: {
     cfg: getConfig, bin, pool, geminiKeys: opts.geminiKeys, catalog, semaphore: opts.semaphore, log,
     agyVersion: opts.version, resolveAgyVersion: opts.resolveVersion,
     effortUnsupported: opts.effortUnsupported, onEffortUnsupported: opts.rememberEffortUnsupported,
-    sessions: opts.sessionsSvc, activeRun: (id) => opts.adapter.activeRun(id), store: opts.store,
+    sessions: opts.sessionsSvc, sessionWorkspace: opts.sessionWorkspace, activeRun: (id) => opts.adapter.activeRun(id), store: opts.store,
   })
   return { translationWorkers, translation, imageService, btw, stateDir }
 }

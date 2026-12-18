@@ -3,12 +3,10 @@
 // Proxy, AI Credits override/check, Reorder, Enable/Disable, and Remove one tap away.
 import type { AccountPoolData, ManagedAccount } from '../../common/pool-types.ts';
 import type { QuotaFamily } from '../../common/quota-bench.ts';
-import { win } from '../api.ts';
 import type { Translator } from '../hooks/useTranslation.ts';
-import { h, useEffect, useRef, useState } from '../react.ts';
-import { Button } from '../ui/Button.ts';
+import { h } from '../react.ts';
 import type { GeminiKeySavePayload } from '../../common/routing-types.ts';
-import { registerEscapeHandler } from '../ui/Modal.ts';
+import { OverflowMenu } from '../ui/OverflowMenu.ts';
 
 export interface AccountsPanelHandlers {
 	moveAccount: (accId: string, delta: number) => Promise<void>;
@@ -52,31 +50,6 @@ function nextCreditsOverride(cur: boolean | undefined): boolean | null {
 	return null;
 }
 
-function renderOverflowItem(
-	setOpen: (v: boolean) => void,
-	key: string,
-	label: string,
-	onClick: () => void,
-	opts?: { rightHint?: string; disabled?: boolean; danger?: boolean; ariaLabel?: string },
-): unknown {
-	return h('button', {
-		key,
-		type: 'button',
-		role: 'menuitem',
-		className: 'agy-overflow-item',
-		disabled: opts?.disabled,
-		...(opts?.danger ? { 'data-danger': 'true' } : {}),
-		...(opts?.ariaLabel ? { 'aria-label': opts.ariaLabel } : {}),
-		onClick: () => {
-			setOpen(false);
-			onClick();
-		},
-	},
-		h('span', null, label),
-		opts?.rightHint ? h('span', { style: { fontSize: '10.5px', color: 'var(--agy-text-tertiary)' } }, opts.rightHint) : null,
-	);
-}
-
 export function AccountOverflowMenu(props: AccountOverflowMenuProps): unknown {
 	const {
 		t, acc, accIndex, unifiedIndex, unifiedTotal, accounts, pool, displayAlias, isEditingProxy, isEditingAlias,
@@ -88,108 +61,74 @@ export function AccountOverflowMenu(props: AccountOverflowMenuProps): unknown {
 		if (handlers.moveCredential) void handlers.moveCredential(acc.id, delta);
 		else void handlers.moveAccount(acc.id, delta);
 	};
-	const [open, setOpen] = useState(false);
-	const wrapRef = useRef<HTMLElement | null>(null);
-
-	useEffect(() => {
-		if (!open) return () => undefined;
-		const doc = (win as unknown as {
-			document?: {
-				addEventListener?: (type: string, fn: (e: unknown) => void) => void;
-				removeEventListener?: (type: string, fn: (e: unknown) => void) => void;
-			};
-		}).document;
-		const unregisterEscape = registerEscapeHandler(() => setOpen(false));
-		const onKey = (e: unknown): void => {
-			const ev = e as { key?: string; defaultPrevented?: boolean; preventDefault?: () => void; stopPropagation?: () => void } | null;
-			if (ev?.key === 'Escape' && !ev.defaultPrevented) {
-				ev.preventDefault?.();
-				ev.stopPropagation?.();
-				setOpen(false);
-			}
-		};
-		const onDown = (e: unknown): void => {
-			const target = (e as { target?: unknown } | null)?.target;
-			const node = wrapRef.current as { contains?: (n: unknown) => boolean } | null;
-			if (node && node.contains?.(target) !== true) setOpen(false);
-		};
-		doc?.addEventListener?.('keydown', onKey);
-		doc?.addEventListener?.('mousedown', onDown);
-		return () => {
-			unregisterEscape();
-			doc?.removeEventListener?.('keydown', onKey);
-			doc?.removeEventListener?.('mousedown', onDown);
-		};
-	}, [open]);
 
 	const effectiveProxy = acc.proxyUrl || pool?.systemProxy;
 	const creditsState = acc.useG1Credits === undefined
 		? t('account.creditsInherit')
 		: acc.useG1Credits ? t('config.on') : t('config.off');
-	const menuBtn = (
-		key: string,
-		label: string,
-		onClick: () => void,
-		opts?: { rightHint?: string; disabled?: boolean; danger?: boolean; ariaLabel?: string },
-	): unknown => renderOverflowItem(setOpen, key, label, onClick, opts);
 
-	return h('div', {
-		className: 'agy-overflow-wrap',
-		ref: (el: HTMLElement | null) => { wrapRef.current = el; },
-	},
-		h(Button, {
-			variant: 'default',
-			size: 'sm',
-			className: 'agy-btn',
-			style: { padding: '1px 7px', fontSize: '12px', height: '22px', lineHeight: 1 },
-			title: t('account.moreActions'),
-			'aria-label': t('account.moreActions'),
-			'aria-haspopup': 'menu',
-			'aria-expanded': open,
-			onClick: () => setOpen((v) => !v),
-		}, '⋯'),
-		open ? h('div', { className: 'agy-overflow-menu', role: 'menu', 'aria-label': displayAlias },
-			menuBtn('rename', t('account.rename'), () => setEditingAliasId(isEditingAlias ? null : acc.id)),
-			handlers.beginReauth ? menuBtn('reauth', t('account.reauth'), () => void handlers.beginReauth!(acc), {
+	return h(OverflowMenu, {
+		triggerTitle: t('account.moreActions'),
+		menuLabel: displayAlias,
+		items: [
+			{ key: 'rename', label: t('account.rename'), onClick: () => setEditingAliasId(isEditingAlias ? null : acc.id) },
+			handlers.beginReauth ? {
+				key: 'reauth',
+				label: t('account.reauth'),
+				onClick: () => void handlers.beginReauth!(acc),
 				disabled: accountActionBusy(acc, 'reauth'),
-			}) : null,
-			menuBtn('proxy', t('proxy.button'), () => setEditingProxyId(isEditingProxy ? null : acc.id), {
+			} : null,
+			{
+				key: 'proxy',
+				label: t('proxy.button'),
+				onClick: () => setEditingProxyId(isEditingProxy ? null : acc.id),
 				rightHint: acc.proxyUrl ? t('status.proxy') : (effectiveProxy ? t('account.creditsInherit') : undefined),
 				disabled: accountActionBusy(acc, 'proxy'),
-			}),
-			handlers.setAccountCreditsOverride ? menuBtn(
-				'credits-ov',
-				t('account.creditsOverride'),
-				() => void handlers.setAccountCreditsOverride!(acc.id, nextCreditsOverride(acc.useG1Credits)),
-				{ rightHint: creditsState, disabled: loadingAction === `credits:${acc.id}` },
-			) : null,
-			handlers.refreshAccountCredits ? menuBtn(
-				'credits-check',
-				t('account.creditsCheck'),
-				() => void handlers.refreshAccountCredits!(acc.id),
-				{
-					rightHint: acc.aiCreditsBalance !== undefined ? String(acc.aiCreditsBalance) : undefined,
-					disabled: loadingAction === `creditsCheck:${acc.id}`,
-				},
-			) : null,
-			totalItems > 1 ? h('div', { key: 'sep1', className: 'agy-overflow-sep' }) : null,
-			totalItems > 1 ? menuBtn('move-up', t('account.moveUp'), () => moveBy(-1), {
+			},
+			handlers.setAccountCreditsOverride ? {
+				key: 'credits-ov',
+				label: t('account.creditsOverride'),
+				onClick: () => void handlers.setAccountCreditsOverride!(acc.id, nextCreditsOverride(acc.useG1Credits)),
+				rightHint: creditsState,
+				disabled: loadingAction === `credits:${acc.id}`,
+			} : null,
+			handlers.refreshAccountCredits ? {
+				key: 'credits-check',
+				label: t('account.creditsCheck'),
+				onClick: () => void handlers.refreshAccountCredits!(acc.id),
+				rightHint: acc.aiCreditsBalance !== undefined ? String(acc.aiCreditsBalance) : undefined,
+				disabled: loadingAction === `creditsCheck:${acc.id}`,
+			} : null,
+			totalItems > 1 ? { kind: 'sep', key: 'sep1' } : null,
+			totalItems > 1 ? {
+				key: 'move-up',
+				label: t('account.moveUp'),
+				onClick: () => moveBy(-1),
 				disabled: itemIndex === 0 || loadingAction === 'pool:reorder',
 				ariaLabel: t('account.moveUp'),
-			}) : null,
-			totalItems > 1 ? menuBtn('move-down', t('account.moveDown'), () => moveBy(1), {
+			} : null,
+			totalItems > 1 ? {
+				key: 'move-down',
+				label: t('account.moveDown'),
+				onClick: () => moveBy(1),
 				disabled: itemIndex >= totalItems - 1 || loadingAction === 'pool:reorder',
 				ariaLabel: t('account.moveDown'),
-			}) : null,
-			h('div', { key: 'sep2', className: 'agy-overflow-sep' }),
-			menuBtn('toggle-en', acc.enabled ? t('account.disable') : t('account.enable'), () => void handlers.toggleAccountEnabled(acc), {
+			} : null,
+			{ kind: 'sep', key: 'sep2' },
+			{
+				key: 'toggle-en',
+				label: acc.enabled ? t('account.disable') : t('account.enable'),
+				onClick: () => void handlers.toggleAccountEnabled(acc),
 				disabled: accountActionBusy(acc, 'enable'),
-			}),
-			(accounts.length > 1 || totalItems > 1) ? menuBtn('remove', t('account.removeTitle'), () => void handlers.removeAccount(acc.id, displayAlias), {
+			},
+			(accounts.length > 1 || totalItems > 1) ? {
+				key: 'remove',
+				label: t('account.removeTitle'),
+				onClick: () => void handlers.removeAccount(acc.id, displayAlias),
 				danger: true,
 				disabled: accountActionBusy(acc, 'remove'),
 				ariaLabel: t('account.removeTitle'),
-			}) : null,
-		) : null,
-	);
+			} : null,
+		],
+	});
 }
