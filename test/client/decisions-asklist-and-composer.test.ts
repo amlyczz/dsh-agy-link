@@ -512,3 +512,24 @@ test('QuestionCardBody: authoritative model.output overrides stale cache, fallba
 	}
 	assert.ok(questionSelectionCacheSizeForTest() <= 32, `cache size must be capped at 32, got ${questionSelectionCacheSizeForTest()}`);
 });
+test('DSH 0.3.0 CSS module hash-prefix markdown classes (_8_ESW_markdown / nPIxmG_markdown) enhance ask-lists while ignoring markdownPayload', () => {
+	const dsh03 = document.createElement('div');
+	dsh03.className = '_8_ESW_markdown';
+	dsh03.innerHTML = '<ul><li>[1] Option Alpha</li><li>[2] Option Beta</li></ul>';
+
+	const dsh03MultiClass = document.createElement('div');
+	dsh03MultiClass.className = 'nPIxmG_markdown _8_ESW_compact';
+	dsh03MultiClass.innerHTML = '<ul><li>[1] Choice One</li><li>[2] Choice Two</li></ul>';
+
+	const trajectoryPayload = document.createElement('div');
+	trajectoryPayload.className = 'rh_gBW_markdownPayload';
+	trajectoryPayload.innerHTML = '<ul><li>[1] Non-conversation A</li><li>[2] Non-conversation B</li></ul>';
+
+	document.body.append(dsh03, dsh03MultiClass, trajectoryPayload);
+	scanAndEnhanceDecisions();
+
+	assert.equal(dsh03.querySelectorAll('li.agy-asklist-item').length, 2, 'DSH 0.3.0 _8_ESW_markdown must enhance choice cards');
+	assert.ok(dsh03.querySelector('.agy-asklist-bar'), 'DSH 0.3.0 _8_ESW_markdown must attach action bar');
+	assert.equal(dsh03MultiClass.querySelectorAll('li.agy-asklist-item').length, 2, 'multi-class _markdown must enhance choice cards');
+	assert.equal(trajectoryPayload.querySelectorAll('li.agy-asklist-item').length, 0, 'trajectory markdownPayload must not be misidentified');
+});

@@ -1,6 +1,7 @@
 // Pure DOM parsing & lossless inline-paragraph conversion for `[1][2][3]` ask-lists.
 
-export const CONVERSATION_MARKDOWN_SELECTOR = 'div[class*="_markdown_"], [data-markdown-variant]';
+export const CONVERSATION_MARKDOWN_SELECTOR =
+  'div[class*="_markdown_"], div[class$="_markdown"], div[class*="_markdown "], [data-markdown-variant]';
 export const NON_CONVERSATION_ANCESTOR_SELECTOR =
   'nav, aside, [role="dialog"], [role="menu"], [role="listbox"], .agy-modal-scrim, .agy-settings-root';
 
