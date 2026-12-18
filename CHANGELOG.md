@@ -4,6 +4,18 @@
 
 ### English
 
+- **Fix(client): support DSH 0.3.0 CSS module hash-prefix markdown classes (PR #392, thanks @bslab-cn).** Ask-list decision cards and image alt-span scanning now match `_8_ESW_markdown` / `nPIxmG_markdown _8_ESW_compact` containers while still excluding non-conversation `markdownPayload` classes.
+- **Feat(client): support alphanumeric ask-list option labels while ignoring checkboxes (PR #393, thanks @bslab-cn).** `[A]`, `[B]`, `[3a]`, `[b2]`, and full-width `【C2】` labels are recognized as ask-list options, while `[x]`, `[X]`, and `[ ]` markdown checkboxes are left untouched.
+- **Feat(ecosystem): safely follow in-home rule symlinks during pool sync (PR #394, thanks @bslab-cn).** Rule allowlist files that are symlinks are synced when the resolved realpath stays inside the primary root, is a regular file, and is not sensitive; out-of-root and sensitive symlink targets remain blocked.
+
+### 中文
+
+- **修复(client)：支持 DSH 0.3.0 CSS module 哈希前缀的 markdown 类名（PR #392，感谢 @bslab-cn）。** 决策卡与图片 alt-span 扫描现在能识别 `_8_ESW_markdown` / `nPIxmG_markdown _8_ESW_compact` 容器，同时仍排除非会话 `markdownPayload` 类。
+- **功能(client)：支持字母数字 ask-list 选项标签并忽略复选框（PR #393，感谢 @bslab-cn）。** 识别 `[A]`、`[B]`、`[3a]`、`[b2]` 及全角 `【C2】`，同时不改动 `[x]`、`[X]`、`[ ]` markdown 复选框。
+- **功能(ecosystem)：池同步时安全跟随主目录内规则符号链接（PR #394，感谢 @bslab-cn）。** 当解析后的真实路径位于主根、为普通文件且不敏感时才同步规则白名单文件，越界或敏感符号链接目标保持禁止。
+
+### English
+
 - **Feat(gemini-app): real macOS Gemini.app driver, single-owner Gemini routing, and one model lineup.** The macOS driver no longer shells out to a `cua-driver` binary that never existed: it reads the true bundle id (`com.google.GeminiMacOS`) and app version via `defaults`, and drives the live window through the system `osascript` Accessibility bridge (probe composer/model/connected folder, open a new task, set the composer `AXValue`, press 发送, press 停止). `probeCapabilities()` now reports `appRunning` / `accessibilityGranted` / `appVersion` / `activeModel` / `connectedFolder` / `detectedAccountHint` / `diagnosticError`, and the console card renders that live state instead of a hardcoded "就绪"; a disconnected desktop shows `未连接桌面端` with the real diagnostic and can never claim 当前使用.
 - **Fix(gemini-app): "当前使用" is exclusive across the OAuth pool and the Gemini App channel.** `GeminiAppConfig.active` is the single Gemini-family ownership flag: **设为当前** on a Gemini App card claims it, making an OAuth account active (`/pool/set-active`) or disabling the channel clears it, and `AccountsPanel` hides the OAuth Gemini 当前使用/pin while the channel owns the route. While it is set, `AgyAdapter.stream()` delegates Gemini-family chat turns to `GeminiTaskAdapter` instead of spawning the `agy` CLI, so the card and the conversation finally agree.
 - **Fix(gemini-app): correct, shared model lineup.** The provider advertised a non-existent `gemini-4-argon` desktop model. `src/common/gemini-app-models.ts` is now the only source (`gemini-4-hydrogen` / `gemini-4-neon` / `gemini-4-carbon`, with the app's own role labels), consumed by the adapter, the console model catalog and the dispatch guard.

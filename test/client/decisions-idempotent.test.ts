@@ -43,7 +43,7 @@ type El = {
 }
 
 const KNOWN_SELECTORS = [
-	'div[class*="_markdown_"], [data-markdown-variant]',
+	'div[class*="_markdown_"], div[class$="_markdown"], div[class*="_markdown "], [data-markdown-variant]',
 	'h2, h3, h4, p > strong',
 	'li',
 	'.agy-decision-container',
@@ -109,8 +109,13 @@ function makeEl(tagName: string, className = ''): El {
 
 function selects(el: El, sel: string): boolean {
 	switch (sel) {
-		case 'div[class*="_markdown_"], [data-markdown-variant]':
-			return el.className.includes('_markdown_') || el.dataset.markdownVariant !== undefined
+		case 'div[class*="_markdown_"], div[class$="_markdown"], div[class*="_markdown "], [data-markdown-variant]':
+			return (
+				el.className.includes('_markdown_') ||
+				el.className.endsWith('_markdown') ||
+				el.className.includes('_markdown ') ||
+				el.dataset.markdownVariant !== undefined
+			)
 		case 'h2, h3, h4, p > strong':
 			return ['H2', 'H3', 'H4', 'STRONG'].includes(el.tagName)
 		case 'li':

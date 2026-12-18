@@ -512,3 +512,47 @@ test('QuestionCardBody: authoritative model.output overrides stale cache, fallba
 	}
 	assert.ok(questionSelectionCacheSizeForTest() <= 32, `cache size must be capped at 32, got ${questionSelectionCacheSizeForTest()}`);
 });
+test('DSH 0.3.0 CSS module hash-prefix markdown classes (_8_ESW_markdown / nPIxmG_markdown) enhance ask-lists while ignoring markdownPayload', () => {
+	const dsh03 = document.createElement('div');
+	dsh03.className = '_8_ESW_markdown';
+	dsh03.innerHTML = '<ul><li>[1] Option Alpha</li><li>[2] Option Beta</li></ul>';
+
+	const dsh03MultiClass = document.createElement('div');
+	dsh03MultiClass.className = 'nPIxmG_markdown _8_ESW_compact';
+	dsh03MultiClass.innerHTML = '<ul><li>[1] Choice One</li><li>[2] Choice Two</li></ul>';
+
+	const trajectoryPayload = document.createElement('div');
+	trajectoryPayload.className = 'rh_gBW_markdownPayload';
+	trajectoryPayload.innerHTML = '<ul><li>[1] Non-conversation A</li><li>[2] Non-conversation B</li></ul>';
+
+	document.body.append(dsh03, dsh03MultiClass, trajectoryPayload);
+	scanAndEnhanceDecisions();
+
+	assert.equal(dsh03.querySelectorAll('li.agy-asklist-item').length, 2, 'DSH 0.3.0 _8_ESW_markdown must enhance choice cards');
+	assert.ok(dsh03.querySelector('.agy-asklist-bar'), 'DSH 0.3.0 _8_ESW_markdown must attach action bar');
+	assert.equal(dsh03MultiClass.querySelectorAll('li.agy-asklist-item').length, 2, 'multi-class _markdown must enhance choice cards');
+	assert.equal(trajectoryPayload.querySelectorAll('li.agy-asklist-item').length, 0, 'trajectory markdownPayload must not be misidentified');
+});
+
+test('ask-list option parser supports alphanumeric labels ([A]/[B]/[3a]/[b2]) while ignoring markdown checkboxes ([x]/[X]/[ ])', () => {
+	const { ta } = mountComposerForm();
+	const alphaMd = document.createElement('div');
+	alphaMd.className = '_markdown_alpha';
+	alphaMd.innerHTML = '<ul><li>[A] First plan</li><li>[B] Second plan</li><li>[3a] Hybrid variant</li><li>【C2】 Full-width label</li></ul>';
+
+	const checkboxMd = document.createElement('div');
+	checkboxMd.className = '_markdown_checkbox';
+	checkboxMd.innerHTML = '<ul><li>[x] Completed item</li><li>[X] Checked item</li><li>[ ] Pending item</li></ul>';
+
+	document.body.append(alphaMd, checkboxMd);
+	scanAndEnhanceDecisions();
+
+	const items = alphaMd.querySelectorAll<HTMLElement>('li.agy-asklist-item');
+	assert.equal(items.length, 4, 'alphanumeric bracket labels must enhance as ask-list items');
+	assert.equal(checkboxMd.querySelectorAll('li.agy-asklist-item').length, 0, 'markdown task checkboxes must not be enhanced as ask-lists');
+
+	items[2]!.click();
+	alphaMd.querySelector<HTMLButtonElement>('[data-agy-asklist-fill]')!.click();
+	assert.ok(ta.value.includes('[3a] Hybrid variant'), `expected filled composer text to include [3a] Hybrid variant, got: ${ta.value}`);
+
+});

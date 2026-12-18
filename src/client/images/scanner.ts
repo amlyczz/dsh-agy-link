@@ -277,7 +277,9 @@ function enhanceAltSpans(): void {
   for (let i = 0; i < unenhancedSpans.length; i++) {
     const span = unenhancedSpans[i];
     if (!span) continue;
-    const container = span.closest<HTMLElement>('div[class*="_markdown_"], [data-markdown-variant]');
+    const container = span.closest<HTMLElement>(
+      'div[class*="_markdown_"], div[class$="_markdown"], div[class*="_markdown "], [data-markdown-variant]',
+    );
     if (container) {
       seenContainers.add(container);
     } else {

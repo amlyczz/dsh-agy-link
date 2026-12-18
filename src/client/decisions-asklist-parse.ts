@@ -1,10 +1,12 @@
 // Pure DOM parsing & lossless inline-paragraph conversion for `[1][2][3]` ask-lists.
 
-export const CONVERSATION_MARKDOWN_SELECTOR = 'div[class*="_markdown_"], [data-markdown-variant]';
+export const CONVERSATION_MARKDOWN_SELECTOR =
+  'div[class*="_markdown_"], div[class$="_markdown"], div[class*="_markdown "], [data-markdown-variant]';
 export const NON_CONVERSATION_ANCESTOR_SELECTOR =
   'nav, aside, [role="dialog"], [role="menu"], [role="listbox"], .agy-modal-scrim, .agy-settings-root';
 
-export const BRACKET_OPT_RE = /^\s*(?:[-*•+]\s*)?(?:\[(\d+)\]|【(\d+)】)\s*([\s\S]+)$/;
+export const BRACKET_OPT_RE =
+  /^\s*(?:[-*•+]\s*)?(?:\[(\d{1,2}[a-zA-Z]?|[A-WYZ]\d?|[a-wyz]\d)\]|【(\d{1,2}[a-zA-Z]?|[A-WYZ]\d?|[a-wyz]\d)】)\s*([\s\S]+)$/;
 const MULTI_SELECT_HINT_RE = /(?:多选|可复选|复选|全选|哪几项|哪几个|哪些|select\s+all|multiple|choose\s+all)/i;
 const ASK_PROMPT_HINT_RE =
   /(?:[?？]|请(?:选择|拍板|指示|决定|确认|回复|选|挑)|选哪|哪[个种条项几]|怎么[走选办处理]|打算|想怎么|choose|select\s+(?:one|an?|the|all|your|from)|pick\s+(?:one|an?|the|your)|prefer|which\s+(?:one|approach|option)|reply\s+with|let\s+me\s+know)/i;
