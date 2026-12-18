@@ -516,3 +516,48 @@ test('syncEcosystemToPoolAsync & EcosystemService.syncAllAsync mirror asynchrono
   const svcReport = await eco.syncAllAsync()
   assert.deepEqual(svcReport.syncedAccounts, ['acc_2'])
 })
+
+test('syncEcosystemToPool & syncEcosystemToPoolAsync follow in-home rule symlinks and block escaped or sensitive targets', async (t) => {
+  const root = mkdtempSync(join(tmpdir(), 'agy-eco-symlink-rule-'))
+  t.after(() => rmSync(root, { recursive: true, force: true }))
+
+  const primary = join(root, 'primary')
+  const accSyncDir = join(root, 'acc-sync')
+  const accAsyncDir = join(root, 'acc-async')
+  const pCfg = join(primary, '.gemini', 'config')
+  const dshDir = join(primary, '.dsh')
+  const outsideFile = join(root, 'outside-secret.md')
+
+  mkdirSync(pCfg, { recursive: true })
+  mkdirSync(dshDir, { recursive: true })
+  writeFileSync(join(dshDir, 'AGENTS.md'), '# Unified Primary Rules\n- Keep workspace clean\n')
+  writeFileSync(join(primary, '.env'), 'API_KEY=should-never-sync\n')
+  writeFileSync(outsideFile, 'OUTSIDE=should-never-sync\n')
+
+  try {
+    symlinkSync(join(dshDir, 'AGENTS.md'), join(pCfg, 'GEMINI.md'))
+    symlinkSync(outsideFile, join(pCfg, 'AGENTS.md'))
+    symlinkSync(join(primary, '.env'), join(primary, '.gemini', 'GEMINI.md'))
+  } catch {
+    t.skip('symlink creation unavailable in this environment')
+    return
+  }
+
+  const r1 = syncEcosystemToPool({
+    primaryHome: primary,
+    accounts: [makeAccount(accSyncDir, 'acc_sync')],
+  })
+  assert.equal(r1.errors.length, 0)
+  assert.equal(readFileSync(join(accSyncDir, '.gemini', 'config', 'GEMINI.md'), 'utf8'), '# Unified Primary Rules\n- Keep workspace clean\n')
+  assert.equal(existsSync(join(accSyncDir, '.gemini', 'config', 'AGENTS.md')), false)
+  assert.equal(existsSync(join(accSyncDir, '.gemini', 'GEMINI.md')), false)
+
+  const r2 = await syncEcosystemToPoolAsync({
+    primaryHome: primary,
+    accounts: [makeAccount(accAsyncDir, 'acc_async')],
+  })
+  assert.equal(r2.errors.length, 0)
+  assert.equal(readFileSync(join(accAsyncDir, '.gemini', 'config', 'GEMINI.md'), 'utf8'), '# Unified Primary Rules\n- Keep workspace clean\n')
+  assert.equal(existsSync(join(accAsyncDir, '.gemini', 'config', 'AGENTS.md')), false)
+  assert.equal(existsSync(join(accAsyncDir, '.gemini', 'GEMINI.md')), false)
+})

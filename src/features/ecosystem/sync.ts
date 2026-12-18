@@ -3,7 +3,7 @@
 // pool account HOMEs. Credentials, logs, conversations, and Keychains are NEVER touched.
 import { existsSync, lstatSync, mkdirSync, readdirSync, readFileSync, realpathSync, rmSync, statSync, utimesSync } from 'node:fs'
 import { lstat, mkdir, readdir, readFile, realpath, rm, stat, utimes } from 'node:fs/promises'
-import { dirname, join, resolve, sep } from 'node:path'
+import { basename, dirname, join, resolve, sep } from 'node:path'
 import { writeFileAtomic, writeFileAtomicSync } from '../../common/atomic-write.ts'
 import { isInvalidObjectField, readJsonConfigFile, readJsonConfigFileSync, type JsonConfigRead } from '../../common/json-config-file.ts'
 import type { EcosystemSyncReport } from '../../common/ecosystem-types.ts'
@@ -30,6 +30,26 @@ function isInsideRoot(target: string, root: string): boolean {
   const t = process.platform === 'win32' ? target.toLowerCase() : target
   const r = process.platform === 'win32' ? root.toLowerCase() : root
   return t === r || t.startsWith(r.endsWith(sep) ? r : r + sep)
+}
+
+function resolveAllowlistFileSync(src: string, primaryRealRoot: string): StatLike | null {
+  const lst = lstatSync(src)
+  if (lst.isFile()) return lst
+  if (!lst.isSymbolicLink()) return null
+  const real = realpathSync(src)
+  if (!isInsideRoot(real, primaryRealRoot) || SENSITIVE_NAME_RE.test(basename(real))) return null
+  const targetStat = lstatSync(real)
+  return targetStat.isFile() ? targetStat : null
+}
+
+async function resolveAllowlistFileAsync(src: string, primaryRealRoot: string): Promise<StatLike | null> {
+  const lst = await lstat(src)
+  if (lst.isFile()) return lst
+  if (!lst.isSymbolicLink()) return null
+  const real = await realpath(src)
+  if (!isInsideRoot(real, primaryRealRoot) || SENSITIVE_NAME_RE.test(basename(real))) return null
+  const targetStat = await lstat(real)
+  return targetStat.isFile() ? targetStat : null
 }
 
 function canSkipByStat(srcStat: StatLike, dstStat: StatLike | null, now = Date.now()): boolean {
@@ -317,8 +337,8 @@ function syncOneAccount(primaryHome: string, primaryRealRoot: string, acc: Manag
       const src = join(srcBase, fname)
       if (!existsSync(src) || SENSITIVE_NAME_RE.test(fname)) continue
       try {
-        const st = lstatSync(src)
-        if (st.isFile() && writeIfChanged(join(dstBase, fname), readFileSync(src), st)) counters.copied++
+        const st = resolveAllowlistFileSync(src, primaryRealRoot)
+        if (st && writeIfChanged(join(dstBase, fname), readFileSync(src), st)) counters.copied++
       } catch {
         // ignore unreadable file
       }
@@ -372,8 +392,8 @@ async function syncOneAccountAsync(primaryHome: string, primaryRealRoot: string,
       if (SENSITIVE_NAME_RE.test(fname)) continue
       const src = join(srcBase, fname)
       try {
-        const st = await lstat(src)
-        if (st.isFile() && await writeIfChangedAsync(join(dstBase, fname), () => readFile(src), st)) counters.copied++
+        const st = await resolveAllowlistFileAsync(src, primaryRealRoot)
+        if (st && await writeIfChangedAsync(join(dstBase, fname), () => readFile(src), st)) counters.copied++
       } catch {
         // ignore missing or unreadable file
       }
