@@ -15,6 +15,8 @@ export type AgyTransportMode = 'cli' | 'acp'
 
 export type WarmupWindowMode = 'weekly' | '5h' | 'both'
 export type TranslateDisplayMode = 'card' | 'replace'
+/** Translation prompt style; `default` is the built-in conversational rewrite. */
+export type TranslateStyle = 'default' | 'spoken' | 'structured'
 
 
 export interface PluginConfig {
@@ -323,6 +325,12 @@ export interface PluginConfig {
    * session (and so the model's own context) always keeps the original text.
    */
   translateDisplay: TranslateDisplayMode
+  /**
+   * Prompt style for translations. `default` keeps the built-in conversational
+   * rewrite; `spoken` and `structured` write for readers without a technical
+   * background (features/translation/plain-reader.ts).
+   */
+  translateStyle: TranslateStyle
   /** Model used for translation (default: the preferred Gemini Flash; falls back through the live catalog). */
   translateModel: string
   /**

@@ -11,6 +11,7 @@ import {
   asPoolFallbackOrder,
   asPoolSelectionPolicy,
   asTranslateDisplay,
+  asTranslateStyle,
   asTransport,
   asWarmupWindows,
 } from './config-coercers.ts'
@@ -242,7 +243,7 @@ export function resolveConfig(
     warmupIntervalHours: asNum(get('warmupIntervalHours')) ?? base.warmupIntervalHours,
     warmupMaxProbesPerRun: asNum(get('warmupMaxProbesPerRun')) ?? base.warmupMaxProbesPerRun,
     autoTranslate: asBool(get('autoTranslate')) ?? base.autoTranslate,
-    translateDisplay: asTranslateDisplay(get('translateDisplay')) ?? base.translateDisplay,
+    translateDisplay: asTranslateDisplay(get('translateDisplay')) ?? base.translateDisplay, translateStyle: asTranslateStyle(get('translateStyle')) ?? base.translateStyle,
     translateModel: asString(get('translateModel')) ?? base.translateModel,
     translateEffort: asString(get('translateEffort')) ?? base.translateEffort,
     translateTargetLanguage: asString(get('translateTargetLanguage')) ?? base.translateTargetLanguage,
@@ -480,7 +481,7 @@ export function resolveConfig(
   if (env.DSH_AGY_TRANSLATE_EFFORT) cfg.translateEffort = env.DSH_AGY_TRANSLATE_EFFORT
   if (env.DSH_AGY_TRANSLATE_LANG) cfg.translateTargetLanguage = env.DSH_AGY_TRANSLATE_LANG
   const td = asTranslateDisplay(env.DSH_AGY_TRANSLATE_DISPLAY)
-  if (td !== undefined) cfg.translateDisplay = td
+  if (td !== undefined) cfg.translateDisplay = td; cfg.translateStyle = asTranslateStyle(env.DSH_AGY_TRANSLATE_STYLE) ?? cfg.translateStyle
   if (env.DSH_AGY_SHOW_HEADER_BADGE !== undefined) {
     const shb = asBool(env.DSH_AGY_SHOW_HEADER_BADGE)
     if (shb !== undefined) cfg.showHeaderBadge = shb

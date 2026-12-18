@@ -143,7 +143,7 @@ export class TranslationService {
       return { ...emptyResult(target.model, target.effort), error: 'aborted', code: 'ABORTED' }
     }
     const language = req.targetLanguage ?? this.deps.cfg().translateTargetLanguage
-    const key = cacheKey(target.model, target.effort, language, text)
+    const key = cacheKey(target.model, target.effort, language, text, this.deps.cfg().translateStyle)
     if (req.force !== true) {
       const hit = this.cache.get(key)
       if (hit !== undefined) {
@@ -230,10 +230,10 @@ export class TranslationService {
           // translation conversation (older host, or the knob turned off). The
           // DSH session id rides along so the model knows which thread this one
           // reply belongs to, without carrying any history in the prompt.
-          prompt: buildTranslationPrompt(chunk, language, cfg.translateMaxChars, sessionId),
+          prompt: buildTranslationPrompt(chunk, language, cfg.translateMaxChars, sessionId, cfg.translateStyle),
           // Bound path: the per-turn request line + source, plus the persona that
           // is sent only when that conversation is created.
-          text: buildTranslationRequest(chunk, language, cfg.translateMaxChars),
+          text: buildTranslationRequest(chunk, language, cfg.translateMaxChars, cfg.translateStyle),
           setup: sessionId === undefined ? undefined : this.setupFor(sessionId, language, setupEvents),
           ...(sessionId === undefined ? {} : { sessionId }),
           model: target.model,
@@ -274,7 +274,7 @@ export class TranslationService {
     this.count++
     // Store a COPY: the caller (translateTurn) decorates its result with
     // turn/recordSeq, and those must never leak into a later cache hit.
-    this.remember(cacheKey(target.model, target.effort, language, text), { ...result })
+    this.remember(cacheKey(target.model, target.effort, language, text, cfg.translateStyle), { ...result })
     this.last = result
     return result
   }
@@ -342,6 +342,7 @@ export class TranslationService {
     return buildTranslationSetup({
       sessionId,
       targetLanguage: language,
+      style: this.deps.cfg().translateStyle,
       ...(cwd === undefined || cwd === '' ? {} : { cwd }),
       ...(logPath === undefined || logPath === '' ? {} : { logPath }),
       ...(digest === '' ? {} : { digest }),

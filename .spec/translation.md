@@ -43,7 +43,7 @@ GET  /plugins/agy-link/translate/state?session=<id>&message=<id>  # 该条回复
 
 ## 3.5 每个 DSH 会话一条 agy 翻译会话（1:1）
 
-- **绑定键**：`<dsSessionId>#tsl`（轮次会话用 `<dsSessionId>`，两者互不干扰）；带账号时写成 `<key>:<accountId>`，沿用 adapter 既有的账号隔离与"冷号后重新播种"机制。绑定落在 `~/.dsh/agy-link/sessions.json`（`SessionStore`）。
+- **绑定键**：`<dsSessionId>#tsl`，`translateStyle` 不是 `default` 时为 `<dsSessionId>#tsl-<style>`，各风格的人设只在各自会话创建时发送一次（轮次会话用 `<dsSessionId>`，互不干扰）；带账号时写成 `<key>:<accountId>`，沿用 adapter 既有的账号隔离与"冷号后重新播种"机制。绑定落在 `~/.dsh/agy-link/sessions.json`（`SessionStore`）。
 - **人格只发一次**（`buildTranslationSetup`）：身份（"人话翻译器"）、**DSH 会话 id**、该会话的工作目录、**原始日志绝对路径**（`sessionLogPath` 扫描 `~/.dsh/sessions/*/session-<id>/session.*.jsonl.zstd`）与读取示例（`zstd -dc … | jq`），以及一段有界摘要（`sessionDigest`：最近的提问与最终答复，按 `translateMaxChars/4` 截断）。
 - **每次仍带一行短指令**（`buildTranslationPrompt`，约 110 字）：实机实测，在已绑定的会话里**只发原文**或只发 6 字的"把这段讲成人话"会得到**空回答**或跑偏的"我正在研究代码库…"；带上这一行则每次都立刻正确输出。所以人格/规则不重发，但请求行保留。
 - 运行形态：`--conversation <绑定 id>`、`--mode plan`（只读，允许 agy 自己去读上面那些文件）、工作目录 = 会话的工作目录；`purpose:'translation'` 依旧不参与 DSH 的工具镜像。

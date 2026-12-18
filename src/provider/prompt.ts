@@ -143,7 +143,9 @@ export async function buildPromptPlan(input: PromptPlanInput, freshConversation 
   const { isAux, isTranslateSession, translateSession, sessionKey, isImage, workspaceRoot, neutralAuxWorkspace } = ctx
   const messages = options.messages
   const { lastAssistantIdx, trailingUser } = trailingSpanOf(messages)
-  const bindingKey = isTranslateSession && sessionKey !== '' ? `${sessionKey}#tsl` : sessionKey
+  // One bound translator per style: its persona is sent only when it is created.
+  const tslKey = cfg.translateStyle === 'default' ? '#tsl' : `#tsl-${cfg.translateStyle}`
+  const bindingKey = isTranslateSession && sessionKey !== '' ? `${sessionKey}${tslKey}` : sessionKey
   let persistBinding = policy.persistBinding(isTranslateSession)
   const sessionAccountKey = account ? `${bindingKey}:${account.id}` : bindingKey
   const currentModel = activeModel === '' ? cfg.defaultModel : activeModel

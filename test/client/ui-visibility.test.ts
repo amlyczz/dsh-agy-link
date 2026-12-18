@@ -75,11 +75,12 @@ test('visibility rows: both switches render and write the correct config keys', 
 		loadingAction: 'config:showHeaderBadge',
 		setCfg: async (key, value) => { written.push([key, value]) },
 	}) as Array<{ props: { right: { props: { children: Array<{ props: { onClick: () => void; disabled: boolean; variant: string } }> } } } }>
-	assert.equal(rows.length, 3)
+	assert.equal(rows.length, 4)
 	const html = renderToStaticMarkup(createElement('div', null, ...rows))
 	assert.match(html, /config\.showHeaderBadge/)
 	assert.match(html, /config\.showTranslateAction/)
 	assert.match(html, /config\.translateDisplay/)
+	assert.match(html, /config\.translateStyleDefault/)
 
 	// The hidden row marks "off" active and disables its buttons while a write
 	// is in flight; the visible row marks "on" active.
@@ -94,6 +95,9 @@ test('visibility rows: both switches render and write the correct config keys', 
 	const displayButtons = rows[2]!.props.right.props.children
 	assert.equal(displayButtons[0]!.props.variant, 'segActive')
 	assert.equal(displayButtons[1]!.props.variant, 'seg')
+	// The translation style defaults to the built-in prompt when the status omits it.
+	const styleButtons = rows[3]!.props.right.props.children
+	assert.deepEqual(styleButtons.map((b) => b.props.variant), ['segActive', 'seg', 'seg'])
 
 	for (const row of rows) {
 		for (const button of row.props.right.props.children) button.props.onClick()
@@ -102,6 +106,7 @@ test('visibility rows: both switches render and write the correct config keys', 
 		['showHeaderBadge', true], ['showHeaderBadge', false],
 		['showTranslateAction', true], ['showTranslateAction', false],
 		['translateDisplay', 'card'], ['translateDisplay', 'replace'],
+		['translateStyle', 'default'], ['translateStyle', 'spoken'], ['translateStyle', 'structured'],
 	])
 })
 

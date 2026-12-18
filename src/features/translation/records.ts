@@ -9,9 +9,9 @@ export function capOriginal(text: string): string {
   return text.length <= 8_000 ? text : text.slice(0, 8_000) + '…'
 }
 
-export function cacheKey(model: string, effort: string, language: string, text: string): string {
+export function cacheKey(model: string, effort: string, language: string, text: string, style = 'default'): string {
   const hash = createHash('sha256').update(text).digest('hex').slice(0, 32)
-  return model + '|' + effort + '|' + language + '|' + hash
+  return model + '|' + effort + '|' + language + '|' + style + '|' + hash
 }
 
 /**

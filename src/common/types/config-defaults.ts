@@ -97,7 +97,7 @@ export function defaultConfig(): PluginConfig {
     warmupIntervalHours: 0,
     warmupMaxProbesPerRun: 12,
     autoTranslate: false,
-    translateDisplay: 'card',
+    translateDisplay: 'card', translateStyle: 'default',
     translateModel: PREFERRED_GEMINI_HYDROGEN,
     translateEffort: 'low',
     translateTargetLanguage: '中文（简体）',
