@@ -197,6 +197,45 @@ describe('HTTP contract: /plugins/agy-link/gemini-app/*', () => {
     const ordered = (reorderRes.json() as { pool: { accounts: Array<{ id: string }> } }).pool.accounts.map((a) => a.id)
     assert.deepEqual(ordered, [acc2.id, acc1.id])
 
+    // Launch account endpoint
+    ctx.geminiApp.drivers.register('local-windows', () => ({
+      kind: 'local-windows',
+      probeCapabilities: async () => ({
+        platform: 'win32',
+        driverKind: 'local-windows',
+        taskMode: true,
+        connectedFolders: true,
+        backgroundDelivery: true,
+        multiAccountMode: 'multi-profile',
+        maxConcurrentTasks: 15,
+        supportsDynamicProxy: true,
+      }),
+      launchAccount: async () => ({
+        platform: 'win32',
+        driverKind: 'local-windows',
+        taskMode: true,
+        connectedFolders: true,
+        backgroundDelivery: true,
+        multiAccountMode: 'multi-profile',
+        maxConcurrentTasks: 15,
+        supportsDynamicProxy: true,
+        appRunning: true,
+        detectedAccountHint: 'launched@example.com',
+      }),
+      ensureRunning: async () => undefined,
+      getCurrentAccount: async () => null,
+      switchAccount: async () => undefined,
+      dispatchTask: async (req) => ({ jobId: req.spec.jobId, startedAt: Date.now() }),
+    }))
+    const launchRes = await ctx.call(
+      '/plugins/agy-link/gemini-app/accounts/launch',
+      fakeReq('POST', '/', { id: acc1.id }),
+    )
+    assert.equal(launchRes.status(), 200)
+    const launchJson = launchRes.json() as { ok: boolean; accountCapabilities?: Record<string, { appRunning?: boolean }> }
+    assert.equal(launchJson.ok, true)
+    assert.equal(launchJson.accountCapabilities?.[acc1.id]?.appRunning, true)
+
     // Remove
     const removeRes = await ctx.call(
       '/plugins/agy-link/gemini-app/accounts/remove',

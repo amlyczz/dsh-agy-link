@@ -2,10 +2,15 @@
 // continuation span resume, TAT rate-limit spacing, session steer/debounce
 // ownership, and AttemptDeps/AttemptInput assembly. Every function stays <= 120 lines.
 import { LlmError, type Message, type StreamChunk } from '@deepseek-ai/dsh-llm'
+import { isGeminiAppCompatibleModel } from '../common/gemini-app-models.ts'
+import { geminiAppAccountId } from '../common/gemini-app-types.ts'
 import type { AgyGenerateOptions, BridgeLease } from '../common/protocol.ts'
-import type { ManagedAccount, ModelFamily, RouteTier } from '../common/pool-types.ts'
+import { defaultPoolData, modelFamilyOf, type ManagedAccount, type ModelFamily, type RouteTier } from '../common/pool-types.ts'
 import { Err, type PluginConfig } from '../common/types.ts'
-import type { AgyAdapterDeps } from '../provider/adapter-contract.ts'
+import { resolveUnifiedChannelRoute } from '../domain/accounts/waterfall.ts'
+import { selectEligibleGeminiAppAccount } from '../domain/gemini-app/pool.ts'
+import { resolveModelSlug } from '../domain/models/parse.ts'
+import type { AgyAdapterDeps, GeminiAppBridge } from '../provider/adapter-contract.ts'
 import { resolveAttemptOverrides, waitForRunSettle, type AttemptDeps, type AttemptInput } from '../provider/attempt.ts'
 import type { CallContext } from '../provider/call-context.ts'
 import type { FailoverBudget } from '../provider/failover-budget.ts'
@@ -375,4 +380,160 @@ export function buildAttemptDispatch(opts: {
     ...resolveAttemptOverrides(options, cfg),
   }
   return { attemptDeps, attemptInput }
+}
+
+function isAbortLikeError(err: unknown, signal?: AbortSignal): boolean {
+  if (signal?.aborted) return true
+  if (err instanceof LlmError && err.code === 'ABORTED') return true
+  return err instanceof Error && err.name === 'AbortError'
+}
+
+function peekUnifiedRouteDecision(
+  deps: AgyAdapterDeps,
+  effective: AgyGenerateOptions,
+  geminiApp: GeminiAppBridge,
+  avoidIds: readonly string[],
+) {
+  const cfg = deps.getConfig()
+  const rawModel = resolveModelSlug(effective.model)
+  const model = rawModel !== '' ? rawModel : cfg.defaultModel
+  const rawPool = deps.pool?.getPoolData?.(cfg.proxyUrl?.trim() || undefined)
+  const poolData = deps.pool
+    ? { ...defaultPoolData(), ...(rawPool ?? {}), accounts: [...(rawPool?.accounts ?? deps.pool.getAccounts?.() ?? [])] }
+    : undefined
+  const keyPool = deps.geminiKeys?.getPool()
+  const appCfg = geminiApp.getConfigView?.()
+  const appPool = geminiApp.getPoolSnapshot?.()
+  const driverKinds = geminiApp.getDriverKinds?.()
+  return resolveUnifiedChannelRoute({
+    cfg,
+    ...(poolData !== undefined ? { poolData } : {}),
+    ...(deps.pool !== undefined ? { poolSource: deps.pool } : {}),
+    ...(keyPool !== undefined ? { keyPool } : {}),
+    ...(appCfg !== undefined ? { geminiAppConfig: appCfg } : {}),
+    ...(appPool !== undefined ? { geminiAppPool: appPool } : {}),
+    ...(driverKinds !== undefined ? { geminiAppDriverKinds: driverKinds } : {}),
+    ...(effective.purpose !== undefined ? { purpose: effective.purpose } : {}),
+    family: modelFamilyOf(model),
+    model,
+    ...(avoidIds.length > 0 ? { avoidAccountIds: avoidIds } : {}),
+  })
+}
+
+async function* streamTrackedChunks(
+  source: AsyncIterable<StreamChunk>,
+  onContent: () => void,
+): AsyncIterable<StreamChunk> {
+  for await (const chunk of source) {
+    if (chunk.type === 'text-delta' || chunk.type === 'block-start') {
+      onContent()
+    }
+    yield chunk
+  }
+}
+
+/**
+ * Unified sequential/failover router across OAuth, AI Credits, Gemini API Key,
+ * and Gemini App. When `authMode !== 'pool_fallback'`, preserves direct
+ * Gemini App route ownership (`canServe`). When `authMode === 'pool_fallback'`,
+ * follows unified `credentialOrder` / waterfall precedence and fails over
+ * cleanly across channels before any text is emitted.
+ */
+export async function* streamUnifiedWithGeminiApp(opts: {
+  deps: AgyAdapterDeps
+  effective: AgyGenerateOptions
+  geminiApp: GeminiAppBridge
+  runAgyStream: (effective: AgyGenerateOptions) => AsyncIterable<StreamChunk>
+}): AsyncIterable<StreamChunk> {
+  const { deps, effective, geminiApp, runAgyStream } = opts
+  const cfg = deps.getConfig()
+  if (cfg.authMode !== 'pool_fallback') {
+    if (geminiApp.canServe(effective)) {
+      yield* geminiApp.stream(effective)
+      return
+    }
+    yield* runAgyStream(effective)
+    return
+  }
+
+  const avoidIds: string[] = []
+  let agyExhausted = false
+  let lastError: unknown
+  const appCount = geminiApp.getPoolSnapshot?.()?.accounts.length ?? 1
+  const maxHops = Math.max(3, appCount + 3)
+
+  for (let hop = 0; hop < maxHops; hop++) {
+    let emitted = false
+    const appCfg = geminiApp.getConfigView?.()
+    const appPool = geminiApp.getPoolSnapshot?.()
+    const decision = appPool ? peekUnifiedRouteDecision(deps, effective, geminiApp, avoidIds) : null
+    const appTurnId = !agyExhausted && decision?.kind === 'selected' && decision.tier === 'gemini_app'
+      ? decision.appAccount.id
+      : (!agyExhausted && !appPool && avoidIds.length === 0 && geminiApp.canServe(effective) ? '__default__' : undefined)
+
+    if (appTurnId !== undefined) {
+      try {
+        const src = appTurnId !== '__default__' && geminiApp.streamAccount
+          ? geminiApp.streamAccount(appTurnId, effective)
+          : geminiApp.stream(effective)
+        yield* streamTrackedChunks(src, () => { emitted = true })
+        return
+      } catch (err) {
+        if (emitted || isAbortLikeError(err, effective.signal)) throw err
+        lastError = err
+        const errMsg = err instanceof Error ? err.message : String(err)
+        deps.log?.(`[gemini-app] ${appTurnId} failed before output (${errMsg}); falling back to next channel`, 'warn')
+        if (appTurnId === '__default__') {
+          avoidIds.push('__default_app__')
+        } else {
+          avoidIds.push(geminiAppAccountId(appTurnId))
+        }
+        continue
+      }
+    }
+
+    if (!agyExhausted && hop === 0 && appCfg?.enabled && appCfg.active) {
+      const targetModel = resolveModelSlug(effective.model) || cfg.defaultModel
+      const reason = decision?.kind === 'selected' ? `${decision.tier}` : (decision?.kind ?? 'no-decision')
+      deps.log?.(
+        `[gemini-app] active but bypassed for model=${targetModel} purpose=${JSON.stringify(effective.purpose)} (decision=${reason})`,
+        'warn',
+      )
+    }
+
+    if (!agyExhausted) {
+      try {
+        yield* streamTrackedChunks(runAgyStream(effective), () => { emitted = true })
+        return
+      } catch (err) {
+        if (emitted || isAbortLikeError(err, effective.signal)) throw err
+        lastError = err
+        agyExhausted = true
+        if (!appCfg?.enabled || !appPool || !isGeminiAppCompatibleModel(resolveModelSlug(effective.model) || cfg.defaultModel, effective.purpose)) {
+          throw err
+        }
+      }
+    }
+
+    const driverKinds = geminiApp.getDriverKinds?.()
+    const fallbackApp = appCfg?.enabled && appPool && isGeminiAppCompatibleModel(resolveModelSlug(effective.model) || cfg.defaultModel, effective.purpose)
+      ? selectEligibleGeminiAppAccount(appPool, {
+          avoidIds: new Set(avoidIds),
+          ...(driverKinds && driverKinds.length > 0 ? { driverKinds } : {}),
+        })
+      : null
+    if (!fallbackApp) throw (lastError ?? new LlmError('all credentials exhausted', 'RATE_LIMIT'))
+    try {
+      const src = geminiApp.streamAccount
+        ? geminiApp.streamAccount(fallbackApp.id, effective)
+        : geminiApp.stream(effective)
+      yield* streamTrackedChunks(src, () => { emitted = true })
+      return
+    } catch (err) {
+      if (emitted || isAbortLikeError(err, effective.signal)) throw err
+      lastError = err
+      avoidIds.push(geminiAppAccountId(fallbackApp.id))
+    }
+  }
+  if (lastError !== undefined) throw lastError
 }

@@ -135,6 +135,40 @@ const closeConsoleModal = (): void => {
 	agyModalStore.setOpen(false);
 };
 
+function renderGeminiAppHeaderBadge(
+	hostId: string,
+	status: NonNullable<ReturnType<typeof useAgyStatus>['status']>,
+): unknown {
+	const gApp = status.geminiApp;
+	const gAppAccounts = gApp?.pool?.accounts ?? [];
+	const activeKind = (status as { activeCredentialKind?: 'oauth' | 'gemini_key' | 'gemini_app' }).activeCredentialKind;
+	const gAppActive = activeKind === 'gemini_app'
+		|| Boolean(gApp?.enabled && gApp?.active && gAppAccounts.length > 0 && status.authMode !== 'gemini_api_key');
+	if (!gAppActive) return null;
+	const gAppAcc = gAppAccounts.find((a) => a.id === gApp?.pool?.activeAccountId && a.enabled)
+		?? gAppAccounts.find((a) => a.enabled)
+		?? gAppAccounts[0];
+	if (!gAppAcc) return null;
+	const gCaps = (gApp?.accountCapabilities && Object.prototype.hasOwnProperty.call(gApp.accountCapabilities, gAppAcc.id))
+		? gApp.accountCapabilities[gAppAcc.id]
+		: (gAppAcc.profileDir ? null : gApp?.capabilities);
+	const gCooling = typeof gAppAcc.cooldownUntil === 'number' && gAppAcc.cooldownUntil > Date.now();
+	const gSignedOut = gCaps ? gCaps.signedIn === false : Boolean(gAppAcc.profileDir);
+	const gColor = !gAppAcc.enabled ? '#64748b' : gAppAcc.authRequired ? '#ef4444' : (gCooling || gSignedOut) ? '#f59e0b' : '#10b981';
+	const gModel = gCaps?.activeModel?.trim() || '';
+	const gTitle = `Gemini App · ${gAppAcc.alias}${gAppAcc.email ? ` (${gAppAcc.email})` : ''}${gModel ? ` · ${gModel}` : ''}`;
+	return h('div', { style: { display: 'inline-flex', alignItems: 'center', gap: '6px' } },
+		h(Button, {
+			variant: 'pill', title: gTitle, className: 'agy-btn agy-session-status-btn',
+			onClick: () => { modalHostManager.claim(hostId); agyModalStore.setOpen(true); },
+		},
+			h('span', { style: { display: 'inline-block', width: '7px', height: '7px', borderRadius: '50%', background: gColor, flexShrink: 0 } }),
+			h('span', { className: 'agy-session-status-label' }, `App · ${gAppAcc.alias}`),
+			gModel ? h('span', { className: 'agy-session-status-label', style: { color: 'var(--agy-text-secondary)', fontWeight: 600, fontSize: '10.5px' } }, gModel) : null,
+		),
+	);
+}
+
 function HeaderBadge({ hostId, sessionId, t }: { hostId: string; sessionId: string; t: StatusTranslator }): unknown {
 	const { status } = useAgyStatus();
 	const view = useSessionView(sessionId);
@@ -151,6 +185,8 @@ function HeaderBadge({ hostId, sessionId, t }: { hostId: string; sessionId: stri
 	}
 
 	const pool = status?.pool;
+	const appBadge = status ? renderGeminiAppHeaderBadge(hostId, status) : null;
+	if (appBadge) return appBadge;
 	// Live agy-internal subagents for THIS session (injected by the header slot).
 	const subSessions = (status as unknown as { subagents?: Array<{ session: string; total: number; running: number; items: SubagentItem[] }> })?.subagents ?? [];
 	const mySubs = sessionId !== '' ? subSessions.find((s) => s.session === sessionId) : undefined;

@@ -10,6 +10,7 @@ import { renderConsoleTabContent, type ConsoleTabsProps } from '../../src/client
 import {
 	AddGeminiAppForm,
 	GeminiAppCard,
+	resolveAccountCapabilities,
 	type GeminiAppPoolController,
 } from '../../src/client/sections/GeminiAppPanel.ts';
 
@@ -129,26 +130,22 @@ test('renders GeminiAppCard directly inside unified .agy-account-grid alongside 
 		appIdx > gridStart && appIdx < scheduleStart,
 		'Gemini App card must live inside .agy-account-grid above Pool Schedule',
 	);
-	assert.ok(
-		tabHtml.indexOf(zh['geminiApp.channelHeading']) > scheduleStart,
-		'Channel on/off toggle lives inside Pool Schedule, not as a separate section below the grid',
+	assert.equal(
+		tabHtml.includes(zh['geminiApp.channelHeading']),
+		false,
+		'redundant Gemini App channel on/off toggle must not render once accounts auto-enable it',
+	);
+	assert.equal(
+		tabHtml.includes(zh['authMode.poolFallbackNoKeyHint']),
+		false,
+		'pool_fallback hint must not falsely claim OAuth-only when Gemini App accounts exist',
 	);
 
+	const readyCaps = { platform: 'darwin' as const, driverKind: 'local-macos' as const, taskMode: true, connectedFolders: true, backgroundDelivery: true, multiAccountMode: 'single' as const, maxConcurrentTasks: 15, supportsDynamicProxy: false, signedIn: true };
 	const cardHtml = renderToStaticMarkup(createElement(GeminiAppCard, {
-		t: makeTranslator(zh),
-		acc: ctrl.data!.pool!.accounts[0]!,
-		unifiedIndex: 1,
-		appIndex: 0,
-		appTotal: 1,
-		isActive: true,
-		channelEnabled: true,
-		geminiAppActive: true,
-		busy: null,
-		onSetActive: async () => {},
-		onToggleEnabled: async () => {},
-		onClearCooldown: async () => {},
-		onRemove: async () => {},
-		onSaveProxy: async () => true,
+		t: makeTranslator(zh), acc: ctrl.data!.pool!.accounts[0]!, unifiedIndex: 1, appIndex: 0, appTotal: 1,
+		isActive: true, channelEnabled: true, geminiAppActive: true, capabilities: readyCaps, busy: null,
+		onSetActive: async () => {}, onToggleEnabled: async () => {}, onClearCooldown: async () => {}, onRemove: async () => {}, onSaveProxy: async () => true,
 	}));
 	assert.ok(cardHtml.includes('desk@example.com'));
 	assert.ok(cardHtml.includes(zh['status.inUse']), 'active Gemini App card shows 当前使用 badge');
@@ -158,42 +155,33 @@ test('renders GeminiAppCard directly inside unified .agy-account-grid alongside 
 	assert.equal(cardHtml.includes('local-macos'), false, 'must not leak internal driverKind tag to users');
 
 	const inactiveHtml = renderToStaticMarkup(createElement(GeminiAppCard, {
-		t: makeTranslator(zh),
-		acc: ctrl.data!.pool!.accounts[0]!,
-		unifiedIndex: 1,
-		appIndex: 0,
-		appTotal: 2,
-		isActive: false,
-		channelEnabled: true,
-		geminiAppActive: true,
-		busy: null,
-		onSetActive: async () => {},
-		onToggleEnabled: async () => {},
-		onClearCooldown: async () => {},
-		onRemove: async () => {},
-		onSaveProxy: async () => true,
+		t: makeTranslator(zh), acc: ctrl.data!.pool!.accounts[0]!, unifiedIndex: 1, appIndex: 0, appTotal: 2,
+		isActive: false, channelEnabled: true, geminiAppActive: true, capabilities: readyCaps, busy: null,
+		onSetActive: async () => {}, onToggleEnabled: async () => {}, onClearCooldown: async () => {}, onRemove: async () => {}, onSaveProxy: async () => true,
 	}));
 	assert.ok(inactiveHtml.includes(zh['account.setActive']), 'inactive Gemini App card shows 设为当前 button');
 
 	const notOwnerHtml = renderToStaticMarkup(createElement(GeminiAppCard, {
-		t: makeTranslator(zh),
-		acc: ctrl.data!.pool!.accounts[0]!,
-		unifiedIndex: 1,
-		appIndex: 0,
-		appTotal: 1,
-		isActive: false,
-		channelEnabled: true,
-		geminiAppActive: false,
-		busy: null,
-		onSetActive: async () => {},
-		onToggleEnabled: async () => {},
-		onClearCooldown: async () => {},
-		onClaimRoute: async () => {},
-		onRemove: async () => {},
-		onSaveProxy: async () => true,
+		t: makeTranslator(zh), acc: ctrl.data!.pool!.accounts[0]!, unifiedIndex: 1, appIndex: 0, appTotal: 1,
+		isActive: false, channelEnabled: true, geminiAppActive: false, capabilities: readyCaps, busy: null,
+		onSetActive: async () => {}, onToggleEnabled: async () => {}, onClearCooldown: async () => {}, onClaimRoute: async () => {}, onRemove: async () => {}, onSaveProxy: async () => true,
 	}));
 	assert.ok(notOwnerHtml.includes(zh['account.setActive']), 'channel on but OAuth owns the route: card offers 设为当前 to take it');
 	assert.equal(notOwnerHtml.includes(zh['status.inUse']), false);
+
+	// Isolated unprobed account must NEVER borrow the default instance's signedIn state.
+	const isolatedAcc = { ...ctrl.data!.pool!.accounts[0]!, id: 'gapp_iso', email: undefined, profileDir: 'C:\\Profiles\\iso', driverKind: 'local-windows' as const };
+	const defaultReady = { ...readyCaps, platform: 'win32' as const, driverKind: 'local-windows' as const, appVersion: '1.29.2', activeModel: 'Neon' };
+	assert.equal(resolveAccountCapabilities({ capabilities: defaultReady, accountCapabilities: {} }, isolatedAcc), null);
+	assert.equal(resolveAccountCapabilities({ capabilities: defaultReady, accountCapabilities: {} }, { ...isolatedAcc, profileDir: undefined }), defaultReady);
+	const unprobedHtml = renderToStaticMarkup(createElement(GeminiAppCard, {
+		t: makeTranslator(zh), acc: isolatedAcc, unifiedIndex: 2, appIndex: 1, appTotal: 2,
+		isActive: false, channelEnabled: true, geminiAppActive: true, capabilities: null, busy: null,
+		onSetActive: async () => {}, onToggleEnabled: async () => {}, onClearCooldown: async () => {}, onLaunch: async () => {}, onRemove: async () => {}, onSaveProxy: async () => true,
+	}));
+	assert.ok(unprobedHtml.includes(zh['geminiApp.statusSignedOut']), 'unprobed isolated account fails closed as 未登录');
+	assert.equal(unprobedHtml.includes(zh['account.setActive']), false, 'unprobed isolated account hides 设为当前');
+	assert.ok(unprobedHtml.includes(zh['geminiApp.launchBtn']), 'unprobed isolated account offers 启动登录');
 
 	const channelOffHtml = renderToStaticMarkup(createElement(GeminiAppCard, {
 		t: makeTranslator(zh),
@@ -212,8 +200,28 @@ test('renders GeminiAppCard directly inside unified .agy-account-grid alongside 
 		onSaveProxy: async () => true,
 	}));
 	assert.ok(channelOffHtml.includes(zh['geminiApp.channelDisabled']));
-	assert.ok(channelOffHtml.includes(zh['config.on']));
+	assert.equal(channelOffHtml.includes(zh['config.on']), false, 'redundant channel-level 开启 button removed');
 	assert.equal(channelOffHtml.includes(zh['credential.inactiveInStrategy']), false);
+
+	const disabledAccHtml = renderToStaticMarkup(createElement(GeminiAppCard, {
+		t: makeTranslator(zh),
+		acc: { ...ctrl.data!.pool!.accounts[0]!, enabled: false },
+		unifiedIndex: 1,
+		appIndex: 0,
+		appTotal: 1,
+		isActive: false,
+		channelEnabled: true,
+		busy: null,
+		onSetActive: async () => {},
+		onToggleEnabled: async () => {},
+		onClearCooldown: async () => {},
+		onLaunch: async () => {},
+		onRemove: async () => {},
+		onSaveProxy: async () => true,
+	}));
+	assert.ok(disabledAccHtml.includes(zh['geminiApp.statusDisabled']), 'disabled card shows 已停用');
+	assert.ok(disabledAccHtml.includes(zh['account.enable']), 'disabled card shows unified inline 启用 button');
+	assert.equal(disabledAccHtml.includes(zh['geminiApp.launchBtn']), false, 'disabled card hides 启动登录');
 
 	const disconnectedHtml = renderToStaticMarkup(createElement(GeminiAppCard, {
 		t: makeTranslator(zh),
@@ -245,6 +253,196 @@ test('renders GeminiAppCard directly inside unified .agy-account-grid alongside 
 	assert.ok(disconnectedHtml.includes(zh['geminiApp.statusDisconnected']));
 	assert.ok(disconnectedHtml.includes('PERMISSION_DENIED'));
 	assert.equal(disconnectedHtml.includes(zh['status.inUse']), false, 'disconnected card must not claim 当前使用');
+
+	const awaitingLoginHtml = renderToStaticMarkup(createElement(GeminiAppCard, {
+		t: makeTranslator(zh),
+		acc: {
+			...ctrl.data!.pool!.accounts[0]!,
+			driverKind: 'local-windows',
+			profileDir: 'C:\\Profiles\\gapp_2',
+			email: undefined,
+		},
+		unifiedIndex: 2,
+		appIndex: 1,
+		appTotal: 2,
+		isActive: false,
+		channelEnabled: true,
+		geminiAppActive: false,
+		capabilities: {
+			platform: 'win32',
+			driverKind: 'local-windows',
+			taskMode: false,
+			connectedFolders: false,
+			backgroundDelivery: true,
+			multiAccountMode: 'multi-profile',
+			maxConcurrentTasks: 4,
+			supportsDynamicProxy: true,
+			appRunning: true,
+			diagnosticError: '独立窗口已启动，请在 Gemini 窗口中完成 Google 登录',
+		},
+		busy: null,
+		onSetActive: async () => {},
+		onToggleEnabled: async () => {},
+		onClearCooldown: async () => {},
+		onRemove: async () => {},
+		onSaveProxy: async () => true,
+	}));
+	assert.ok(awaitingLoginHtml.includes(zh['geminiApp.statusSignedOut']), 'running isolated window awaiting sign-in shows 未登录');
+	assert.equal(awaitingLoginHtml.includes(zh['geminiApp.statusDisconnected']), false, 'running isolated window must not show 未连接桌面端');
+	assert.equal(awaitingLoginHtml.includes(zh['account.setActive']), false, 'unsigned-in card must not show contradictory 设为当前');
+
+	const defaultAwaitingLoginHtml = renderToStaticMarkup(createElement(GeminiAppCard, {
+		t: makeTranslator(zh),
+		acc: {
+			...ctrl.data!.pool!.accounts[0]!,
+			driverKind: 'local-windows',
+			profileDir: undefined,
+		},
+		unifiedIndex: 1,
+		appIndex: 0,
+		appTotal: 2,
+		isActive: false,
+		channelEnabled: true,
+		geminiAppActive: false,
+		capabilities: {
+			platform: 'win32',
+			driverKind: 'local-windows',
+			taskMode: false,
+			connectedFolders: false,
+			backgroundDelivery: true,
+			multiAccountMode: 'multi-profile',
+			maxConcurrentTasks: 4,
+			supportsDynamicProxy: true,
+			appRunning: true,
+			signedIn: false,
+			diagnosticError: 'OAuth 令牌交换超时，请检查代理后重新点击「启动登录」',
+		},
+		busy: null,
+		onSetActive: async () => {},
+		onToggleEnabled: async () => {},
+		onClearCooldown: async () => {},
+		onClaimRoute: async () => {},
+		onLaunch: async () => {},
+		onRemove: async () => {},
+		onSaveProxy: async () => true,
+	}));
+	assert.ok(defaultAwaitingLoginHtml.includes(zh['geminiApp.statusSignedOut']), 'running default window awaiting sign-in shows 未登录');
+	assert.ok(defaultAwaitingLoginHtml.includes(zh['geminiApp.launchBtn']), 'running default window awaiting sign-in shows quick launch button');
+	assert.equal(defaultAwaitingLoginHtml.includes(zh['account.setActive']), false, 'unsigned-in card must not show contradictory 设为当前');
+	assert.equal(defaultAwaitingLoginHtml.includes(zh['geminiApp.statusDisconnected']), false, 'running default window must not show 未连接桌面端');
+
+	const stoppedSignedOutHtml = renderToStaticMarkup(createElement(GeminiAppCard, {
+		t: makeTranslator(zh),
+		acc: {
+			...ctrl.data!.pool!.accounts[0]!,
+			driverKind: 'local-windows',
+			profileDir: 'C:\\Profiles\\gapp_2',
+			email: undefined,
+		},
+		unifiedIndex: 2,
+		appIndex: 1,
+		appTotal: 2,
+		isActive: false,
+		channelEnabled: true,
+		geminiAppActive: false,
+		capabilities: {
+			platform: 'win32',
+			driverKind: 'local-windows',
+			taskMode: false,
+			connectedFolders: false,
+			backgroundDelivery: true,
+			multiAccountMode: 'multi-profile',
+			maxConcurrentTasks: 4,
+			supportsDynamicProxy: true,
+			appVersion: '1.29.2',
+			appRunning: false,
+			signedIn: false,
+		},
+		busy: null,
+		onSetActive: async () => {},
+		onToggleEnabled: async () => {},
+		onClearCooldown: async () => {},
+		onClaimRoute: async () => {},
+		onLaunch: async () => {},
+		onRemove: async () => {},
+		onSaveProxy: async () => true,
+	}));
+	assert.ok(stoppedSignedOutHtml.includes(zh['geminiApp.statusSignedOut']), 'stopped unsigned-in profile shows 未登录');
+	assert.equal(stoppedSignedOutHtml.includes(zh['geminiApp.statusReady']), false, 'stopped unsigned-in profile must not show 已登录');
+	assert.equal(stoppedSignedOutHtml.includes(zh['account.setActive']), false, 'stopped unsigned-in profile must not show 设为当前');
+
+	const launchingHtml = renderToStaticMarkup(createElement(GeminiAppCard, {
+		t: makeTranslator(zh),
+		acc: {
+			...ctrl.data!.pool!.accounts[0]!,
+			driverKind: 'local-windows',
+			profileDir: undefined,
+		},
+		unifiedIndex: 1,
+		appIndex: 0,
+		appTotal: 2,
+		isActive: false,
+		channelEnabled: true,
+		geminiAppActive: false,
+		capabilities: {
+			platform: 'win32',
+			driverKind: 'local-windows',
+			taskMode: false,
+			connectedFolders: false,
+			backgroundDelivery: true,
+			multiAccountMode: 'multi-profile',
+			maxConcurrentTasks: 4,
+			supportsDynamicProxy: true,
+			appRunning: true,
+		},
+		busy: `launch:${ctrl.data!.pool!.accounts[0]!.id}`,
+		onSetActive: async () => {},
+		onToggleEnabled: async () => {},
+		onClearCooldown: async () => {},
+		onProbe: async () => {},
+		onLaunch: async () => {},
+		onRemove: async () => {},
+		onSaveProxy: async () => true,
+	}));
+	assert.ok(launchingHtml.includes('agy-spinner'), 'launch button shows loading spinner');
+	assert.ok(launchingHtml.includes(zh['geminiApp.launching']), 'launch button shows 启动中…');
+	assert.equal(launchingHtml.includes(zh['geminiApp.reprobe']), false, 're-probe lives inside the overflow menu instead of cluttering the card header');
+
+	const probingHtml = renderToStaticMarkup(createElement(GeminiAppCard, {
+		t: makeTranslator(zh),
+		acc: {
+			...ctrl.data!.pool!.accounts[0]!,
+			driverKind: 'local-windows',
+			profileDir: undefined,
+		},
+		unifiedIndex: 1,
+		appIndex: 0,
+		appTotal: 2,
+		isActive: false,
+		channelEnabled: true,
+		geminiAppActive: false,
+		capabilities: {
+			platform: 'win32',
+			driverKind: 'local-windows',
+			taskMode: false,
+			connectedFolders: false,
+			backgroundDelivery: true,
+			multiAccountMode: 'multi-profile',
+			maxConcurrentTasks: 4,
+			supportsDynamicProxy: true,
+			appRunning: true,
+		},
+		busy: null,
+		probing: true,
+		onSetActive: async () => {},
+		onToggleEnabled: async () => {},
+		onClearCooldown: async () => {},
+		onProbe: async () => {},
+		onLaunch: async () => {},
+		onRemove: async () => {},
+		onSaveProxy: async () => true,
+	}));
+	assert.equal(probingHtml.includes(zh['geminiApp.reprobe']), false, 'overflow-only re-probe does not render inline during background check');
 
 	const liveConnectedHtml = renderToStaticMarkup(createElement(GeminiAppCard, {
 		t: makeTranslator(zh),
@@ -281,6 +479,8 @@ test('renders GeminiAppCard directly inside unified .agy-account-grid alongside 
 	assert.ok(liveConnectedHtml.includes('user1 (q***19)'));
 	assert.ok(liveConnectedHtml.includes('Neon'));
 	assert.ok(liveConnectedHtml.includes('dsh-agy-link'));
+	assert.ok(liveConnectedHtml.includes(zh['geminiApp.statusReady']), 'signed-in card shows 已登录');
+	assert.equal((liveConnectedHtml.match(/user1 \(q\*\*\*19\)/g) ?? []).length, 1, 'account hint appears only once in the badge, never duplicated in footer');
 });
 
 test('AddGeminiAppForm aligns with OAuth form (optional alias, global proxy inheritance, auto-detected email, no platform selector)', () => {
@@ -352,8 +552,13 @@ test('Gemini-family 当前使用 is exclusive between OAuth credentials and the 
 	// OAuth family badges render the label twice (title attr + text); the Gemini App badge only once.
 	const countInUse = (html: string): number => html.split(zh['status.inUse']).length - html.split(`title="${zh['status.inUse']}"`).length;
 
+	const readyCap = {
+		platform: 'darwin' as const, driverKind: 'local-macos' as const, taskMode: true,
+		connectedFolders: true, backgroundDelivery: true, multiAccountMode: 'single' as const,
+		maxConcurrentTasks: 15, supportsDynamicProxy: false, signedIn: true,
+	};
 	const appActiveHtml = renderToStaticMarkup(renderConsoleTabContent(
-		propsWith(makeController({ enabled: true, active: true, pool: appPool })),
+		propsWith(makeController({ enabled: true, active: true, pool: appPool, capabilities: readyCap, accountCapabilities: { gapp_1: readyCap } })),
 	));
 	assert.equal(countInUse(appActiveHtml), 1, 'Gemini App owns the Gemini route: only its card says 当前使用');
 	const appCardIdx = appActiveHtml.indexOf('Desktop Main');
@@ -361,7 +566,7 @@ test('Gemini-family 当前使用 is exclusive between OAuth credentials and the 
 	assert.ok(inUseIdx > appCardIdx && appCardIdx >= 0, 'the single 当前使用 belongs to the Gemini App card');
 
 	const oauthActiveHtml = renderToStaticMarkup(renderConsoleTabContent(
-		propsWith(makeController({ enabled: true, active: false, pool: appPool })),
+		propsWith(makeController({ enabled: true, active: false, pool: appPool, capabilities: readyCap, accountCapabilities: { gapp_1: readyCap } })),
 	));
 	assert.equal(countInUse(oauthActiveHtml), 1, 'OAuth owns the Gemini route: only the OAuth card says 当前使用');
 	const oauthInUseIdx = oauthActiveHtml.indexOf(zh['status.inUse']);

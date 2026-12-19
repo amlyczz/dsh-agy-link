@@ -132,11 +132,16 @@ export function createSettingsSection(
 
 		const auth = useAuthFlow({ status, refresh, showToast, setLoadingAction, t });
 		const config = useConfig({ status, refresh, showToast, setLoadingAction, t });
-		const geminiApp = useGeminiAppPool(showToast);
+		const geminiApp = useGeminiAppPool(showToast, refresh, status?.geminiApp);
+		const geminiAppIds = useMemo(
+			() => (geminiApp.data?.pool?.accounts ?? []).map((a) => a.id),
+			[geminiApp.data?.pool?.accounts],
+		);
 		const accountActions = useAccounts({
 			status, refresh, showToast, setLoadingAction, t,
 			proxyInputs, setEditingProxyId, aliasInputs, setEditingAliasId, setOptimisticActiveByFamily,
 			onActiveChanged: () => geminiApp.refresh(),
+			geminiAppIds,
 		});
 
 		const copyImageCommand = (): void => {
@@ -360,7 +365,8 @@ function renderAddAccountSection(
 ): unknown {
 	const { addingAccount, flowActive } = auth;
 	if (!addingAccount) return null;
-	const activeAddTab = flowActive ? 'browser' : addTab;
+	const geminiAppEnabled = geminiApp.data?.enabled === true;
+	const activeAddTab = flowActive ? 'browser' : (addTab === 'gemini_app' && !geminiAppEnabled ? 'browser' : addTab);
 	const heading = activeAddTab === 'api_key'
 		? t('geminiKey.addBtn')
 		: (activeAddTab === 'gemini_app' ? t('geminiApp.addBtn') : t('account.add'));
@@ -389,12 +395,12 @@ function renderAddAccountSection(
 					style: { height: '22px', fontSize: '11px', padding: '1px 8px' },
 					onClick: () => { setAddTab('api_key'); },
 				}, t('auth.apiKeyTab')),
-				h(Button, {
+				geminiAppEnabled ? h(Button, {
 					variant: activeAddTab === 'gemini_app' ? 'primary' : 'default',
 					size: 'sm', className: 'agy-btn',
 					style: { height: '22px', fontSize: '11px', padding: '1px 8px' },
 					onClick: () => { setAddTab('gemini_app'); },
-				}, t('auth.geminiAppTab')),
+				}, t('auth.geminiAppTab')) : null,
 			) : null,
 		),
 		!flowActive
@@ -409,6 +415,7 @@ function renderAddAccountSection(
 					? h(AddGeminiAppForm, {
 						t,
 						...(geminiApp.data?.defaultDriverKind ? { defaultDriverKind: geminiApp.data.defaultDriverKind } : {}),
+						existingLocalCount: (geminiApp.data?.pool?.accounts ?? []).filter((a) => a.driverKind !== 'remote-worker').length,
 						...(pool?.systemProxy ?? geminiApp.data?.systemProxy
 							? { systemProxy: pool?.systemProxy ?? geminiApp.data?.systemProxy }
 							: {}),

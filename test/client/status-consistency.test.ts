@@ -1,4 +1,6 @@
-import { renderToStaticMarkup } from '../helpers/client-render.ts'
+import { React, renderToStaticMarkup } from '../helpers/client-render.ts'
+const renderPanel = (props: Parameters<typeof AccountsPanel>[0]): string =>
+  renderToStaticMarkup((React as { createElement: (t: unknown, p?: unknown) => unknown }).createElement(AccountsPanel, props))
 import test from 'node:test'
 import assert from 'node:assert/strict'
 import { mkdtempSync, mkdirSync, rmSync, writeFileSync } from 'node:fs'
@@ -55,7 +57,7 @@ test('per-family cooling isolates card dot color, renders unified cooldown actio
     },
   }
 
-  const tree = JSON.stringify(AccountsPanel({
+  const tree = renderPanel({
     t,
     pool: { mode: 'sequential', accounts: [benchedAcc], primaryAccountId: 'acc_other' } as never,
     accounts: [benchedAcc] as never,
@@ -73,7 +75,7 @@ test('per-family cooling isolates card dot color, renders unified cooldown actio
     optimisticActiveByFamily: {},
     warmupState: null,
     handlers: noopHandlers,
-  }))
+  })
 
   // Google is cooling, but Argon is 100% healthy -> card remains available (green), not amber.
   assert.ok(tree.includes('#10b981'), 'account with healthy Argon stays green even when Gemini is cooling')
@@ -96,7 +98,7 @@ test('per-family cooling isolates card dot color, renders unified cooldown actio
       },
     },
   }
-  const fullTree = JSON.stringify(AccountsPanel({
+  const fullTree = renderPanel({
     t,
     pool: { mode: 'sequential', accounts: [fullyCoolingAcc], primaryAccountId: 'acc_other' } as never,
     accounts: [fullyCoolingAcc] as never,
@@ -114,7 +116,7 @@ test('per-family cooling isolates card dot color, renders unified cooldown actio
     optimisticActiveByFamily: {},
     warmupState: null,
     handlers: noopHandlers,
-  }))
+  })
   assert.ok(fullTree.includes('#f59e0b'), 'account where ALL known families are cooling renders amber dot')
   assert.equal(fullTree.includes('account.setActive'), false, 'setActive hidden across all cooling families')
 
@@ -135,7 +137,7 @@ test('per-family cooling isolates card dot color, renders unified cooldown actio
     ...benchedAcc,
     quotaGateClearedAt: { google: now },
   }
-  const clearedTree = JSON.stringify(AccountsPanel({
+  const clearedTree = renderPanel({
     t,
     pool: { mode: 'sequential', accounts: [clearedAcc], primaryAccountId: 'acc_other' } as never,
     accounts: [clearedAcc] as never,
@@ -153,7 +155,7 @@ test('per-family cooling isolates card dot color, renders unified cooldown actio
     optimisticActiveByFamily: {},
     warmupState: null,
     handlers: noopHandlers,
-  }))
+  })
   assert.ok(clearedTree.includes('#10b981'), 'cleared quota gate restores green dot')
   assert.equal(clearedTree.includes('status.cooldown'), false)
   assert.ok(clearedTree.includes('account.setActive'), 'setActive returns once quota gate is cleared')
@@ -290,7 +292,7 @@ test('renderQuotaUnavailableNote uses the oldest frozen family timestamp instead
       argon: { weeklyFraction: 1, updatedAt: partialAt },
     },
   }
-  const note = JSON.stringify(renderQuotaUnavailableNote(t, acc as never))
+  const note = renderToStaticMarkup(renderQuotaUnavailableNote(t, acc as never))
   assert.ok(note.includes('11/20 11:27'), `expected oldest frozen stamp 11/20 11:27, got: ${note}`)
   assert.equal(note.includes('14:05'), false)
 })
@@ -397,7 +399,7 @@ test('AccountsPanel prefers fresh quotaUnavailable.actionUrl over stale authErro
     },
   }
 
-  const tree = JSON.stringify(AccountsPanel({
+  const tree = renderPanel({
     t,
     pool: { mode: 'sequential', accounts: [valAcc], primaryAccountId: 'acc_other' } as never,
     accounts: [valAcc] as never,
@@ -415,12 +417,12 @@ test('AccountsPanel prefers fresh quotaUnavailable.actionUrl over stale authErro
     optimisticActiveByFamily: {},
     warmupState: null,
     handlers: noopHandlers,
-  }))
+  })
 
-  assert.ok(tree.includes('"href":"https://accounts.google.com/v3/signin/continue?plt=abc123'), 'badge anchor href must prefer fresh quotaUnavailable.actionUrl over stale authError URL')
-  assert.equal(tree.includes('"href":"https://accounts.google.com/v3/signin/continue?plt=stale000'), false, 'badge anchor href must not keep stale authError URL when quotaUnavailable.actionUrl is newer')
+  assert.ok(tree.includes('href="https://accounts.google.com/v3/signin/continue?plt=abc123'), 'badge anchor href must prefer fresh quotaUnavailable.actionUrl over stale authError URL')
+  assert.equal(tree.includes('href="https://accounts.google.com/v3/signin/continue?plt=stale000'), false, 'badge anchor href must not keep stale authError URL when quotaUnavailable.actionUrl is newer')
   assert.ok(tree.includes('authuser=g98%40example.com'), 'badge and verify link must bind empty authuser to acc.email')
-  assert.equal(tree.includes('"href":"https://accounts"'), false, 'must never truncate verification URL at the first dot')
+  assert.equal(tree.includes('href="https://accounts"'), false, 'must never truncate verification URL at the first dot')
 
   const noteHtml = renderToStaticMarkup(renderQuotaUnavailableNote(t, valAcc as never))
   assert.ok(noteHtml.includes('href="https://accounts.google.com/v3/signin/continue?plt=abc123'))
@@ -449,7 +451,7 @@ test('downgraded Free account with stale Pro catalog never renders phantom Argon
       },
     },
   }
-  const tree = JSON.stringify(AccountsPanel({
+  const tree = renderPanel({
     t,
     pool: { mode: 'sequential', accounts: [downgradedJack], primaryAccountId: downgradedJack.id } as never,
     accounts: [downgradedJack] as never,
@@ -473,7 +475,7 @@ test('downgraded Free account with stale Pro catalog never renders phantom Argon
     optimisticActiveByFamily: {},
     warmupState: null,
     handlers: noopHandlers,
-  }))
-  assert.equal(tree.includes('"data-family":"argon"'), false, 'Free card with stale catalog must not render Argon bar')
+  })
+  assert.equal(tree.includes('data-family="argon"'), false, 'Free card with stale catalog must not render Argon bar')
   assert.equal(tree.includes('Argon'), false, 'no Argon label anywhere on downgraded Free card')
 })

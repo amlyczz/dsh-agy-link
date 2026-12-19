@@ -6,6 +6,7 @@ import type {
   DriverCapabilities,
   GeminiAppAccount,
   GeminiAppDriverKind,
+  GeminiAppUsageLimits,
   HandoffJobSpec,
   HandoffProgressEvent,
 } from '../../common/gemini-app-types.ts'
@@ -17,18 +18,62 @@ export interface DispatchTaskRequest {
   readonly modelHint?: string
   readonly proxyEndpoint?: string
   readonly signal?: AbortSignal
+  /** When true, send `promptText` verbatim into Gemini App instead of wrapping with `.gemini-handoff` instructions. */
+  readonly nativeMode?: boolean
+  /** When true, continue the existing Gemini App conversation instead of clicking New chat. */
+  readonly isFollowUp?: boolean
+  /** Sidebar title of the thread to reuse on follow-up turns. */
+  readonly threadTitle?: string
+  /** First user turn fingerprint to disambiguate duplicate sidebar titles. */
+  readonly firstUserHint?: string
 }
 
 export interface DispatchTaskReceipt {
   readonly jobId: string
   readonly threadTitle?: string
+  readonly firstUserHint?: string
   readonly startedAt: number
+  readonly reusedThread?: boolean
+  readonly beforeUserCount?: number
+  readonly beforeRespCount?: number
+  readonly beforeRespId?: string
+}
+
+export interface NativeTurnPollRequest {
+  readonly account: GeminiAppAccount
+  readonly workdir?: string
+  readonly prevRespCount: number
+  readonly prevRespId?: string
+  readonly expandThinking?: boolean
+  readonly signal?: AbortSignal
+}
+
+export interface NativeTurnSnapshot {
+  readonly phase: 'running' | 'completed' | 'awaiting_takeover' | ''
+  readonly hasNewResponse: boolean
+  readonly isGenerating: boolean
+  readonly respId?: string
+  readonly respCount?: number
+  readonly userCount?: number
+  readonly hasActionBar?: boolean
+  readonly thinkingDone?: boolean
+  readonly thinkingSummary?: string
+  readonly thinkingSteps?: readonly string[]
+  readonly responseText?: string
+  readonly threadTitle?: string
+  readonly autoAllowed?: boolean
+  readonly message?: string
+  readonly takeoverReason?: string
 }
 
 export interface GeminiDesktopDriver {
   readonly kind: GeminiAppDriverKind
   /** Probe OS/app availability and supported capabilities without side effects. */
   probeCapabilities(signal?: AbortSignal): Promise<DriverCapabilities>
+  /** Optional per-account live capability probe (e.g., isolated multi-profile instances). */
+  probeAccount?(account: GeminiAppAccount, signal?: AbortSignal): Promise<DriverCapabilities>
+  /** Optional explicit launch + focus of an account instance for interactive sign-in. */
+  launchAccount?(account: GeminiAppAccount, signal?: AbortSignal): Promise<DriverCapabilities>
   /** Ensure the backing desktop app or remote worker is reachable. */
   ensureRunning(signal?: AbortSignal, account?: GeminiAppAccount): Promise<void>
   /** Identify the currently active account email/id if observable. */
@@ -38,9 +83,15 @@ export interface GeminiDesktopDriver {
   /** Submit a handoff job into the Gemini client (held under short dispatchLock). */
   dispatchTask(req: DispatchTaskRequest): Promise<DispatchTaskReceipt>
   /** Poll or inspect live status when file-watch fallback is needed. */
-  pollStatus?(jobId: string, signal?: AbortSignal, account?: GeminiAppAccount): Promise<HandoffProgressEvent | null>
+  pollStatus?(jobId: string, signal?: AbortSignal, account?: GeminiAppAccount, workdir?: string): Promise<HandoffProgressEvent | null>
+  /** Read native thinking summary, step activities, response Markdown, and completion state from the desktop UI. */
+  pollNativeTurn?(req: NativeTurnPollRequest): Promise<NativeTurnSnapshot | null>
+  /** Optional on-demand read-only scrape of official Usage limits settings page. */
+  readUsageLimits?(account: GeminiAppAccount, signal?: AbortSignal): Promise<GeminiAppUsageLimits | null>
   /** Bring the desktop window / thread forward when user takeover is required. */
   focusForTakeover?(jobId: string, account?: GeminiAppAccount): Promise<boolean>
+  /** Move a running Windows account profile onto the isolated background desktop. */
+  moveToBackground?(account: GeminiAppAccount, signal?: AbortSignal): Promise<DriverCapabilities>
   /** Best-effort cancel of an in-flight task. */
   cancelTask?(jobId: string, account?: GeminiAppAccount): Promise<void>
 }

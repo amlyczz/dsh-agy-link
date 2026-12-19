@@ -4,14 +4,12 @@ import type { GeminiAppPoolPolicy } from '../../common/gemini-app-types.ts';
 import type { AuthMode, GeminiKeySavePayload } from '../../common/routing-types.ts';
 import type { GeminiAppPoolController } from './GeminiAppPanel.ts';
 import type { Translator } from '../hooks/useTranslation.ts';
-import { uiIcon } from '../icons.ts';
 import { h, useEffect, useState } from '../react.ts';
 import type { StatusPayload } from '../status.ts';
 import { S } from '../styles.ts';
 import { Button } from '../ui/Button.ts';
 import { Row, rowCaption } from '../ui/Row.ts';
 import { segGroup } from '../ui/SegGroup.ts';
-import { Select } from '../ui/Select.ts';
 import type { ToastType } from '../ui/Toast.ts';
 import { renderBoolConfigRow } from './RuntimeControlsRows.ts';
 import { warmupConfigRows } from './WarmupConfigRows.ts';
@@ -87,7 +85,7 @@ function GlobalGeminiBaseUrlRow(props: {
 	});
 }
 
-function renderPolicyAndFallbackRows(p: RoutingScheduleRowsProps): unknown[] {
+function renderPolicyAndFallbackRows(p: RoutingScheduleRowsProps, hasAnyKey: boolean): unknown[] {
 	const { t, status, curMode, loadingAction, setCfg } = p;
 	const policy = status.poolSelectionPolicy ?? 'expiry_first';
 	const policyBusy = loadingAction === 'config:poolSelectionPolicy';
@@ -112,7 +110,7 @@ function renderPolicyAndFallbackRows(p: RoutingScheduleRowsProps): unknown[] {
 				}, t('config.policyManualOrder')),
 			]),
 		}),
-		(curMode === 'pool_fallback' && policy === 'expiry_first') ? h(Row, {
+		((curMode === 'pool_fallback' || hasAnyKey) && policy === 'expiry_first') ? h(Row, {
 			key: 'poolFallbackOrder',
 			left: rowCaption(t('config.poolFallbackOrder'), t('config.poolFallbackOrderDesc')),
 			right: segGroup([
@@ -135,32 +133,15 @@ function renderPolicyAndFallbackRows(p: RoutingScheduleRowsProps): unknown[] {
 
 function renderGeminiAppScheduleRows(t: Translator, geminiApp?: GeminiAppPoolController): unknown[] {
 	const data = geminiApp?.data;
-	if (!geminiApp || !data || (!data.enabled && (data.pool?.accounts?.length ?? 0) === 0)) {
+	if (!geminiApp || !data || data.enabled !== true) {
 		return [];
 	}
 	const accountsCount = data.pool?.accounts?.length ?? 0;
+	if (accountsCount <= 1) return [];
 	return [
 		h(Row, {
-			key: 'gemini-app-channel',
-			left: rowCaption(t('geminiApp.channelHeading'), t('geminiApp.desc')),
-			right: segGroup([
-				h(Button, {
-					variant: data.enabled ? 'segActive' : 'seg',
-					size: 'sm',
-					disabled: geminiApp.busy !== null,
-					onClick: () => void geminiApp.setEnabled(true),
-				}, t('config.on')),
-				h(Button, {
-					variant: !data.enabled ? 'segActive' : 'seg',
-					size: 'sm',
-					disabled: geminiApp.busy !== null,
-					onClick: () => void geminiApp.setEnabled(false),
-				}, t('config.off')),
-			]),
-		}),
-		...(accountsCount > 1 ? [h(Row, {
 			key: 'gemini-app-policy',
-			left: rowCaption(t('config.poolSelectionPolicy'), ''),
+			left: rowCaption(t('geminiApp.policyHeading'), ''),
 			right: segGroup([
 				h(Button, {
 					variant: (data.pool?.policy ?? 'manual_order') === 'manual_order' ? 'segActive' : 'seg',
@@ -175,58 +156,19 @@ function renderGeminiAppScheduleRows(t: Translator, geminiApp?: GeminiAppPoolCon
 					onClick: () => void geminiApp.setPolicy('least_recently_used' as GeminiAppPoolPolicy),
 				}, t('geminiApp.policyLru')),
 			]),
-		})] : []),
+		}),
 	];
 }
 
 export function renderRoutingScheduleRows(p: RoutingScheduleRowsProps): unknown[] {
-	const { t, status, curMode, loadingAction, setCfg, showToast, onOpenAddApiKey, onSaveGeminiKey } = p;
+	const { t, status, curMode, loadingAction, setCfg, onSaveGeminiKey } = p;
 	const geminiKeys = status.geminiKeyPool?.keys ?? [];
 	const hasAnyKey = geminiKeys.length > 0 || Boolean(status.geminiApiKey?.configured);
 	const showGlobalBase = hasAnyKey || curMode !== 'google_pool';
 	return [
-		h(Row, {
-			key: 'authMode',
-			left: rowCaption(t('config.authMode'), t('config.authModeDesc')),
-			right: h(Select, {
-				ariaLabel: t('config.authMode'),
-				value: curMode,
-				disabled: loadingAction === 'config:authMode',
-				onChange: (e: { target?: { value?: string } }) => {
-					const next = (e?.target?.value ?? '') as AuthMode;
-					if (!next || next === curMode) return;
-					if (next === 'gemini_api_key' && !hasAnyKey) {
-						showToast(t('authMode.needKeyFirst'), 'warn');
-						onOpenAddApiKey?.();
-						return;
-					}
-					void setCfg('authMode', next);
-				},
-				options: [
-					{ value: 'google_pool', label: t('authMode.googlePool') },
-					{ value: 'pool_fallback', label: t('authMode.poolFallback') },
-					{ value: 'gemini_api_key', label: t('authMode.geminiKey') },
-				],
-			}),
-		}),
-		(curMode === 'pool_fallback' && !hasAnyKey) ? h('div', {
-			key: 'pool-fallback-no-key-hint',
-			style: {
-				display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: '8px', flexWrap: 'wrap',
-				padding: '6px 9px', borderRadius: '6px',
-				background: 'var(--agy-warn-bg)', color: 'var(--agy-warn-text)',
-				border: '1px solid var(--agy-warn-border)', fontSize: '11.5px', fontWeight: 600,
-			},
-		},
-			h('span', null, t('authMode.poolFallbackNoKeyHint')),
-			onOpenAddApiKey ? h(Button, {
-				size: 'sm', className: 'agy-btn', style: { height: '22px', padding: '1px 8px', fontSize: '11px' },
-				onClick: onOpenAddApiKey,
-			}, uiIcon('plus', 11), ` ${t('geminiKey.addBtn')}`) : null,
-		) : null,
 		...renderGeminiAppScheduleRows(t, p.geminiApp),
 		...(curMode !== 'gemini_api_key' ? [
-			...renderPolicyAndFallbackRows(p),
+			...renderPolicyAndFallbackRows(p, hasAnyKey),
 			renderBoolConfigRow({
 				t,
 				title: t('config.useG1Credits'),

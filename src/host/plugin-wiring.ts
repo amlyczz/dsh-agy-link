@@ -458,15 +458,34 @@ export function createAdapterSync(ctx: Context, services: HostServices): () => v
   const { getConfig, log, adapter, geminiApp } = services
   let agyHandle: AdapterHandle = null
   let geminiAppHandle: AdapterHandle = null
+  let lastAgyEnabled: boolean | null = null
+  let lastAgyProviderName: string | null = null
+  let lastStandaloneGeminiAppEnabled: boolean | null = null
   return () => {
-    agyHandle = syncSingleAdapter(ctx, log, PROVIDER_ID, adapter, getConfig().enabled, agyHandle)
-    geminiAppHandle = syncSingleAdapter(
-      ctx,
-      log,
-      GEMINI_APP_PROVIDER_ID,
-      geminiApp.adapter,
-      geminiApp.getConfig().enabled,
-      geminiAppHandle,
-    )
+    const agyEnabled = getConfig().enabled
+    const nextAgyName = agyEnabled ? adapter.providerInfo(PROVIDER_ID).name : null
+    if (agyEnabled !== lastAgyEnabled || nextAgyName !== lastAgyProviderName) {
+      agyHandle = syncSingleAdapter(ctx, log, PROVIDER_ID, adapter, agyEnabled, agyHandle)
+      lastAgyEnabled = agyEnabled
+      lastAgyProviderName = nextAgyName
+    }
+    // When the unified Antigravity route is enabled, AgyAdapter already owns
+    // active-account model scoping and Gemini App routing — never register a
+    // second simultaneous `gemini-app` provider that would leak Gemini App
+    // models while an Antigravity OAuth account is active (or duplicate them
+    // when Gemini App is active). Only register standalone `gemini-app` if
+    // the Antigravity route itself is disabled.
+    const standaloneGeminiAppEnabled = !agyEnabled && geminiApp.getConfig().enabled
+    if (standaloneGeminiAppEnabled !== lastStandaloneGeminiAppEnabled) {
+      geminiAppHandle = syncSingleAdapter(
+        ctx,
+        log,
+        GEMINI_APP_PROVIDER_ID,
+        geminiApp.adapter,
+        standaloneGeminiAppEnabled,
+        geminiAppHandle,
+      )
+      lastStandaloneGeminiAppEnabled = standaloneGeminiAppEnabled
+    }
   }
 }

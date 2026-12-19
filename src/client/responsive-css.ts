@@ -17,11 +17,30 @@ export const RESPONSIVE_CSS = `
 	min-width: 0;
 	box-sizing: border-box;
 }
-.agy-account-grid > .agy-card-hover {
+.agy-account-grid > .agy-card-hover,
+.agy-account-grid > .agy-drag-item > .agy-card-hover {
 	margin-bottom: 0 !important;
 	width: 100%;
 	min-width: 0;
 	box-sizing: border-box;
+	flex: 1 1 auto;
+	display: flex;
+	flex-direction: column;
+}
+.agy-account-grid .agy-card-meta {
+	min-height: 22px;
+}
+.agy-account-grid .agy-card-alias {
+	min-width: 0;
+	overflow: hidden;
+	text-overflow: ellipsis;
+	white-space: nowrap;
+}
+.agy-account-grid .agy-card-body {
+	flex: 1 1 auto;
+	display: flex;
+	flex-direction: column;
+	min-width: 0;
 }
 .agy-card-hover:has(.agy-overflow-menu) {
 	position: relative;
@@ -128,13 +147,25 @@ export const RESPONSIVE_CSS = `
 	}
 }
 
+@container agy-console (min-width: 480px) {
+	.agy-account-grid .agy-card-head {
+		flex-wrap: nowrap !important;
+	}
+	.agy-account-grid .agy-card-title-cluster {
+		flex: 1 1 auto;
+		min-width: 0;
+		flex-wrap: nowrap !important;
+		overflow: hidden;
+	}
+}
+
 /* Wide console containers (Plugins page, desktop modal, Z Fold unfolded): 2-column account grid.
    Scoped to container width so narrow hosts auto-stack; .agy-console-stacked (DSH Settings) stays 1-column. */
 @container agy-console (min-width: 720px) {
 	.agy-account-grid {
 		grid-template-columns: repeat(2, minmax(0, 1fr));
 		gap: 10px;
-		align-items: start;
+		align-items: stretch;
 	}
 	.agy-account-grid .agy-quota-line > span:first-child {
 		width: 56px !important;

@@ -16,6 +16,17 @@ export type GeminiAppMultiAccountMode =
   | 'remote-worker'
   | 'single'
 
+export interface GeminiAppUsageLimits {
+  readonly tier?: string
+  readonly currentPercent?: number
+  readonly currentResetText?: string
+  readonly weeklyPercent?: number
+  readonly weeklyResetText?: string
+  /** Unlocked model ids detected from the account's live mode picker (e.g. `['gemini-helium', 'gemini-4-neon']`). */
+  readonly availableModels?: readonly string[]
+  readonly updatedAt: number
+}
+
 export interface DriverCapabilities {
   readonly platform: GeminiAppPlatform
   readonly driverKind: GeminiAppDriverKind
@@ -27,10 +38,17 @@ export interface DriverCapabilities {
   readonly supportsDynamicProxy: boolean
   readonly appVersion?: string
   readonly appRunning?: boolean
+  /** Whether the local profile has a verified signed-in session (even when the window is closed). */
+  readonly signedIn?: boolean
+  /** Windows desktop placement: 'background' (isolated Win32 HDESK) or 'default' (visible desktop). */
+  readonly desktop?: 'background' | 'default'
   readonly accessibilityGranted?: boolean
   readonly detectedAccountHint?: string
   readonly activeModel?: string
+  /** Unlocked model ids detected from the account's live mode picker. */
+  readonly availableModels?: readonly string[]
   readonly connectedFolder?: string
+  readonly usageLimits?: GeminiAppUsageLimits
   readonly diagnosticError?: string
 }
 
@@ -83,6 +101,10 @@ export interface GeminiAppAccount {
   failedTasks: number
   lastUsedAt?: number
   lastFailureAt?: number
+  /** Last-known usage snapshot persisted across restarts for instant frame-0 quota rendering. */
+  cachedUsageLimits?: GeminiAppUsageLimits
+  /** Last-known unlocked model ids persisted across restarts for accurate model scoping. */
+  availableModels?: string[]
   createdAt: number
 }
 
@@ -92,7 +114,30 @@ export interface GeminiAppPoolData {
   version: 1
   policy: GeminiAppPoolPolicy
   activeAccountId?: string
+  /** Timestamp of the last explicit "设为当前" pin on a Gemini App card. */
+  manualPinAt?: number
   accounts: GeminiAppAccount[]
+}
+
+/** Canonical unified-order token prefix for Gemini App pool entries (`gemini_app:<id>`). */
+export const GEMINI_APP_ACCOUNT_PREFIX = 'gemini_app:'
+
+export function geminiAppAccountId(appId: string): string {
+  const clean = appId.trim()
+  if (clean === '') return ''
+  if (clean.startsWith(GEMINI_APP_ACCOUNT_PREFIX)) return clean
+  return `${GEMINI_APP_ACCOUNT_PREFIX}${clean}`
+}
+
+export function extractGeminiAppId(token?: string): string | undefined {
+  if (typeof token !== 'string') return undefined
+  if (!token.startsWith(GEMINI_APP_ACCOUNT_PREFIX)) return undefined
+  const rest = token.slice(GEMINI_APP_ACCOUNT_PREFIX.length).trim()
+  return rest === '' ? undefined : rest
+}
+
+export function isGeminiAppAccountId(token?: string): boolean {
+  return extractGeminiAppId(token) !== undefined
 }
 
 export type HandoffJobPhase =
@@ -109,6 +154,9 @@ export interface HandoffProgressEvent {
   readonly phase: HandoffJobPhase
   readonly message?: string
   readonly deltaText?: string
+  readonly reasoningText?: string
+  readonly thinkingSteps?: readonly string[]
+  readonly threadTitle?: string
   readonly takeoverReason?: string
   readonly errorCode?: GeminiAppErrorCode
 }

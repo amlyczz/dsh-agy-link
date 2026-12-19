@@ -31,7 +31,7 @@ import { ConversationsStorageRow } from './ConversationsStorageRow.ts';
 import { EcosystemPanel } from './EcosystemPanel.ts';
 import { type GeminiAppPoolController } from './GeminiAppPanel.ts';
 import { renderImageRow } from './ImageSettingsRows.ts';
-import { GEMINI_APP_MODEL_LINEUP } from '../../common/gemini-app-models.ts';
+import { filterGeminiAppLineup } from '../../common/gemini-app-models.ts';
 import { ModelsPanel } from './ModelsPanel.ts';
 import { renderOrchestratorRows } from './OrchestratorSettingsRows.ts';
 import { renderRoutingScheduleRows } from './RoutingPolicyRows.ts';
@@ -105,9 +105,10 @@ function visibleModelCount(
 ): number {
 	if (catalogModels.length === 0) return 0;
 	const unrestricted = selectedModelSet.size === 0;
+	const hidden = Array.from(hiddenModelSet);
 	const selected = Array.from(selectedModelSet);
 	return catalogModels.filter((m) =>
-		!hiddenModelSet.has(m.id) && (unrestricted || selected.some((w) => modelMatches(w, m.id))),
+		!hidden.some((h) => modelMatches(h, m.id)) && (unrestricted || selected.some((w) => modelMatches(w, m.id))),
 	).length;
 }
 
@@ -224,7 +225,7 @@ function renderAccountsTab(p: ConsoleTabsProps): unknown {
 	const activeGeminiKeyId = status.geminiKeyPool?.activeKeyId ?? status.geminiKeyPool?.resolvedActiveKeyId;
 	const pinnedGeminiKeyId = status.geminiKeyPool?.activeKeyId;
 	const geminiKeyManualPinAt = status.geminiKeyPool?.manualPinAt;
-	const geminiAppCount = p.geminiApp?.data?.pool?.accounts?.length ?? 0;
+	const geminiAppCount = p.geminiApp?.data?.enabled === true ? (p.geminiApp.data.pool?.accounts?.length ?? 0) : 0;
 	const totalCredentials = accounts.length + geminiKeys.length + geminiAppCount;
 
 	return h('div', { style: { display: 'flex', flexDirection: 'column', gap: '10px' } },
@@ -316,6 +317,47 @@ function renderModelsTab(p: ConsoleTabsProps, visibleCatalog: ReadonlyArray<Cata
 	);
 }
 
+function renderExperimentalSection(t: Translator, geminiApp?: GeminiAppPoolController): unknown {
+	if (!geminiApp) return null;
+	return sectionCard('experimental', t('section.experimental'), [
+		h(Row, {
+			key: 'gemini-app-experimental',
+			left: h('div', { style: { display: 'flex', flexDirection: 'column', gap: '3px', minWidth: 0 } },
+				h('div', { style: { display: 'flex', alignItems: 'center', gap: '6px', flexWrap: 'wrap' } },
+					h('span', { style: { fontWeight: 600, fontSize: '12.5px', color: 'var(--agy-text-primary)' } }, t('geminiApp.experimentalTitle')),
+					h('span', {
+						style: {
+							...S.badgeTag!,
+							background: 'var(--agy-warn-bg)',
+							color: 'var(--agy-warn-text)',
+							border: '1px solid var(--agy-warn-border)',
+							fontSize: '10px',
+							fontWeight: 700,
+							padding: '1px 6px',
+							whiteSpace: 'nowrap',
+						},
+					}, t('geminiApp.experimentalBadge')),
+				),
+				h('div', { style: { fontSize: '11.5px', color: 'var(--agy-text-tertiary)', lineHeight: 1.45 } }, t('geminiApp.experimentalDesc')),
+			),
+			right: segGroup([
+				h(Button, {
+					key: 'on',
+					variant: geminiApp.data?.enabled === true ? 'segActive' : 'seg',
+					disabled: geminiApp.busy === 'cfg:enabled',
+					onClick: () => void geminiApp.setEnabled(true),
+				}, t('config.on')),
+				h(Button, {
+					key: 'off',
+					variant: geminiApp.data?.enabled !== true ? 'segActive' : 'seg',
+					disabled: geminiApp.busy === 'cfg:enabled',
+					onClick: () => void geminiApp.setEnabled(false),
+				}, t('config.off')),
+			]),
+		}),
+	]);
+}
+
 function renderFeaturesTab(p: ConsoleTabsProps, visibleCatalog: ReadonlyArray<CatalogModelView>): unknown {
 	const { t, status, loadingAction, setCfg, effortLabels } = p;
 	return h('div', { style: { display: 'flex', flexDirection: 'column', gap: '10px' } },
@@ -399,6 +441,7 @@ function renderFeaturesTab(p: ConsoleTabsProps, visibleCatalog: ReadonlyArray<Ca
 			renderHeaderBadgeRow({ t, status, loadingAction, setCfg }),
 			...renderOrchestrationVisibilityRows({ t, status, loadingAction, setCfg }),
 		]),
+		renderExperimentalSection(t, p.geminiApp),
 	);
 }
 
@@ -423,19 +466,22 @@ function renderRuntimeTab(p: ConsoleTabsProps): unknown {
 }
 
 /**
- * The model universe this console lists: agy's catalog plus, while the Gemini
- * App channel is on, the desktop models it can serve. Both read the same ids
- * (`src/common/gemini-app-models.ts`), so one chip, one tick, one deny-list
- * entry governs both providers — no second model list to keep in sync.
+ * The model universe this console lists is already resolved on the host by
+ * `resolveUnifiedCatalogSnapshot` (active OAuth account, active Gemini API Key,
+ * active Gemini App account, or pool-wide union when `poolWideCatalog` is on).
+ * When the host didn't provide models yet and Gemini App owns the active route,
+ * fall back to `GEMINI_APP_MODEL_LINEUP`.
  */
 export function resolveConsoleCatalogModels(p: ConsoleTabsProps): ReadonlyArray<CatalogModelView> {
-	const base: readonly CatalogModelView[] = p.catalogModels;
-	if (p.geminiApp?.data?.enabled !== true) return base;
-	const known = new Set(base.map((m) => m.id));
-	const extra = GEMINI_APP_MODEL_LINEUP
-		.filter((m) => !known.has(m.id))
-		.map((m) => ({ id: m.id, name: m.name }));
-	return extra.length === 0 ? base : [...base, ...extra];
+	if (p.catalogModels.length > 0) return p.catalogModels;
+	if (p.geminiApp?.data?.enabled === true && p.geminiApp?.data?.active === true) {
+		const pool = p.geminiApp.data.pool;
+		const activeAcc = (pool?.activeAccountId ? pool.accounts.find((a) => a.id === pool.activeAccountId) : undefined) ?? pool?.accounts.find((a) => a.enabled);
+		const caps = activeAcc ? (p.geminiApp.data.accountCapabilities?.[activeAcc.id] ?? (!activeAcc.profileDir ? p.geminiApp.data.capabilities : undefined)) : p.geminiApp.data.capabilities;
+		const avail = caps?.availableModels ?? activeAcc?.availableModels ?? caps?.usageLimits?.availableModels;
+		return filterGeminiAppLineup(avail).map((m) => ({ id: m.id, name: m.name }));
+	}
+	return p.catalogModels;
 }
 
 export function renderConsoleTabContent(p: ConsoleTabsProps): unknown {
@@ -449,7 +495,7 @@ export function renderConsoleTabContent(p: ConsoleTabsProps): unknown {
 		t: p.t,
 		activeTab: p.activeTab,
 		onSelectTab: p.onSelectTab,
-		accountCount: p.accounts.length + (p.status.geminiKeyPool?.keys?.length ?? 0),
+		accountCount: p.accounts.length + (p.status.geminiKeyPool?.keys?.length ?? 0) + (p.geminiApp?.data?.enabled === true ? (p.geminiApp.data.pool?.accounts?.length ?? 0) : 0),
 		visibleModels: visible,
 		totalModels: visibleCatalog.length,
 	});

@@ -19,21 +19,30 @@ import {
   type GeminiAppDriverKind,
   type HandoffJobSpec,
 } from '../../common/gemini-app-types.ts'
-import { GEMINI_APP_MODEL_LINEUP } from '../../common/gemini-app-models.ts'
+import { filterGeminiAppLineup, GEMINI_APP_MODEL_LINEUP } from '../../common/gemini-app-models.ts'
+import {
+  attachArchivePointer,
+  buildHybridNativePrompt,
+  canReuseSessionThread,
+  computeFirstUserHint,
+  computeMessageSurfaceChars,
+  type SessionThreadState,
+} from '../../common/gemini-app-session-prompt.ts'
+import { writeContextTransferFile } from '../context-transfer-file.ts'
 import {
   buildHandoffJobSpec,
   classifyGeminiAppFault,
 } from '../../domain/gemini-app/handoff-contract.ts'
 import type { GeminiAppPool } from '../../domain/gemini-app/pool.ts'
 import type { GeminiAppSlotCoordinator } from '../../domain/gemini-app/slot.ts'
-import type { GeminiDesktopDriver, GeminiDriverRegistry } from '../../runtime/gemini-app/driver.ts'
+import type { DispatchTaskReceipt, GeminiDesktopDriver, GeminiDriverRegistry } from '../../runtime/gemini-app/driver.ts'
 import {
   cleanupHandoffJob,
   ensureGitExclude,
   prepareHandoffJob,
-  watchHandoffJob,
-  type HandoffStreamEvent,
 } from '../../runtime/gemini-app/handoff-watcher.ts'
+import { buildTaskPrompt, computeResultDelta, observeTaskEvents } from './handoff-stream.ts'
+import { streamNativeGeminiTurn } from './native-stream.ts'
 
 export interface GeminiTaskAdapterDeps {
   readonly pool: GeminiAppPool
@@ -45,170 +54,50 @@ export interface GeminiTaskAdapterDeps {
   readonly supportedDriverKinds?: () => readonly GeminiAppDriverKind[]
   readonly onPoolMutated?: () => void
   readonly createJobId?: () => string
-}
-
-function extractMessageParts(content: unknown): { text: string; attachments: string[] } {
-  if (typeof content === 'string') return { text: content.trim(), attachments: [] }
-  if (!Array.isArray(content)) return { text: '', attachments: [] }
-  const textParts: string[] = []
-  const attachments: string[] = []
-  for (const raw of content) {
-    if (!raw || typeof raw !== 'object') continue
-    const b = raw as Record<string, unknown>
-    if (b.type === 'text' && typeof b.text === 'string' && b.text.trim()) {
-      textParts.push(b.text.trim())
-      continue
-    }
-    const att = b.attachment && typeof b.attachment === 'object' ? (b.attachment as Record<string, unknown>) : b
-    const path = typeof att.path === 'string' ? att.path.trim() : ''
-    const name = typeof att.name === 'string' ? att.name.trim() : ''
-    if (path) attachments.push(name ? `${name} (${path})` : path)
-  }
-  return { text: textParts.join('\n').trim(), attachments }
-}
-
-function buildTaskPrompt(options: GenerateOptions): string {
-  const rawSystem = (options as { system?: unknown }).system
-  const systemParts: string[] = []
-  if (typeof rawSystem === 'string' && rawSystem.trim()) systemParts.push(rawSystem.trim())
-
-  const turns: Array<{ role: string; text: string; attachments: string[] }> = []
-  for (const msg of options.messages) {
-    if (!msg) continue
-    const { text, attachments } = extractMessageParts(msg.content)
-    if (!text && attachments.length === 0) continue
-    if (msg.role === 'system') {
-      if (text) systemParts.push(text)
-      continue
-    }
-    turns.push({ role: msg.role, text, attachments })
-  }
-
-  if (turns.length === 0) return ''
-  const lastTurn = turns[turns.length - 1]!
-  if (
-    systemParts.length === 0 &&
-    turns.length === 1 &&
-    lastTurn.role === 'user' &&
-    lastTurn.attachments.length === 0
-  ) {
-    return lastTurn.text
-  }
-
-  const sections: string[] = []
-  if (systemParts.length > 0) {
-    sections.push(`[System Instructions]\n${systemParts.join('\n\n')}`)
-  }
-  const priorTurns = turns.slice(0, -1)
-  if (priorTurns.length > 0) {
-    const historyLines = priorTurns.map((t) => {
-      const label = t.role === 'assistant' ? 'Assistant' : t.role === 'tool' ? 'Tool' : 'User'
-      const attNote = t.attachments.length > 0 ? `\n[Attachments: ${t.attachments.join(', ')}]` : ''
-      const body = t.text.length > 4_000 ? `${t.text.slice(0, 3_600)}\n…[truncated]` : t.text
-      return `${label}: ${body}${attNote}`.trim()
-    })
-    sections.push(`[Conversation Context]\n${historyLines.join('\n\n')}`)
-  }
-  const lastAtt = lastTurn.attachments.length > 0
-    ? `\n\n[Attached Images / Files]\n${lastTurn.attachments.map((a) => `- ${a}`).join('\n')}`
-    : ''
-  sections.push(`[Current Request]\n${lastTurn.text}${lastAtt}`)
-  return sections.join('\n\n')
-}
-
-function computeResultDelta(resultMarkdown: string, accumulatedText: string): string {
-  if (resultMarkdown.trim() === '') return ''
-  if (accumulatedText.length === 0) return resultMarkdown
-  if (resultMarkdown === accumulatedText) return ''
-  if (resultMarkdown.startsWith(accumulatedText)) return resultMarkdown.slice(accumulatedText.length)
-  return `\n\n${resultMarkdown}`
-}
-
-async function* observeTaskEvents(
-  spec: HandoffJobSpec,
-  driver: GeminiDesktopDriver,
-  account: GeminiAppAccount,
-  signal: AbortSignal | undefined,
-  idleTimeoutMs: number,
-): AsyncIterable<HandoffStreamEvent> {
-  if (account.driverKind !== 'remote-worker' || typeof driver.pollStatus !== 'function') {
-    yield* watchHandoffJob(spec, {
-      ...(signal ? { signal } : {}),
-      pollIntervalMs: 100,
-      idleTimeoutMs,
-    })
-    return
-  }
-
-  const remoteAc = new AbortController()
-  const onParentAbort = (): void => remoteAc.abort()
-  signal?.addEventListener('abort', onParentAbort, { once: true })
-
-  let sawLocalProgress = false
-  let lastRemotePhase = ''
-  let lastRemoteSummary = ''
-  let lastActivityAt = Date.now()
-  const pollMs = 500
-
-  try {
-    const localIter = watchHandoffJob(spec, {
-      signal: remoteAc.signal,
-      pollIntervalMs: 100,
-      idleTimeoutMs,
-    })[Symbol.asyncIterator]()
-
-    let nextLocal: Promise<IteratorResult<HandoffStreamEvent>> | null = localIter.next()
-    while (true) {
-      if (signal?.aborted) return
-      const timer = new Promise<'poll'>((r) => setTimeout(() => r('poll'), pollMs))
-      const race = await Promise.race([
-        nextLocal.then((res) => ({ tag: 'local' as const, res })),
-        timer.then(() => ({ tag: 'poll' as const })),
-      ])
-
-      if (race.tag === 'local') {
-        if (race.res.done) return
-        sawLocalProgress = true
-        lastActivityAt = Date.now()
-        yield race.res.value
-        nextLocal = localIter.next()
-        continue
-      }
-
-      if (sawLocalProgress) continue
-      const remoteEvt = await driver.pollStatus(spec.jobId, signal, account)
-      if (!remoteEvt) {
-        if (idleTimeoutMs > 0 && Date.now() - lastActivityAt >= idleTimeoutMs) {
-          throw new Error(`handoff job ${spec.jobId} timed out after ${idleTimeoutMs}ms of inactivity`)
-        }
-        continue
-      }
-      lastActivityAt = Date.now()
-      const sig = `${remoteEvt.phase}:${remoteEvt.deltaText ?? ''}:${remoteEvt.message ?? ''}:${remoteEvt.takeoverReason ?? ''}`
-      if (sig !== lastRemoteSummary || remoteEvt.phase !== lastRemotePhase) {
-        lastRemotePhase = remoteEvt.phase
-        lastRemoteSummary = sig
-        yield { kind: 'progress', progress: remoteEvt }
-      }
-      if (remoteEvt.phase === 'completed') {
-        return
-      }
-      if (remoteEvt.phase === 'failed' || remoteEvt.phase === 'cancelled') {
-        return
-      }
-    }
-  } finally {
-    remoteAc.abort()
-    signal?.removeEventListener('abort', onParentAbort)
-  }
+  readonly loadSessionThreads?: () => Map<string, SessionThreadState>
+  readonly saveSessionThreads?: (threads: ReadonlyMap<string, SessionThreadState>) => void
+  readonly writeArchiveFile?: (sessionKey: string, body: string) => Promise<string | null>
 }
 
 export class GeminiTaskAdapter extends LlmAdapter {
   private readonly deps: GeminiTaskAdapterDeps
+  private readonly sessionThreads: Map<string, SessionThreadState>
 
   constructor(deps: GeminiTaskAdapterDeps) {
     super()
     this.deps = deps
+    this.sessionThreads = deps.loadSessionThreads?.() ?? new Map<string, SessionThreadState>()
+  }
+
+  private saveThreadState(sessionId: string, state: SessionThreadState): void {
+    if (!sessionId) return
+    this.sessionThreads.set(sessionId, state)
+    this.deps.saveSessionThreads?.(this.sessionThreads)
+  }
+
+  private deleteThreadState(sessionId: string): void {
+    if (!sessionId) return
+    if (this.sessionThreads.delete(sessionId)) {
+      this.deps.saveSessionThreads?.(this.sessionThreads)
+    }
+  }
+
+  private recordNativeThreadState(
+    sessionId: string,
+    accountId: string,
+    meta: { threadTitle?: string; firstUserHint?: string },
+    syncedMessageCount: number,
+    lastSurfaceChars: number,
+  ): void {
+    if (!sessionId) return
+    this.saveThreadState(sessionId, {
+      accountId,
+      ...(meta.threadTitle ? { threadTitle: meta.threadTitle } : {}),
+      ...(meta.firstUserHint ? { firstUserHint: meta.firstUserHint } : {}),
+      syncedMessageCount,
+      lastSurfaceChars,
+      updatedAt: Date.now(),
+    })
   }
 
   override providerInfo(_provider: string): LlmProviderInfo {
@@ -216,7 +105,11 @@ export class GeminiTaskAdapter extends LlmAdapter {
   }
 
   override async listModels(_provider: string): Promise<readonly LlmModelInfo[]> {
-    return GEMINI_APP_MODEL_LINEUP.map((m) => ({
+    const snap = this.deps.pool.snapshot()
+    const activeAcc = (snap.activeAccountId ? snap.accounts.find((a) => a.id === snap.activeAccountId) : undefined)
+      ?? snap.accounts.find((a) => a.enabled && !a.authRequired)
+    const lineup = filterGeminiAppLineup(activeAcc?.availableModels ?? activeAcc?.cachedUsageLimits?.availableModels)
+    return lineup.map((m) => ({
       provider: GEMINI_APP_PROVIDER_ID,
       id: m.id,
       name: m.name,
@@ -286,6 +179,37 @@ export class GeminiTaskAdapter extends LlmAdapter {
     throw new LlmError('all Gemini App accounts exhausted or failed', 'RATE_LIMIT')
   }
 
+  /**
+   * Execute a single turn targeting one specific Gemini App account id.
+   * Throws an LlmError if that account fails so outer unified routing can
+   * decide whether to fail over to OAuth, Gemini API Key, or AI Credits.
+   */
+  async *streamAccount(accountId: string, options: GenerateOptions): AsyncIterable<StreamChunk> {
+    const cfg = this.deps.getConfig()
+    const promptText = buildTaskPrompt(options)
+    if (!promptText) {
+      yield { type: 'finish', reason: { kind: 'stop' } }
+      return
+    }
+    const rawSid = (options as { sessionId?: unknown }).sessionId
+    const workdir = this.deps.resolveWorkdir(
+      rawSid !== undefined && rawSid !== null && String(rawSid).trim() !== ''
+        ? String(rawSid).trim()
+        : undefined,
+    )
+    const driverKinds = this.deps.supportedDriverKinds?.() ?? this.deps.drivers.listKinds()
+    const account = this.deps.pool.selectAccount({ pinnedAccountId: accountId, driverKinds })
+    if (!account) {
+      throw new LlmError(`Gemini App account unavailable: ${accountId}`, 'RATE_LIMIT')
+    }
+    const outcome = yield* this.runSingleAttempt(account, workdir, promptText, options, cfg)
+    if (outcome === 'done') {
+      yield { type: 'finish', reason: { kind: 'stop' } }
+      return
+    }
+    throw new LlmError(`Gemini App account failed: ${accountId}`, 'RATE_LIMIT')
+  }
+
   private async *runSingleAttempt(
     account: GeminiAppAccount,
     workdir: string,
@@ -304,19 +228,44 @@ export class GeminiTaskAdapter extends LlmAdapter {
     let dispatched = false
     let blockStarted = false
     let accumulatedText = ''
-    let emittedFinalResult = false
+    const rawSessionId = (options as { sessionId?: unknown }).sessionId
+    const sessionId = rawSessionId !== undefined && rawSessionId !== null ? String(rawSessionId).trim() : ''
     const jobId = this.deps.createJobId?.() ?? `task-${randomUUID().slice(0, 12)}`
     const spec: HandoffJobSpec = buildHandoffJobSpec(workdir, jobId)
     const idleTimeoutMs = cfg.taskIdleTimeoutMs ?? 300_000
+    const isNative = typeof driver.pollNativeTurn === 'function'
 
     try {
+      // Cold-start/ensureRunning stays outside dispatchTimeoutMs so launching
+      // Gemini.exe never starves the short UI dispatch lock.
+      await driver.ensureRunning(options.signal, account)
+
+      if (isNative) {
+        const surfaceChars = computeMessageSurfaceChars(options.messages)
+        const firstUserHint = computeFirstUserHint(options.messages)
+        const nativeRes = yield* this.runNativeAttempt(driver, account, workdir, spec, sessionId, options, cfg, idleTimeoutMs, surfaceChars, (receipt) => {
+          dispatched = true
+          this.recordNativeThreadState(sessionId, account.id, {
+            ...(receipt?.threadTitle ? { threadTitle: receipt.threadTitle } : {}),
+            ...(receipt?.firstUserHint ?? firstUserHint ? { firstUserHint: receipt?.firstUserHint ?? firstUserHint } : {}),
+          }, options.messages.length, surfaceChars)
+        })
+        accumulatedText = nativeRes.emittedText
+        this.recordNativeThreadState(sessionId, account.id, {
+          ...(nativeRes.threadTitle ? { threadTitle: nativeRes.threadTitle } : {}),
+          ...(nativeRes.firstUserHint ?? firstUserHint ? { firstUserHint: nativeRes.firstUserHint ?? firstUserHint } : {}),
+        }, options.messages.length, surfaceChars)
+        this.deps.pool.recordSuccess(account.id)
+        this.deps.onPoolMutated?.()
+        return 'done'
+      }
+
       ensureGitExclude(workdir)
       await prepareHandoffJob(spec, promptText)
 
       const proxyEndpoint = account.proxyUrl ? this.deps.getProxyEndpoint?.() : undefined
       await this.deps.slot.withDispatchLock(
         async () => {
-          await driver.ensureRunning(options.signal, account)
           await driver.dispatchTask({
             spec,
             account,
@@ -346,6 +295,12 @@ export class GeminiTaskAdapter extends LlmAdapter {
     } catch (err) {
       if (dispatched && options.signal?.aborted) {
         await driver.cancelTask?.(jobId, account).catch(() => undefined)
+        if (isNative && sessionId) {
+          const prev = this.sessionThreads.get(sessionId)
+          if (prev && prev.accountId === account.id) {
+            this.saveThreadState(sessionId, { ...prev, interrupted: true, updatedAt: Date.now() })
+          }
+        }
       }
       if (blockStarted) {
         yield { type: 'block-end', index: 0, block: { type: 'text', text: accumulatedText } }
@@ -361,7 +316,114 @@ export class GeminiTaskAdapter extends LlmAdapter {
       return 'retry'
     } finally {
       lease.release()
-      await cleanupHandoffJob(spec)
+      if (!isNative) {
+        await cleanupHandoffJob(spec)
+      }
+    }
+  }
+
+  private async *runNativeAttempt(
+    driver: GeminiDesktopDriver,
+    account: GeminiAppAccount,
+    workdir: string,
+    spec: HandoffJobSpec,
+    sessionId: string,
+    options: GenerateOptions,
+    cfg: GeminiAppConfig,
+    idleTimeoutMs: number,
+    surfaceChars: number,
+    markDispatched: (receipt?: DispatchTaskReceipt) => void,
+  ): AsyncIterable<StreamChunk, { threadTitle?: string; firstUserHint?: string; emittedText: string; emittedReasoning: string }> {
+    const prevThread = sessionId ? this.sessionThreads.get(sessionId) : undefined
+    let isFollowUp = canReuseSessionThread(prevThread, account.id, options.messages.length, surfaceChars)
+    let threadTitle = isFollowUp ? prevThread?.threadTitle : undefined
+    let firstUserHint = isFollowUp ? prevThread?.firstUserHint : computeFirstUserHint(options.messages)
+    const previousInterrupted = isFollowUp && prevThread?.interrupted === true
+    const proxyEndpoint = account.proxyUrl ? this.deps.getProxyEndpoint?.() : undefined
+    const writeArchive = this.deps.writeArchiveFile ?? writeContextTransferFile
+
+    const dispatchOnce = async (followUp: boolean, targetTitle?: string, targetHint?: string): Promise<DispatchTaskReceipt> => {
+      const built = buildHybridNativePrompt(options.messages, {
+        isFollowUp: followUp,
+        previousInterrupted: followUp && previousInterrupted,
+      })
+      let finalPrompt = built.inlinePrompt
+      if (!finalPrompt) throw new Error('EXECUTION_FAILED: empty prompt')
+      if (!followUp && built.archiveMarkdown) {
+        const archivePath = await writeArchive(`gemini-app:${sessionId || spec.jobId}`, built.archiveMarkdown)
+        if (archivePath) {
+          finalPrompt = attachArchivePointer(finalPrompt, archivePath)
+        }
+      }
+      return this.deps.slot.withDispatchLock(
+        async () => {
+          const r = await driver.dispatchTask({
+            spec,
+            account,
+            promptText: finalPrompt,
+            modelHint: options.model,
+            nativeMode: true,
+            isFollowUp: followUp,
+            ...(targetTitle ? { threadTitle: targetTitle } : {}),
+            ...(targetHint ? { firstUserHint: targetHint } : {}),
+            ...(proxyEndpoint ? { proxyEndpoint } : {}),
+            ...(options.signal ? { signal: options.signal } : {}),
+          })
+          markDispatched(r)
+          return r
+        },
+        {
+          ...(options.signal ? { signal: options.signal } : {}),
+          timeoutMs: cfg.dispatchTimeoutMs,
+        },
+      )
+    }
+
+    let receipt: DispatchTaskReceipt
+    try {
+      receipt = await dispatchOnce(isFollowUp, threadTitle, firstUserHint)
+    } catch (err) {
+      const msg = err instanceof Error ? err.message : String(err)
+      if (isFollowUp && msg.includes('THREAD_NOT_FOUND')) {
+        this.deleteThreadState(sessionId)
+        isFollowUp = false
+        threadTitle = undefined
+        firstUserHint = computeFirstUserHint(options.messages)
+        receipt = await dispatchOnce(false, undefined, undefined)
+      } else {
+        throw err
+      }
+    }
+
+    const res = yield* streamNativeGeminiTurn({
+      driver,
+      account,
+      workdir,
+      receipt,
+      signal: options.signal,
+      idleTimeoutMs,
+      onTakeover: (reason) => {
+        this.deps.pool.recordFault(account.id, classifyGeminiAppFault('TAKEOVER_REQUIRED', reason))
+        this.deps.onPoolMutated?.()
+      },
+      onThreadTitle: (title) => {
+        if (!sessionId) return
+        const cur = this.sessionThreads.get(sessionId)
+        this.saveThreadState(sessionId, {
+          accountId: account.id,
+          threadTitle: title,
+          ...(cur?.firstUserHint ?? receipt.firstUserHint ?? firstUserHint
+            ? { firstUserHint: cur?.firstUserHint ?? receipt.firstUserHint ?? firstUserHint }
+            : {}),
+          syncedMessageCount: cur?.syncedMessageCount ?? options.messages.length,
+          lastSurfaceChars: cur?.lastSurfaceChars ?? surfaceChars,
+          updatedAt: Date.now(),
+        })
+      },
+    })
+    return {
+      ...res,
+      ...(receipt.firstUserHint ?? firstUserHint ? { firstUserHint: receipt.firstUserHint ?? firstUserHint } : {}),
     }
   }
 
@@ -392,8 +454,8 @@ export class GeminiTaskAdapter extends LlmAdapter {
             classifyGeminiAppFault('TAKEOVER_REQUIRED', p.takeoverReason ?? 'Confirmation required in Gemini App'),
           )
           this.deps.onPoolMutated?.()
-          void driver.focusForTakeover?.(spec.jobId, account).catch(() => undefined)
-          const note = `\n[Gemini App 需要人工确认：${p.takeoverReason ?? '请在 Gemini 桌面端确认后继续'}]\n`
+          // Stay silent: never steal foreground focus from the user's active IDE/DSH window.
+          const note = `\n[Gemini App 需要首次授权目录或人工确认：${p.takeoverReason ?? '请在 Gemini 桌面端点击一次 Allow 后自动继续'}]\n`
           if (!blockStarted) {
             blockStarted = true
             yield { type: 'block-start', index: 0, blockType: 'text' }

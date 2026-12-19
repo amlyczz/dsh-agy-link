@@ -53,6 +53,7 @@ export function apply(ctx: Context, entryConfig: Record<string, unknown> = {}): 
   mountBootProbes(ctx, services)
 
   const syncAdapterRegistration = createAdapterSync(ctx, services)
+  services.setAdapterSync?.(syncAdapterRegistration)
   syncAdapterRegistration()
 
   registerCommandsAndAutoTranslate(ctx, services)

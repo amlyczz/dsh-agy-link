@@ -3,6 +3,7 @@
 // to stack (three full payload fetches per interval with the modal open), had
 // no overlap guard, and let a slow stale response overwrite a newer one.
 
+import type { DriverCapabilities, GeminiAppDriverKind, GeminiAppPoolData } from '../common/gemini-app-types.ts';
 import type { AccountPoolData } from '../common/pool-types.ts';
 import type { AuthMode, GeminiKeyPoolView, PoolFallbackOrder, PoolSelectionPolicy } from '../common/routing-types.ts';
 import type { WarmupStatusSnapshot } from '../common/warmup-types.ts';
@@ -33,6 +34,18 @@ export interface StatusPayload {
 	geminiBaseUrl?: string;
 	geminiApiKey?: { configured: boolean; masked: string; baseUrl: string };
 	geminiKeyPool?: GeminiKeyPoolView;
+	geminiApp?: {
+		enabled?: boolean;
+		active?: boolean;
+		defaultDriverKind?: GeminiAppDriverKind;
+		systemProxy?: string;
+		detectedEmail?: string;
+		capabilities?: DriverCapabilities | null;
+		accountCapabilities?: Readonly<Record<string, DriverCapabilities>>;
+		pool?: GeminiAppPoolData;
+		slot?: { activeAccountId: string | null; activeHolders: number };
+		proxyGateway?: { running: boolean; port: number | null };
+	} | null;
 	permissionMode?: string;
 	sandbox?: boolean;
 	agent?: string;

@@ -201,15 +201,56 @@ if (!proc.exists()) {
 export function buildMacOsDispatchJxa(opts: {
   readonly processName: string
   readonly promptText: string
+  readonly projectDir?: string
+  readonly allowFolderDialog?: boolean
   readonly startNewChat?: boolean
 }): string {
   const procLiteral = JSON.stringify(opts.processName)
   const promptLiteral = JSON.stringify(opts.promptText)
+  const projectLiteral = JSON.stringify(opts.projectDir ?? '')
+  const allowDialog = opts.allowFolderDialog === true
   const newChat = opts.startNewChat !== false
   return `
 const se = Application("System Events");
 const proc = se.processes.byName(${procLiteral});
 ${AX_HELPERS}
+function tryConnectFolder(rightPaneEl, projectDir) {
+  if (!projectDir) return false;
+  let prevFront = "";
+  try {
+    const front = se.processes.whose({ frontmost: true });
+    if (front.length > 0) prevFront = String(front[0].name() || "");
+  } catch (e) {}
+  try {
+    const clean = projectDir.replace(/\\/+$/, "");
+    const parts = clean.split("/");
+    const leaf = parts[parts.length - 1] || "";
+    const btns = shallowButtons(rightPaneEl);
+    for (let i = 0; i < btns.length; i++) {
+      const h = String(btns[i].help() || "");
+      if (leaf && h.indexOf(leaf) >= 0) return true;
+    }
+    const folderBtn = buttonByHelp(btns, /文件夹|Folder|Folders|Connected folder/i);
+    if (folderBtn === null) return false;
+    folderBtn.actions.byName("AXPress").perform();
+    delay(0.3);
+    se.keystroke("g", { using: ["command down", "shift down"] });
+    delay(0.25);
+    se.keystroke(projectDir);
+    delay(0.15);
+    se.keyCode(36);
+    delay(0.25);
+    se.keyCode(36);
+    delay(0.3);
+    return true;
+  } catch (folderErr) {
+    return false;
+  } finally {
+    if (prevFront && prevFront !== ${procLiteral}) {
+      try { se.processes.byName(prevFront).frontmost = true; } catch (e) {}
+    }
+  }
+}
 if (!proc.exists()) throw new Error("DRIVER_UNAVAILABLE: Gemini.app is not running");
 ${newChat ? `
 try {
@@ -229,6 +270,8 @@ try {
 const wins = proc.windows();
 if (wins.length === 0) throw new Error("EXECUTION_FAILED: Gemini.app has no open window");
 const right = rightPane(wins[0]);
+const targetProject = ${projectLiteral};
+if (${allowDialog ? 'true' : 'false'} && targetProject) tryConnectFolder(right, targetProject);
 let ta = null;
 for (let attempt = 0; attempt < 20 && ta === null; attempt++) {
   ta = composerOf(right);

@@ -6,7 +6,7 @@ import { writeFileAtomicSync } from '../common/atomic-write.ts'
 import { dshHome, overridesPath, readOverrides, resolveConfig, stateDir } from '../common/config.ts'
 import { RoutingChangeBus } from '../common/routing-bus.ts'
 import { Semaphore } from '../common/semaphore.ts'
-import { geminiKeyAccountId, isGeminiKeyAccountId, type ManagedAccount } from '../common/pool-types.ts'
+import { geminiKeyAccountId, isGeminiKeyAccountId, modelMatches, type ManagedAccount } from '../common/pool-types.ts'
 import { PROVIDER_ID, type PluginConfig } from '../common/types.ts'
 import { AcpSessionPool } from '../features/acp/index.ts'
 import { BackgroundWakeWatcher } from '../features/background/watcher.ts'
@@ -88,7 +88,10 @@ function createCoreHostHelpers(ctx: Context, entryConfig: Record<string, unknown
     lastParser: new StreamJsonParser(),
   }
   const getConfig = createCachedConfigResolver((): PluginConfig => resolveConfig(entryConfig))
+  let adapterSyncFn: (() => void) | null = null
+  const setAdapterSync = (fn: (() => void) | null): void => { adapterSyncFn = fn }
   const notifyPicker = (): void => {
+    try { adapterSyncFn?.() } catch (e) { log('adapter sync failed: ' + String(e), 'warn') }
     try { ;(ctx.emit as (event: string, ...args: unknown[]) => void)('llm/models-updated', PROVIDER_ID) } catch { /* host optional */ }
     try { ctx.emit('llm/adapters-updated') } catch { /* host optional */ }
   }
@@ -147,26 +150,53 @@ function createCoreHostHelpers(ctx: Context, entryConfig: Record<string, unknown
       .finally(() => { versionProbe = null })
     return versionProbe
   }
-  return { log, state, getConfig, notifyPicker, bin, version, status, resolveVersion }
+  return { log, state, getConfig, notifyPicker, setAdapterSync, bin, version, status, resolveVersion }
+}
+
+function autoIncludeNewModelsInOverrides(
+  newModelIds: readonly string[],
+  invalidateConfig: () => void,
+  log: (msg: string, level?: 'info' | 'warn') => void,
+): void {
+  const overrides = readOverrides()
+  const rawSelected = overrides.selectedModels
+  if (!Array.isArray(rawSelected) || rawSelected.length === 0) return
+  const selected = rawSelected.filter((s): s is string => typeof s === 'string' && s.trim() !== '')
+  if (selected.length === 0) return
+  const hidden = Array.isArray(overrides.hiddenModels)
+    ? overrides.hiddenModels.filter((s): s is string => typeof s === 'string' && s.trim() !== '')
+    : []
+  const toAdd = newModelIds.filter((id) =>
+    !hidden.some((h) => modelMatches(h, id)) && !selected.some((w) => modelMatches(w, id)))
+  if (toAdd.length === 0) return
+  const next = { ...overrides, selectedModels: [...selected, ...toAdd] }
+  try {
+    writeFileAtomicSync(overridesPath(), JSON.stringify(next, null, 2), 0o600)
+    invalidateConfig()
+    log(`auto-enabled newly discovered model(s) in selectedModels: ${toAdd.join(', ')}`)
+  } catch (err) {
+    log(`failed to auto-enable new model(s): ${String(err)}`, 'warn')
+  }
 }
 
 function wirePoolAndAccountRuntime(opts: {
   ctx: Context
   getConfig: () => PluginConfig
+  invalidateConfig: () => void
   bin: () => string | null
   version: () => string | null
   log: (msg: string, level?: 'info' | 'warn') => void
   notifyPicker: () => void
 }) {
-  const { ctx, getConfig, bin, version, log, notifyPicker } = opts
+  const { ctx, getConfig, invalidateConfig, bin, version, log, notifyPicker } = opts
   const store = new SessionStore(join(stateDir(), 'sessions.json'))
   const routingBus = new RoutingChangeBus()
   const pool = new AccountPoolManager()
   const geminiKeys = new GeminiKeyPoolManager()
   pool.setPolicyGetter(() => getConfig().poolSelectionPolicy)
   pool.setLowQuotaCooldownGetter(() => getConfig().lowQuotaCooldown)
-  pool.onChange = () => routingBus.notify()
-  geminiKeys.onChange = () => routingBus.notify()
+  pool.onChange = () => { routingBus.notify(); notifyPicker() }
+  geminiKeys.onChange = () => { routingBus.notify(); notifyPicker() }
   setGeminiApiKeyReader(readGeminiApiKey)
   setGeminiKeyCredentialsReader((accountId) => geminiKeys.resolveCredentials(accountId, getConfig().geminiBaseUrl))
   for (const account of pool.getAccounts()) {
@@ -194,7 +224,11 @@ function wirePoolAndAccountRuntime(opts: {
   const catalog = new ModelCatalog(
     createCatalogDiscoverFn({ bin, version, pool, geminiKeys, getConfig, getDiscoveryEnv, log }),
     getConfig().fallbackModels, getConfig().modelsCacheTtlMs, notifyPicker,
-    { cacheFile: join(stateDir(), 'model-catalog.json'), agyVersion: version },
+    {
+      cacheFile: join(stateDir(), 'model-catalog.json'),
+      agyVersion: version,
+      onNewModelsDiscovered: (ids) => autoIncludeNewModelsInOverrides(ids, invalidateConfig, log),
+    },
   )
   pool.setCatalog(catalog)
   const sessionsSvc = () => optionalService<{ get(id: unknown): SessionLike | undefined }>(ctx, 'sessions')
@@ -241,15 +275,22 @@ function makeGeminiAppBridge(get: () => GeminiAppHostService | undefined): () =>
     return {
       canServe: (options) => ga.canServeAgyModel(options),
       stream: (options) => ga.adapter.stream(options as unknown as Parameters<typeof ga.adapter.stream>[0]),
+      streamAccount: (accountId, options) =>
+        ga.adapter.streamAccount(accountId, options as unknown as Parameters<typeof ga.adapter.stream>[0]),
+      getConfigView: () => ({ enabled: ga.getConfig().enabled, active: ga.getConfig().active }),
+      getPoolSnapshot: () => ga.pool.snapshot(),
+      getDriverKinds: () => ga.supportedDriverKinds(),
+      getCapabilities: () => ga.publicStatus().capabilities,
+      getAccountCapabilities: () => ga.publicStatus().accountCapabilities,
     }
   }
 }
 
 export function createHostServices(ctx: Context, entryConfig: Record<string, unknown> = {}) {
-  const { log, state, getConfig, notifyPicker, bin, version, status, resolveVersion } = createCoreHostHelpers(ctx, entryConfig, () => {
+  const { log, state, getConfig, notifyPicker, setAdapterSync, bin, version, status, resolveVersion } = createCoreHostHelpers(ctx, entryConfig, () => {
     core.bridgeState.bridge?.noteToolsChanged()
   })
-  const core = wirePoolAndAccountRuntime({ ctx, getConfig, bin, version, log, notifyPicker })
+  const core = wirePoolAndAccountRuntime({ ctx, getConfig, invalidateConfig: () => getConfig.invalidate(), bin, version, log, notifyPicker })
   const { store, routingBus, pool, geminiKeys, quota, catalog, sessionsSvc, appendRecordTo, appendPluginRecordTo, appendAcpNotice, bridgeState, askBridgeState, ecosystem, acpPool, poolAuth, isArchived } = core
 
   let adapterRef: AgyAdapter | null = null
@@ -358,6 +399,7 @@ export function createHostServices(ctx: Context, entryConfig: Record<string, unk
     activeCwds: (): string[] => collectSessionCwds(sessionsSvc(), ctx),
     connection: () => safeCtxGet<{ requestRejection(req: { readonly headers: Record<string, string | string[] | undefined> }): 401 | 403 | undefined }>(ctx, 'connection'),
     hostDir: '', setMirrorToolCheck: (fn: (sessionId?: string) => boolean): void => { mirrorToolCheck = fn },
+    setAdapterSync,
     onConfigWritten: (_key: string, _value: unknown): void => undefined,
   }
 }

@@ -1,5 +1,7 @@
 # Gemini App (Task Mode) Cross-Platform Architecture
 
+> **Status: Experimental / Off by Default.** Gemini App's built-in Task Mode harness is significantly weaker than native `agy` CLI for coding tasks and relies on fragile desktop UIA selectors. It stays disabled by default (`enabled: false`), hidden from the account grid and add-account modal until opted in under **Features & UI → Experimental**, and is retained for users who want to test it or community contributors iterating on it.
+
 ## 1. Overview & Design Principles
 
 This document specifies how **Gemini App (Task Mode)** is integrated into `dsh-agy-link` as a first-class, peer channel alongside `Antigravity (agy CLI)` — with multi-account pooling, per-account proxy isolation, cooldown/failover, and native DSH integration.
@@ -19,7 +21,7 @@ Instead of branching on `process.platform` across business logic, every platform
 | Platform | Driver | Execution Mode | Local Folder Support | Multi-Account Strategy |
 | --- | --- | --- | --- | --- |
 | **macOS** (Apple Silicon, 15+) | `MacOsGeminiDriver` | Native `/Applications/Gemini.app` (`com.google.GeminiMacOS`) driven by the system `osascript` Accessibility bridge — no third-party binary; falls back to `open -g -a` when the app is not running | Native Connected Folders (deepest authorized repo mount) | Single-instance slot hot-switch + dynamic upstream proxy gateway (or optional Remote VM Worker) |
-| **Windows** | `WindowsGeminiDriver` | Native `Gemini.exe` via UIA (background-first) | Auto-detected: native Task + Folder when supported by installed build, otherwise graceful fallback to UTF-8 context inline mode | Electron `--user-data-dir` + `--proxy-server` multi-profile when supported, otherwise slot hot-switch |
+| **Windows** | `WindowsGeminiDriver` | Native `Gemini.exe` inside kernel-isolated Win32 desktop (`WinSta0\DshGeminiBg`, zero focus steal) with pure C# 5 UIA native chat/thinking/Markdown reader, `session-threads.json` persistence, `Usage limits` scraping, and `TryApprovePendingAuth` | Native Connected Folders (or `Connect Folders · Allow` auto-approval); `Gemini.exe 1.29.2` blocks `--proxy-server` | Versioned `app-X.Y.Z\Gemini.exe` with `--user-data-dir` + isolated `LOCALAPPDATA`, proxy via `HTTP_PROXY`/`HTTPS_PROXY`/`ALL_PROXY`/`NO_PROXY` env vars + `Config\sys_preferences.json` |
 | **Linux / Any OS** | `RemoteGeminiWorkerDriver` | HTTP + SSE over LAN/loopback (Bearer token auth) | Path-mapped shared workspace (VirtioFS / SMB / rsync) | Dedicated remote macOS/Windows/VM worker per account (true parallel multi-IP) |
 
 ---
@@ -68,7 +70,7 @@ Because `Gemini.app` does not expose a `/usage` quota API, health and rotation r
 
 ## 6b. Model Lineup & Route Ownership
 
-- `src/common/gemini-app-models.ts` is the ONLY place naming desktop models: `gemini-4-hydrogen` (日常帮助), `gemini-4-neon` (更深入的分析), `gemini-4-carbon` (代码和复杂工作). The provider adapter, the console model catalog and the dispatch guard all read it.
+- `src/common/gemini-app-models.ts` is the ONLY place naming desktop models: `gemini-helium` (日常帮助), `gemini-4-neon` (更深入的分析), `gemini-4-carbon` (代码和复杂工作), with legacy `gemini-4-hydrogen` recognized for older macOS builds and existing history. The provider adapter, the console model catalog and the dispatch guard all read it.
 - Model ids are shared with the `agy` catalog, so a session keeps its model memory and history when it switches channels.
 - `GeminiAppConfig.active` is the single Gemini-family ownership flag: **设为当前** on a Gemini App card sets it (and hides the OAuth cards' 当前使用), making an OAuth account active clears it, disabling the channel clears it. While it is set, `AgyAdapter.stream()` delegates Gemini-family chat turns to `GeminiTaskAdapter` instead of spawning the CLI.
 

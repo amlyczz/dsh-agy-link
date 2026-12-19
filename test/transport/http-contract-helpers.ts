@@ -84,6 +84,8 @@ export const EXPECTED_ROUTES: ReadonlyArray<readonly [kind: string, path: string
   ['exact', '/plugins/agy-link/gemini-app/accounts/set-active'],
   ['exact', '/plugins/agy-link/gemini-app/accounts/clear-cooldown'],
   ['exact', '/plugins/agy-link/gemini-app/accounts/reorder'],
+  ['exact', '/plugins/agy-link/gemini-app/accounts/launch'],
+  ['exact', '/plugins/agy-link/gemini-app/accounts/background'],
   ['prefix', '/plugins/agy-link/assets'],
 ]
 
@@ -131,6 +133,8 @@ export const POST_ONLY_ROUTES = [
   '/plugins/agy-link/gemini-app/accounts/set-active',
   '/plugins/agy-link/gemini-app/accounts/clear-cooldown',
   '/plugins/agy-link/gemini-app/accounts/reorder',
+  '/plugins/agy-link/gemini-app/accounts/launch',
+  '/plugins/agy-link/gemini-app/accounts/background',
 ] as const
 
 export type FakeWebServer = {

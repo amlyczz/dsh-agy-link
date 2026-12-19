@@ -1,7 +1,7 @@
 <h1 align="center">🛰️ dsh-agy-link</h1>
 
 <p align="center">
-  <b>DeepSeek Harness × Google Antigravity</b> — multi-account pooling and native <code>agy</code> CLI / ACP bridge for DSH
+  <b>DeepSeek Harness × Google Antigravity / Gemini App / Gemini API Key</b> — unified multi-credential pooling and native bridge for DSH
 </p>
 
 <p align="center">
@@ -26,7 +26,7 @@
 
 ---
 
-Bring **Google Antigravity models into DeepSeek Harness (DSH)** through the official, unmodified `agy` CLI: streaming, thinking, rich native tool cards, Generative UI embeds, 1M physical context metering, in-GUI OAuth login, per-family multi-account pooling with automatic failover, CLI-first multi-bucket quota tracking (5h rolling + 7d weekly), in-chat and CLI image generation, and multi-account ecosystem sync.
+Bring **Google Antigravity, Gemini App, Gemini API Keys, and related channels into DeepSeek Harness (DSH)** through a unified multi-credential pool and the official, unmodified `agy` CLI: drag-to-reorder card scheduling, streaming, thinking, rich native tool cards, Generative UI embeds, 1M physical context metering, in-GUI OAuth login, per-family multi-account pooling with automatic failover, CLI-first multi-bucket quota tracking (5h rolling + 7d weekly), in-chat and CLI image generation, and multi-account ecosystem sync.
 
 <p align="center">
   <img src="./assets/console.png" alt="Antigravity 4-tab console — multi-account pool, 3-tier waterfall routing, and multi-bucket quota bars" width="760" />
@@ -65,8 +65,8 @@ Bring **Google Antigravity models into DeepSeek Harness (DSH)** through the offi
 | 🃏 **Extended tool cards & Generative UI** | Native Terminal/Diff/Read/Search/MCP cards (with `alwaysLoad` byte cap and `run_code` unwrapping) plus dedicated cards for `swarm`, `run_workflow`, `schedule`, `manage_task`, subagent lifecycle, `image-generator`, and DevTools; results lose agy's status envelope, MCP `CallToolResult` payloads are decoded (inline images included); renders `<agent-embed>` HTML widgets inside strict-CSP sandboxed `<iframe>`s. |
 | 🧭 **Orchestrator page (right sidebar)** | A dedicated “Orchestration” page plus a header entry: seat cards (planner / executor with model, call count, latest context), the planner's plan rendered as Markdown, `update_steps` checklist, subagents and background tasks, a seat-coloured tool flow, and this turn's tokens against the real context window (`showOrchestration` / `nativeSubagents` opt-out toggles). |
 | 🎬 **Multimodal inputs & remote-safe preview** | Stages images plus PDF, audio, and video attachments (up to `mediaMaxFileBytes` 20 MiB default via `--add-dir` / `addDirs`), with fullscreen image lightbox (with Copy Image), video preview, inline `<audio>` player, Mermaid diagrams, decision chips, compaction cards, and `builtInMediaPreviewOnly` (auto-enforced on remote browsers). |
-| 🔐 **Unified 4-tab add modal (OAuth / Token / API Key / Gemini App)** | Single add-credential flow for zero-paste browser PKCE OAuth (`127.0.0.1:51121`) with manual fallback, direct `refresh_token`/JSON import, multi-key Gemini API Key pool, and optional **Gemini App (Task Mode)** accounts (host platform auto-detected); jitter-safe `NETWORK` vs `AUTH` classification and `TOS_VIOLATION` circuit breaker. |
-| 🖥️ **Optional peer channel: Gemini App (Task Mode)** | Disabled by default (zero-cost opt-in) and strictly decoupled from `agy`. Registers the `gemini-app` provider using file handoff (`.gemini-handoff/`, excluded via `.git/info/exclude`), native macOS Accessibility via `osascript` (no third-party binary) or Windows UI Automation, or Remote Worker HTTP nodes (Linux/multi-VM), identity-refcounted slot leases, and a zero-restart HTTP/SOCKS5 dynamic proxy gateway. See [GEMINI-APP-ARCHITECTURE.md](./GEMINI-APP-ARCHITECTURE.md). |
+| 🔐 **Unified add modal (OAuth / Token / API Key; Gemini App after opt-in)** | Single add-credential flow for zero-paste browser PKCE OAuth (`127.0.0.1:51121`) with manual fallback, direct `refresh_token`/JSON import, and multi-key Gemini API Key pool; enabling the experimental toggle in **Features & UI → Experimental** unlocks the optional **Gemini App** tab. Jitter-safe `NETWORK` vs `AUTH` classification and `TOS_VIOLATION` circuit breaker. |
+| 🧪 **Experimental channel: Gemini App desktop (off by default)** | Disabled by default (hidden UI, zero OS probing) and strictly decoupled from `agy`. Reuses the separate Gemini App quota bucket via desktop UIA, but its built-in Task Mode harness is significantly weaker than native `agy` CLI. Kept for manual opt-in and community PRs — see below and [GEMINI-APP-ARCHITECTURE.md](./GEMINI-APP-ARCHITECTURE.md). |
 | 🗣 **`/tsl` translation & `/atw` side questions** | `/tsl` (`tslEnabled`) renders native DSH Gemini translation cards under replies; `/atw` (`btwEnabled`, formerly `/agy-btw`, #197) streams multi-thread read-only side questions, tool calls, and follow-up threads in a dismissible composer dock card without altering main history. |
 | 🎨 **Image generation (`agy_image` / CLI)** | Exposed via the `agy_image` DSH tool (`imageTool: true`), `/agy image` (`/agy img`) slash command, `image-generator` preview cards, and headless `dsh-agy-image` CLI — all sharing `ImageService` and account failover. |
 | ⚡ **Full `/a*` shortcuts, ecosystem & storage** | Direct conversation commands (`/aplan`, `/agoal`, `/agrill`, `/aboost`, `/aswarm`, `/ateamwork`, `/aschedule`, `/abrowser`, `/acmd` with ACP `available_commands_update` inspection & index-0 slash preservation, gated by `slashCommandsEnabled`) plus meta actions (`/acompact`, `/afork`, `/alearn`), credential-free ecosystem sync, and `/agy conversations` storage inspection/cleanup/compaction. |
@@ -152,6 +152,24 @@ dsh-agy-image -p "change the background to night" -i ./day.png -n night_scene --
   - Session & workflow bridges: `/agy goal [status|set|edit|pause|resume|complete|clear]`, `/agy session [info|clear]`, `/agy btw <question>`, `/agy fork [list|restore <id>|<prompt>]`, `/agy grill [topic]` (`/agy grill-me`), `/agy learn [--apply] [focus]`, `/agy compact [focus]`, `/agy doctor`
   - Top-level `a`-prefix commands (direct conversation turns, `images: true`, no confirmation modal): `/aplan [task]` (one-shot read-only `--mode plan`), `/agoal <objective|status|...>`, `/agrill [topic]`, `/aboost [task]`, `/aswarm <task>`, `/ateamwork <task>`, `/aschedule <task>`, `/abrowser <task>`, `/acmd </cmd|list>`
   - Side-channel & meta commands: `/atw <question>` (streaming read-only dock), `/tsl`, `/acompact [focus]`, `/afork [...]`, `/alearn [--apply] [focus]`
+
+## 🧪 Experimental Channel: Gemini App Desktop (Off by Default)
+
+The **Gemini App (Task Mode)** peer channel remains in the repository as an **off-by-default experimental feature**. When disabled, its cards, routing controls, and add-account tab stay hidden and zero OS probing runs.
+
+- **Why off by default**: Gemini App's built-in consumer Task Mode harness is noticeably weaker for software engineering than native `agy` CLI (no native structured tool cards, prompt-cache control, or deep repo verification loop; OS UIA polling adds latency). **Use `agy` CLI + OAuth pool + `GEMINI_API_KEY` for daily coding.**
+- **Value & safety boundary**: Offers zero-ban-risk access (pure desktop UIA — no cookie scraping, no CDP, no binary patching) to the separate consumer Gemini App 5h/weekly quota bucket for users who opt in or want to iterate on it.
+- **How to enable**: Open the Antigravity Console → **Features & UI → Experimental → Gemini App Desktop Channel (On)**. Turning it back off immediately hides the UI and clears Gemini route ownership.
+
+### Current Platform Status & Known Limitations (Community PRs Welcome)
+
+| Platform | Current Status | Known Caveats / Gaps |
+| --- | --- | --- |
+| **Windows (`Gemini.exe 1.29+`)** | Kernel-isolated Win32 desktop (`WinSta0\\DshGeminiBg`, zero focus steal), pure C# 5 UIA native chat/thinking/Markdown reader, durable `session-threads.json` with title disambiguation & lossless overflow archive, `Usage limits` scraping, universal mid-turn auto-approval (`TryApprovePendingAuth`), and `--user-data-dir` multi-profile isolation | Fragile against upstream Gemini desktop UI/selector changes; slower cold start & desktop switch; mid-turn approval button patterns may drift across updates; cannot reuse DSH native tools/skills/subagents; `Gemini.exe 1.29.2` blocks `--proxy-server` (relies on env vars + `sys_preferences.json`) |
+| **macOS (`Gemini.app`)** | Still uses `osascript` Accessibility + `.gemini-handoff/` file handoff | Native UIA chat, thinking parsing, usage scraping, and background desktop isolation are not yet ported |
+| **Linux / Headless** | Remote Worker HTTP bridge only | Requires an external macOS/Windows worker host |
+
+> Google launched an official Google AI Ultra third-party coding agent pilot (inference-only OAuth) in December 2026; if expanded, that path will be far cleaner than desktop UIA long-term.
 
 ## 🔌 External credential lease API
 

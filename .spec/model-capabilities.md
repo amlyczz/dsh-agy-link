@@ -11,7 +11,7 @@
 | 模型列表与真实档位 | `agy models`（及配额 `agentModelSorts` 辅助） | `listModels`、`/plugins/agy-link/status.catalogModels`、`/plugins/agy-link/status.accountModels`、`/agy models` |
 | 单账号模型展示收敛（0 冗余） | `buildAccountModelRows()`（`src/common/account-models.ts`） | 账号卡片展开列表（优先该账号真实发现目录 `accountModels[acc.id]`，回退折叠 `-tiered`/档位后缀、过滤 `-sonar`/`-image`、按名称去重；未知余量不伪造 `100%`） |
 
-当前基准阵容（`agy >= 1.5.25`）：`gemini-4-neon`（low/medium/high/xhigh）、`gemini-4-carbon`（low/medium/high）、`gemini-helium`（low/medium/high/xhigh；2026-12-18 上线，id 不带 `4-`，插件默认首选，账号或目录未提供时回退 Hydrogen）、`gemini-4-hydrogen`（low/medium/high/xhigh）、`gemini-pro-orchestrator-neon`（Orchestrator (Neon)）、`gemini-pro-orchestrator`（Orchestrator (Carbon)）、`gemini-pro-orchestrator-argon`（Orchestrator (Argon)）、`claude-opus-5-5`（low/medium/high）、`claude-sonnet-5-5`（low/medium/high）。已下线型号（`gemini-4-argon`、`gemini-3.8-flash`、`gpt-120b`/`gpt-oss-120b-medium` 与 `claude-*-4-6*`）不进入默认兜底目录（2026-11-30 下线）。
+当前基准阵容（`agy >= 1.6.1`）：`gemini-4-neon`（low/medium/high/xhigh）、`gemini-4-carbon`（low/medium/high）、`gemini-helium`（low/medium/high/xhigh；2026-12-18 上线，id 不带 `4-`，插件默认首选，账号或目录未提供时回退 Hydrogen）、`gemini-4-hydrogen`（low/medium/high/xhigh）、`gemini-pro-orchestrator-neon`（Orchestrator (Neon)）、`gemini-pro-orchestrator`（Orchestrator (Carbon)）、`gemini-pro-orchestrator-argon`（Orchestrator (Argon)）、`claude-opus-5-5`（low/medium/high）、`claude-sonnet-5-5`（low/medium/high）。已下线型号（`gemini-4-argon`、`gemini-3.8-flash`、`gpt-120b`/`gpt-oss-120b-medium` 与 `claude-*-4-6*`）不进入默认兜底目录（2026-11-30 下线）。
 
 ## 2. `agy models` 静默未登录兜底识别（issue #122 根治）
 
@@ -77,12 +77,13 @@ DSH 前端 `ModelCatalogDirectory.load()` 在首次加载（`status === 'ready'`
 - 仅当已发现的实时目录未声明该模型支持档位（`catalogAdvertisesEffort(model) === false`）时，才写入 `effort-unsupported.json` 并广播 `notifyPicker()`（避免 `loadCodeAssist` 瞬时超时造成永久误学，issue #115）。
 - `agy_ask` 档位优先级：`args.effort` > model 词内档位（如 `"gemini medium"`）> 经目录能力校验的 `askDefaultEffort`（profile/runtime/env 配置，不经 HTTP 设置或镜像到 `/status`）> 共享 `defaultEffort`（默认 high-first）；已学拒绝清单对新默认值同样生效。
 
-## 6. Orchestrator 上下级模型与思考档位（issue #174）
+## 6. Orchestrator 规划（Planner）/ 执行（Executor）模型与思考档位（issue #174）
 
-- 自 `agy 1.5.14` 起，命令行 `agy --settings '{"orchestrator":{"planner":"<tiered-slug>","executor":"<tiered-slug>"}}'` 支持为编排器角色模型（`gemini-pro-orchestrator*`）分别覆盖上级（Planner）与下级（Executor）模型及各自思考档位。`agy acp` 没有 `--settings` 入参，但启动时读取 `<home>/.gemini/antigravity-cli/settings.json`（与 `--settings` 同一套 key），因此编排器覆盖现在**写入该文件**而不是绕开 ACP（issue #204）。
+- 自 `agy 1.5.14` 起，命令行 `agy --settings '{"orchestrator":{"planner":"<tiered-slug>","executor":"<tiered-slug>"}}'` 支持为编排器角色模型（`gemini-pro-orchestrator*`）分别覆盖规划（Planner）与执行（Executor）模型及各自思考档位。`agy acp` 没有 `--settings` 入参，但启动时读取 `<home>/.gemini/antigravity-cli/settings.json`（与 `--settings` 同一套 key），因此编排器覆盖现在**写入该文件**而不是绕开 ACP（issue #204）。
 - **唯一格式化与合并源（`src/common/orchestrator.ts`）**：`isOrchestratorModel()`、`resolveOrchestratorRoleSlug()`（保留 `gpt-oss-120b-medium` 等无独立档位枚举模型后缀、剥离其余已有档位后再拼接 `<base>-<effort>`）、`buildOrchestratorSettingsObject()` 与 `mergeOrchestratorIntoAgySettings()`（合并进现有内联 JSON 或文件路径型 `agySettings` 的 `orchestrator` 对象，不覆盖无关字段）。
-- **角色白名单（issue #204）**：`agy 1.5.15` 的 `orchestrator-model-roles` 固定为 Planner = `gemini-4-neon` / `gemini-4-carbon` / `gemini-4-argon` / `claude-opus-5-5`，Executor = `gemini-4-hydrogen` / `claude-sonnet-5-5`。`ORCHESTRATOR_ROLE_MODELS` + `isOrchestratorRoleModel()` 是唯一判据，设置页两个下拉分别过滤；`/agy-btw` 下拉不受角色限制（它跑普通聊天模型）。
-- **生效路由**：仅当当前会话模型命中 `isOrchestratorModel()` 且配置了至少一个上级/下级模型时，`resolveEffectiveAgySettings()` 才会生成 payload。若用户没有自己的自由 `agySettings`，`orchestratorSettingsCoveredByAcp()` 判定为「ACP 可覆盖」：`prepareOrchestratorSettingsForAcp()`（`src/features/acp/orchestrator-prep.ts`）先把 payload 合并写入账号 home 的 `settings.json`（原子写、保留无关字段、不可解析则放弃），并返回 payload 作为进程 key 的 `settingsTag`——不同 seats 绝不复用同一 ACP 进程，旧进程跑完由空闲 TTL 收敛；合并失败则返回 null 回退 CLI `-p --settings`，不允许静默丢失设置。用户自定义 `agySettings` 仍走 CLI，避免把一次调用的设置持久化进每个账号。
+- **角色列表与前向兼容（issue #204，对齐 `agy >= 1.6.1` 与官方 `docs/models.md`）**：`ORCHESTRATOR_ROLE_MODELS` 按默认优先级声明 Planner = `gemini-4-neon`（默认）/ `gemini-4-carbon` / `gemini-4-argon` / `claude-opus-5-5`，Executor = `gemini-4-hydrogen`（默认）/ `gemini-helium` / `gemini-4-neon` / `claude-sonnet-5-5`。`isOrchestratorRoleModel()` 保持已知跨角色隔离并剔除遗留/非对话模型（`gemini-2*/3*`、`gpt-oss-*`、`claude-*-4*`、`tab_*`、`*-image`、`*-sonar`），同时放行新发现的现代模型以免插件未发版前被静默隐藏；`/agy-btw` 下拉不受角色限制（它跑普通聊天模型）。
+- **默认展示与档位实化**：`resolveDefaultOrchestratorRoleModel()` / `resolveDefaultOrchestratorEffort()`（优先 `high`，否则取模型最高档位，对齐 `agy 1.6.1`）在设置页「默认」项上直接展示真实默认模型与思考档位（如 `默认 · Gemini Neon` / `默认 · Gemini Hydrogen` / `默认 · High`）；当模型处于「默认」态而用户直接修改思考档位时，`OrchestratorSettingsRows.ts` 自动先落盘默认模型 ID 再写入档位，确保生成合法的 `<model>-<effort>` 配置。
+- **生效路由**：仅当当前会话模型命中 `isOrchestratorModel()` 且配置了至少一个规划/执行模型时，`resolveEffectiveAgySettings()` 才会生成 payload。若用户没有自己的自由 `agySettings`，`orchestratorSettingsCoveredByAcp()` 判定为「ACP 可覆盖」：`prepareOrchestratorSettingsForAcp()`（`src/features/acp/orchestrator-prep.ts`）先把 payload 合并写入账号 home 的 `settings.json`（原子写、保留无关字段、不可解析则放弃），并返回 payload 作为进程 key 的 `settingsTag`——不同 seats 绝不复用同一 ACP 进程，旧进程跑完由空闲 TTL 收敛；合并失败则返回 null 回退 CLI `-p --settings`，不允许静默丢失设置。用户自定义 `agySettings` 仍走 CLI，避免把一次调用的设置持久化进每个账号。
 - **配置与界面**：`orchestratorPlannerModel`、`orchestratorPlannerEffort`、`orchestratorExecutorModel`、`orchestratorExecutorEffort`（`src/common/types/config.ts` / `config.ts` / `/config` / `/status` / `/agy status` / `OrchestratorSettingsRows.ts`）；模型选「自动」或固定无档位模型时档位下拉仅允许「自动」。
 
 ## 7. 测试锚点
@@ -95,8 +96,8 @@ DSH 前端 `ModelCatalogDirectory.load()` 在首次加载（`status === 'ready'`
 选择器展示哪些模型，由三层共同决定，顺序不可颠倒：
 
 1. **目录来源**：`agy models` 发现的目录（顺序与命名权威）+ 从账号配额快照折叠出的模型（`src/domain/models/quota-catalog.ts`，纯函数）。配额行只**补充**目录里没有的模型，绝不覆盖 CLI 的结论——没有 CLI 的宿主正是靠它才有可用列表。
-2. **允许清单 `selectedModels`**：空数组 = 无限制（默认，保证升级不破坏）；非空 = 只显示这些 id。
-3. **拒绝清单 `hiddenModels`**：最后应用，**永远胜出**，让运维不必修改勾选状态就能临时隐藏某个模型。
+2. **允许清单 `selectedModels`**：空数组 = 无限制（默认）；非空 = 仅显示这些 id（供环境变量/显式配置使用）。当 `ModelCatalog` 发现新上线模型时，若本地 `runtime-overrides.json` 仍存在历史 `selectedModels`，宿主会自动把未列入 `hiddenModels` 的新模型并入，防止新模型被静默隐藏。
+3. **拒绝清单 `hiddenModels`**：最后应用，**永远胜出**；也是设置面板 `ModelsPanel` 的默认勾选持久化层（点击取消勾选即写入 `hiddenModels` 而不是冻结静态白名单，确保后续新发布模型默认勾选显示；若存在历史 `selectedModels` 则在下次点击时自动迁移到 `hiddenModels` 并清空 `selectedModels`）。
 
 - **解析（`resolveModel`）不受可见性过滤**：只有 `listModels`（选择器）过滤。用户取消勾选一个正在被会话使用的模型，该会话必须继续工作——把可见性当成可用性会打断进行中的任务。
 - 作用域：默认按**活跃账号**的配额快照合并（与它显示的 `agy models` 目录同源，避免两个来源互相矛盾）；`poolWideCatalog` 开启时按整池枚举。

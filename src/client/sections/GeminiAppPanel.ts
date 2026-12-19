@@ -1,6 +1,5 @@
-// Unified Gemini App (Task Mode) UI primitives: hooks into the main
-// "+ Add Account" modal (AddGeminiAppForm) and renders per-account cards
-// inside the unified AccountsPanel credential grid (GeminiAppCard).
+// Unified Gemini App (Task Mode) UI primitives: controller hook + per-account
+// cards rendered inside AccountsPanel's unified credential grid.
 // Imports ONLY src/common/* and src/client/* primitives.
 
 import type {
@@ -10,16 +9,27 @@ import type {
 	GeminiAppPoolData,
 	GeminiAppPoolPolicy,
 } from '../../common/gemini-app-types.ts';
-import { getJson, postJson } from '../api.ts';
+import { getJson, postJson, WRITE_TIMEOUT_MS } from '../api.ts';
 import type { Translator } from '../hooks/useTranslation.ts';
 import { uiIcon } from '../icons.ts';
-import { h, useEffect, useState } from '../react.ts';
+import { h, useEffect, useRef, useState } from '../react.ts';
 import { S } from '../styles.ts';
 import { Button } from '../ui/Button.ts';
 import { OverflowMenu } from '../ui/OverflowMenu.ts';
 import { Spinner } from '../ui/Spinner.ts';
 import type { ToastType } from '../ui/Toast.ts';
+import {
+	AddGeminiAppForm,
+	formatCapabilitiesSummary,
+	type AddGeminiAppAccountPayload,
+	type AddGeminiAppFormProps,
+} from './GeminiAppForm.ts';
+import { hasGeminiAppUsageLimits, toSyntheticManagedAccount } from './gemini-app-quota-adapter.ts';
 import { renderInlineEditor } from './inline-editor.ts';
+import { normalizePlanTier, renderPlanTierBadge } from './plan-tier-badge.ts';
+import { formatRemainingDuration, renderFamilyQuotaBar } from './QuotaPanel.ts';
+
+export { AddGeminiAppForm, type AddGeminiAppAccountPayload, type AddGeminiAppFormProps };
 
 const API_PREFIX = '/plugins/agy-link/gemini-app';
 
@@ -32,24 +42,17 @@ export interface GeminiAppStatusResponse {
 	systemProxy?: string;
 	detectedEmail?: string;
 	capabilities?: DriverCapabilities | null;
+	accountCapabilities?: Readonly<Record<string, DriverCapabilities>>;
 	pool?: GeminiAppPoolData;
 	slot?: { activeAccountId: string | null; activeHolders: number };
 	proxyGateway?: { running: boolean; port: number | null };
 	error?: string;
 }
 
-export interface AddGeminiAppAccountPayload {
-	alias?: string;
-	driverKind?: GeminiAppDriverKind;
-	email?: string;
-	proxyUrl?: string;
-	workerEndpoint?: string;
-	profileDir?: string;
-}
-
 export interface GeminiAppPoolController {
 	data: GeminiAppStatusResponse | null;
 	busy: string | null;
+	autoProbing?: boolean;
 	refresh: (probe?: boolean) => Promise<void>;
 	addAccount: (payload: AddGeminiAppAccountPayload) => Promise<boolean>;
 	setEnabled: (enabled: boolean) => Promise<boolean>;
@@ -60,17 +63,84 @@ export interface GeminiAppPoolController {
 	setAccountProxy: (id: string, proxyUrl: string) => Promise<boolean>;
 	clearCooldown: (id: string) => Promise<boolean>;
 	reorderAccounts: (ids: readonly string[]) => Promise<boolean>;
+	launchAccount?: (id: string) => Promise<boolean>;
+	moveToBackground?: (id: string) => Promise<boolean>;
+}
+
+export function resolveAccountCapabilities(
+	data: GeminiAppStatusResponse | null,
+	acc: GeminiAppAccount,
+): DriverCapabilities | null {
+	if (acc.driverKind === 'remote-worker') return null;
+	if (data?.accountCapabilities && Object.prototype.hasOwnProperty.call(data.accountCapabilities, acc.id)) {
+		return data.accountCapabilities[acc.id] ?? null;
+	}
+	// Isolated profiles MUST NEVER inherit the default instance's capabilities.
+	return acc.profileDir ? null : (data?.capabilities ?? null);
+}
+
+function isLocalCapsReady(caps?: DriverCapabilities | null): boolean {
+	if (!caps) return false;
+	if (caps.signedIn === true) return true;
+	if (caps.signedIn === false) return false;
+	return caps.taskMode;
+}
+
+function hasUnprobedLocalAccount(data: GeminiAppStatusResponse | null): boolean {
+	return (data?.pool?.accounts ?? []).some((acc) => {
+		if (!acc.enabled || acc.driverKind === 'remote-worker') return false;
+		const caps = resolveAccountCapabilities(data, acc);
+		return !caps || caps.appRunning === undefined;
+	});
+}
+
+let lastGeminiAppStatus: GeminiAppStatusResponse | null = null;
+
+export function resetGeminiAppCacheForTest(): void {
+	lastGeminiAppStatus = null;
 }
 
 /** Controller hook managing Gemini App accounts and channel state via plugin HTTP APIs. */
-export function useGeminiAppPool(showToast: (text: string, type?: ToastType) => void): GeminiAppPoolController {
-	const [data, setData] = useState<GeminiAppStatusResponse | null>(null);
+export function useGeminiAppPool(
+	showToast: (text: string, type?: ToastType) => void,
+	onChanged?: () => Promise<void> | void,
+	seedData?: GeminiAppStatusResponse | null,
+): GeminiAppPoolController {
+	const [data, setDataRaw] = useState<GeminiAppStatusResponse | null>(() => seedData ?? lastGeminiAppStatus);
+	const setData = (next: GeminiAppStatusResponse | null): void => {
+		if (next && next.ok !== false) lastGeminiAppStatus = next;
+		setDataRaw(next);
+	};
 	const [busy, setBusy] = useState<string | null>(null);
+	const [autoProbing, setAutoProbing] = useState(false);
+	const dataRef = useRef<GeminiAppStatusResponse | null>(data);
+	const probingRef = useRef(false);
+	dataRef.current = data;
+
+	useEffect(() => {
+		if (seedData && !dataRef.current) setData(seedData);
+	}, [seedData]);
+
+	const silentProbe = async (aliveRef?: { current: boolean }): Promise<void> => {
+		if (probingRef.current) return;
+		probingRef.current = true;
+		setAutoProbing(true);
+		try {
+			const res = await getJson<GeminiAppStatusResponse>(`${API_PREFIX}/status?probe=1`, WRITE_TIMEOUT_MS);
+			if ((!aliveRef || aliveRef.current) && res && res.ok !== false) setData(res);
+		} finally {
+			probingRef.current = false;
+			if (!aliveRef || aliveRef.current) setAutoProbing(false);
+		}
+	};
 
 	const refresh = async (probe = false): Promise<void> => {
 		if (probe) setBusy('probe');
 		try {
-			const res = await getJson<GeminiAppStatusResponse>(`${API_PREFIX}/status${probe ? '?probe=1' : ''}`);
+			const res = await getJson<GeminiAppStatusResponse>(
+				`${API_PREFIX}/status${probe ? '?probe=1' : ''}`,
+				probe ? WRITE_TIMEOUT_MS : undefined,
+			);
 			if (res && res.ok !== false) setData(res);
 		} finally {
 			if (probe) setBusy(null);
@@ -78,37 +148,35 @@ export function useGeminiAppPool(showToast: (text: string, type?: ToastType) => 
 	};
 
 	useEffect(() => {
-		let alive = true;
+		const aliveRef = { current: true };
 		void getJson<GeminiAppStatusResponse>(`${API_PREFIX}/status`).then((res) => {
-			if (alive && res && res.ok !== false) setData(res);
+			if (!aliveRef.current || !res || res.ok === false) return;
+			setData(res);
+			// Auto-probe at most once on initial open when enabled and a local account has never been probed.
+			// Subsequent checks are strictly manual via the card's `⋯` → 检测 action.
+			if (res.enabled === true && hasUnprobedLocalAccount(res)) void silentProbe(aliveRef);
 		});
-		return () => { alive = false; };
+		return () => { aliveRef.current = false; };
 	}, []);
 
-	const postAction = async (
-		key: string,
-		subPath: string,
-		body: Record<string, unknown>,
-		okMsg?: string,
-	): Promise<boolean> => {
+	const postAction = async (key: string, subPath: string, body: Record<string, unknown>, okMsg?: string, timeoutMs?: number): Promise<boolean> => {
 		setBusy(key);
 		try {
-			const res = (await postJson(`${API_PREFIX}${subPath}`, body)) as GeminiAppStatusResponse | null;
+			const res = (await postJson(`${API_PREFIX}${subPath}`, body, timeoutMs)) as GeminiAppStatusResponse | null;
 			if (!res || res.ok === false) {
-				showToast(res?.error || '操作失败', 'error');
+				showToast(!res ? '请求超时或网络异常' : (res.error === 'HTTP 404' ? 'HTTP 404：请完全重启 DSH 以加载新后端路由' : (res.error || '操作失败')), 'error');
 				return false;
 			}
-			setData(res);
+			setData(res); await onChanged?.();
 			if (okMsg) showToast(okMsg, 'success');
 			return true;
-		} finally {
-			setBusy(null);
-		}
+		} finally { setBusy(null); }
 	};
 
 	return {
 		data,
 		busy,
+		autoProbing,
 		refresh,
 		addAccount: (payload) => postAction('add', '/accounts/add', { ...payload }, undefined),
 		setEnabled: (enabled) => postAction('cfg:enabled', '/config', { enabled }),
@@ -119,151 +187,9 @@ export function useGeminiAppPool(showToast: (text: string, type?: ToastType) => 
 		setAccountProxy: (id, proxyUrl) => postAction(`px:${id}`, '/accounts/proxy', { id, proxyUrl }),
 		clearCooldown: (id) => postAction(`cd:${id}`, '/accounts/clear-cooldown', { id }),
 		reorderAccounts: (ids) => postAction('reorder', '/accounts/reorder', { ids }),
+		launchAccount: (id) => postAction(`launch:${id}`, '/accounts/launch', { id }, undefined, 35_000),
+		moveToBackground: (id) => postAction(`bg:${id}`, '/accounts/background', { id }, undefined, 35_000),
 	};
-}
-
-export interface AddGeminiAppFormProps {
-	t: Translator;
-	defaultDriverKind?: GeminiAppDriverKind;
-	systemProxy?: string;
-	detectedEmail?: string;
-	capabilities?: DriverCapabilities | null;
-	onRefreshProbe?: () => Promise<void>;
-	busy: boolean;
-	onSave: (payload: AddGeminiAppAccountPayload) => Promise<boolean>;
-	onCancel: () => void;
-}
-
-function detectClientDriverKind(): GeminiAppDriverKind {
-	const nav = (globalThis as { navigator?: { platform?: string; userAgent?: string } }).navigator;
-	const raw = `${nav?.platform ?? ''} ${nav?.userAgent ?? ''}`.toLowerCase();
-	if (raw.includes('win')) return 'local-windows';
-	if (raw.includes('linux') && !raw.includes('android')) return 'remote-worker';
-	return 'local-macos';
-}
-
-/** Add-credential sub-form embedded inside the unified "+ Add Account" modal. */
-export function AddGeminiAppForm(props: AddGeminiAppFormProps): unknown {
-	const { t, defaultDriverKind, systemProxy, detectedEmail, capabilities, onRefreshProbe, busy, onSave, onCancel } = props;
-	const [alias, setAlias] = useState('');
-	const [email, setEmail] = useState('');
-	const [proxyUrl, setProxyUrl] = useState('');
-	const [workerEndpoint, setWorkerEndpoint] = useState('');
-	const [profileDir, setProfileDir] = useState('');
-
-	const effectiveKind = defaultDriverKind ?? detectClientDriverKind();
-	const canSubmit = !busy && (effectiveKind !== 'remote-worker' || workerEndpoint.trim() !== '');
-	const proxyPlaceholder = systemProxy
-		? `${t('account.proxyPlaceholder')} (${systemProxy})`
-		: t('account.proxyPlaceholder');
-	const emailPlaceholder = detectedEmail
-		? t('geminiApp.emailDetectedPlaceholder', { email: detectedEmail })
-		: (capabilities?.detectedAccountHint
-			? t('geminiApp.emailHintPlaceholder', { hint: capabilities.detectedAccountHint })
-			: t('geminiApp.emailPlaceholder'));
-	const probeSummary = formatCapabilitiesSummary(t, capabilities);
-
-	const submit = async (): Promise<void> => {
-		if (!canSubmit) return;
-		const ok = await onSave({
-			...(alias.trim() ? { alias: alias.trim() } : {}),
-			...(defaultDriverKind ? { driverKind: defaultDriverKind } : {}),
-			...(email.trim() ? { email: email.trim() } : {}),
-			...(proxyUrl.trim() ? { proxyUrl: proxyUrl.trim() } : {}),
-			...(effectiveKind === 'remote-worker' && workerEndpoint.trim() ? { workerEndpoint: workerEndpoint.trim() } : {}),
-			...(effectiveKind === 'local-windows' && profileDir.trim() ? { profileDir: profileDir.trim() } : {}),
-		});
-		if (ok) {
-			setAlias('');
-			setEmail('');
-			setProxyUrl('');
-			setWorkerEndpoint('');
-			setProfileDir('');
-			onCancel();
-		}
-	};
-
-	return h('div', null,
-		h('div', { style: { ...S.muted!, marginBottom: '8px' } }, t('geminiApp.desc')),
-		probeSummary ? h('div', {
-			style: {
-				display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: '8px', flexWrap: 'wrap',
-				marginBottom: '8px', padding: '5px 8px', borderRadius: '6px', fontSize: '11px',
-				background: capabilities?.taskMode ? 'var(--agy-bg-subbox)' : 'var(--agy-warn-bg)',
-				color: capabilities?.taskMode ? 'var(--agy-text-secondary)' : 'var(--agy-warn-text)',
-				border: `1px solid ${capabilities?.taskMode ? 'var(--agy-border-subbox)' : 'var(--agy-warn-border)'}`,
-			},
-		},
-			h('span', null, probeSummary),
-			onRefreshProbe ? h(Button, {
-				size: 'sm', className: 'agy-btn', style: { height: '20px', fontSize: '10.5px', padding: '0 6px' },
-				disabled: busy, onClick: () => void onRefreshProbe(),
-			}, t('geminiApp.reprobe')) : null,
-		) : null,
-		h('div', { style: { display: 'flex', flexDirection: 'column', gap: '8px', marginBottom: '12px' } },
-			h('input', {
-				type: 'text',
-				style: S.input,
-				value: alias,
-				placeholder: t('account.aliasPlaceholder'),
-				'aria-label': t('aria.aliasInput'),
-				onChange: (e: { target?: { value?: string } }) => setAlias(e?.target?.value ?? ''),
-			}),
-			h('input', {
-				type: 'text',
-				style: S.input,
-				value: proxyUrl,
-				placeholder: proxyPlaceholder,
-				'aria-label': t('aria.proxyInput'),
-				onChange: (e: { target?: { value?: string } }) => setProxyUrl(e?.target?.value ?? ''),
-			}),
-			h('input', {
-				type: 'email',
-				style: S.input,
-				value: email,
-				placeholder: emailPlaceholder,
-				'aria-label': t('geminiApp.emailLabel'),
-				onChange: (e: { target?: { value?: string } }) => setEmail(e?.target?.value ?? ''),
-			}),
-			effectiveKind === 'remote-worker' ? h('input', {
-				type: 'url',
-				style: S.input,
-				value: workerEndpoint,
-				placeholder: t('geminiApp.endpointPlaceholder'),
-				'aria-label': t('geminiApp.endpointLabel'),
-				onChange: (e: { target?: { value?: string } }) => setWorkerEndpoint(e?.target?.value ?? ''),
-			}) : null,
-			effectiveKind === 'local-windows' ? h('input', {
-				type: 'text',
-				style: S.input,
-				value: profileDir,
-				placeholder: t('geminiApp.profilePlaceholder'),
-				'aria-label': t('geminiApp.profileLabel'),
-				onChange: (e: { target?: { value?: string } }) => setProfileDir(e?.target?.value ?? ''),
-			}) : null,
-		),
-		h('div', { style: { display: 'flex', gap: '8px', flexWrap: 'wrap' } },
-			h(Button, { variant: 'primary', className: 'agy-btn', style: { gap: '4px' }, disabled: !canSubmit, onClick: () => void submit() },
-				...(busy ? [Spinner(), t('proxy.save')] : [uiIcon('plus', 12, '#ffffff'), ` ${t('geminiApp.addBtn')}`])),
-			h(Button, { variant: 'default', className: 'agy-btn', disabled: busy, onClick: onCancel }, t('cancel')),
-		),
-	);
-}
-
-function formatCapabilitiesSummary(t: Translator, caps?: DriverCapabilities | null): string | null {
-	if (!caps) return null;
-	if (!caps.taskMode) {
-		return caps.diagnosticError || t('geminiApp.statusDisconnected');
-	}
-	const parts: string[] = [];
-	if (caps.appVersion) parts.push(`Gemini.app ${caps.appVersion}`);
-	if (caps.appRunning !== undefined) {
-		parts.push(caps.appRunning ? t('geminiApp.running') : t('geminiApp.stopped'));
-	}
-	if (caps.detectedAccountHint) parts.push(t('geminiApp.localAccountShort', { hint: caps.detectedAccountHint }));
-	if (caps.activeModel) parts.push(caps.activeModel);
-	if (caps.connectedFolder) parts.push(caps.connectedFolder);
-	return parts.length > 0 ? parts.join(' · ') : null;
 }
 
 function appStatusMeta(
@@ -271,31 +197,46 @@ function appStatusMeta(
 	acc: GeminiAppAccount,
 	now: number,
 	capabilities?: DriverCapabilities | null,
-): { color: string; label: string; cooling: boolean } {
-	if (!acc.enabled) return { color: 'var(--agy-status-muted, #64748b)', label: t('geminiApp.statusDisabled'), cooling: false };
-	if (acc.authRequired) return { color: 'var(--agy-status-err, #ef4444)', label: t('geminiApp.statusAuthRequired'), cooling: false };
+	probing?: boolean,
+): { color: string; label: string; cooling: boolean; ready: boolean; hasError: boolean } {
+	if (!acc.enabled) {
+		return { color: 'var(--agy-status-muted, #64748b)', label: t('geminiApp.statusDisabled'), cooling: false, ready: false, hasError: false };
+	}
+	if (acc.authRequired) {
+		return { color: 'var(--agy-status-err, #ef4444)', label: t('status.authRequired'), cooling: false, ready: false, hasError: true };
+	}
 	if (typeof acc.cooldownUntil === 'number' && acc.cooldownUntil > now) {
-		const sec = Math.max(1, Math.ceil((acc.cooldownUntil - now) / 1000));
-		const wait = sec < 60 ? `${sec}s` : `${Math.ceil(sec / 60)}m`;
-		return { color: 'var(--agy-status-warn, #f59e0b)', label: `${t('geminiApp.statusCooling')} (${wait})`, cooling: true };
+		return { color: 'var(--agy-status-warn, #f59e0b)', label: `${t('status.cooldown')} (${formatRemainingDuration(t, acc.cooldownUntil - now)})`, cooling: true, ready: false, hasError: false };
 	}
-	if (acc.driverKind !== 'remote-worker' && capabilities && !capabilities.taskMode) {
-		return { color: 'var(--agy-status-err, #ef4444)', label: t('geminiApp.statusDisconnected'), cooling: false };
+	if (acc.driverKind === 'remote-worker') {
+		return { color: 'var(--agy-status-ok, #10b981)', label: t('status.ready'), cooling: false, ready: true, hasError: false };
 	}
-	return { color: 'var(--agy-status-ok, #10b981)', label: t('geminiApp.statusReady'), cooling: false };
+	if (!capabilities) {
+		return { color: 'var(--agy-status-warn, #f59e0b)', label: probing ? t('geminiApp.probing') : t('geminiApp.statusSignedOut'), cooling: false, ready: false, hasError: false };
+	}
+	if (!isLocalCapsReady(capabilities)) {
+		if ((capabilities.signedIn === false && capabilities.backgroundDelivery) || capabilities.appRunning === true) {
+			return { color: 'var(--agy-status-warn, #f59e0b)', label: t('geminiApp.statusSignedOut'), cooling: false, ready: false, hasError: Boolean(capabilities.diagnosticError) };
+		}
+		return { color: 'var(--agy-status-err, #ef4444)', label: t('geminiApp.statusDisconnected'), cooling: false, ready: false, hasError: Boolean(capabilities.diagnosticError) };
+	}
+	return { color: 'var(--agy-status-ok, #10b981)', label: t('geminiApp.statusReady'), cooling: false, ready: true, hasError: false };
 }
 
 export interface GeminiAppCardProps {
 	t: Translator;
 	acc: GeminiAppAccount;
 	unifiedIndex: number;
+	unifiedTotal?: number;
 	appIndex: number;
 	appTotal: number;
 	isActive: boolean;
 	channelEnabled: boolean;
+	inactiveInStrategy?: boolean;
 	capabilities?: DriverCapabilities | null;
 	systemProxy?: string;
 	busy: string | null;
+	probing?: boolean;
 	onSetActive: () => Promise<void>;
 	onToggleEnabled: () => Promise<void>;
 	onClearCooldown: () => Promise<void>;
@@ -303,44 +244,77 @@ export interface GeminiAppCardProps {
 	onClaimRoute?: () => Promise<void>;
 	geminiAppActive?: boolean;
 	onProbe?: () => Promise<void>;
+	onLaunch?: () => Promise<void>;
+	onMoveToBackground?: () => Promise<void>;
 	onMove?: (delta: number) => Promise<void>;
+	onMoveUnified?: (delta: number) => Promise<void>;
 	onRemove: () => Promise<void>;
 	onSaveProxy: (proxyUrl: string) => Promise<boolean>;
 }
 
 function renderGeminiAppActions(
 	props: GeminiAppCardProps,
-	meta: { cooling: boolean },
+	meta: { cooling: boolean; ready: boolean },
 	canActivate: boolean,
+	hasQuotaBox: boolean,
 	onToggleProxy: () => void,
 ): unknown {
-	const { t, acc, appIndex, appTotal, busy, channelEnabled, onEnableChannel, onClaimRoute, onProbe, onMove } = props;
+	const { t, acc, unifiedIndex, unifiedTotal, appIndex, appTotal, busy, channelEnabled, onClaimRoute, onProbe, onLaunch, onMove, onMoveUnified } = props;
 	const effectiveProxy = acc.proxyUrl || props.systemProxy;
+	const needsClaim = Boolean(acc.enabled && channelEnabled && meta.ready && props.geminiAppActive !== true && onClaimRoute);
+	const showPrimaryEnable = !acc.enabled;
+	const showPrimarySetActive = Boolean(!hasQuotaBox && !showPrimaryEnable && (needsClaim || canActivate));
+	const showPrimaryClear = Boolean(!hasQuotaBox && !showPrimaryEnable && !showPrimarySetActive && (meta.cooling || acc.authRequired));
+	const showQuickLaunch = Boolean(!showPrimaryEnable && !showPrimarySetActive && !showPrimaryClear && onLaunch && acc.driverKind === 'local-windows' && !meta.ready);
+	const isLaunching = busy === `launch:${acc.id}`;
+	const isActivating = busy === `act:${acc.id}`;
+	const isTogglingEn = busy === `en:${acc.id}`;
+	const isClearing = busy === `cd:${acc.id}`;
+	const isBg = props.capabilities?.desktop === 'background';
+	const canMoveBg = Boolean(props.onMoveToBackground && acc.driverKind === 'local-windows' && !isBg);
+	const btnStyle = { fontSize: '11px', padding: '1px 6px', height: '22px', gap: '4px', display: 'inline-flex', alignItems: 'center' };
+	const useUnifiedMove = Boolean(onMoveUnified && (unifiedTotal ?? appTotal) > 1);
+	const moveHandler = useUnifiedMove ? onMoveUnified : onMove;
+	const movePos = useUnifiedMove ? unifiedIndex : appIndex;
+	const moveLen = useUnifiedMove ? (unifiedTotal ?? appTotal) : appTotal;
+	const showMove = Boolean(moveHandler && moveLen > 1);
 	return h('div', { className: 'agy-card-actions', style: { display: 'flex', gap: '4px', alignItems: 'center', flexWrap: 'nowrap', flexShrink: 0 } },
-		(!channelEnabled && onEnableChannel) ? h(Button, {
-			variant: 'primary', size: 'sm', className: 'agy-btn', style: { fontSize: '11px', padding: '1px 7px', height: '22px' },
+		showPrimaryEnable ? h(Button, {
+			variant: 'primary', size: 'sm', className: 'agy-btn', style: { ...btnStyle, padding: '1px 7px' },
 			disabled: busy !== null,
-			onClick: () => void onEnableChannel(),
-		}, t('config.on')) : null,
-		(channelEnabled && props.geminiAppActive !== true && onClaimRoute) ? h(Button, {
-			variant: 'primary', size: 'sm', className: 'agy-btn', style: { fontSize: '11px', padding: '1px 7px', height: '22px' },
+			onClick: () => void props.onToggleEnabled(),
+		}, ...(isTogglingEn ? [Spinner(), t('account.enable')] : [t('account.enable')])) : null,
+		showPrimarySetActive ? h(Button, {
+			variant: needsClaim ? 'primary' : undefined, size: 'sm', className: 'agy-btn', style: { ...btnStyle, padding: '1px 7px' },
 			disabled: busy !== null,
-			onClick: () => void onClaimRoute(),
-		}, t('account.setActive')) : null,
-		canActivate ? h(Button, {
-			size: 'sm', className: 'agy-btn', style: { fontSize: '11px', padding: '1px 6px', height: '22px' },
-			disabled: busy !== null,
-			onClick: () => void props.onSetActive(),
-		}, t('account.setActive')) : null,
-		(meta.cooling || acc.authRequired) ? h(Button, {
-			size: 'sm', className: 'agy-btn', style: { fontSize: '11px', padding: '1px 6px', height: '22px' },
+			onClick: () => void (needsClaim ? onClaimRoute!() : props.onSetActive()),
+		}, ...(isActivating ? [Spinner(), t('account.setActive')] : [t('account.setActive')])) : null,
+		showPrimaryClear ? h(Button, {
+			size: 'sm', className: 'agy-btn', style: btnStyle,
 			disabled: busy !== null,
 			onClick: () => void props.onClearCooldown(),
-		}, t('geminiKey.clearCooldown')) : null,
+		}, ...(isClearing ? [Spinner(), t('geminiKey.clearCooldown')] : [t('geminiKey.clearCooldown')])) : null,
+		showQuickLaunch ? h(Button, {
+			size: 'sm', className: 'agy-btn', style: btnStyle,
+			disabled: busy !== null,
+			onClick: () => void onLaunch!(),
+		}, ...(isLaunching ? [Spinner(), t('geminiApp.launching')] : [t('geminiApp.launchBtn')])) : null,
 		h(OverflowMenu, {
 			triggerTitle: t('account.moreActions'),
 			menuLabel: acc.alias,
 			items: [
+				(onLaunch && acc.driverKind !== 'remote-worker' && (!showQuickLaunch || isBg)) ? {
+					key: 'launch',
+					label: isBg ? t('geminiApp.showWindowBtn') : t('geminiApp.launchBtn'),
+					disabled: busy !== null,
+					onClick: () => void onLaunch(),
+				} : null,
+				canMoveBg ? {
+					key: 'move-bg',
+					label: t('geminiApp.moveBgBtn'),
+					disabled: busy !== null,
+					onClick: () => void props.onMoveToBackground!(),
+				} : null,
 				onProbe ? {
 					key: 'probe',
 					label: t('geminiApp.reprobe'),
@@ -354,20 +328,20 @@ function renderGeminiAppActions(
 					disabled: busy !== null,
 					onClick: onToggleProxy,
 				},
-				(appTotal > 1 && onMove) ? { kind: 'sep', key: 'sep1' } : null,
-				(appTotal > 1 && onMove) ? {
+				showMove ? { kind: 'sep', key: 'sep1' } : null,
+				showMove ? {
 					key: 'move-up',
 					label: t('account.moveUp'),
-					disabled: appIndex === 0 || busy !== null,
+					disabled: movePos === 0 || busy !== null,
 					ariaLabel: t('account.moveUp'),
-					onClick: () => void onMove(-1),
+					onClick: () => void moveHandler!(-1),
 				} : null,
-				(appTotal > 1 && onMove) ? {
+				showMove ? {
 					key: 'move-down',
 					label: t('account.moveDown'),
-					disabled: appIndex >= appTotal - 1 || busy !== null,
+					disabled: movePos >= moveLen - 1 || busy !== null,
 					ariaLabel: t('account.moveDown'),
-					onClick: () => void onMove(1),
+					onClick: () => void moveHandler!(1),
 				} : null,
 				{ kind: 'sep', key: 'sep2' },
 				{
@@ -396,54 +370,47 @@ function renderGeminiAppMeta(
 	isActiveCard: boolean,
 	channelEnabled: boolean,
 	capabilities?: DriverCapabilities | null,
+	inactiveInStrategy?: boolean,
 ): unknown {
 	const accountHint = acc.driverKind !== 'remote-worker' ? capabilities?.detectedAccountHint : undefined;
 	return h('div', { className: 'agy-card-meta', style: { display: 'flex', alignItems: 'center', gap: '5px', flexWrap: 'wrap', minWidth: 0, paddingLeft: '1px' } },
 		h('span', {
 			style: { ...S.badgeTag!, background: 'rgba(14, 165, 233, 0.14)', color: '#0284c7', border: '1px solid rgba(14, 165, 233, 0.4)', fontSize: '10px', fontWeight: 700, padding: '1px 6px' },
 		}, t('geminiApp.typeBadge')),
+		acc.driverKind === 'local-windows' ? h('span', { style: { ...S.badgeTag!, fontSize: '10px', padding: '1px 5px' }, title: acc.profileDir || undefined }, acc.profileDir ? t('geminiApp.profileIsolatedBadge') : t('geminiApp.profileDefaultBadge')) : null,
+		acc.driverKind === 'local-windows' && capabilities?.desktop === 'background'
+			? h('span', { style: { ...S.badgeTag!, background: 'rgba(16, 185, 129, 0.14)', color: '#059669', border: '1px solid rgba(16, 185, 129, 0.4)', fontSize: '10px', fontWeight: 700, padding: '1px 6px' }, title: t('geminiApp.desktopBgTitle') }, t('geminiApp.desktopBgBadge'))
+			: (acc.driverKind === 'local-windows' && capabilities?.desktop === 'default'
+				? h('span', { style: { ...S.badgeTag!, background: 'rgba(245, 158, 11, 0.14)', color: '#d97706', border: '1px solid rgba(245, 158, 11, 0.4)', fontSize: '10px', padding: '1px 6px' }, title: t('geminiApp.desktopDefaultTitle') }, t('geminiApp.desktopDefaultBadge'))
+				: null),
+		renderPlanTierBadge(t, normalizePlanTier(capabilities?.usageLimits?.tier)),
 		acc.email ? h('span', {
 			className: 'agy-card-email',
 			style: {
-				...S.badgeTag!,
-				background: 'var(--agy-badge-email-bg)',
-				color: 'var(--agy-badge-email-text)',
-				border: '1px solid var(--agy-badge-email-border)',
-				gap: '4px',
-				fontSize: '11px',
-				padding: '1px 6px',
-				whiteSpace: 'nowrap',
+				...S.badgeTag!, background: 'var(--agy-badge-email-bg)', color: 'var(--agy-badge-email-text)',
+				border: '1px solid var(--agy-badge-email-border)', gap: '4px', fontSize: '11px', padding: '1px 6px', whiteSpace: 'nowrap',
 			},
 			title: acc.email,
 		}, uiIcon('mail', 10, 'var(--agy-badge-email-text)'), acc.email) : (accountHint ? h('span', {
 			className: 'agy-card-email',
 			style: {
-				...S.badgeTag!,
-				background: 'var(--agy-badge-email-bg)',
-				color: 'var(--agy-badge-email-text)',
-				border: '1px solid var(--agy-badge-email-border)',
-				fontSize: '11px',
-				padding: '1px 6px',
-				whiteSpace: 'nowrap',
+				...S.badgeTag!, background: 'var(--agy-badge-email-bg)', color: 'var(--agy-badge-email-text)',
+				border: '1px solid var(--agy-badge-email-border)', fontSize: '11px', padding: '1px 6px', whiteSpace: 'nowrap',
 			},
 			title: t('geminiApp.localAccountHintTitle'),
 		}, t('geminiApp.localAccountBadge', { hint: accountHint })) : null),
 		acc.proxyUrl ? h('span', {
 			style: {
-				...S.badgeTag!,
-				background: 'var(--agy-badge-proxy-bg)',
-				color: 'var(--agy-badge-proxy-text)',
-				border: '1px solid var(--agy-badge-proxy-border)',
-				gap: '4px',
-				fontSize: '10px',
-				padding: '1px 5px',
+				...S.badgeTag!, background: 'var(--agy-badge-proxy-bg)', color: 'var(--agy-badge-proxy-text)',
+				border: '1px solid var(--agy-badge-proxy-border)', gap: '4px', fontSize: '10px', padding: '1px 5px',
 			},
 			title: acc.proxyUrl,
 		}, uiIcon('globe', 10, 'var(--agy-badge-proxy-text)'), t('status.proxy')) : null,
 		acc.workerEndpoint ? h('span', { style: S.badgeTag, title: acc.workerEndpoint }, acc.workerEndpoint) : null,
 		h('span', { style: { fontSize: '10.5px', fontWeight: 600, color: meta.color }, title: acc.cooldownReason }, meta.label),
-		isActiveCard ? h('span', { style: S.badgeReady }, t('status.inUse')) : null,
+		(isActiveCard && !hasGeminiAppUsageLimits(capabilities)) ? h('span', { style: S.badgeReady }, t('status.inUse')) : null,
 		!channelEnabled ? h('span', { style: { ...S.badgeTag!, fontSize: '10px', padding: '1px 5px' } }, t('geminiApp.channelDisabled')) : null,
+		(channelEnabled && inactiveInStrategy) ? h('span', { style: { ...S.badgeTag!, fontSize: '10px', padding: '1px 5px' } }, t('credential.inactiveInStrategy')) : null,
 	);
 }
 
@@ -455,12 +422,27 @@ export function GeminiAppCard(props: GeminiAppCardProps): unknown {
 	const { t, acc, unifiedIndex, isActive, channelEnabled, capabilities, systemProxy, busy } = props;
 	const [editingProxy, setEditingProxy] = useState(false);
 	const [proxyDraft, setProxyDraft] = useState(acc.proxyUrl ?? '');
-	const meta = appStatusMeta(t, acc, Date.now(), capabilities);
-	const disconnected = acc.driverKind !== 'remote-worker' && Boolean(capabilities && !capabilities.taskMode);
+	const meta = appStatusMeta(t, acc, Date.now(), capabilities, props.probing === true || busy === 'probe');
 	const routeOwned = props.geminiAppActive === true;
-	const isActiveCard = channelEnabled && routeOwned && isActive && acc.enabled && !acc.authRequired && !meta.cooling && !disconnected;
-	const canActivate = channelEnabled && routeOwned && !isActive && acc.enabled && !acc.authRequired && !meta.cooling && !disconnected;
-	const probeSummary = acc.driverKind !== 'remote-worker' ? formatCapabilitiesSummary(t, capabilities) : null;
+	const isActiveCard = channelEnabled && routeOwned && isActive && meta.ready;
+	const canActivate = channelEnabled && routeOwned && !isActive && meta.ready;
+	const needsClaim = Boolean(acc.enabled && channelEnabled && meta.ready && !routeOwned && props.onClaimRoute);
+	const hasQuotaBox = hasGeminiAppUsageLimits(capabilities);
+	const hasAccountBadge = Boolean(acc.email || (acc.driverKind !== 'remote-worker' && capabilities?.detectedAccountHint));
+	const probeSummary = acc.driverKind !== 'remote-worker'
+		? formatCapabilitiesSummary(t, capabilities, { hideAccountHint: hasAccountBadge })
+		: null;
+	const now = Date.now();
+	const familyBar = hasQuotaBox
+		? renderFamilyQuotaBar(t, 'Gemini', 'google', toSyntheticManagedAccount(acc, capabilities, now), props.probing === true || busy === 'probe', {
+			isActive: isActiveCard,
+			canSetActive: Boolean(needsClaim || canActivate),
+			settingActive: busy === `act:${acc.id}`,
+			clearingCooldown: busy === `cd:${acc.id}`,
+			onSetActive: () => void (needsClaim ? props.onClaimRoute!() : props.onSetActive()),
+			onClearCooldown: () => void props.onClearCooldown(),
+		})
+		: null;
 
 	const cardStyle = {
 		...S.card!,
@@ -471,7 +453,7 @@ export function GeminiAppCard(props: GeminiAppCardProps): unknown {
 			border: '1px solid var(--dsw-alias-state-business-primary, #3b82f6)',
 			boxShadow: 'var(--agy-shadow-card-primary)',
 		} : {}),
-		...((!acc.enabled || !channelEnabled) ? { opacity: 0.72 } : {}),
+		...((!acc.enabled || !channelEnabled || props.inactiveInStrategy) ? { opacity: 0.72 } : {}),
 	};
 
 	return h('div', { key: `gapp:${acc.id}`, className: 'agy-card-hover', style: cardStyle },
@@ -488,18 +470,16 @@ export function GeminiAppCard(props: GeminiAppCardProps): unknown {
 					}),
 					h('span', { className: 'agy-card-alias', style: { fontWeight: 700, fontSize: '13px', color: 'var(--agy-text-primary)' } }, acc.alias),
 				),
-				renderGeminiAppActions(props, meta, canActivate, () => {
+				renderGeminiAppActions(props, meta, canActivate, hasQuotaBox, () => {
 					setProxyDraft(acc.proxyUrl ?? '');
 					setEditingProxy((v) => !v);
 				}),
 			),
-			renderGeminiAppMeta(t, acc, meta, isActiveCard, channelEnabled, capabilities),
+			renderGeminiAppMeta(t, acc, meta, isActiveCard, channelEnabled, capabilities, props.inactiveInStrategy),
 		),
-		h('div', { style: S.quotaBox },
-			h('div', { style: { display: 'flex', justifyContent: 'space-between', gap: '8px', flexWrap: 'wrap', fontSize: '11px', color: disconnected ? 'var(--agy-status-err, #ef4444)' : 'var(--agy-text-tertiary)' } },
-				h('span', null, probeSummary ?? t('geminiApp.statsTasks', { ok: acc.successfulTasks, total: acc.totalTasks })),
-				probeSummary ? h('span', { style: { color: 'var(--agy-text-tertiary)' } }, t('geminiApp.statsTasks', { ok: acc.successfulTasks, total: acc.totalTasks })) : null,
-			),
+		(familyBar || probeSummary || editingProxy) ? h('div', { className: 'agy-card-body', style: S.quotaBox },
+			familyBar,
+			probeSummary ? h('div', { style: { fontSize: '11px', marginTop: familyBar ? '5px' : 0, color: meta.hasError ? 'var(--agy-status-err, #ef4444)' : 'var(--agy-text-tertiary)' } }, probeSummary) : null,
 			editingProxy ? renderInlineEditor(t, {
 				key: 'gapp-proxy-body',
 				value: proxyDraft,
@@ -512,8 +492,65 @@ export function GeminiAppCard(props: GeminiAppCardProps): unknown {
 				onSave: () => void props.onSaveProxy(proxyDraft.trim()).then((ok) => { if (ok) setEditingProxy(false); }),
 				onCancel: () => setEditingProxy(false),
 			}) : null,
-		),
+		) : null,
 	);
+}
+
+/** Build unified `.agy-account-grid` card element for one Gemini App account. */
+export function renderSingleGeminiAppCard(opts: {
+	t: Translator;
+	state: GeminiAppPoolController;
+	acc: GeminiAppAccount;
+	unifiedIndex: number;
+	unifiedTotal: number;
+	appIndex: number;
+	appTotal: number;
+	routeOwned?: boolean;
+	inactiveInStrategy?: boolean;
+	systemProxy?: string;
+	onMoveUnified?: (delta: number) => Promise<void>;
+	onShowToast?: (text: string, type?: ToastType) => void;
+}): unknown {
+	const { t, state, acc, unifiedIndex, unifiedTotal, appIndex, appTotal, systemProxy, onShowToast } = opts;
+	const accounts = state.data?.pool?.accounts ?? [];
+	const channelEnabled = state.data?.enabled === true;
+	const capabilities = resolveAccountCapabilities(state.data ?? null, acc);
+	const activeId = state.data?.pool?.activeAccountId;
+	const routeOwned = opts.routeOwned ?? state.data?.active === true;
+	const effectiveSystemProxy = systemProxy ?? state.data?.systemProxy;
+	const moveAccount = async (index: number, delta: number): Promise<void> => {
+		const target = index + delta;
+		if (target < 0 || target >= accounts.length) return;
+		const ids = accounts.map((a) => a.id);
+		const [moved] = ids.splice(index, 1);
+		if (moved === undefined) return;
+		ids.splice(target, 0, moved);
+		await state.reorderAccounts(ids);
+	};
+	return h(GeminiAppCard, {
+		key: `gapp:${acc.id}`, t, acc, unifiedIndex, unifiedTotal, appIndex, appTotal,
+		isActive: acc.id === activeId && routeOwned, channelEnabled,
+		...(opts.inactiveInStrategy ? { inactiveInStrategy: true } : {}),
+		geminiAppActive: routeOwned, capabilities,
+		...(effectiveSystemProxy ? { systemProxy: effectiveSystemProxy } : {}),
+		busy: state.busy, ...(state.autoProbing ? { probing: true } : {}),
+		onSetActive: () => state.setActiveAccount(acc.id).then((ok) => { if (ok) onShowToast?.(t('geminiApp.activated'), 'success'); }),
+		onToggleEnabled: () => state.toggleAccountEnabled(acc.id, !acc.enabled).then(() => undefined),
+		onClearCooldown: () => state.clearCooldown(acc.id).then((ok) => { if (ok) onShowToast?.(t('geminiApp.cooldownCleared'), 'success'); }),
+		onEnableChannel: () => state.setEnabled(true).then(() => undefined),
+		onClaimRoute: () => state.setActiveAccount(acc.id).then((ok) => { if (ok) onShowToast?.(t('geminiApp.activated'), 'success'); }),
+		onProbe: () => state.refresh(true),
+		...(state.launchAccount ? { onLaunch: () => state.launchAccount!(acc.id).then((ok) => { if (ok) onShowToast?.(t('geminiApp.launched'), 'success'); }) } : {}),
+		...(state.moveToBackground ? { onMoveToBackground: () => state.moveToBackground!(acc.id).then((ok) => { if (ok) onShowToast?.(t('geminiApp.movedBg'), 'success'); }) } : {}),
+		onMove: (delta: number) => moveAccount(appIndex, delta),
+		...(opts.onMoveUnified ? { onMoveUnified: opts.onMoveUnified } : {}),
+		onRemove: () => state.removeAccount(acc.id).then((ok) => { if (ok) onShowToast?.(t('geminiApp.removed'), 'success'); }),
+		onSaveProxy: async (proxyUrl: string) => {
+			const ok = await state.setAccountProxy(acc.id, proxyUrl);
+			if (ok) onShowToast?.(t('geminiApp.proxySaved'), 'success');
+			return ok;
+		},
+	});
 }
 
 /** Build unified `.agy-account-grid` card elements for all Gemini App accounts. */
@@ -527,52 +564,8 @@ export function renderGeminiAppGridCards(opts: {
 	const { t, state, startIndex, systemProxy, onShowToast } = opts;
 	const accounts = state?.data?.pool?.accounts ?? [];
 	if (!state || accounts.length === 0) return [];
-	const channelEnabled = state.data?.enabled === true;
-	const capabilities = state.data?.capabilities ?? null;
-	const activeId = state.data?.pool?.activeAccountId;
-	const effectiveSystemProxy = systemProxy ?? state.data?.systemProxy;
-	const moveAccount = async (index: number, delta: number): Promise<void> => {
-		const target = index + delta;
-		if (target < 0 || target >= accounts.length) return;
-		const ids = accounts.map((a) => a.id);
-		const [moved] = ids.splice(index, 1);
-		if (moved === undefined) return;
-		ids.splice(target, 0, moved);
-		await state.reorderAccounts(ids);
-	};
-	return accounts.map((acc, appIndex) => h(GeminiAppCard, {
-		key: `gapp:${acc.id}`,
-		t,
-		acc,
-		unifiedIndex: startIndex + appIndex,
-		appIndex,
-		appTotal: accounts.length,
-		isActive: acc.id === activeId && state.data?.active === true,
-		channelEnabled,
-		geminiAppActive: state.data?.active === true,
-		capabilities,
-		...(effectiveSystemProxy ? { systemProxy: effectiveSystemProxy } : {}),
-		busy: state.busy,
-		onSetActive: () => state.setActiveAccount(acc.id).then((ok) => {
-			if (ok) onShowToast?.(t('geminiApp.activated'), 'success');
-		}),
-		onToggleEnabled: () => state.toggleAccountEnabled(acc.id, !acc.enabled).then(() => undefined),
-		onClearCooldown: () => state.clearCooldown(acc.id).then((ok) => {
-			if (ok) onShowToast?.(t('geminiApp.cooldownCleared'), 'success');
-		}),
-		onEnableChannel: () => state.setEnabled(true).then(() => undefined),
-		onClaimRoute: () => state.setActiveAccount(acc.id).then((ok) => {
-			if (ok) onShowToast?.(t('geminiApp.activated'), 'success');
-		}),
-		onProbe: () => state.refresh(true),
-		onMove: (delta: number) => moveAccount(appIndex, delta),
-		onRemove: () => state.removeAccount(acc.id).then((ok) => {
-			if (ok) onShowToast?.(t('geminiApp.removed'), 'success');
-		}),
-		onSaveProxy: async (proxyUrl: string) => {
-			const ok = await state.setAccountProxy(acc.id, proxyUrl);
-			if (ok) onShowToast?.(t('geminiApp.proxySaved'), 'success');
-			return ok;
-		},
+	return accounts.map((acc, appIndex) => renderSingleGeminiAppCard({
+		t, state, acc, unifiedIndex: startIndex + appIndex, unifiedTotal: startIndex + accounts.length,
+		appIndex, appTotal: accounts.length, ...(systemProxy ? { systemProxy } : {}), ...(onShowToast ? { onShowToast } : {}),
 	}));
 }

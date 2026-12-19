@@ -25,6 +25,8 @@ export interface AccountsDeps {
 	setOptimisticActiveByFamily: (updater: (prev: Partial<Record<QuotaFamily, string>>) => Partial<Record<QuotaFamily, string>>) => void;
 	/** Called after an OAuth account becomes active (Gemini App ownership may have changed). */
 	onActiveChanged?: () => Promise<void> | void;
+	/** Current Gemini App account ids included in unified credential ordering. */
+	geminiAppIds?: readonly string[];
 }
 
 export interface AccountActions {
@@ -104,6 +106,7 @@ function reorderActions(
 			(status?.pool?.accounts ?? []).map((a) => a.id),
 			(status?.geminiKeyPool?.keys ?? []).map((k) => k.id),
 			status?.credentialOrder,
+			deps.geminiAppIds ?? [],
 		).map((r) => r.token);
 		const next = moveUnifiedCredential(tokens, token, delta);
 		if (!next) return;

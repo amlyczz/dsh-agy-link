@@ -6,12 +6,13 @@ import type { AccountPoolData, ManagedAccount } from '../../common/pool-types.ts
 import { isFamilyCooling, type QuotaFamily } from '../../common/quota-bench.ts';
 import type { WarmupAccountState } from '../../common/warmup-types.ts';
 import { effortLabel } from '../../common/reasoning.ts';
-import { h } from '../react.ts';
+import { h, useState } from '../react.ts';
 import { S } from '../styles.ts';
 import { uiIcon } from '../icons.ts';
 import { Button } from '../ui/Button.ts';
 import { Spinner } from '../ui/Spinner.ts';
 import { renderInlineEditor } from './inline-editor.ts';
+import { DismissBannerButton, dismissWarning, isWarningDismissed } from './quota-banner.ts';
 import type { Translator } from '../hooks/useTranslation.ts';
 import { formatQuotaWindow } from './QuotaPanel.ts';
 import { AccountOverflowMenu, type AccountsPanelHandlers } from './AccountOverflowMenu.ts';
@@ -71,6 +72,12 @@ export function renderActionButtons(t: Translator, acc: ManagedAccount, ctx: {
 		className: 'agy-card-actions',
 		style: { display: 'flex', gap: '4px', alignItems: 'center', flexWrap: 'nowrap', maxWidth: '100%', flexShrink: 0 },
 	},
+		!acc.enabled ? h(Button, {
+			variant: 'primary', size: 'sm', className: 'agy-btn',
+			style: { gap: '4px', fontSize: '11px', padding: '1px 7px', height: '22px', display: 'inline-flex', alignItems: 'center' },
+			disabled: accountActionBusy(acc, 'enable'),
+			onClick: () => void handlers.toggleAccountEnabled(acc),
+		}, ...(loadingAction === `enable:${acc.id}` ? [Spinner(), t('account.enable')] : [t('account.enable')])) : null,
 		isAuthRequired && handlers.beginReauth ? h(Button, {
 			variant: 'primary', size: 'sm', className: 'agy-btn',
 			style: { gap: '3px', fontSize: '11px', padding: '1px 6px', height: '22px' },
@@ -183,11 +190,14 @@ export function renderProxyEditor(
 	});
 }
 
-export function renderCardWarmupNote(
-	t: Translator,
-	state: WarmupAccountState | undefined,
-): unknown {
-	if (state?.lastStatus !== 'failed') return null;
+function CardWarmupFailedBanner(props: {
+	t: Translator;
+	state: WarmupAccountState;
+	sig: string;
+}): unknown {
+	const { t, state, sig } = props;
+	const [dismissed, setDismissed] = useState(() => isWarningDismissed(sig));
+	if (dismissed) return null;
 	const rawErr = state.lastError?.trim() ?? '';
 	const compactErr = rawErr.length > 76 ? `${rawErr.slice(0, 75)}…` : rawErr;
 	const label = compactErr ? t('warmup.cardFailedWithError', { error: compactErr }) : t('warmup.cardFailed');
@@ -198,23 +208,46 @@ export function renderCardWarmupNote(
 		title: rawErr || label,
 		style: {
 			display: 'flex',
-			alignItems: 'center',
-			gap: '5px',
+			alignItems: 'flex-start',
+			justifyContent: 'space-between',
+			gap: '6px',
 			minWidth: 0,
 			margin: '2px 0 5px 0',
-			padding: '3px 7px',
+			padding: '4px 8px',
 			borderRadius: '6px',
 			fontSize: '10.5px',
-			fontWeight: 600,
+			fontWeight: 500,
+			lineHeight: 1.4,
 			color: toneText,
 			background: 'var(--agy-quota-low-bg)',
-			border: '1px solid var(--agy-quota-low-border)',
+			border: '1px solid color-mix(in srgb, var(--agy-quota-low-border) 75%, transparent)',
 			wordBreak: 'break-word',
 		},
 	},
-		uiIcon('alert', 10, toneText),
-		h('span', null, label),
+		h('div', { style: { display: 'flex', alignItems: 'flex-start', gap: '5px', flex: 1, minWidth: 0 } },
+			h('span', { style: { marginTop: '2px', display: 'inline-flex', flexShrink: 0 } }, uiIcon('alert', 10, toneText)),
+			h('span', null, label),
+		),
+		h(DismissBannerButton, {
+			label: t('quota.dismissWarning'),
+			toneText,
+			onDismiss: () => {
+				dismissWarning(sig);
+				setDismissed(true);
+			},
+		}),
 	);
+}
+
+export function renderCardWarmupNote(
+	t: Translator,
+	state: WarmupAccountState | undefined,
+	accId?: string,
+): unknown {
+	if (state?.lastStatus !== 'failed') return null;
+	const sig = `warmup:${accId ?? 'unknown'}:${state.lastAt ?? 0}:${(state.lastError ?? '').slice(0, 64)}`;
+	if (isWarningDismissed(sig)) return null;
+	return h(CardWarmupFailedBanner, { t, state, sig });
 }
 
 export function renderBankedResetsBar(

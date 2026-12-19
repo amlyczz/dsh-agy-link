@@ -12,7 +12,7 @@ import { driveSpan as driveSpanImpl } from '../provider/span.ts'
 import { EffortPolicy, resolveAttemptEffort } from '../provider/effort-policy.ts'
 import { FailoverBudget } from '../provider/failover-budget.ts'
 import { SpawnLimiter } from '../provider/spawn-limiter.ts'
-import { listAvailableModels, resolveModelInfo, type ModelResolutionDeps } from '../provider/model-resolution.ts'
+import { activeAccount, listAvailableModels, resolveActiveCredentialKind, resolveModelInfo, type ModelResolutionDeps } from '../provider/model-resolution.ts'
 import { providerRetryPolicyFor, streamWithEffortRetry, countRoutingSlots } from '../provider/retry-policy.ts'
 import { deliverContext } from '../provider/context-delivery.ts'
 export { calcPromptTokens, mergeSentImageIds } from '../provider/finalize.ts'
@@ -38,6 +38,7 @@ import {
   acquireSessionOwnership,
   buildAttemptDispatch,
   reserveRateLimitSpacing,
+  streamUnifiedWithGeminiApp,
   tryResumeContinuation,
   type ActiveSessionPromptEntry,
 } from './adapter-stream.ts'
@@ -165,14 +166,45 @@ export class AgyAdapter extends LlmAdapter {
   }
 
   override providerInfo(_provider: string): LlmProviderInfo {
+    const cfg = this.deps.getConfig()
+    if (!cfg.poolWideCatalog) {
+      const mDeps = this.modelDeps()
+      const enabledOAuths = this.deps.pool ? this.deps.pool.getAccounts().filter((a) => a.enabled) : []
+      const activeAcc = activeAccount(mDeps, false)
+      const activeKind = resolveActiveCredentialKind(mDeps, {
+        enabledOAuths,
+        ...(activeAcc ? { activeAcc } : {}),
+      })
+      if (activeKind === 'gemini_app') {
+        return { id: PROVIDER_ID, name: 'Gemini App (Task Mode)' }
+      }
+      if (activeKind === 'gemini_key') {
+        return { id: PROVIDER_ID, name: 'Antigravity (Gemini API Key)' }
+      }
+    }
     return { id: PROVIDER_ID, name: 'Antigravity (agy CLI)' }
   }
 
   private modelDeps(): ModelResolutionDeps {
+    const ga = this.deps.geminiAppBridge?.()
+    const appCfg = ga?.getConfigView?.()
+    const appPool = ga?.getPoolSnapshot?.()
+    const appKinds = ga?.getDriverKinds?.()
+    const appCaps = ga?.getCapabilities?.()
+    const appAccCaps = ga?.getAccountCapabilities?.()
     return {
       catalog: this.deps.catalog,
       pool: this.deps.pool,
       ...(this.deps.geminiKeys === undefined ? {} : { geminiKeys: this.deps.geminiKeys }),
+      ...(appCfg && appPool ? {
+        geminiApp: {
+          config: appCfg,
+          pool: appPool,
+          ...(appKinds ? { driverKinds: appKinds } : {}),
+          ...(appCaps !== undefined ? { capabilities: appCaps } : {}),
+          ...(appAccCaps ? { accountCapabilities: appAccCaps } : {}),
+        },
+      } : {}),
       getConfig: () => this.deps.getConfig(),
       isEffortUnsupported: (model: string) => this.isEffortUnsupported(model),
       warnOnce: (key: string, msg: string) => this.warnOnce(key, msg),
@@ -219,33 +251,43 @@ export class AgyAdapter extends LlmAdapter {
   /** Effort, model, and aux-quota self-healing wrapper around streamAttempt (issue #67, PR #100). */
   override async *stream(options: GenerateOptions): AsyncIterable<StreamChunk> {
     let effective = options as AgyGenerateOptions
+    const runAgyStream = async function* (this: AgyAdapter, nextEffective: AgyGenerateOptions): AsyncIterable<StreamChunk> {
+      let prepared = nextEffective
+      if (this.deps.getConfig().mcpBridge && this.deps.waitForBridgeReady) {
+        await this.deps.waitForBridgeReady(prepared.signal)
+      }
+      if (prepared.purpose === 'compaction' && prepared.sessionId !== undefined && this.deps.sessionPendingModel) {
+        const pending = this.deps.sessionPendingModel(String(prepared.sessionId))
+        if (pending && pending !== '' && pending !== prepared.model) {
+          prepared = { ...prepared, model: pending }
+        }
+      }
+      yield* streamWithEffortRetry({
+        streamAttempt: (opts, suppressEffort) => {
+          const cfg = this.deps.getConfig()
+          return withBridgeStep(cfg.mcpBridge ? this.deps.enterBridgeStep?.(opts) : undefined,
+            lease => this.streamAttempt(opts, cfg, suppressEffort, lease))
+        },
+        learnEffortUnsupported: (model) => this.learnEffortUnsupported(model),
+        catalogAdvertisesEffort: (model) => this.deps.catalog.advertisedEfforts(model).length > 0,
+        pool: this.deps.pool,
+        ...(this.deps.geminiKeys === undefined ? {} : { geminiKeys: this.deps.geminiKeys }),
+        getConfig: () => this.deps.getConfig(),
+        defaultModel: () => this.deps.getConfig().defaultModel,
+      }, prepared)
+    }.bind(this)
+
     const geminiApp = this.deps.geminiAppBridge?.()
-    if (geminiApp !== undefined && geminiApp.canServe(effective)) {
-      yield* geminiApp.stream(effective)
+    if (geminiApp !== undefined) {
+      yield* streamUnifiedWithGeminiApp({
+        deps: this.deps,
+        effective,
+        geminiApp,
+        runAgyStream,
+      })
       return
     }
-    if (this.deps.getConfig().mcpBridge && this.deps.waitForBridgeReady) {
-      await this.deps.waitForBridgeReady(effective.signal)
-    }
-    if (effective.purpose === 'compaction' && effective.sessionId !== undefined && this.deps.sessionPendingModel) {
-      const pending = this.deps.sessionPendingModel(String(effective.sessionId))
-      if (pending && pending !== '' && pending !== effective.model) {
-        effective = { ...effective, model: pending }
-      }
-    }
-    yield* streamWithEffortRetry({
-      streamAttempt: (opts, suppressEffort) => {
-        const cfg = this.deps.getConfig()
-        return withBridgeStep(cfg.mcpBridge ? this.deps.enterBridgeStep?.(opts) : undefined,
-          lease => this.streamAttempt(opts, cfg, suppressEffort, lease))
-      },
-      learnEffortUnsupported: (model) => this.learnEffortUnsupported(model),
-      catalogAdvertisesEffort: (model) => this.deps.catalog.advertisedEfforts(model).length > 0,
-      pool: this.deps.pool,
-      ...(this.deps.geminiKeys === undefined ? {} : { geminiKeys: this.deps.geminiKeys }),
-      getConfig: () => this.deps.getConfig(),
-      defaultModel: () => this.deps.getConfig().defaultModel,
-    }, effective)
+    yield* runAgyStream(effective)
   }
 
   private noteSessionRouteTier(key: string, tier: RouteTier): RouteTier | undefined {

@@ -34,9 +34,13 @@ import {
   type DedicatedGroupSource,
 } from './selection.ts'
 import {
+  resolveUnifiedManualChannelRoute,
   resolveUnifiedManualRoute,
+  trySelectGeminiAppCandidate,
   type BankedResetHint,
   type CreditsIneligibilityReason,
+  type GeminiAppRouteDecision,
+  type UnifiedChannelRouteDecision,
   type WaterfallConfigView,
   type WaterfallRouteDecision,
   type WaterfallRouteInput,
@@ -45,6 +49,8 @@ import {
 export type {
   BankedResetHint,
   CreditsIneligibilityReason,
+  GeminiAppRouteDecision,
+  UnifiedChannelRouteDecision,
   WaterfallConfigView,
   WaterfallRouteDecision,
   WaterfallRouteInput,
@@ -308,10 +314,22 @@ function buildUnavailableDecision(
 }
 
 /**
- * Pure waterfall route resolver: decides which tier (`pool_free`, `pool_credits`,
- * or `gemini_api_key`) and which specific account/key serves the turn.
+ * Pure waterfall route resolver for Antigravity CLI/ACP credentials
+ * (`pool_free`, `pool_credits`, `gemini_api_key`).
  */
 export function resolveWaterfallRoute(input: WaterfallRouteInput): WaterfallRouteDecision {
+  return resolveRouteCore(input, false) as WaterfallRouteDecision
+}
+
+/**
+ * Unified channel route resolver across Antigravity OAuth, AI Credits,
+ * Gemini API Key, and Gemini App (`gemini_app`).
+ */
+export function resolveUnifiedChannelRoute(input: WaterfallRouteInput): UnifiedChannelRouteDecision {
+  return resolveRouteCore(input, true)
+}
+
+function resolveRouteCore(input: WaterfallRouteInput, includeGeminiApp: boolean): UnifiedChannelRouteDecision {
   const now = input.now ?? Date.now()
   const accounts = input.poolData?.accounts ?? []
   const hints = collectBankedResetHints(accounts)
@@ -333,9 +351,16 @@ export function resolveWaterfallRoute(input: WaterfallRouteInput): WaterfallRout
   }
 
   if (input.cfg.authMode === 'pool_fallback' && input.cfg.poolSelectionPolicy === 'manual_order') {
-    const unified = resolveUnifiedManualRoute(input, now, hints, tryL2)
+    const unified = includeGeminiApp
+      ? resolveUnifiedManualChannelRoute(input, now, hints, tryL2)
+      : resolveUnifiedManualRoute(input, now, hints, tryL2)
     if (unified) return unified
     return buildUnavailableDecision(input, accounts, now, keyCompatible, hints)
+  }
+
+  if (includeGeminiApp && input.geminiAppConfig?.enabled && input.geminiAppConfig.active) {
+    const appPinned = trySelectGeminiAppCandidate(input, now, hints, false)
+    if (appPinned) return appPinned
   }
 
   const l1 = input.l1PickOverride
@@ -367,6 +392,11 @@ export function resolveWaterfallRoute(input: WaterfallRouteInput): WaterfallRout
   for (const tier of order) {
     const hit = tier === 'pool_credits' ? tryL2() : tryL3()
     if (hit) return hit
+  }
+
+  if (includeGeminiApp && input.cfg.authMode === 'pool_fallback') {
+    const appFallback = trySelectGeminiAppCandidate(input, now, hints, true)
+    if (appFallback) return appFallback
   }
 
   return buildUnavailableDecision(input, accounts, now, keyCompatible, hints)

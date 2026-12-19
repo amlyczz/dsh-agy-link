@@ -61,6 +61,8 @@ export interface ModelCatalogOptions {
   cacheFile?: string
   agyVersion?: () => string | null
   staggerMs?: () => number
+  /** Fired with brand-new model ids added to an existing discovered catalog. */
+  onNewModelsDiscovered?: (newModelIds: readonly string[]) => void
 }
 
 interface PersistedCatalogDisk {
@@ -353,6 +355,11 @@ export class ModelCatalog {
       }
     }
     if (!merged.changed && !currentUpgraded) return
+    const newlyAddedIds = target?.source === 'discovered' && merged.nextCatalog
+      ? merged.nextCatalog.models
+        .map((m) => m.id)
+        .filter((id) => !target.models.some((prevEntry) => prevEntry.id === id))
+      : []
     if (merged.nextCatalog) {
       if (accountId) {
         this.accountCatalogs.set(accountId, merged.nextCatalog)
@@ -362,6 +369,7 @@ export class ModelCatalog {
       }
     }
     this.persistToDisk()
+    if (newlyAddedIds.length > 0) this.options.onNewModelsDiscovered?.(newlyAddedIds)
     this.onUpdate?.()
   }
 
@@ -466,7 +474,13 @@ export class ModelCatalog {
           if (merged.nextCurrent) {
             this.setCurrentCatalog(merged.nextCurrent)
           }
+          const newlyAddedIds = prev.source === 'discovered'
+            ? merged.newCatalog.models
+              .map((m) => m.id)
+              .filter((id) => !prev.models.some((prevEntry) => prevEntry.id === id))
+            : []
           this.persistToDisk()
+          if (newlyAddedIds.length > 0) this.options.onNewModelsDiscovered?.(newlyAddedIds)
           if (merged.changed && announce) {
             this.onUpdate?.()
           }

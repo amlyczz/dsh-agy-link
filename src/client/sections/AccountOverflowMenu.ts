@@ -11,6 +11,7 @@ import { OverflowMenu } from '../ui/OverflowMenu.ts';
 export interface AccountsPanelHandlers {
 	moveAccount: (accId: string, delta: number) => Promise<void>;
 	moveCredential?: (token: string, delta: number) => Promise<void>;
+	reorderCredentials?: (newTokens: string[]) => Promise<void>;
 	setActiveAccount: (id: string, family?: QuotaFamily) => Promise<void>;
 	beginReauth?: (acc: ManagedAccount) => Promise<void>;
 	removeAccount: (id: string, alias: string) => Promise<void>;

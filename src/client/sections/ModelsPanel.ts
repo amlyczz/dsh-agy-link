@@ -1,15 +1,18 @@
 // Model selection panel: one chip per model, ticked = that model appears in
 // DSH's model picker.
 //
-// Semantics that matter:
-//   - An EMPTY selection means "no restriction" (every model shows). That is the
-//     shipped default, and unticking the last model must not blank the picker,
-//     so the panel renders every chip as ticked in that state.
+// Semantics that matter (opt-out by default):
+//   - Every discovered model — including newly released models — is ticked and
+//     visible by default. Unticking a chip records it in `hiddenModels` rather
+//     than freezing a static `selectedModels` allow-list, so future models are
+//     never silently hidden.
+//   - Unticking the last visible model resets to "show all" instead of blanking
+//     the picker.
+//   - Legacy `selectedModels` allow-lists from older builds are transparently
+//     migrated into `hiddenModels` (with `selectedModels: []`) on the next chip
+//     click, preserving what was unticked while unblocking future models.
 //   - The list is the full selectable universe (never pre-filtered), otherwise
 //     an unticked model could never be ticked again.
-//   - A model can still be denied outright by the `hiddenModels` deny-list
-//     (config/env escape hatch). Such a chip shows as dimmed and explains why,
-//     so a ticked-but-invisible model is never a silent mystery.
 
 import { h } from '../react.ts';
 import { S } from '../styles.ts';
@@ -38,16 +41,12 @@ export interface ChipClickPlan {
 }
 
 /**
- * Pure click planner for one model chip.
+ * Pure click planner for one model chip (opt-out via `hiddenModels`).
  *
- * A chip denied by `hiddenModels` used to be a dead end: older builds wrote that
- * deny-list from their own visibility toggles, the current panel only edits the
- * allow-list, and the deny-list wins on a conflict. Ticking such a chip added it
- * to `selectedModels` and changed nothing on screen (seen live with Claude Opus
- * 5.5: selected AND hidden, impossible to pick). Clicking a denied chip now
- * means "show it": its deny-list entries (including effort variants such as
- * `claude-opus-5-5-high`) are dropped and it is ticked if the allow-list is
- * restrictive.
+ * Unticking writes to `hiddenModels` so newly discovered models always show by
+ * default. If a legacy `selectedModels` allow-list is active, any click
+ * migrates its excluded catalog entries into `hiddenModels` and clears
+ * `selectedModels: []`. Unticking the last visible chip resets to show-all.
  */
 export function planChipClick(params: {
 	id: string;
@@ -57,37 +56,46 @@ export function planChipClick(params: {
 }): ChipClickPlan {
 	const { id, catalogIds, hidden, selected } = params;
 	const unrestricted = selected.length === 0;
-	const isTicked = (x: string): boolean => unrestricted || selected.some((want) => modelMatches(want, x));
-	const hiddenSet = new Set(hidden);
+	const isHidden = (x: string): boolean => hidden.some((h) => modelMatches(h, x));
+	const isSelected = (x: string): boolean => unrestricted || selected.some((want) => modelMatches(want, x));
+	const isVisible = (x: string): boolean => !isHidden(x) && isSelected(x);
 
-	if (hidden.some((h) => modelMatches(h, id))) {
-		const plan: ChipClickPlan = { hidden: hidden.filter((h) => !modelMatches(h, id)) };
-		if (!isTicked(id)) plan.selected = [...selected, id];
-		return plan;
+	const migrateHidden = (extraHide?: string): string[] => {
+		const out = new Set(hidden);
+		for (const cid of catalogIds) {
+			if (cid !== id && !isVisible(cid)) out.add(cid);
+		}
+		if (extraHide) out.add(extraHide);
+		return Array.from(out);
+	};
+
+	if (!isVisible(id)) {
+		const cleanedHidden = hidden.filter((h) => !modelMatches(h, id));
+		if (unrestricted) return { hidden: cleanedHidden };
+		const nextHidden = new Set(cleanedHidden);
+		for (const cid of catalogIds) {
+			if (cid !== id && !isSelected(cid)) nextHidden.add(cid);
+		}
+		return { hidden: Array.from(nextHidden), selected: [] };
 	}
-	// The allow-list currently restricts to an explicit subset: just add or
-	// remove this one id.
-	if (!unrestricted) {
-		const next = new Set(selected.filter((want) => !modelMatches(want, id)));
-		if (!isTicked(id)) next.add(id);
-		return { selected: Array.from(next) };
+
+	const remainingVisible = catalogIds.filter((cid) => cid !== id && isVisible(cid));
+	if (remainingVisible.length === 0) {
+		return unrestricted ? { hidden: [] } : { hidden: [], selected: [] };
 	}
-	// "No restriction" state: unticking one model has to materialise what is
-	// currently visible minus that model. Writing `[id]` (or `[]`) here would
-	// hide every OTHER model — a surprising regression from one click.
-	return { selected: catalogIds.filter((m) => !hiddenSet.has(m) && m !== id) };
+	if (unrestricted) {
+		return { hidden: [...hidden.filter((h) => !modelMatches(h, id)), id] };
+	}
+	return { hidden: migrateHidden(id), selected: [] };
 }
 
 export function ModelsPanel({ t, catalogModels, hiddenModelSet, selectedModelSet, loadingAction, setSelectedModels, setHiddenModels }: ModelsPanelProps): unknown {
 	const unrestricted = selectedModelSet.size === 0;
-	// Match the host's rule, not a plain set lookup: a stored selection can name
-	// an effort variant (`gemini-4-hydrogen-tiered`) that has since folded into
-	// its base row. The host still treats that row as ticked via modelMatches, so
-	// the chip has to agree - otherwise the panel renders a model as unticked
-	// while the picker keeps showing it.
+	const hidden = Array.from(hiddenModelSet);
 	const selected = Array.from(selectedModelSet);
+	const isHidden = (id: string): boolean => hidden.some((h) => modelMatches(h, id));
 	const isTicked = (id: string): boolean => unrestricted || selected.some((want) => modelMatches(want, id));
-	const isVisible = (id: string): boolean => !hiddenModelSet.has(id) && isTicked(id);
+	const isVisible = (id: string): boolean => !isHidden(id) && isTicked(id);
 	const visibleCount = catalogModels.filter((m) => isVisible(m.id)).length;
 	const busy = loadingAction === 'config:selectedModels' || loadingAction === 'config:hiddenModels';
 
@@ -95,7 +103,7 @@ export function ModelsPanel({ t, catalogModels, hiddenModelSet, selectedModelSet
 		const plan = planChipClick({
 			id,
 			catalogIds: catalogModels.map((m) => m.id),
-			hidden: Array.from(hiddenModelSet),
+			hidden,
 			selected,
 		});
 		void (async () => {
@@ -111,14 +119,14 @@ export function ModelsPanel({ t, catalogModels, hiddenModelSet, selectedModelSet
 			? h('span', { style: S.muted }, t('models.empty'))
 			: h('div', { style: { display: 'flex', flexWrap: 'wrap', gap: '6px' } },
 				catalogModels.map((m) => {
-					const denied = hiddenModelSet.has(m.id);
+					const deniedConflict = !unrestricted && isHidden(m.id) && isTicked(m.id);
 					const ticked = isVisible(m.id);
 					// One chip per MODEL. Its effort levels are folded into the
 					// model (agy lists them as separate slugs); the tooltip names
 					// them so a single chip never looks like a missing entry.
 					const efforts = (m.efforts ?? []).map((id) => effortLabel(id));
 					const title = (efforts.length > 0 ? m.id + ' · ' + efforts.join(' / ') : m.id)
-						+ (denied ? '\n' + t('models.deniedHint') : '');
+						+ (deniedConflict ? '\n' + t('models.deniedHint') : '');
 					return h(Button, {
 						key: m.id,
 						variant: ticked ? 'segActive' : 'seg',

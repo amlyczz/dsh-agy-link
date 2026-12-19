@@ -8,8 +8,9 @@
 import { resolveAccountVerificationUrl } from '../../common/action-url.ts';
 import { accountHasFamilyAccess, buildAccountModelRows, type AccountModelDisplayItem } from '../../common/account-models.ts';
 import { resolveUnifiedCredentialOrder } from '../../common/credential-order.ts';
-import { accountHasArgon, argonSharesGoogleGroup, type AccountPlanTier, type AccountPoolData, type ManagedAccount } from '../../common/pool-types.ts';
+import { accountHasArgon, argonSharesGoogleGroup, type AccountPoolData, type ManagedAccount } from '../../common/pool-types.ts';
 import type { AuthMode, GeminiKeySavePayload, GeminiKeySummary, PoolSelectionPolicy } from '../../common/routing-types.ts';
+import { renderPlanTierBadge } from './plan-tier-badge.ts';
 import { renderDuplicateBadge } from './duplicate-badge.ts';
 import { resolveFamilyActiveIds, resolveFamilyPinnedIds } from './active-account-ids.ts';
 import { accountDisplayAlias as aliasOf, type AliasTranslator } from './account-alias.ts';
@@ -30,7 +31,8 @@ import { uiIcon } from '../icons.ts';
 import { Button } from '../ui/Button.ts';
 import type { ToastType } from '../ui/Toast.ts';
 import type { Translator } from '../hooks/useTranslation.ts';
-import { renderFamilyQuotaBar, renderQuotaUnavailableNote } from './QuotaPanel.ts';
+import { useCredentialDrag } from './card-drag.ts';
+import { formatRemainingDuration, renderFamilyQuotaBar, renderQuotaUnavailableNote } from './QuotaPanel.ts';
 import {
 	renderActionButtons,
 	renderAliasEditor,
@@ -42,7 +44,7 @@ import {
 	type AccountsPanelHandlers,
 } from './AccountCardParts.ts';
 import { GeminiKeyCard } from './GeminiKeyCard.ts';
-import { renderGeminiAppGridCards, type GeminiAppPoolController } from './GeminiAppPanel.ts';
+import { renderSingleGeminiAppCard, type GeminiAppPoolController } from './GeminiAppPanel.ts';
 
 export type { AccountsPanelHandlers };
 
@@ -201,9 +203,9 @@ function renderOAuthAccountCard(params: {
 			inactiveInStrategy, displayAlias, accountModelIds: accountModels?.[acc.id]?.map((m) => m.id),
 			accIndex, unifiedIndex, unifiedTotal, accounts, pool, loadingAction, accountActionBusy, handlers, setEditingProxyId, setEditingAliasId,
 		}),
-		h('div', { key: 'agy-body', style: S.quotaBox },
+		h('div', { key: 'agy-body', className: 'agy-card-body', style: S.quotaBox },
 			renderQuotaUnavailableNote(t, acc),
-			renderCardWarmupNote(t, accWarmup),
+			renderCardWarmupNote(t, accWarmup, acc.id),
 			renderBankedResetsBar(t, acc, loadingAction, handlers),
 			renderQuotaBar('Gemini', 'google'),
 			(!argonSharesGoogleGroup(acc) && acc.quotas.argon !== undefined && hasArgon) ? renderQuotaBar('Argon', 'argon') : null,
@@ -238,37 +240,36 @@ export function AccountsPanel(props: AccountsPanelProps): unknown {
 	const activeIds = resolveFamilyActiveIds(pool, optimisticActiveByFamily, optimisticActiveId);
 	const pinnedIds = resolveFamilyPinnedIds(pool, optimisticActiveByFamily, optimisticActiveId);
 	const now = Date.now();
-	const unified = resolveUnifiedCredentialOrder(accounts.map((a) => a.id), geminiKeys.map((k) => k.id), credentialOrder);
+	const geminiAppAccounts = props.geminiApp?.data?.enabled === true ? (props.geminiApp.data.pool?.accounts ?? []) : [];
+	const baseUnified = resolveUnifiedCredentialOrder(accounts.map((a) => a.id), geminiKeys.map((k) => k.id), credentialOrder, geminiAppAccounts.map((a) => a.id));
+	const reorderBusy = loadingAction === 'pool:reorder';
+	const drag = useCredentialDrag(baseUnified.map((r) => r.token), baseUnified.length > 1 && Boolean(handlers.reorderCredentials) && !reorderBusy, handlers.reorderCredentials);
+	const unified = drag.activeOrder
+		? resolveUnifiedCredentialOrder(accounts.map((a) => a.id), geminiKeys.map((k) => k.id), drag.activeOrder, geminiAppAccounts.map((a) => a.id))
+		: baseUnified;
 	const accountMap = new Map(accounts.map((a, accIndex) => [a.id, { acc: a, accIndex }]));
 	const keyMap = new Map(geminiKeys.map((k) => [k.id, k]));
+	const appMap = new Map(geminiAppAccounts.map((a, appIndex) => [a.id, { acc: a, appIndex }]));
 	const isManualFallback = authMode === 'pool_fallback' && poolSelectionPolicy === 'manual_order';
-	const oauthGooglePinAt = Math.max(
-		pool?.activeAccountIds?.google ? (pool.manualPinAt ?? 0) : 0,
-		pool?.manualPinAtByFamily?.google ?? 0,
-		pool?.manualPinAtByFamily?.argon ?? 0,
-	);
+	const oauthGooglePinAt = Math.max(pool?.activeAccountIds?.google ? (pool.manualPinAt ?? 0) : 0, pool?.manualPinAtByFamily?.google ?? 0, pool?.manualPinAtByFamily?.argon ?? 0);
 	const keyPinAt = pinnedGeminiKeyId ? (geminiKeyManualPinAt ?? 0) : 0;
 	const pinnedKey = pinnedGeminiKeyId ? keyMap.get(pinnedGeminiKeyId) : undefined;
-	const pinnedKeyReady = Boolean(
-		pinnedKey && pinnedKey.enabled && !pinnedKey.authInvalid && !(typeof pinnedKey.cooldownUntil === 'number' && pinnedKey.cooldownUntil > now),
-	);
-	const keyPreemptsGoogle = isManualFallback && !optimisticActiveByFamily?.google && !optimisticActiveId && pinnedKeyReady && keyPinAt > 0 && keyPinAt >= oauthGooglePinAt;
-	if (keyPreemptsGoogle) {
+	const pinnedKeyReady = Boolean(pinnedKey && pinnedKey.enabled && !pinnedKey.authInvalid && !(typeof pinnedKey.cooldownUntil === 'number' && pinnedKey.cooldownUntil > now));
+	const geminiAppOwnsGemini = props.geminiApp?.data?.enabled === true && props.geminiApp?.data?.active === true && geminiAppAccounts.length > 0;
+	const appPinAt = geminiAppOwnsGemini ? (props.geminiApp?.data?.pool?.manualPinAt ?? 1) : 0;
+	const keyPreemptsGoogle = isManualFallback && !optimisticActiveByFamily?.google && !optimisticActiveId && pinnedKeyReady && keyPinAt > 0 && keyPinAt >= oauthGooglePinAt && keyPinAt >= appPinAt;
+	const appPreemptsGoogle = geminiAppOwnsGemini && !optimisticActiveByFamily?.google && !optimisticActiveId && (!isManualFallback || (appPinAt >= oauthGooglePinAt && (!pinnedKeyReady || appPinAt > keyPinAt)));
+	if (keyPreemptsGoogle || appPreemptsGoogle) {
 		delete pinnedIds.google;
 		delete activeIds.google;
 	}
-	const geminiAppOwnsGemini = props.geminiApp?.data?.enabled === true
-		&& props.geminiApp.data.active === true
-		&& (props.geminiApp.data.pool?.accounts?.length ?? 0) > 0;
-	if (geminiAppOwnsGemini) { delete activeIds.google; delete pinnedIds.google; }
 	const hasReadyOAuth = accounts.some((a) => a.enabled && accountAuthState(a) === 'healthy' && !isFamilyCooling(a, 'google', now, props.lowQuotaCooldown !== false));
 	const unifiedTotal = unified.length;
 	const isOAuthInactive = authMode === 'gemini_api_key';
 	const isKeyInactive = authMode === undefined || authMode === 'google_pool';
+	const isAppInactive = authMode === 'gemini_api_key';
 	const keyBusy = loadingAction === 'config:geminiKey';
-	const reorderBusy = loadingAction === 'pool:reorder';
-	const saveKey = (payload: GeminiKeySavePayload): Promise<unknown> =>
-		handlers.saveGeminiKey ? handlers.saveGeminiKey(payload) : Promise.resolve(false);
+	const saveKey = (payload: GeminiKeySavePayload): Promise<unknown> => handlers.saveGeminiKey ? handlers.saveGeminiKey(payload) : Promise.resolve(false);
 	const moveKey = handlers.moveCredential;
 
 	return h('div', { className: 'agy-account-grid' }, ...unified.map((ref, unifiedIndex) => {
@@ -276,42 +277,27 @@ export function AccountsPanel(props: AccountsPanelProps): unknown {
 			const entry = keyMap.get(ref.id);
 			if (!entry) return null;
 			const isKeyPinned = isManualFallback ? (keyPreemptsGoogle && entry.id === pinnedGeminiKeyId) : (entry.id === pinnedGeminiKeyId);
-			const isKeyActive = isManualFallback ? (isKeyPinned || (!hasReadyOAuth && entry.id === activeGeminiKeyId)) : (entry.id === activeGeminiKeyId);
-			return h(GeminiKeyCard, {
-				key: ref.token,
-				t,
-				entry,
-				unifiedIndex,
-				unifiedTotal,
-				isActive: isKeyActive,
-				isPinned: isKeyPinned,
-				inactiveInStrategy: isKeyInactive,
-				busy: keyBusy,
-				reorderBusy,
-				onSave: saveKey,
-				...(moveKey ? { onMove: moveKey } : {}),
-			});
+			const isKeyActive = isManualFallback ? (isKeyPinned || (!hasReadyOAuth && !appPreemptsGoogle && entry.id === activeGeminiKeyId)) : (entry.id === activeGeminiKeyId);
+			return drag.wrapCard(ref.token, h(GeminiKeyCard, {
+				key: ref.token, t, entry, unifiedIndex, unifiedTotal, isActive: isKeyActive, isPinned: isKeyPinned,
+				inactiveInStrategy: isKeyInactive, busy: keyBusy, reorderBusy, onSave: saveKey, ...(moveKey ? { onMove: moveKey } : {}),
+			}));
+		}
+		if (ref.kind === 'gemini_app') {
+			const foundApp = appMap.get(ref.id);
+			if (!foundApp || !props.geminiApp) return null;
+			return drag.wrapCard(ref.token, renderSingleGeminiAppCard({
+				t, state: props.geminiApp, acc: foundApp.acc, unifiedIndex, unifiedTotal,
+				appIndex: foundApp.appIndex, appTotal: geminiAppAccounts.length, routeOwned: appPreemptsGoogle, inactiveInStrategy: isAppInactive,
+				...(pool?.systemProxy ? { systemProxy: pool.systemProxy } : {}), ...(moveKey ? { onMoveUnified: (delta: number) => moveKey(ref.token, delta) } : {}), ...(props.onShowToast ? { onShowToast: props.onShowToast } : {}),
+			}));
 		}
 		const found = accountMap.get(ref.id);
 		if (!found) return null;
-		return renderOAuthAccountCard({
-			props,
-			acc: found.acc,
-			accIndex: found.accIndex,
-			unifiedIndex,
-			unifiedTotal,
-			inactiveInStrategy: isOAuthInactive,
-			activeIds,
-			pinnedIds,
-			now,
-		});
-	}),
-	...renderGeminiAppGridCards({
-		t,
-		...(props.geminiApp ? { state: props.geminiApp } : {}),
-		startIndex: unifiedTotal,
-		...(pool?.systemProxy ? { systemProxy: pool.systemProxy } : {}),
-		...(props.onShowToast ? { onShowToast: props.onShowToast } : {}),
+		const isEditingOAuth = props.editingProxyId === found.acc.id || props.editingAliasId === found.acc.id;
+		return drag.wrapCard(ref.token, renderOAuthAccountCard({
+			props, acc: found.acc, accIndex: found.accIndex, unifiedIndex, unifiedTotal, inactiveInStrategy: isOAuthInactive, activeIds, pinnedIds, now,
+		}), isEditingOAuth);
 	}));
 }
 
@@ -351,35 +337,6 @@ interface CardHeaderCtx {
 	handlers: AccountsPanelHandlers;
 	setEditingProxyId: (id: string | null) => void;
 	setEditingAliasId: (id: string | null) => void;
-}
-
-function renderPlanTierBadge(t: Translator, tier: AccountPlanTier | undefined): unknown {
-	if (!tier || tier === 'unknown') return null;
-	const palette: Record<Exclude<AccountPlanTier, 'unknown'>, { bg: string; text: string; border: string }> = {
-		ultra: { bg: 'rgba(139, 92, 246, 0.14)', text: '#8b5cf6', border: 'rgba(139, 92, 246, 0.4)' },
-		pro: { bg: 'rgba(59, 130, 246, 0.14)', text: '#3b82f6', border: 'rgba(59, 130, 246, 0.4)' },
-		'pro-trial': { bg: 'rgba(245, 158, 11, 0.14)', text: '#d97706', border: 'rgba(245, 158, 11, 0.4)' },
-		plus: { bg: 'rgba(6, 182, 212, 0.14)', text: '#0891b2', border: 'rgba(6, 182, 212, 0.4)' },
-		free: { bg: 'var(--agy-bg-subbox)', text: 'var(--agy-text-secondary)', border: 'var(--agy-border-subbox)' },
-		enterprise: { bg: 'rgba(16, 185, 129, 0.14)', text: '#10b981', border: 'rgba(16, 185, 129, 0.4)' },
-	};
-	const c = palette[tier];
-	const label = t(`plan.${tier}` as never);
-	return h('span', {
-		className: `agy-plan-badge agy-plan-${tier}`,
-		title: label,
-		style: {
-			...S.badgeTag!,
-			background: c.bg,
-			color: c.text,
-			border: `1px solid ${c.border}`,
-			fontSize: '10px',
-			fontWeight: 700,
-			padding: '1px 6px',
-			letterSpacing: '0.02em',
-			whiteSpace: 'nowrap',
-		},
-	}, label);
 }
 
 function renderStatusBadges(t: Translator, acc: ManagedAccount, ctx: CardHeaderCtx): unknown[] {
@@ -443,48 +400,23 @@ function renderStatusBadges(t: Translator, acc: ManagedAccount, ctx: CardHeaderC
 				whiteSpace: 'nowrap',
 			},
 			title: acc.creditsCooldown.reason || t('account.creditsCooling'),
-		}, `${t('account.creditsCooling')} ${Math.max(1, Math.ceil((acc.creditsCooldown.cooldownUntil - Date.now()) / 60_000))}m`) : null,
+		}, `${t('account.creditsCooling')} · ${formatRemainingDuration(t, acc.creditsCooldown.cooldownUntil - Date.now())}`) : null,
 		// Only render the dedicated-proxy pill when this account overrides the global proxy.
 		acc.proxyUrl ? h('span', {
-			style: {
-				...S.badgeTag!,
-				background: 'var(--agy-badge-proxy-bg)',
-				color: 'var(--agy-badge-proxy-text)',
-				border: '1px solid var(--agy-badge-proxy-border)',
-				gap: '4px',
-				fontSize: '10px',
-				padding: '1px 5px',
-			},
+			style: { ...S.badgeTag!, background: 'var(--agy-badge-proxy-bg)', color: 'var(--agy-badge-proxy-text)', border: '1px solid var(--agy-badge-proxy-border)', gap: '4px', fontSize: '10px', padding: '1px 5px' },
 			title: acc.proxyUrl,
 		}, uiIcon('globe', 10, 'var(--agy-badge-proxy-text)'), t('status.proxy')) : null,
 		isAuthRequired ? h(actionUrl ? 'a' : 'span', {
 			...(actionUrl ? { href: actionUrl, target: '_blank', rel: 'noopener noreferrer' } : {}),
 			title: authTitle,
 			style: {
-				...S.badgeTag!,
-				background: authColor.bg,
-				color: authColor.color,
-				border: `1px solid ${authColor.borderColor}`,
-				gap: '3px',
-				fontSize: '10px',
-				padding: '1px 5px',
-				fontWeight: 700,
-				whiteSpace: 'nowrap',
-				flexShrink: 0,
+				...S.badgeTag!, background: authColor.bg, color: authColor.color, border: `1px solid ${authColor.borderColor}`,
+				gap: '3px', fontSize: '10px', padding: '1px 5px', fontWeight: 700, whiteSpace: 'nowrap', flexShrink: 0,
 				textDecoration: actionUrl ? 'underline' : 'none',
 			},
 		}, uiIcon('alert', 10, authColor.color), authLabel) : null,
 		!acc.enabled ? h('span', {
-			style: {
-				...S.badgeTag!,
-				background: 'var(--agy-bg-subbox)',
-				color: 'var(--agy-text-secondary)',
-				border: '1px solid var(--agy-border-subbox)',
-				gap: '3px',
-				fontSize: '10px',
-				padding: '1px 5px',
-				fontWeight: 700,
-			},
+			style: { ...S.badgeTag!, background: 'var(--agy-bg-subbox)', color: 'var(--agy-text-secondary)', border: '1px solid var(--agy-border-subbox)', gap: '3px', fontSize: '10px', padding: '1px 5px', fontWeight: 700 },
 			title: t('status.disabled'),
 		}, uiIcon('power', 10, 'var(--agy-status-muted, #64748b)'), t('status.disabled')) : null,
 		ctx.inactiveInStrategy ? h('span', {
@@ -500,10 +432,7 @@ function renderHeaderBadges(t: Translator, acc: ManagedAccount, ctx: CardHeaderC
 	return h('div', { className: 'agy-card-title-cluster', style: { display: 'flex', alignItems: 'center', gap: '6px', flexWrap: 'wrap', minWidth: 0 } },
 		h('span', {
 			style: {
-				...S.badgeTag!,
-				fontWeight: 700,
-				fontSize: '10.5px',
-				padding: '1px 5px',
+				...S.badgeTag!, fontWeight: 700, fontSize: '10.5px', padding: '1px 5px',
 				background: isPrimary ? 'var(--agy-badge-primary-bg)' : 'var(--agy-badge-tag-bg)',
 				color: isPrimary ? 'var(--agy-badge-primary-text)' : 'var(--agy-badge-tag-text)',
 				border: `1px solid ${isPrimary ? 'var(--agy-badge-primary-border)' : 'var(--agy-badge-tag-border)'}`,
@@ -517,17 +446,9 @@ function renderHeaderBadges(t: Translator, acc: ManagedAccount, ctx: CardHeaderC
 		h('span', {
 			className: 'agy-card-alias',
 			style: {
-				fontWeight: 700,
-				fontSize: '13px',
-				color: 'var(--agy-text-primary)',
-				whiteSpace: 'nowrap',
-				overflow: 'hidden',
-				textOverflow: 'ellipsis',
-				maxWidth: '100%',
-				cursor: 'text',
-				borderRadius: '4px',
-				padding: '0 3px',
-				margin: '0 -3px',
+				fontWeight: 700, fontSize: '13px', color: 'var(--agy-text-primary)', whiteSpace: 'nowrap',
+				overflow: 'hidden', textOverflow: 'ellipsis', maxWidth: '100%', cursor: 'text',
+				borderRadius: '4px', padding: '0 3px', margin: '0 -3px',
 				borderBottom: isEditingAlias ? '1px dashed var(--agy-text-secondary)' : '1px dashed transparent',
 			},
 			title: `${t('account.renameTitle')} · ${displayAlias}`,
@@ -551,14 +472,7 @@ function renderMetaRow(t: Translator, acc: ManagedAccount, ctx: CardHeaderCtx): 
 	if (badges.length === 0) return null;
 	return h('div', {
 		className: 'agy-card-meta',
-		style: {
-			display: 'flex',
-			alignItems: 'center',
-			gap: '5px',
-			flexWrap: 'wrap',
-			minWidth: 0,
-			paddingLeft: '1px',
-		},
+		style: { display: 'flex', alignItems: 'center', gap: '5px', flexWrap: 'wrap', minWidth: 0, paddingLeft: '1px' },
 	}, ...badges);
 }
 
@@ -568,23 +482,11 @@ function renderCardHeader(t: Translator, acc: ManagedAccount, ctx: CardHeaderCtx
 	} = ctx;
 	return h('div', {
 		className: 'agy-card-header',
-		style: {
-			display: 'flex',
-			flexDirection: 'column',
-			gap: '5px',
-			userSelect: 'none',
-			marginBottom: '8px',
-		},
+		style: { display: 'flex', flexDirection: 'column', gap: '5px', userSelect: 'none', marginBottom: '8px' },
 	},
 		h('div', {
 			className: 'agy-card-head',
-			style: {
-				display: 'flex',
-				alignItems: 'center',
-				justifyContent: 'space-between',
-				gap: '8px',
-				flexWrap: 'wrap',
-			},
+			style: { display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: '8px', flexWrap: 'wrap' },
 		},
 			renderHeaderBadges(t, acc, ctx),
 			renderActionButtons(t, acc, {

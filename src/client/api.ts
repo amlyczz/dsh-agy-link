@@ -54,17 +54,17 @@ export async function postJson(path: string, body: Record<string, unknown>, time
 			}
 			return payload;
 		} catch {
-			return { ok: res.ok };
+			return res.ok ? { ok: true } : { ok: false, error: `HTTP ${res.status}` };
 		}
 	} catch {
 		return null;
 	}
 }
 
-export async function getJson<T = any>(path: string): Promise<T | null> {
+export async function getJson<T = any>(path: string, timeoutMs = STATUS_TIMEOUT_MS): Promise<T | null> {
 	try {
 		const init: Record<string, unknown> = {};
-		const signal = timedSignal(STATUS_TIMEOUT_MS);
+		const signal = timedSignal(timeoutMs);
 		if (signal !== undefined) init.signal = signal;
 		const res = await win.fetch?.(base + path, init);
 		if (!res || !res.ok) return null;

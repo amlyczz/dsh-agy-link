@@ -3,16 +3,18 @@
 // so the settings section and the Plugins-page dashboard render IDENTICAL
 // quota visuals from one implementation.
 
-import { bindVerificationAccountHint } from '../../common/action-url.ts';
 import { effectiveFamilyCooldown, modelFamilyOf, type ManagedAccount, type ModelFamily } from '../../common/pool-types.ts';
 import { isFamilyCooling, isFamilyInCooldown } from '../../common/quota-bench.ts';
 import { computeQuotaPacing } from '../../common/quota-pacing.ts';
 import type { AgyLocaleKey } from '../locales.ts';
-import { h, useState } from '../react.ts';
+import { h } from '../react.ts';
 import { brandIcon, FAMILY_BRAND, uiIcon } from '../icons.ts';
 import { S } from '../styles.ts';
 import { Button } from '../ui/Button.ts';
 import { Spinner } from '../ui/Spinner.ts';
+import { formatRemainingDuration, formatSnapshotStamp, renderQuotaUnavailableNote } from './quota-banner.ts';
+
+export { formatRemainingDuration, renderQuotaUnavailableNote };
 
 export interface FamilyBarActions {
 	isActive?: boolean;
@@ -48,14 +50,8 @@ export function formatQuotaWindow(t: (key: AgyLocaleKey) => string, resetTimeStr
 		if (Number.isNaN(d.getTime()) || diffMs <= 0) return { resetText: '', expired: true };
 
 		const totalMins = Math.ceil(diffMs / 60000);
-		const days = Math.floor(totalMins / 1440);
-		const hours = Math.floor((totalMins % 1440) / 60);
-		const mins = totalMins % 60;
-		const isWeekly = days >= 1;
-
-		const countdown = days > 0
-			? `${days}${t('duration.day')} ${hours}${t('duration.hour')}`
-			: hours > 0 ? `${hours}${t('duration.hour')} ${mins}${t('duration.minute')}` : `${mins}${t('duration.minute')}`;
+		const isWeekly = totalMins >= 1440;
+		const countdown = formatRemainingDuration(t, diffMs);
 		const hh = d.getHours().toString().padStart(2, '0');
 		const mm = d.getMinutes().toString().padStart(2, '0');
 		const resetText = isWeekly
@@ -232,10 +228,7 @@ function formatCooldownCountdown(
 ): { badge: string; tip: string } {
 	const cd = effectiveFamilyCooldown(acc, familyKey);
 	if (cd && cd.cooldownUntil > now) {
-		const mins = Math.max(1, Math.ceil((cd.cooldownUntil - now) / 60_000));
-		const hours = Math.floor(mins / 60);
-		const rem = mins % 60;
-		const left = hours > 0 ? `${hours}${t('duration.hour')}${rem}${t('duration.minute')}` : `${mins}${t('duration.minute')}`;
+		const left = formatRemainingDuration(t, cd.cooldownUntil - now);
 		return { badge: `${t('status.cooldown')} · ${left}`, tip: `${cd.reason} · ${left}` };
 	}
 	return { badge: t('status.cooldown'), tip: t('status.cooldown') };
@@ -465,122 +458,4 @@ function staleResetNote(
 	return typeof updatedAt === 'number' && updatedAt > 0
 		? t('quota.windowResetStale', { time: formatSnapshotStamp(updatedAt) })
 		: '';
-}
-
-/** Short absolute stamp for "this data is from …" notes (past tense). */
-function formatSnapshotStamp(ms: number): string {
-	const d = new Date(ms);
-	const hh = d.getHours().toString().padStart(2, '0');
-	const mm = d.getMinutes().toString().padStart(2, '0');
-	return `${d.getMonth() + 1}/${d.getDate()} ${hh}:${mm}`;
-}
-
-/**
- * One-line "quota unavailable" note for an account whose last refresh produced
- * no authoritative snapshot.
- *
- * WHY (live 2026-11-19): `buildFamilyQuotas` deliberately keeps the previous
- * complete value when the summary failed — a partial fallback must never
- * overwrite good data — so a refused account renders yesterday's percentages
- * with nothing to say they are old. The user reported exactly that as "the
- * second account is stuck". The numbers stay honest; the freshness does not
- * get to hide.
- */
-function CopyVerifyLinkButton(props: {
-	t: (key: AgyLocaleKey, vars?: Record<string, string | number>) => string;
-	url: string;
-	toneText: string;
-}): unknown {
-	const { t, url, toneText } = props;
-	const [copied, setCopied] = useState(false);
-	const copy = () => {
-		const clip = (globalThis as { navigator?: { clipboard?: { writeText(text: string): Promise<void> } } }).navigator?.clipboard;
-		if (!clip) return;
-		void clip.writeText(url).then(() => {
-			setCopied(true);
-			setTimeout(() => setCopied(false), 1800);
-		}).catch(() => undefined);
-	};
-	return h('button', {
-		type: 'button',
-		onClick: copy,
-		title: t('quota.copyVerifyLink'),
-		style: {
-			background: 'transparent',
-			border: `1px solid ${toneText}`,
-			borderRadius: '4px',
-			color: toneText,
-			cursor: 'pointer',
-			fontSize: '10px',
-			fontWeight: 600,
-			lineHeight: 1.2,
-			padding: '1px 5px',
-		},
-	}, copied ? t('quota.verifyLinkCopied') : t('quota.copyVerifyLink'));
-}
-
-export function renderQuotaUnavailableNote(
-	t: (key: AgyLocaleKey, vars?: Record<string, string | number>) => string,
-	acc: ManagedAccount,
-): unknown {
-	const state = acc.quotaUnavailable;
-	if (!state) return null;
-	const stamps = Object.values(acc.quotas).map((q) => q?.updatedAt ?? 0).filter((ts) => ts > 0);
-	const oldest = stamps.length > 0 ? Math.min(...stamps) : 0;
-	// `no_summary_access` only DESCRIBES a free-tier shape when the account has no
-	// 5-hour window at all. A paid account that already reported one is being
-	// refused transiently; calling it "free-tier" contradicted its own Pro badge
-	// and 5h bar in the SAME card (reported 2026-11-23).
-	//
-	// The 5h reading only counts as evidence while it is NEWER than the refusal:
-	// a 5h bar frozen from before the account was refused says nothing about the
-	// plan it has NOW (a lapsed Pro account keeps its old 100% row and would
-	// otherwise be described as a refused paid account — reported 2026-11-23).
-	const has5hEvidence = Object.values(acc.quotas).some(
-		(q) => typeof q?.remainingFraction === 'number' && (q?.updatedAt ?? 0) > state.since,
-	);
-	const reasonKey = state.reason === 'no_summary_access' && has5hEvidence
-		? 'quota.unavailable.no_summary_access_paid'
-		: `quota.unavailable.${state.reason}`;
-	const reason = t(reasonKey as AgyLocaleKey);
-	const isCritical = state.reason === 'validation_required' || state.reason === 'tos_violation';
-	const toneText = isCritical ? 'var(--agy-quota-low-text)' : 'var(--agy-quota-med-text)';
-	const toneBg = isCritical ? 'var(--agy-quota-low-bg)' : 'var(--agy-quota-med-bg)';
-	const toneBorder = isCritical ? 'var(--agy-quota-low-border)' : 'var(--agy-quota-med-border)';
-	const rawActionUrl = typeof state.actionUrl === 'string' && state.actionUrl.startsWith('https://') ? state.actionUrl : undefined;
-	const actionUrl = rawActionUrl ? bindVerificationAccountHint(rawActionUrl, acc.email) : undefined;
-	return h('div', {
-		key: 'agy-quota-unavailable',
-		style: {
-			display: 'flex',
-			alignItems: 'center',
-			flexWrap: 'wrap',
-			gap: '5px',
-			margin: '2px 0 5px 0',
-			padding: '3px 7px',
-			borderRadius: '6px',
-			fontSize: '11px',
-			fontWeight: 600,
-			color: toneText,
-			background: toneBg,
-			border: `1px solid ${toneBorder}`,
-		},
-	},
-		uiIcon('alert', 10, toneText),
-		h('span', null, `${t('quota.unavailableTitle')} · ${reason}`),
-		actionUrl
-			? h('a', {
-				href: actionUrl,
-				target: '_blank',
-				rel: 'noopener noreferrer',
-				style: { color: toneText, textDecoration: 'underline', fontWeight: 700 },
-			}, t('quota.verifyNow'))
-			: null,
-		actionUrl
-			? h(CopyVerifyLinkButton, { t, url: actionUrl, toneText })
-			: null,
-		oldest > 0
-			? h('span', { style: { fontWeight: 500, opacity: 0.85 } }, t('quota.unavailableSince', { time: formatSnapshotStamp(oldest) }))
-			: null,
-	);
 }

@@ -1,5 +1,7 @@
 import { createRequire } from 'node:module'
-import { renderToStaticMarkup } from '../helpers/client-render.ts'
+import { React, renderToStaticMarkup } from '../helpers/client-render.ts'
+const renderPanel = (props: Parameters<typeof AccountsPanel>[0]): string =>
+  renderToStaticMarkup((React as { createElement: (t: unknown, p?: unknown) => unknown }).createElement(AccountsPanel, props))
 import test from 'node:test'
 import assert from 'node:assert/strict'
 import { EventEmitter } from 'node:events'
@@ -181,7 +183,7 @@ test('UI primitives & AccountsPanel never pass unkeyed array literals as childre
       },
     }
 
-    const panelTree = JSON.stringify(AccountsPanel({
+    const panelTree = renderPanel({
       t,
       pool: { mode: 'sequential', accounts: [reauthAcc], primaryAccountId: 'acc_primary' } as never,
       accounts: [reauthAcc] as never,
@@ -209,7 +211,7 @@ test('UI primitives & AccountsPanel never pass unkeyed array literals as childre
         saveAlias: async () => {},
         clearCooldown: async () => {},
       },
-    }))
+    })
 
     assert.equal(arrayChildViolations.length, 0, `unexpected unkeyed array children passed to DOM elements: ${arrayChildViolations.join(', ')}`)
     assert.ok(panelTree.includes('account.reauth'), '1-click reauth button must render on authRequired card')
@@ -231,7 +233,7 @@ test('UI primitives & AccountsPanel never pass unkeyed array literals as childre
         openai: { remainingFraction: 1 },
       },
     }
-    JSON.stringify(AccountsPanel({
+    renderPanel({
       t,
       pool: { mode: 'sequential', accounts: [reauthAcc, lowAcc], primaryAccountId: 'acc_reauth', activeAccountId: 'acc_low', systemProxy: 'http://sys:8080' } as never,
       accounts: [reauthAcc, lowAcc] as never,
@@ -258,7 +260,7 @@ test('UI primitives & AccountsPanel never pass unkeyed array literals as childre
         saveAlias: async () => {},
         clearCooldown: async () => {},
       },
-    }))
+    })
     JSON.stringify(renderFamilyQuotaBar(t, 'Argon', 'argon', lowAcc as never, true))
     const testLocale = { subscribe: () => () => {}, bind: () => (k: string) => k }
     createSessionStatus(testLocale as never, () => null)
@@ -645,7 +647,7 @@ test('AccountsPanel shows collapsed cooling hint, host-synced spinners, explicit
     lastRun: null,
   }
 
-  const treeNoExplicit = JSON.stringify(AccountsPanel({
+  const treeNoExplicit = renderPanel({
     t,
     pool: { mode: 'sequential', accounts: [accInheritedProxy], primaryAccountId: 'acc_inh', systemProxy: 'http://sys:8080' } as never,
     accounts: [accInheritedProxy] as never,
@@ -664,13 +666,13 @@ test('AccountsPanel shows collapsed cooling hint, host-synced spinners, explicit
     toggleExpand: () => {},
     optimisticActiveByFamily: {},
     handlers: baseHandlers,
-  }))
+  })
   assert.ok(treeNoExplicit.includes('account.collapsedCoolingHint'), 'collapsed card must hint when Claude/GPT-OSS is cooling')
   assert.ok(treeNoExplicit.includes('Claude'), 'collapsed hint must name cooling collapsed family')
   assert.equal(treeNoExplicit.includes('status.proxy'), false, 'global systemProxy must not render redundant [status.proxy] badge')
   assert.ok(treeNoExplicit.includes('agy-shimmer-track'), 'quotaRefreshing keeps host-synced spinner/shimmer across modal reopen when loadingAction is null')
 
-  const treeExplicit = JSON.stringify(AccountsPanel({
+  const treeExplicit = renderPanel({
     t,
     pool: { mode: 'sequential', accounts: [accExplicitProxy], primaryAccountId: 'acc_exp', systemProxy: 'http://sys:8080' } as never,
     accounts: [accExplicitProxy] as never,
@@ -689,9 +691,9 @@ test('AccountsPanel shows collapsed cooling hint, host-synced spinners, explicit
     toggleExpand: () => {},
     optimisticActiveByFamily: {},
     handlers: baseHandlers,
-  }))
+  })
   assert.ok(treeExplicit.includes('status.proxy'), 'explicit per-account proxyUrl renders [status.proxy] pill')
-  assert.ok(treeExplicit.includes('warmup.progress') || treeExplicit.includes('agy-spinner') || treeExplicit.includes('Spinner') || treeExplicit.includes('"disabled":true'), 'host-reported warmupState keeps warmup button busy/spinning when loadingAction is null')
+  assert.ok(treeExplicit.includes('warmup.progress') || treeExplicit.includes('agy-spinner') || treeExplicit.includes('Spinner') || treeExplicit.includes('disabled'), 'host-reported warmupState keeps warmup button busy/spinning when loadingAction is null')
 
   const runningBar = JSON.stringify(WarmupStatusBar({
     t,
@@ -790,35 +792,12 @@ test('AccountsPanel renames by clicking the label itself and offers re-login via
       clearCooldown: async () => {},
     },
   }
-  const panel = AccountsPanel(panelProps)
-
-  const tree = JSON.stringify(panel)
+  const tree = renderPanel(panelProps)
   assert.equal(tree.includes('RENAME_LABEL_SENTINEL'), false, 'no standalone Rename button renders on the closed card')
   assert.ok(tree.includes('RENAME_TITLE_SENTINEL'), 'the alias span carries the rename hint as its tooltip')
   assert.equal(tree.includes('REAUTH_LABEL_SENTINEL'), false, 're-login stays tucked inside overflow menu on healthy accounts')
 
-  type El = { props?: { className?: string; onClick?: () => void; children?: unknown } }
-  const findAlias = (node: unknown, depth = 0): El | null => {
-    if (depth > 12 || node === null || typeof node !== 'object') return null
-    if (Array.isArray(node)) {
-      for (const child of node) {
-        const hit = findAlias(child, depth + 1)
-        if (hit) return hit
-      }
-      return null
-    }
-    const el = node as El
-    if (typeof el.props?.className === 'string' && el.props.className.includes('agy-card-alias')) return el
-    return findAlias(el.props?.children, depth + 1)
-  }
-
-  const alias = findAlias(panel)
-  assert.ok(alias, 'the account label must render as the inline-rename target')
-  assert.equal(typeof alias.props?.onClick, 'function', 'the label must carry a click handler')
-  alias.props!.onClick!()
-  assert.deepEqual(edited, ['acc_healthy'], 'clicking the label opens that account\'s alias editor')
-
-  // Verify re-login IS exposed inside the overflow menu when opened
+  // Verify clicking the alias opens inline rename AND re-login IS exposed inside the overflow menu when opened
   const req = createRequire(import.meta.url)
   const { JSDOM } = req('jsdom') as { JSDOM: new (html?: string, opts?: Record<string, unknown>) => any }
   const ReactDOMClient = req('react-dom/client') as any
@@ -838,6 +817,10 @@ test('AccountsPanel renames by clicking the label itself and offers re-login via
     await testUtils.act(async () => {
       root.render(ReactMod.createElement(AccountsPanel as never, panelProps))
     })
+    const aliasEl = container.querySelector('.agy-card-alias') as HTMLElement | null
+    assert.ok(aliasEl, 'the account label must render as the inline-rename target')
+    await testUtils.act(async () => { aliasEl.click() })
+    assert.deepEqual(edited, ['acc_healthy'], 'clicking the label opens that account\'s alias editor')
     const moreBtn = container.querySelector('button[aria-label="account.moreActions"]') as HTMLButtonElement | null
     assert.ok(moreBtn)
     await testUtils.act(async () => { moreBtn.click() })
@@ -909,7 +892,7 @@ test('AccountsPanel renders unactivated sliding-idle windows without 98% tick, i
     },
   }
 
-  const tree = JSON.stringify(AccountsPanel({
+  const tree = renderPanel({
     t,
     pool: { mode: 'sequential', accounts: [acc1, acc2], primaryAccountId: 'acc_1' } as never,
     accounts: [acc1, acc2] as never,
@@ -938,7 +921,7 @@ test('AccountsPanel renders unactivated sliding-idle windows without 98% tick, i
       saveAlias: async () => {},
       clearCooldown: async () => {},
     },
-  }))
+  })
 
   // Card 1: unactivated windows show quota.unactivated & no 98% black notch & failed note
   assert.ok(tree.includes('quota.unactivated'), 'unactivated sliding-idle windows must render quota.unactivated')
@@ -955,8 +938,8 @@ test('AccountsPanel renders unactivated sliding-idle windows without 98% tick, i
   assert.ok(tree.includes('agy-card-warmup-failed'), 'card displays failed warmup outcome note')
   assert.ok(tree.includes('model unavailable'), 'card warmup note includes lastError')
   // Only currentAccountId (acc_1) shows account.warmingUp; queued acc_2 shows account.warmupQueued
-  assert.equal(tree.split('"account.warmingUp"').length - 1, 1, 'only currentAccountId should show warmingUp spinner')
-  assert.equal(tree.split('"account.warmupQueuedTitle"').length - 1, 1, 'only queued pool warmup account should show warmupQueued')
+  assert.equal(tree.split('account.warmingUp').length - 1, 1, 'only currentAccountId should show warmingUp spinner')
+  assert.equal(tree.split('account.warmupQueuedTitle').length - 1, 1, 'only queued pool warmup account should show warmupQueued')
 })
 
 test('AccountsPanel hides Claude/GPT-OSS expand button and bars when account has no access', () => {
@@ -975,7 +958,7 @@ test('AccountsPanel hides Claude/GPT-OSS expand button and bars when account has
     clearCooldown: async () => {},
   }
   const render = (acc: Record<string, unknown>, expanded: boolean, models?: Array<{ id: string; name: string }>) =>
-    JSON.stringify(AccountsPanel({
+    renderPanel({
       t,
       pool: { mode: 'sequential', accounts: [acc], primaryAccountId: acc.id } as never,
       accounts: [acc] as never,
@@ -993,7 +976,7 @@ test('AccountsPanel hides Claude/GPT-OSS expand button and bars when account has
       toggleExpand: () => {},
       optimisticActiveId: null,
       handlers: baseHandlers,
-    }))
+    })
 
   // Gemini-only account with no child models: hides the expand button entirely.
   const geminiOnly = {
@@ -1011,8 +994,8 @@ test('AccountsPanel hides Claude/GPT-OSS expand button and bars when account has
   assert.equal(emptyCollapsedTree.includes('account.expandOthers'), false, 'must hide Claude/GPT-OSS label without access')
   assert.equal(emptyCollapsedTree.includes('account.expandModels'), false, 'must hide expand button when neither secondary families nor child models exist')
   const emptyExpandedTree = render(geminiOnly, true)
-  assert.equal(emptyExpandedTree.includes('"data-family":"anthropic"'), false, 'must not render Claude quota bar without access')
-  assert.equal(emptyExpandedTree.includes('"data-family":"openai"'), false, 'must not render GPT-OSS quota bar without access')
+  assert.equal(emptyExpandedTree.includes('data-family="anthropic"'), false, 'must not render Claude quota bar without access')
+  assert.equal(emptyExpandedTree.includes('data-family="openai"'), false, 'must not render GPT-OSS quota bar without access')
 
   // Gemini-only account WITH discovered model details: keeps expand button with
   // model-details label and renders per-model details without Claude/GPT-OSS bars.
@@ -1022,8 +1005,8 @@ test('AccountsPanel hides Claude/GPT-OSS expand button and bars when account has
   const geminiCatalogExpanded = render(geminiOnly, true, [{ id: 'gemini-4-neon', name: 'Gemini 4 Neon' }])
   assert.ok(geminiCatalogExpanded.includes('account.collapseModels'), 'must show collapse model details label when expanded')
   assert.ok(geminiCatalogExpanded.includes('Gemini 4 Neon'), 'must still render per-model details when expanded')
-  assert.equal(geminiCatalogExpanded.includes('"data-family":"anthropic"'), false, 'must not render Claude quota bar without access')
-  assert.equal(geminiCatalogExpanded.includes('"data-family":"openai"'), false, 'must not render GPT-OSS quota bar without access')
+  assert.equal(geminiCatalogExpanded.includes('data-family="anthropic"'), false, 'must not render Claude quota bar without access')
+  assert.equal(geminiCatalogExpanded.includes('data-family="openai"'), false, 'must not render GPT-OSS quota bar without access')
 
   // Claude-only account: shows expand button and renders only Claude bar when expanded.
   const claudeOnly = {
@@ -1036,8 +1019,8 @@ test('AccountsPanel hides Claude/GPT-OSS expand button and bars when account has
   }
   assert.ok(render(claudeOnly, false).includes('account.expandOthers'), 'must show expand button when Claude is available')
   const claudeExpanded = render(claudeOnly, true)
-  assert.ok(claudeExpanded.includes('"data-family":"anthropic"'), 'must render Claude quota bar')
-  assert.equal(claudeExpanded.includes('"data-family":"openai"'), false, 'must not render GPT-OSS bar when only Claude is available')
+  assert.ok(claudeExpanded.includes('data-family="anthropic"'), 'must render Claude quota bar')
+  assert.equal(claudeExpanded.includes('data-family="openai"'), false, 'must not render GPT-OSS bar when only Claude is available')
 
   // Both Claude and GPT-OSS available: renders both bars when expanded.
   const both = {
@@ -1050,8 +1033,8 @@ test('AccountsPanel hides Claude/GPT-OSS expand button and bars when account has
     },
   }
   const bothExpanded = render(both, true)
-  assert.ok(bothExpanded.includes('"data-family":"anthropic"'), 'must render Claude quota bar')
-  assert.ok(bothExpanded.includes('"data-family":"openai"'), 'must render GPT-OSS quota bar')
+  assert.ok(bothExpanded.includes('data-family="anthropic"'), 'must render Claude quota bar')
+  assert.ok(bothExpanded.includes('data-family="openai"'), 'must render GPT-OSS quota bar')
 
   // Stale third-party quotas & cooldowns must not show Claude/GPT-OSS bars when
   // authoritative accountModels only contains Gemini, while still allowing
@@ -1078,8 +1061,8 @@ test('AccountsPanel hides Claude/GPT-OSS expand button and bars when account has
     { id: 'gemini-4-neon', name: 'Gemini 4 Neon' },
     { id: 'claude-opus-5-5', name: 'Claude Opus 5.5' },
   ])
-  assert.ok(claudeOnlyCatalogExpanded.includes('"data-family":"anthropic"'), 'must render Claude bar from catalog')
-  assert.equal(claudeOnlyCatalogExpanded.includes('"data-family":"openai"'), false, 'must hide GPT-OSS bar when absent from catalog')
+  assert.ok(claudeOnlyCatalogExpanded.includes('data-family="anthropic"'), 'must render Claude bar from catalog')
+  assert.equal(claudeOnlyCatalogExpanded.includes('data-family="openai"'), false, 'must hide GPT-OSS bar when absent from catalog')
 })
 
 test('AccountsPanel hides the Argon row when a retired cooldown is the only Argon evidence', () => {
@@ -1101,7 +1084,7 @@ test('AccountsPanel hides the Argon row when a retired cooldown is the only Argo
     clearCooldown: async () => {},
   }
   const render = (acc: Record<string, unknown>, models?: Array<{ id: string; name: string }>) =>
-    JSON.stringify(AccountsPanel({
+    renderPanel({
       t,
       pool: { mode: 'sequential', accounts: [acc], primaryAccountId: acc.id } as never,
       accounts: [acc] as never,
@@ -1119,7 +1102,7 @@ test('AccountsPanel hides the Argon row when a retired cooldown is the only Argo
       toggleExpand: () => {},
       optimisticActiveId: null,
       handlers,
-    }))
+    })
 
   const phantom = {
     id: 'acc_phantom_argon',
@@ -1139,7 +1122,7 @@ test('AccountsPanel hides the Argon row when a retired cooldown is the only Argo
     },
   }
   const phantomTree = render(phantom, [{ id: 'gemini-4-hydrogen', name: 'Gemini 4 Hydrogen' }])
-  assert.equal(phantomTree.includes('"data-family":"argon"'), false, 'a stale cooldown alone must not render the Argon row')
+  assert.equal(phantomTree.includes('data-family="argon"'), false, 'a stale cooldown alone must not render the Argon row')
   assert.equal(phantomTree.includes('Argon'), false, 'no Argon label anywhere on the card')
 
   // Real evidence keeps the row: an actual Argon quota bucket.
@@ -1152,5 +1135,5 @@ test('AccountsPanel hides the Argon row when a retired cooldown is the only Argo
       argon: { weeklyFraction: 0.5, weeklyResetTime: new Date(now + 48 * 3_600_000).toISOString(), updatedAt: now },
     },
   }
-  assert.ok(render(realArgon).includes('"data-family":"argon"'), 'an actual Argon quota book must still render its row')
+  assert.ok(render(realArgon).includes('data-family="argon"'), 'an actual Argon quota book must still render its row')
 })

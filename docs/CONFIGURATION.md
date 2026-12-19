@@ -247,26 +247,26 @@ All four are opt-out (only an explicit `false` hides anything), settable from **
 | `credentialOrder` | `DSH_AGY_CREDENTIAL_ORDER` | `[]` | Unified mixed priority order across OAuth accounts (`accId`) and Gemini API Keys (`gemini_key:<id>`) |
 | `geminiBaseUrl` | `DSH_AGY_GEMINI_BASE_URL` | `''` | Default `GOOGLE_GEMINI_BASE_URL` endpoint override for Gemini API Key runs when a key entry does not define its own |
 
-## Gemini App (Task Mode) peer channel
+## Gemini App (Task Mode) peer channel (Experimental, off by default)
 
-The optional `gemini-app` peer provider is strictly decoupled from `agy` CLI and disabled by default (`enabled: false`). Its settings and account pool live separately under `<stateDir>/gemini-app-accounts/` (`config.json`, `pool.json`, `pool.json.bak`) and are managed through the unified **+ Add Credential → Gemini App** console flow and `/plugins/agy-link/gemini-app/*` HTTP routes.
+The optional `gemini-app` peer provider is strictly decoupled from `agy` CLI and **disabled by default (`enabled: false`)** because its built-in Task Mode harness is significantly weaker than native `agy` CLI for coding workflows. Turn it on manually under **Features & UI → Experimental → Gemini App Desktop Channel**; turning it off clears `active` and hides the Gemini App cards and add-account tab. Its settings, account pool, and thread bindings live separately under `<stateDir>/gemini-app-accounts/` (`config.json`, `pool.json`, `pool.json.bak`, `session-threads.json`) and are managed via `/plugins/agy-link/gemini-app/*`.
 
 | Key (`config.json`) | Default | Description |
 | --- | --- | --- |
-| `enabled` | `false` | Opt-in switch that registers the `gemini-app` DSH provider (`gemini-4-hydrogen`, `gemini-4-neon`, `gemini-4-carbon`) |
+| `enabled` | `false` | Opt-in experimental switch enabling the `gemini-app` channel (`gemini-helium`, `gemini-4-neon`, `gemini-4-carbon`, plus legacy `gemini-4-hydrogen`) |
 | `active` | `false` | The Gemini App channel currently owns the Gemini family route. Set by **设为当前** on a Gemini App card and cleared when an OAuth account is made active or the channel is switched off, so "当前使用" is never shown twice |
 | `poolPolicy` | `'manual_order'` | Account selection order: `'manual_order'` or `'least_recently_used'` |
 | `dispatchTimeoutMs` | `30000` | Timeout (ms) for dispatching a task into the desktop driver or remote worker |
 | `slotWaitTimeoutMs` | `60000` | Timeout (ms) waiting for an identity slot lease during cross-account handoff |
 | `defaultCooldownMs` | `900000` | Cooldown (ms) applied to an account on `RATE_LIMITED` / `QUOTA_EXHAUSTED` (15 min) |
 | `maxConcurrentPerAccount` | `15` | Concurrent Task Mode leases allowed per active account (clamped `1..15`) |
-| `taskIdleTimeoutMs` | `300000` | Idle timeout (ms) while watching `.gemini-handoff/progress-<jobId>.jsonl` and `result-<jobId>.md` (5 min) |
+| `taskIdleTimeoutMs` | `300000` | Idle timeout (ms) while polling native UIA turns on Windows or watching `.gemini-handoff/` files on macOS/remote (5 min) |
 | `dynamicProxyPort` | `0` (ephemeral) | Optional loopback port (`127.0.0.1`) for the zero-restart HTTP/SOCKS5 dynamic proxy gateway (`0` = OS-assigned) |
 
 - **Host platform auto-detection**: Account creation automatically selects `local-macos` on `darwin`, `local-windows` on `win32`, and `remote-worker` on `linux` (local macOS/Windows hosts can also add `remote-worker` nodes).
-- **Proxy inheritance**: Leaving an account's `proxyUrl` empty inherits the plugin's `proxyUrl` or auto-detected system proxy (`detectSystemProxy()`); dedicated HTTP(S) and SOCKS5 (`socks5://` / `socks5h://`) upstreams are supported through the dynamic proxy gateway.
+- **Proxy inheritance**: Leaving an account's `proxyUrl` empty inherits the plugin's `proxyUrl` or auto-detected system proxy (`detectSystemProxy()`); dedicated HTTP(S) and SOCKS5 (`socks5://` / `socks5h://`) upstreams are supported. On Windows `Gemini.exe 1.29.2+`, `--proxy-server` is blocked by Electron security checks, so proxy config uses `HTTP_PROXY`/`HTTPS_PROXY`/`ALL_PROXY`/`NO_PROXY` env vars plus `Config\sys_preferences.json`.
 - **Route ownership**: `gemini-app` and the `agy` OAuth pool both serve the Gemini family. While `active` is true, Gemini-family turns are delegated to the desktop channel instead of spawning `agy`; the model ids stay the same, so history and model memory keep working.
-- See [GEMINI-APP-ARCHITECTURE.md](./GEMINI-APP-ARCHITECTURE.md) for driver requirements (macOS drives `/Applications/Gemini.app` through native `osascript` Accessibility — no third-party binary; Windows uses UI Automation; Linux/headless uses a Remote Worker) and handoff file contracts.
+- **Windows native mode**: `local-windows` runs `Gemini.exe` inside the kernel-isolated `WinSta0\DshGeminiBg` Win32 desktop (zero focus steal), persists thread bindings in `session-threads.json` with title disambiguation, and reads native thinking/steps/Markdown and `Usage limits` via pure C# 5 UIA. See [GEMINI-APP-ARCHITECTURE.md](./GEMINI-APP-ARCHITECTURE.md) for current platform status and known caveats.
 
 ## Diagnostics
 

@@ -7,6 +7,10 @@ import { execFile } from 'node:child_process'
 import { existsSync } from 'node:fs'
 import { homedir } from 'node:os'
 import { join } from 'node:path'
+import {
+  buildHandoffInstructionPrompt,
+  normalizeWorkspacePathForPlatform,
+} from '../../common/gemini-app-paths.ts'
 import type {
   DriverCapabilities,
   GeminiAppAccount,
@@ -244,15 +248,21 @@ export class MacOsGeminiDriver implements GeminiDesktopDriver {
   }
 
   async dispatchTask(req: DispatchTaskRequest): Promise<DispatchTaskReceipt> {
-    const handoffInstruction = [
-      `Read the full task instructions from "${req.spec.promptFile}".`,
-      `Write incremental JSONL progress lines to "${req.spec.progressFile}" and the final Markdown answer to "${req.spec.resultFile}".`,
-      `When finished, append {"ts":<epoch_ms>,"phase":"completed"} to "${req.spec.progressFile}".`,
-    ].join(' ')
+    const norm = normalizeWorkspacePathForPlatform(
+      req.spec.workdir,
+      'darwin',
+      this.homeDir ? { homeDir: this.homeDir } : {},
+    )
+    const handoffInstruction = buildHandoffInstructionPrompt(
+      req.spec,
+      'darwin',
+      this.homeDir ? { homeDir: this.homeDir } : {},
+    )
 
     const script = buildMacOsDispatchJxa({
       processName: this.processName,
       promptText: handoffInstruction,
+      ...(norm.workdir ? { projectDir: norm.workdir } : {}),
       startNewChat: true,
     })
     const res = await this.runCommand('osascript', ['-l', 'JavaScript', '-e', script], req.signal)

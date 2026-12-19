@@ -10,7 +10,14 @@
 //     selectable, otherwise the control would silently misreport the state.
 
 import { isGeminiFamilyModel } from '../common/model-lineup.ts'
-import { isOrchestratorModel, isOrchestratorRoleModel, type OrchestratorRole } from '../common/orchestrator.ts'
+import {
+	defaultOrchestratorEffortFor,
+	isOrchestratorModel,
+	isOrchestratorRoleModel,
+	normalizeOrchestratorRoleModelId,
+	ORCHESTRATOR_ROLE_MODELS,
+	type OrchestratorRole,
+} from '../common/orchestrator.ts'
 
 export interface SelectOption {
 	value: string
@@ -99,10 +106,9 @@ export function orchestratorRoleModels(models: ReadonlyArray<CatalogModelLike>):
 /**
  * Models agy accepts for ONE Orchestrator seat (issue #204).
  *
- * agy has a fixed role whitelist (`orchestrator-model-roles`); a model outside
- * it is ignored upstream, so offering it here only produces a silently
- * ineffective setting. The Btw dropdown keeps using `orchestratorRoleModels`:
- * it runs a normal chat model, not an Orchestrator seat.
+ * Filters out legacy/non-chat models and known cross-role models while keeping
+ * newly discovered modern models selectable. The Btw dropdown keeps using
+ * `orchestratorRoleModels`: it runs a normal chat model, not an Orchestrator seat.
  */
 export function orchestratorRoleModelsFor(
 	role: OrchestratorRole,
@@ -114,23 +120,58 @@ export function orchestratorRoleModelsFor(
 		&& isOrchestratorRoleModel(role, model.id))
 }
 
+/** Resolve agy's default model entry for an Orchestrator seat from the eligible catalog. */
+export function resolveDefaultOrchestratorRoleModel(
+	role: OrchestratorRole,
+	models: ReadonlyArray<CatalogModelLike>,
+): CatalogModelLike | undefined {
+	const eligible = orchestratorRoleModelsFor(role, models)
+	for (const preferred of ORCHESTRATOR_ROLE_MODELS[role]) {
+		const hit = eligible.find((m) =>
+			typeof m?.id === 'string' && normalizeOrchestratorRoleModelId(m.id) === preferred)
+		if (hit) return hit
+	}
+	return eligible[0]
+}
+
+/** Resolve agy's default thinking effort for an Orchestrator role model (`high` or highest). */
+export function resolveDefaultOrchestratorEffort(model: CatalogModelLike | undefined): string | undefined {
+	return defaultOrchestratorEffortFor(modelEfforts(model))
+}
+
 /**
  * Effort options for an Orchestrator Planner/Executor slot:
- * only `Auto` is valid until a concrete model is selected.
+ * shows the real default effort when `defaultModel` and `formatDefaultEffort`
+ * are provided, and keeps `Auto`-only behavior for legacy 4-arg callers.
  */
 export function orchestratorEffortOptions(
 	current: string,
 	labels: EffortLabels,
 	modelId: string,
 	models: ReadonlyArray<CatalogModelLike>,
+	defaultModel?: CatalogModelLike,
+	formatDefaultEffort?: (effortDisplay: string) => string,
 ): SelectOption[] {
-	if (modelId.trim() === '') {
+	const trimmed = modelId.trim()
+	const effectiveModel = trimmed !== '' ? findCatalogModel(trimmed, models) : defaultModel
+	const defaultEff = resolveDefaultOrchestratorEffort(effectiveModel)
+	const autoLabel = defaultEff !== undefined && formatDefaultEffort
+		? formatDefaultEffort(labels.level(defaultEff))
+		: labels.auto
+	if (trimmed === '') {
+		const options: SelectOption[] = [{ value: '', label: autoLabel }]
+		if (defaultModel !== undefined) {
+			for (const level of modelEfforts(defaultModel)) {
+				options.push({ value: level, label: labels.level(level) })
+			}
+		}
 		const cur = current.trim().toLowerCase()
-		const opts: SelectOption[] = [{ value: '', label: labels.auto }]
-		if (cur !== '') opts.push({ value: cur, label: labels.level(cur) })
-		return opts
+		if (cur !== '' && !options.some((o) => o.value === cur)) {
+			options.push({ value: cur, label: labels.level(cur) })
+		}
+		return options
 	}
-	return translateEffortOptions(current, labels, modelId, models)
+	return translateEffortOptions(current, { ...labels, auto: autoLabel }, trimmed, models)
 }
 
 /**

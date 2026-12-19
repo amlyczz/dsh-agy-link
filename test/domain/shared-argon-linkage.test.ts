@@ -1,4 +1,6 @@
-import '../helpers/client-render.ts'
+import { React, renderToStaticMarkup } from '../helpers/client-render.ts'
+const renderPanel = (props: Parameters<typeof AccountsPanel>[0]): string =>
+  renderToStaticMarkup((React as { createElement: (t: unknown, p?: unknown) => unknown }).createElement(AccountsPanel, props))
 import test from 'node:test'
 import assert from 'node:assert/strict'
 import { mkdtempSync, rmSync } from 'node:fs'
@@ -148,7 +150,7 @@ test('Gap 1: shared-group google/argon cooldowns, countdowns, failover, clearCoo
     // UI/readout hygiene: shared-group cooling reports ['google'] (no duplicate argon), and AccountsPanel hides phantom Argon bar
     const cooledAcc1 = pool.getAccount(acc1.id)!
     assert.deepEqual(accountCoolingFamilies(cooledAcc1, Date.now()), ['google'])
-    const panelTree = JSON.stringify(AccountsPanel({
+    const panelTree = renderPanel({
       t: ((k: string) => k) as never,
       pool: pool.getPoolData(),
       accounts: [cooledAcc1],
@@ -166,8 +168,8 @@ test('Gap 1: shared-group google/argon cooldowns, countdowns, failover, clearCoo
       optimisticActiveByFamily: {},
       warmupState: null,
       handlers: noopHandlers,
-    }))
-    assert.equal(panelTree.includes('"Argon"'), false, 'shared-group cooling must not render a phantom Argon bar')
+    })
+    assert.equal(panelTree.includes('Argon'), false, 'shared-group cooling must not render a phantom Argon bar')
 
     // 2. Reverse direction: argon 429 on acc2 cools BOTH argon & google; google advances to accFree while argon does not
     pool.recordFailure(acc2.id, 'argon', 'RESOURCE_EXHAUSTED (code 429)', futureIso)
@@ -447,7 +449,7 @@ test('REGRESSION: a per-model argon row does not un-merge the shared Gemini grou
   assert.equal(argonSharesGoogleGroup(independent), false, 'a group that does not list Argon stays a separate ledger')
 
   // The card must show ONE bucket for the merged account…
-  const renderCard = (acc: ManagedAccount): string => JSON.stringify(AccountsPanel({
+  const renderCard = (acc: ManagedAccount): string => renderPanel({
     t: ((k: string) => k) as never,
     pool: undefined,
     accounts: [acc],
@@ -465,21 +467,21 @@ test('REGRESSION: a per-model argon row does not un-merge the shared Gemini grou
     optimisticActiveByFamily: {},
     warmupState: null,
     handlers: noopHandlers,
-  }))
+  })
   const mergedTree = renderCard(merged)
   assert.equal(
-    (mergedTree.match(/"data-family":"google"/g) ?? []).length,
+    (mergedTree.match(/data-family="google"/g) ?? []).length,
     1,
     'the merged account must render exactly one Gemini bucket',
   )
   assert.equal(
-    (mergedTree.match(/"data-family":"argon"/g) ?? []).length,
+    (mergedTree.match(/data-family="argon"/g) ?? []).length,
     0,
     'no phantom Argon bucket when the Gemini group already contains Argon',
   )
   const independentTree = renderCard(independent)
   assert.equal(
-    (independentTree.match(/"data-family":"argon"/g) ?? []).length,
+    (independentTree.match(/data-family="argon"/g) ?? []).length,
     1,
     'an independent Argon ledger must keep its own bucket row',
   )

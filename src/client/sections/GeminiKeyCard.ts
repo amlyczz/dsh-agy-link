@@ -9,6 +9,7 @@ import { S } from '../styles.ts';
 import { Button } from '../ui/Button.ts';
 import { OverflowMenu } from '../ui/OverflowMenu.ts';
 import { Spinner } from '../ui/Spinner.ts';
+import { formatRemainingDuration } from './QuotaPanel.ts';
 
 export interface AddGeminiKeyFormProps {
 	t: Translator;
@@ -31,17 +32,11 @@ export interface GeminiKeyCardProps {
 	onMove?: (token: string, delta: number) => Promise<void>;
 }
 
-function formatKeyWait(until: number, now: number): string {
-	const sec = Math.max(1, Math.ceil((until - now) / 1000));
-	if (sec < 60) return `${sec}s`;
-	return `${Math.ceil(sec / 60)}m`;
-}
-
 function keyStatusMeta(t: Translator, key: GeminiKeySummary, now: number): { color: string; label: string; cooling: boolean } {
 	if (!key.enabled) return { color: 'var(--agy-status-muted, #64748b)', label: t('geminiKey.statusDisabled'), cooling: false };
 	if (key.authInvalid) return { color: 'var(--agy-status-err, #ef4444)', label: t('geminiKey.statusInvalid'), cooling: false };
 	if (typeof key.cooldownUntil === 'number' && key.cooldownUntil > now) {
-		return { color: 'var(--agy-status-warn, #f59e0b)', label: `${t('geminiKey.statusCooling')} (${formatKeyWait(key.cooldownUntil, now)})`, cooling: true };
+		return { color: 'var(--agy-status-warn, #f59e0b)', label: `${t('geminiKey.statusCooling')} (${formatRemainingDuration(t, key.cooldownUntil - now)})`, cooling: true };
 	}
 	return { color: 'var(--agy-status-ok, #10b981)', label: t('geminiKey.statusReady'), cooling: false };
 }
@@ -228,6 +223,7 @@ export function GeminiKeyCard(props: GeminiKeyCardProps): unknown {
 		if (res !== false) setEditing(false);
 	};
 
+	const btnStyle = { fontSize: '11px', padding: '1px 6px', height: '22px', gap: '4px', display: 'inline-flex', alignItems: 'center' };
 	const cardStyle = {
 		...S.card!,
 		cursor: 'default',
@@ -255,18 +251,10 @@ export function GeminiKeyCard(props: GeminiKeyCardProps): unknown {
 					h('span', { className: 'agy-card-alias', style: { fontWeight: 700, fontSize: '13px', color: 'var(--agy-text-primary)' } }, entry.alias),
 				),
 				h('div', { className: 'agy-card-actions', style: { display: 'flex', gap: '4px', alignItems: 'center', flexWrap: 'nowrap', flexShrink: 0 } },
-					canActivate ? h(Button, {
-						size: 'sm', className: 'agy-btn', style: { fontSize: '11px', padding: '1px 6px', height: '22px' }, disabled: busy,
-						onClick: () => void onSave({ action: 'set-active', id: entry.id }),
-					}, t('geminiKey.setActive')) : null,
-					(meta.cooling || entry.authInvalid) ? h(Button, {
-						size: 'sm', className: 'agy-btn', style: { fontSize: '11px', padding: '1px 6px', height: '22px' }, disabled: busy,
-						onClick: () => void onSave({ action: 'clear-cooldown', id: entry.id }),
-					}, t('geminiKey.clearCooldown')) : null,
-					h(Button, {
-						size: 'sm', className: 'agy-btn', style: { fontSize: '11px', padding: '1px 6px', height: '22px' }, disabled: busy,
-						onClick: openEditor,
-					}, t('geminiKey.editBtn')),
+					!entry.enabled ? h(Button, { variant: 'primary', size: 'sm', className: 'agy-btn', style: { ...btnStyle, padding: '1px 7px' }, disabled: busy, onClick: () => void onSave({ action: 'enable', id: entry.id, enabled: true }) }, t('account.enable')) : null,
+					canActivate ? h(Button, { size: 'sm', className: 'agy-btn', style: btnStyle, disabled: busy, onClick: () => void onSave({ action: 'set-active', id: entry.id }) }, t('geminiKey.setActive')) : null,
+					(entry.enabled && (meta.cooling || entry.authInvalid)) ? h(Button, { size: 'sm', className: 'agy-btn', style: btnStyle, disabled: busy, onClick: () => void onSave({ action: 'clear-cooldown', id: entry.id }) }, t('geminiKey.clearCooldown')) : null,
+					h(Button, { size: 'sm', className: 'agy-btn', style: btnStyle, disabled: busy, onClick: openEditor }, t('geminiKey.editBtn')),
 					h(KeyCardOverflowMenu, {
 						t, entry, unifiedIndex, unifiedTotal, busy, reorderBusy, editing,
 						onToggleEdit: openEditor, onSave, ...(onMove ? { onMove } : {}),
@@ -285,7 +273,7 @@ export function GeminiKeyCard(props: GeminiKeyCardProps): unknown {
 				entry.proxyUrl ? h('span', { style: S.badgeTag, title: entry.proxyUrl }, t('status.proxy')) : null,
 			),
 		),
-		h('div', { style: S.quotaBox },
+		h('div', { className: 'agy-card-body', style: S.quotaBox },
 			h('div', { style: { fontSize: '11px', color: 'var(--agy-text-tertiary)' } }, t('geminiKey.cardScopeHint')),
 			editing ? h('div', { style: { display: 'flex', flexDirection: 'column', gap: '8px', marginTop: '8px' } },
 				KeyDraftFields({

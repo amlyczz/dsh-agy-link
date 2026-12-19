@@ -462,8 +462,7 @@ test('Accounts tab decouples routing strategy from unified OAuth + Gemini Key ca
 			assert.equal(toolbar.querySelector('.agy-seg-group'), null, 'toolbar must not render tab-like authMode switcher')
 
 			const selectEl = container.querySelector(`select[aria-label="${en['config.authMode']}"]`) as HTMLSelectElement | null
-			assert.ok(selectEl, 'routing strategy must render as a select in pool-schedule section')
-			assert.equal(selectEl.value, mode)
+			assert.equal(selectEl, null, 'routing strategy dropdown is intentionally removed from pool-schedule section')
 
 			const aliases = Array.from(container.querySelectorAll('.agy-card-alias')).map((el: any) => (el.textContent ?? '').trim())
 			assert.deepEqual(aliases, ['Studio Key 1', 'Primary', 'Legacy Key', 'Second OAuth'])
@@ -500,26 +499,41 @@ test('Accounts tab decouples routing strategy from unified OAuth + Gemini Key ca
 		await testUtils.act(async () => { moveUpKeyBtn.click() })
 		assert.deepEqual(movedCredentials, [['gemini_api_key', -1]])
 
-		// 3. Guardrail: selecting gemini_api_key with 0 keys warns, opens Add Key form, and does NOT call setCfg
-		let openedAddKey = 0
-		const zeroKeyProps: ConsoleTabsProps = {
-			...pBase,
-			status: { ...pBase.status, authMode: 'google_pool', geminiKeyPool: { keys: [] }, geminiApiKey: { configured: false, masked: '', baseUrl: '' } },
-			setCfg: async (k, v) => { cfgWrites.push([k, v]) },
-			showToast: (text, type) => { toasts.push([text, type]) },
-			onAddApiKey: () => { openedAddKey += 1 },
-		}
+		// 3. Pointer-based drag live-inserts while dragging (without blocking wheel scroll) and auto-saves immediately on release
+		const reorderedCalls: string[][] = []
 		await testUtils.act(async () => {
-			root.render(createElement('div', null, renderConsoleTabContent(zeroKeyProps)))
+			root.render(createElement('div', null, renderConsoleTabContent({
+				...pBase,
+				status: { ...pBase.status, authMode: 'pool_fallback' },
+				accountHandlers: {
+					...pBase.accountHandlers,
+					reorderCredentials: async (tokens) => { reorderedCalls.push(tokens) },
+				},
+			})))
 		})
-		const selectZero = container.querySelector(`select[aria-label="${en['config.authMode']}"]`) as HTMLSelectElement
+		const dragCards = Array.from(container.querySelectorAll('.agy-account-grid > .agy-drag-item')) as HTMLElement[]
+		assert.equal(dragCards.length, 4)
+		assert.equal(dragCards[0]?.getAttribute('draggable'), 'false', 'avoid native HTML5 drag so mouse-wheel scrolling stays active')
+		assert.equal(dragCards[0]?.getAttribute('data-can-drag'), 'true')
+		const firstHeader = dragCards[0]!.querySelector('.agy-card-header') as HTMLElement
+		assert.ok(firstHeader)
+		const mkPointer = (type: string, x: number, y: number) =>
+			new dom.window.MouseEvent(type, { bubbles: true, cancelable: true, button: 0, clientX: x, clientY: y })
 		await testUtils.act(async () => {
-			Object.getOwnPropertyDescriptor(dom.window.HTMLSelectElement.prototype, 'value')?.set?.call(selectZero, 'gemini_api_key')
-			selectZero.dispatchEvent(new dom.window.Event('change', { bubbles: true }))
+			firstHeader.dispatchEvent(mkPointer('pointerdown', 40, 40))
 		})
-		assert.equal(cfgWrites.length, 0, 'empty-key guardrail must prevent writing gemini_api_key')
-		assert.equal(openedAddKey, 1)
-		assert.ok(toasts.some(([text, type]) => text === en['authMode.needKeyFirst'] && type === 'warn'))
+		await testUtils.act(async () => {
+			dragCards[2]!.dispatchEvent(mkPointer('pointermove', 40, 200))
+		})
+		const liveTokens = Array.from(container.querySelectorAll('.agy-account-grid > .agy-drag-item')).map((el: any) => el.getAttribute('data-credential-token'))
+		assert.deepEqual(liveTokens, ['acc_primary', 'gemini_api_key', 'gemini_key:k1', 'acc_two'], 'neighboring cards shift live while dragging')
+		assert.equal(reorderedCalls.length, 0, 'do not persist before release')
+		await testUtils.act(async () => {
+			dom.window.dispatchEvent(mkPointer('pointerup', 40, 200))
+		})
+		assert.equal(reorderedCalls.length, 1, 'releasing a card auto-saves the new order immediately')
+		assert.deepEqual(reorderedCalls[0], ['acc_primary', 'gemini_api_key', 'gemini_key:k1', 'acc_two'])
+		void cfgWrites; void toasts
 
 		// 4. Full SettingsSection: single merged add button opens 3-tab form (including Gemini API Key)
 		disposeStatusPolling()

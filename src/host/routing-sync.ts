@@ -1,6 +1,6 @@
 // Synchronize host runtime caches, ACP pool eviction, and live waterfall waiters
 // when routing-relevant config keys change.
-import { extractKeyIdsFromUnified, extractOAuthIdsFromUnified } from '../common/credential-order.ts'
+import { extractAppIdsFromUnified, extractKeyIdsFromUnified, extractOAuthIdsFromUnified } from '../common/credential-order.ts'
 import { GEMINI_KEY_ACCOUNT_ID } from '../common/pool-types.ts'
 import { ensureGeminiKeyHome } from './gemini-key-store.ts'
 import type { HostServices } from './services.ts'
@@ -10,6 +10,7 @@ export function handleRoutingConfigChange(services: HostServices, key: string, v
   if (key === 'poolSelectionPolicy') {
     services.pool.resetActivePointersForPolicyChange?.()
     services.geminiKeys?.clearActivePin?.()
+    services.geminiApp?.clearActive()
     services.notifyPicker()
     services.routingBus?.notify()
     return
@@ -23,9 +24,14 @@ export function handleRoutingConfigChange(services: HostServices, key: string, v
         const keyIds = extractKeyIdsFromUnified(tokens, new Set(services.geminiKeys.getPool().keys.map((k) => k.id)))
         if (keyIds.length > 0) services.geminiKeys.reorderKeys?.(keyIds)
       }
+      if (services.geminiApp) {
+        const appIds = extractAppIdsFromUnified(tokens, new Set(services.geminiApp.pool.getAccounts().map((a) => a.id)))
+        if (appIds.length > 0) services.geminiApp.reorderAccounts(appIds)
+      }
     }
     services.pool.resetActivePointersForPolicyChange?.()
     services.geminiKeys?.clearActivePin?.()
+    services.geminiApp?.clearActive()
     services.notifyPicker()
     services.routingBus?.notify()
     return

@@ -1,12 +1,14 @@
 // Pure multi-account pool state machine for Gemini App (Task Mode).
 // Zero Node I/O: persistence is injected or handled by an outer store.
 
-import type {
-  GeminiAppAccount,
-  GeminiAppDriverKind,
-  GeminiAppFault,
-  GeminiAppPoolData,
-  GeminiAppPoolPolicy,
+import {
+  extractGeminiAppId,
+  type GeminiAppAccount,
+  type GeminiAppDriverKind,
+  type GeminiAppFault,
+  type GeminiAppPoolData,
+  type GeminiAppPoolPolicy,
+  type GeminiAppUsageLimits,
 } from '../../common/gemini-app-types.ts'
 
 export interface AddGeminiAppAccountInput {
@@ -52,6 +54,50 @@ export function createEmptyGeminiAppPool(policy: GeminiAppPoolPolicy = 'manual_o
   }
 }
 
+export function explainGeminiAppIneligibility(
+  acc: GeminiAppAccount,
+  opts: SelectAccountOptions = {},
+): AccountIneligibilityReason | null {
+  const now = opts.now ?? Date.now()
+  if (!acc.enabled) return 'disabled'
+  if (acc.authRequired) return 'auth_required'
+  if (opts.driverKind && acc.driverKind !== opts.driverKind) return 'driver_mismatch'
+  if (opts.driverKinds && opts.driverKinds.length > 0 && !opts.driverKinds.includes(acc.driverKind)) {
+    return 'driver_mismatch'
+  }
+  if (opts.avoidIds && (opts.avoidIds.has(acc.id) || opts.avoidIds.has(`gemini_app:${acc.id}`))) {
+    return 'avoided'
+  }
+  if (acc.cooldownUntil !== undefined && acc.cooldownUntil > now) return 'cooldown'
+  return null
+}
+
+export function isGeminiAppAccountEligible(acc: GeminiAppAccount, opts: SelectAccountOptions = {}): boolean {
+  return explainGeminiAppIneligibility(acc, opts) === null
+}
+
+export function selectEligibleGeminiAppAccount(
+  data: GeminiAppPoolData,
+  opts: SelectAccountOptions = {},
+): GeminiAppAccount | null {
+  const now = opts.now ?? Date.now()
+  const candidates = data.accounts.filter((a) => isGeminiAppAccountEligible(a, { ...opts, now }))
+  if (candidates.length === 0) return null
+  if (data.policy === 'least_recently_used') {
+    return [...candidates].sort((a, b) => (a.lastUsedAt ?? 0) - (b.lastUsedAt ?? 0))[0] ?? null
+  }
+  const sticky = data.activeAccountId ? candidates.find((a) => a.id === data.activeAccountId) : undefined
+  return sticky ?? candidates[0] ?? null
+}
+
+export function isGeminiAppTokenAvoided(id: string, skip: ReadonlySet<string>): boolean {
+  if (skip.has(id) || skip.has(`gemini_app:${id}`)) return true
+  for (const tok of skip) {
+    if (extractGeminiAppId(tok) === id) return true
+  }
+  return false
+}
+
 export class GeminiAppPool {
   private data: GeminiAppPoolData
   private defaultCooldownMs: number
@@ -62,6 +108,7 @@ export class GeminiAppPool {
           version: 1,
           policy: initial.policy,
           ...(initial.activeAccountId ? { activeAccountId: initial.activeAccountId } : {}),
+          ...(typeof initial.manualPinAt === 'number' ? { manualPinAt: initial.manualPinAt } : {}),
           accounts: initial.accounts.map((a) => ({ ...a })),
         }
       : createEmptyGeminiAppPool()
@@ -73,6 +120,7 @@ export class GeminiAppPool {
       version: 1,
       policy: this.data.policy,
       ...(this.data.activeAccountId ? { activeAccountId: this.data.activeAccountId } : {}),
+      ...(typeof this.data.manualPinAt === 'number' ? { manualPinAt: this.data.manualPinAt } : {}),
       accounts: this.data.accounts.map((a) => ({ ...a })),
     }
   }
@@ -155,11 +203,66 @@ export class GeminiAppPool {
     return true
   }
 
-  setActiveAccount(id: string): boolean {
+  setAccountEmail(id: string, email?: string): boolean {
+    const acc = this.getAccount(id)
+    if (!acc) return false
+    const trimmed = email?.trim()
+    if (trimmed) {
+      if (acc.email === trimmed) return false
+      acc.email = trimmed
+      return true
+    }
+    if (!acc.email) return false
+    delete acc.email
+    return true
+  }
+
+  setAccountProbeCache(
+    id: string,
+    patch: { usageLimits?: GeminiAppUsageLimits; availableModels?: readonly string[] },
+  ): boolean {
+    const acc = this.getAccount(id)
+    if (!acc) return false
+    let changed = false
+    if (patch.usageLimits) {
+      const prev = acc.cachedUsageLimits
+      const next = patch.usageLimits
+      if (
+        !prev
+        || prev.tier !== next.tier
+        || prev.currentPercent !== next.currentPercent
+        || prev.currentResetText !== next.currentResetText
+        || prev.weeklyPercent !== next.weeklyPercent
+        || prev.weeklyResetText !== next.weeklyResetText
+      ) {
+        acc.cachedUsageLimits = next
+        changed = true
+      }
+    }
+    if (patch.availableModels && patch.availableModels.length > 0) {
+      const nextModels = [...patch.availableModels]
+      const prevModels = acc.availableModels ?? []
+      if (
+        prevModels.length !== nextModels.length
+        || prevModels.some((m, i) => m !== nextModels[i])
+      ) {
+        acc.availableModels = nextModels
+        changed = true
+      }
+    }
+    return changed
+  }
+
+  setActiveAccount(id: string, now = Date.now()): boolean {
     const acc = this.getAccount(id)
     if (!acc || !acc.enabled) return false
     this.data.activeAccountId = id
+    this.data.manualPinAt = now
     return true
+  }
+
+  clearActivePin(): void {
+    delete this.data.manualPinAt
   }
 
   reorderAccounts(ids: readonly string[]): boolean {
@@ -181,20 +284,11 @@ export class GeminiAppPool {
     acc: GeminiAppAccount,
     opts: SelectAccountOptions = {},
   ): AccountIneligibilityReason | null {
-    const now = opts.now ?? Date.now()
-    if (!acc.enabled) return 'disabled'
-    if (acc.authRequired) return 'auth_required'
-    if (opts.driverKind && acc.driverKind !== opts.driverKind) return 'driver_mismatch'
-    if (opts.driverKinds && opts.driverKinds.length > 0 && !opts.driverKinds.includes(acc.driverKind)) {
-      return 'driver_mismatch'
-    }
-    if (opts.avoidIds?.has(acc.id)) return 'avoided'
-    if (acc.cooldownUntil !== undefined && acc.cooldownUntil > now) return 'cooldown'
-    return null
+    return explainGeminiAppIneligibility(acc, opts)
   }
 
   isAccountEligible(acc: GeminiAppAccount, opts: SelectAccountOptions = {}): boolean {
-    return this.explainIneligibility(acc, opts) === null
+    return isGeminiAppAccountEligible(acc, opts)
   }
 
   selectAccount(opts: SelectAccountOptions = {}): GeminiAppAccount | null {

@@ -167,6 +167,9 @@ export function handleGeminiKeyConfig(services: HostServices, req: unknown, res:
         sendJson(res as RawRes, outcome.status, { ok: false, error: outcome.error })
         return
       }
+      if (action === 'set-active') {
+        services.geminiApp?.clearActive()
+      }
       if (action === 'reorder' && Array.isArray(body.orderedIds)) {
         const synced = syncUnifiedOrderForSubset(
           getConfig().credentialOrder,

@@ -17,20 +17,24 @@ export interface OrchestratorSettingsPayload {
 export type OrchestratorRole = 'planner' | 'executor'
 
 /**
- * Model ids agy accepts for each Orchestrator seat.
+ * Model ids agy accepts for each Orchestrator seat (ordered by default priority).
  *
- * Source of truth: the `orchestrator-model-roles` feature value embedded in the
- * agy 1.5.15 binary (verified 2026-11-25):
- *   orchestrators: gemini-4-neon, gemini-4-carbon, gemini-4-argon, claude-opus-5-5
- *   executors:     gemini-4-hydrogen, claude-sonnet-5-5
+ * Source of truth: live `antigravity.google/docs/models.md` + `agy 1.6.1`
+ * embedded `orchestrator-model-roles` feature flag (verified 2026-12-19):
+ *   planner:  gemini-4-neon (default), gemini-4-carbon, gemini-4-argon, claude-opus-5-5
+ *   executor: gemini-4-hydrogen (default), gemini-helium, gemini-4-neon, claude-sonnet-5-5
  *
- * agy silently ignores (or falls back from) anything outside its own list, so
- * the settings dropdown must not offer a model the CLI will never use.
+ * Newly discovered non-legacy models are also allowed so future releases are
+ * not silently hidden before a plugin update; known cross-role separations and
+ * legacy/non-chat models remain filtered out.
  */
 export const ORCHESTRATOR_ROLE_MODELS: Readonly<Record<OrchestratorRole, readonly string[]>> = {
   planner: ['gemini-4-neon', 'gemini-4-carbon', 'gemini-4-argon', 'claude-opus-5-5'],
-  executor: ['gemini-4-hydrogen', 'claude-sonnet-5-5'],
+  executor: ['gemini-4-hydrogen', 'gemini-helium', 'gemini-4-neon', 'claude-sonnet-5-5'],
 }
+
+const NON_ORCHESTRATOR_MODEL_RE =
+  /^(?:gemini-[23](?:\.\d+)?-|gemini-nano-banana|gpt-oss-|claude-(?:sonnet|opus|haiku)-4(?:[.-]|$)|tab_)|-(?:image|sonar)$/
 
 /** Base id of a role-model slug: drops `agy/`, a trailing `@default` and the effort suffix. */
 export function normalizeOrchestratorRoleModelId(modelId: string): string {
@@ -43,7 +47,30 @@ export function normalizeOrchestratorRoleModelId(modelId: string): string {
 export function isOrchestratorRoleModel(role: OrchestratorRole, modelId: string | undefined): boolean {
   if (typeof modelId !== 'string') return false
   const base = normalizeOrchestratorRoleModelId(modelId)
-  return base !== '' && ORCHESTRATOR_ROLE_MODELS[role].includes(base)
+  if (base === '' || isOrchestratorModel(base)) return false
+  if (ORCHESTRATOR_ROLE_MODELS[role].includes(base)) return true
+  const otherRole: OrchestratorRole = role === 'planner' ? 'executor' : 'planner'
+  if (ORCHESTRATOR_ROLE_MODELS[otherRole].includes(base)) return false
+  if (NON_ORCHESTRATOR_MODEL_RE.test(base)) return false
+  return true
+}
+
+/**
+ * agy 1.6.1+ default thinking effort for an Orchestrator seat: `high` when
+ * offered, otherwise the model's highest level (or `undefined` when fixed).
+ */
+export function defaultOrchestratorEffortFor(
+  efforts: readonly string[] | null | undefined,
+): string | undefined {
+  if (!efforts || efforts.length === 0) return undefined
+  const clean: string[] = []
+  for (const raw of efforts) {
+    if (typeof raw !== 'string') continue
+    const e = raw.trim().toLowerCase()
+    if (e !== '' && !clean.includes(e)) clean.push(e)
+  }
+  if (clean.length === 0) return undefined
+  return clean.includes('high') ? 'high' : clean[clean.length - 1]
 }
 
 function isPlainObject(value: unknown): value is Record<string, unknown> {
