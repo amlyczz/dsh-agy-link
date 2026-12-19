@@ -1,5 +1,15 @@
 # Changelog
 
+## 0.6.183 (2026-12-19)
+
+### English
+
+- **Fix(bridge): resolve dynamically loaded MCP tools by their original DSH name when AGY calls the pre-compression name (issue #399).** The stdio bridge now falls back from the advertised `name` to `_dshName` when resolving `tools/call`, so `load_tools` catalogs that still return the original long names (e.g. Notion `notion-create-file-upload`) work after dynamic loading while the 64-character advertised alias remains in place. Unloaded/revoked tools are still rejected by the host's step/scope/allowlist checks.
+
+### 中文
+
+- **修复(bridge)：当 AGY 使用压缩前名称调用动态加载的 MCP 工具时，按原始 DSH 名称解析（issue #399）。** stdio bridge 的 `tools/call` 解析现在从对外公布的 `name` 回退匹配 `_dshName`，因此 `load_tools` 返回原始长名称（如 Notion `notion-create-file-upload`）时可在动态加载后正常调用，同时仍保持 64 字符的对外别名；未加载/已撤销工具仍会经过宿主 step/scope/allowlist 准入检查并被拒绝。
+
 ## 0.6.182 (2026-12-19)
 
 ### English
