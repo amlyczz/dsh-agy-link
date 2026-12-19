@@ -1,5 +1,15 @@
 # Changelog
 
+## 0.6.182 (2026-12-19)
+
+### English
+
+- **Fix(acp): prevent `bg-hold` silent-wave completion from ending a turn after an autonomous tool when the next PLANNER_RESPONSE TTFT exceeds `autonomousTextQuietMs` (issue #397).** A wave that has run any autonomous tool no longer qualifies for the 3.5 s text-quiet `silentWaveDone` path; it must settle via transcript completion, ACP text/usage completion, idle/turn caps, or process exit. This stops stale pre-hold `end_turn` results from being returned as empty completed assistant messages while agy continues working, and resets the per-wave tool flag on every wave boundary.
+
+### 中文
+
+- **修复(acp)：避免 `bg-hold` 的 silent-wave 在自动工具执行后、下一轮 PLANNER_RESPONSE TTFT 超过 `autonomousTextQuietMs` 时提前结束回合（issue #397）。** 只要本波执行过任何 autonomous tool，就不再走 3.5 秒静默的 `silentWaveDone` 路径，必须由 transcript 完成、ACP 文本/usage 完成、idle/turn cap 或进程退出结算；避免返回 async hold 前的陈旧 `end_turn` 而把 agy 仍在执行的后台步骤记录成空 completed 回合，并在每次 wave 边界重置工具标记。
+
 ## 0.6.181 (2026-12-19)
 
 ### English

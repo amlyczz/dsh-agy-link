@@ -95,6 +95,27 @@ export interface HoldLoopOptions {
  * (`task-NNN`, spawned subagent, `swarm`/`swarm_wait`, or un-released schedule)
  * is still outstanding, consuming `agy`'s native `<SYSTEM_MESSAGE>` stream live.
  */
+/** A silent wave may only settle when no autonomous tool has run in this wave:
+ * post-tool PLANNER_RESPONSE TTFT routinely exceeds the 3.5 s text-quiet window
+ * (#397), so treating that silence as a finished wave returns the stale
+ * pre-hold end_turn while agy is still working. */
+export function isSilentWaveDone(input: {
+  transcriptDone: boolean
+  acpDone: boolean
+  openToolCount: number
+  sawTextSinceTool: boolean
+  sawToolInWave: boolean
+  quietFor: number
+  quietMs: number
+}): boolean {
+  return !input.transcriptDone &&
+    !input.acpDone &&
+    input.openToolCount === 0 &&
+    !input.sawTextSinceTool &&
+    !input.sawToolInWave &&
+    input.quietFor >= input.quietMs
+}
+
 export async function holdAcpAsyncTurnIfNeeded(opts: HoldLoopOptions): Promise<Record<string, unknown>> {
   const now = opts.now ?? Date.now
   const timing: Required<AcpAsyncHoldTiming> = { ...DEFAULT_HOLD_TIMING, ...opts.timing }
@@ -145,6 +166,7 @@ export async function holdAcpAsyncTurnIfNeeded(opts: HoldLoopOptions): Promise<R
   let waveStartSeq = opts.tracker.beginAutonomousWave()
   const openAutonomousTools = new Set<string>()
   let sawAutonomousTextSinceTool = false
+  let sawAutonomousToolInWave = false
   let sawUsageAfterText = false
   let sawAutonomousTextChunk = false
   let lastAutonomousUpdateAt = now()
@@ -170,6 +192,7 @@ export async function holdAcpAsyncTurnIfNeeded(opts: HoldLoopOptions): Promise<R
     } else if (kind === 'tool_call' || kind === 'tool_call_update') {
       autonomousActive = true
       sawAutonomousTextSinceTool = false
+      sawAutonomousToolInWave = true
       sawUsageAfterText = false
       const callId = typeof update.toolCallId === 'string' ? update.toolCallId : ''
       const status = typeof update.status === 'string' ? update.status.toLowerCase() : ''
@@ -264,12 +287,7 @@ export async function holdAcpAsyncTurnIfNeeded(opts: HoldLoopOptions): Promise<R
           openAutonomousTools.size === 0 &&
           sawAutonomousTextSinceTool &&
           ((sawUsageAfterText && quietFor >= timing.autonomousDrainMs) || quietFor >= timing.autonomousTextQuietMs)
-        const silentWaveDone =
-          !transcriptDone &&
-          !acpDone &&
-          openAutonomousTools.size === 0 &&
-          !sawAutonomousTextSinceTool &&
-          quietFor >= timing.autonomousTextQuietMs
+        const silentWaveDone = isSilentWaveDone({ transcriptDone, acpDone, openToolCount: openAutonomousTools.size, sawTextSinceTool: sawAutonomousTextSinceTool, sawToolInWave: sawAutonomousToolInWave, quietFor, quietMs: timing.autonomousTextQuietMs })
         if (transcriptDone || acpDone || silentWaveDone) {
           opts.flushBannerGate()
           opts.subTrackerFlush?.()
@@ -279,6 +297,7 @@ export async function holdAcpAsyncTurnIfNeeded(opts: HoldLoopOptions): Promise<R
             autonomousActive = false
             openAutonomousTools.clear()
             sawAutonomousTextSinceTool = false
+            sawAutonomousToolInWave = false
             sawUsageAfterText = false
             sawAutonomousTextChunk = false
             waveStartSeq = opts.tracker.beginAutonomousWave()
@@ -301,6 +320,7 @@ export async function holdAcpAsyncTurnIfNeeded(opts: HoldLoopOptions): Promise<R
               autonomousActive = false
               openAutonomousTools.clear()
               sawAutonomousTextSinceTool = false
+              sawAutonomousToolInWave = false
               sawUsageAfterText = false
               sawAutonomousTextChunk = false
               completedWaitSince = null
@@ -313,6 +333,7 @@ export async function holdAcpAsyncTurnIfNeeded(opts: HoldLoopOptions): Promise<R
         }
       } else if (opts.tracker.hasPendingWork(ts)) {
         completedWaitSince = null
+        sawAutonomousToolInWave = false
         waveStartSeq = opts.tracker.beginAutonomousWave()
       } else if (opts.tracker.hasUnansweredCompletion() || completedWaitSince !== null) {
         if (completedWaitSince === null) completedWaitSince = ts
