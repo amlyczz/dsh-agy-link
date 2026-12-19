@@ -60,7 +60,7 @@ function findCatalogModel(modelId: string, models: ReadonlyArray<CatalogModelLik
 }
 
 /**
- * Translation-model dropdown: `''` (host fallback chain: gemini-4-hydrogen →
+ * Translation-model dropdown: `''` (host fallback chain: gemini-helium → gemini-4-hydrogen →
  * conversation default → newest gemini-*-flash) plus every catalog model.
  */
 export function translateModelOptions(

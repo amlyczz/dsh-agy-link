@@ -367,7 +367,7 @@ export function accountHasArgon(
     return false
   }
   const googleDesc = acc.quotas?.google?.description
-  if (typeof googleDesc === 'string' && /gemini\s*4|hydrogen/i.test(googleDesc)) {
+  if (typeof googleDesc === 'string' && /gemini\s*4|hydrogen|helium/i.test(googleDesc)) {
     return false
   }
 

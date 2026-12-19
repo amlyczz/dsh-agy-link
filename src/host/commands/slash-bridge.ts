@@ -5,7 +5,7 @@ import { dirname, join, resolve, sep } from 'node:path'
 import type { CommandResult } from '@deepseek-ai/dsh-commands'
 import { writeFileAtomicSync } from '../../common/atomic-write.ts'
 import { stateDir } from '../../common/config.ts'
-import { isGeminiFamilyModel, PREFERRED_GEMINI_FLASH, PREFERRED_GEMINI_HYDROGEN } from '../../common/model-lineup.ts'
+import { isGeminiFamilyModel, pickPreferredGemini, PREFERRED_GEMINI_FLASH, PREFERRED_GEMINI_HELIUM } from '../../common/model-lineup.ts'
 import { err, ok, type CommandContext, type CommandDeps } from './shared.ts'
 import { extractLiveRunProgress, parseJsonPayload, resolveSessionContext } from './slash-context.ts'
 
@@ -49,13 +49,14 @@ function resolveSideModel(deps: CommandDeps): string {
   if (explicit !== '') return explicit
   const cat = deps.catalog?.()?.get?.()
   if (cat?.source === 'discovered' && cat.models.length > 0) {
-    if (cat.models.some((m) => m.id === PREFERRED_GEMINI_HYDROGEN)) return PREFERRED_GEMINI_HYDROGEN
+    const preferred = pickPreferredGemini(cat.models)
+    if (preferred !== undefined) return preferred
     if (cat.models.some((m) => m.id === PREFERRED_GEMINI_FLASH)) return PREFERRED_GEMINI_FLASH
     const gemini = cat.models.find((m) => isGeminiFamilyModel(m.id))
     if (gemini) return gemini.id
     return cat.models[0]!.id
   }
-  return PREFERRED_GEMINI_HYDROGEN
+  return PREFERRED_GEMINI_HELIUM
 }
 
 function resolveBtwModel(deps: CommandDeps): string {
@@ -65,13 +66,14 @@ function resolveBtwModel(deps: CommandDeps): string {
   if (explicit !== '') return explicit
   const cat = deps.catalog?.()?.get?.()
   if (cat?.source === 'discovered' && cat.models.length > 0) {
-    if (cat.models.some((m) => m.id === PREFERRED_GEMINI_HYDROGEN)) return PREFERRED_GEMINI_HYDROGEN
+    const preferred = pickPreferredGemini(cat.models)
+    if (preferred !== undefined) return preferred
     if (cat.models.some((m) => m.id === PREFERRED_GEMINI_FLASH)) return PREFERRED_GEMINI_FLASH
     const gemini = cat.models.find((m) => isGeminiFamilyModel(m.id))
     if (gemini) return gemini.id
     return cat.models[0]!.id
   }
-  return PREFERRED_GEMINI_HYDROGEN
+  return PREFERRED_GEMINI_HELIUM
 }
 
 function readForkStore(file: string): Record<string, ForkCheckpoint[]> {

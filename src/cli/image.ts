@@ -256,7 +256,7 @@ export function createImageAdapter(
   return new AgyAdapter({
     getConfig: () => cfg,
     // Image generation never needs the model picker; hydrating the disk cache
-    // avoids spawning `agy models` while still letting auto mode spot Hydrogen.
+    // avoids spawning `agy models` while still letting auto mode spot Helium.
     catalog,
     store: new SessionStore(join(stateDir(), 'cli-image-sessions.json')),
     pool,

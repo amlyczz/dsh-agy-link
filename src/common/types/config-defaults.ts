@@ -1,5 +1,5 @@
 // Default configuration factory for dsh-agy-link (re-exported by ./config.ts).
-import { DEFAULT_FALLBACK_MODELS, PREFERRED_CLAUDE, PREFERRED_GEMINI_HYDROGEN } from '../model-lineup.ts'
+import { DEFAULT_FALLBACK_MODELS, PREFERRED_CLAUDE, PREFERRED_GEMINI_HELIUM } from '../model-lineup.ts'
 import type { PluginConfig } from './config.ts'
 
 export function defaultConfig(): PluginConfig {
@@ -90,7 +90,7 @@ export function defaultConfig(): PluginConfig {
     cloudCodeUrl: '',
     suppressAgyAutoUpdate: process.platform === 'win32',
     autoWarmup: false,
-    warmupModels: [PREFERRED_GEMINI_HYDROGEN, PREFERRED_CLAUDE],
+    warmupModels: [PREFERRED_GEMINI_HELIUM, PREFERRED_CLAUDE],
     warmupWindows: 'weekly',
     warmupDailyTime: '',
     warmupTimezone: '',
@@ -98,7 +98,7 @@ export function defaultConfig(): PluginConfig {
     warmupMaxProbesPerRun: 12,
     autoTranslate: false,
     translateDisplay: 'card',
-    translateModel: PREFERRED_GEMINI_HYDROGEN,
+    translateModel: PREFERRED_GEMINI_HELIUM,
     translateEffort: 'low',
     translateTargetLanguage: '中文（简体）',
     translateMaxChars: 8_000,

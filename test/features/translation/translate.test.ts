@@ -154,6 +154,16 @@ test('turnOfMessage maps a message id back to its turn', () => {
   assert.equal(turnOfMessage(log, 'nope'), null)
 })
 
+test('resolveTranslateTarget prefers Helium, then Hydrogen, over the conversation default', () => {
+  const efforts = ['low', 'medium', 'high', 'xhigh']
+  const hydrogen = { id: 'gemini-4-hydrogen', name: 'Gemini 4 Hydrogen', efforts }
+  const helium = { id: 'gemini-helium', name: 'Gemini Helium', efforts }
+  const cfg = { ...defaultConfig(), defaultModel: 'gemini-3.7-flash' }
+  const withModels = (...extra: Catalog['models']): Catalog => ({ ...catalog, models: [...catalog.models, ...extra] })
+  assert.deepEqual(resolveTranslateTarget(cfg, withModels(hydrogen, helium)), { model: 'gemini-helium', effort: 'low' })
+  assert.deepEqual(resolveTranslateTarget(cfg, withModels(hydrogen)), { model: 'gemini-4-hydrogen', effort: 'low' })
+})
+
 test('resolveTranslateTarget defaults to gemini-3.8-flash low', () => {
   const cfg = defaultConfig()
   const t = resolveTranslateTarget(cfg, catalog)

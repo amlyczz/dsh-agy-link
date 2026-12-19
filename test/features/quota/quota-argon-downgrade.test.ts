@@ -50,6 +50,14 @@ test('Free downgraded account with stale Pro catalog never claims Argon (jack re
   const preTierJack: ManagedAccount = { ...jack, planTier: undefined, planTierSource: undefined }
   assert.equal(accountHasArgon(preTierJack, null, staleCatalog), false)
   assert.equal(isStaleAccountCatalog(preTierJack, staleCatalog), true)
+
+  // The same holds for a description naming only Helium, whose label has no "Gemini 4".
+  const heliumJack: ManagedAccount = {
+    ...preTierJack,
+    quotas: { google: { ...jack.quotas!.google!, description: 'Models within this group: Gemini Helium' } },
+  }
+  assert.equal(accountHasArgon(heliumJack, null, staleCatalog), false)
+  assert.equal(isStaleAccountCatalog(heliumJack, staleCatalog), true)
 })
 
 test('setAccountPlanTier downgrade and REST no_summary_access purge Argon residue and invalidate cached catalog', async (t) => {

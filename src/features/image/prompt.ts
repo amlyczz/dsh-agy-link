@@ -4,7 +4,7 @@ import { homedir } from 'node:os'
 import { isAbsolute, join } from 'node:path'
 import type { PluginConfig } from '../../common/types.ts'
 import { SUPPORTED_ASPECT_RATIOS, type ImageCatalogLike, type ImageTarget } from './types.ts'
-import { PREFERRED_GEMINI_FLASH, PREFERRED_GEMINI_HYDROGEN } from '../../common/model-lineup.ts'
+import { pickPreferredGemini, PREFERRED_GEMINI_FLASH, PREFERRED_GEMINI_HELIUM } from '../../common/model-lineup.ts'
 
 /** Accept `16:9`, `16x9`, `16/9`, `16-9`; return the canonical `w:h` or null. */
 export function normalizeAspectRatio(value: string | undefined): string | null {
@@ -36,13 +36,12 @@ export function resolveImageTarget(
   override?: { model?: string; effort?: string },
   catalog?: ImageCatalogLike,
 ): ImageTarget {
-  // Hydrogen is the workhorse on every plan since Antigravity retired
-  // `gemini-3.8-flash` (2026-11-30). Only a *discovered* catalog that does not
-  // list it can justify Flash: that catalog belongs to an agy build from before
-  // the retirement, where Flash is still a live id.
-  const flashOnlyCatalog =
-    catalog?.source === 'discovered' && !catalog.models.some((m) => m.id === PREFERRED_GEMINI_HYDROGEN)
-  const autoModel = flashOnlyCatalog ? PREFERRED_GEMINI_FLASH : PREFERRED_GEMINI_HYDROGEN
+  // A *discovered* catalog decides between Helium and Hydrogen. One that lists
+  // neither belongs to an agy build from before `gemini-3.8-flash` was retired
+  // (2026-11-30), where Flash is still a live id.
+  const autoModel = catalog?.source === 'discovered'
+    ? pickPreferredGemini(catalog.models) ?? PREFERRED_GEMINI_FLASH
+    : PREFERRED_GEMINI_HELIUM
   const model = (override?.model ?? cfg.imageModel ?? '').trim() ||
     (cfg.defaultModel ?? '').trim() ||
     autoModel

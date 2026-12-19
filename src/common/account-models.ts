@@ -117,7 +117,7 @@ function projectFromAuthoritativeCatalog(
   const starterOrHydrogenOnly =
     acc.planTier === 'free' ||
     acc.planTier === 'plus' ||
-    (acc.quotas?.argon === undefined && typeof googleDesc === 'string' && /gemini\s*4|hydrogen/i.test(googleDesc) && !isArgonModel(googleDesc))
+    (acc.quotas?.argon === undefined && typeof googleDesc === 'string' && /gemini\s*4|hydrogen|helium/i.test(googleDesc) && !isArgonModel(googleDesc))
   const allowArgon = !starterOrHydrogenOnly
   const seenIds = new Set<string>()
   const rows: AccountModelDisplayItem[] = []

@@ -45,7 +45,7 @@
   - `BtwService` 直接复用 `runAgyOnce` 的账号池选择、429/配额/认证换号重试、`--effort` 不支持自愈降级、Windows 凭据槽互斥与 `StreamJsonParser` 解析，不重复造轮子。
   - 每次账号重试前 `onAttemptStart` 清空当前尝试的局部流状态；每个 `init` / `step`（`text`、`tool`）/ `result` 实时喂给 `BtwService`，驱动 SSE 推送给 `BtwDock`。
 - **模型与思考档配置**：
-  - 统一由 Antigravity (`agy`) 模型执行，模型选择优先级：`--model` 命令参数 > 控制台配置的 `btwModel`（`DSH_AGY_BTW_MODEL`）> `defaultModel` > 目录优先 Gemini 4 Hydrogen / Gemini Flash；思考档优先级：`--effort` > `btwEffort`（`DSH_AGY_BTW_EFFORT`，默认 `medium`）。
+  - 统一由 Antigravity (`agy`) 模型执行，模型选择优先级：`--model` 命令参数 > 控制台配置的 `btwModel`（`DSH_AGY_BTW_MODEL`）> `defaultModel` > 目录优先 Gemini Helium / Gemini 4 Hydrogen / Gemini Flash；思考档优先级：`--effort` > `btwEffort`（`DSH_AGY_BTW_EFFORT`，默认 `medium`）。
   - 控制台「设置 → 插件 → Antigravity → 功能与界面」标签页中的 `/atw 旁路提问` 卡片提供下拉选择并持久化到 `runtime-overrides.json`。
 
 ## 5. 测试锚点

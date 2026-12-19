@@ -381,7 +381,7 @@ export interface PluginConfig {
    */
   poolWideCatalog: boolean
   // ---- image generation (`dsh-agy-image` CLI, purpose:'image' adapter route) ----
-  /** Chat model that drives the `generate_image` / `image-generator` call ('' = defaultModel → Gemini 4 Hydrogen when discovered, else Gemini Flash). */
+  /** Chat model that drives the `generate_image` / `image-generator` call ('' = defaultModel → Gemini Helium → Gemini 4 Hydrogen → Gemini Flash, by what is discovered). */
   imageModel: string
   /** Reasoning effort for prompt planning and visual self-review (default `medium`: balanced quality and latency). */
   imageEffort: string
@@ -394,7 +394,7 @@ export interface PluginConfig {
   /** Extra attempts after a retryable image failure (default 1). */
   imageRetries: number
   // ---- `/btw` side questions ----
-  /** Model used for `/btw` side questions (`''` = auto: `defaultModel` → Gemini 4 Hydrogen → Gemini Flash). */
+  /** Model used for `/btw` side questions (`''` = auto: `defaultModel` → Gemini Helium → Gemini 4 Hydrogen → Gemini Flash). */
   /** Register the `/agy-btw` side-question command at all (default true). Off needs a restart. */
   btwEnabled: boolean
   btwModel: string

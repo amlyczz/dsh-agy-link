@@ -117,7 +117,7 @@ agy 1.5.4 把生成图写到：
 | 键 | 默认 | env |
 | --- | --- | --- |
 | `imageTool` | `true`（注册 `agy_image` 对话工具） | `DSH_AGY_IMAGE_TOOL` |
-| `imageModel` | `''`（→ defaultModel → `gemini-4-hydrogen`；只有「已发现但更旧的目录里没有 Hydrogen」才回退已下架的 `gemini-3.8-flash`） | `DSH_AGY_IMAGE_MODEL` |
+| `imageModel` | `''`（→ defaultModel → `gemini-helium` → `gemini-4-hydrogen`；只有「已发现但更旧的目录里两者都没有」才回退已下架的 `gemini-3.8-flash`） | `DSH_AGY_IMAGE_MODEL` |
 | `imageEffort` | `medium` | `DSH_AGY_IMAGE_EFFORT` |
 | `imageTimeoutMs` | `240000` | `DSH_AGY_IMAGE_TIMEOUT_MS` |
 | `imageMaxBytes` | `20971520` | `DSH_AGY_IMAGE_MAX_BYTES` |
@@ -126,7 +126,7 @@ agy 1.5.4 把生成图写到：
 
 ## 10. 测试锚点
 
-- `test/features/image/image.test.ts`：比例解析、文件名规整、提示词参数与回执契约、`IMAGE_PATH/IMAGE_ERROR` 解析、文本路径提取（不误抓 URL）、PNG/JPEG/GIF/WebP 头解析、比例容差、brain 目录发现、显式路径优先、`--out` 复制、地区错误→重试→`IMAGE_REGION_UNSUPPORTED`、比例不符、非图片产物、缺产物、参数先校验不 spawn、`--effort` 被拒后降级、CLI argv、`resolveImageTarget` 默认优先 `gemini-4-hydrogen` + `medium`。
+- `test/features/image/image.test.ts`：比例解析、文件名规整、提示词参数与回执契约、`IMAGE_PATH/IMAGE_ERROR` 解析、文本路径提取（不误抓 URL）、PNG/JPEG/GIF/WebP 头解析、比例容差、brain 目录发现、显式路径优先、`--out` 复制、地区错误→重试→`IMAGE_REGION_UNSUPPORTED`、比例不符、非图片产物、缺产物、参数先校验不 spawn、`--effort` 被拒后降级、CLI argv、`resolveImageTarget` 默认优先 `gemini-helium`（回退 `gemini-4-hydrogen`）+ `medium`。
 - `test/features/image/image-cli.test.ts`、`test/domain/model-cooldown.test.ts`：`dsh-agy-image` CLI 参数与退出码、`runViaAdapter` 分片 `IMAGE_ERROR` 行拼接保真、模型级 429 冷却与失败不误清 `modelCooldowns`。
 - `test/features/image/slash-bridge-and-image-tool.test.ts`：`agy_image` 工具执行与校验失败抛出、`/agy image` 命令引号/参数分词与错误提示。
 - `test/provider/adapter-*.test.ts`：`purpose:'image'` 的 prompt 原样、权限模式不被强制 plan、`agyOnEvent/agyOnAccount` 回调。

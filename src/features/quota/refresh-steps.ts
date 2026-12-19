@@ -171,7 +171,7 @@ function looksLikeLegacyProTrial(
     ?? cliGroups?.find((g) => `${g.name ?? g.displayName ?? ''} ${g.description ?? ''}`.toLowerCase().includes('gemini'))?.description
     ?? ''
   ).toLowerCase()
-  return geminiDesc.includes('hydrogen') && !/\b(?:neon|carbon|argon|orchestrator)\b/.test(geminiDesc)
+  return /hydrogen|helium/.test(geminiDesc) && !/\b(?:neon|carbon|argon|orchestrator)\b/.test(geminiDesc)
 }
 
 function isCompleteCliUsageSnapshot(
