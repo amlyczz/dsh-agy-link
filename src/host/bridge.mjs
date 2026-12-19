@@ -192,9 +192,14 @@ async function listTools() {
   return (await fetchTools()).tools
 }
 
+function findToolForCall(tools, name) {
+  return tools.find(t => t.name === name)
+    ?? tools.find(t => t._dshName === name)
+}
+
 async function resolveToolForCall(name) {
   let res = await fetchTools()
-  let hit = res.tools.find(t => t.name === name)
+  let hit = findToolForCall(res.tools, name)
   if (hit || res.reason !== 'no-step-binding' || ROUTE === '' || STEP_WAIT_MS <= 0) {
     return { hit, reason: res.reason }
   }
@@ -213,7 +218,7 @@ async function resolveToolForCall(name) {
       ? waited.body.epoch
       : waitEpoch
     res = await fetchTools()
-    hit = res.tools.find(t => t.name === name)
+    hit = findToolForCall(res.tools, name)
     if (hit || res.reason !== 'no-step-binding') return { hit, reason: res.reason }
     if (nextEpoch === waitEpoch) break
   }
