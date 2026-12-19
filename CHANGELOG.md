@@ -1,5 +1,15 @@
 # Changelog
 
+## 0.6.181 (2026-12-19)
+
+### English
+
+- **Feat(models): default to Gemini Helium and fall back to Gemini 4 Hydrogen (PR #396, thanks @Ronnoc).** `agy 1.5.25+` lists `gemini-helium` (low/medium/high/xhigh) ahead of Hydrogen, so the plugin's default Gemini pick — translation, warmup, image auto-selection, `/atw`, `/btw`, and background/cross-family fallbacks — now prefers Helium and falls back to Hydrogen when the discovered catalog or account does not offer it. Explicit user model choices are preserved. Warmup recognizes Hydrogen-only accounts so they are still probed with Hydrogen instead of being parked, and plan-tier/quota checks accept Helium's description label. Orchestrator roles and the Gemini App lineup are unchanged.
+
+### 中文
+
+- **新特性(模型)：默认切换到 Gemini Helium，并回退到 Gemini 4 Hydrogen（PR #396，感谢 @Ronnoc）。** `agy 1.5.25+` 在 Hydrogen 之前列出 `gemini-helium`（low/medium/high/xhigh），因此插件的默认 Gemini 选择——翻译、预热、生图自动选型、`/atw`、`/btw` 以及后台/跨族兜底——现在优先使用 Helium；若发现目录或账号不提供 Helium，则回退到 Hydrogen。用户显式设置的模型保持不变。预热能识别仅列出 Hydrogen 的账号，继续用 Hydrogen 探测而不会误停车；套餐/配额描述判定也接受 Helium 标签。Orchestrator 角色与 Gemini App 阵容未改动。
+
 ## 0.6.180 (2026-12-18)
 
 ### English
