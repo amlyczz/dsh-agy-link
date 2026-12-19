@@ -22,7 +22,7 @@ import type { AccountPoolManager } from '../host/pool.ts'
 import type { SessionStore } from '../host/sessions.ts'
 import {
   PREFERRED_CLAUDE,
-  PREFERRED_GEMINI_HYDROGEN,
+  PREFERRED_GEMINI_MODELS,
   PREFERRED_OPENAI,
 } from '../common/model-lineup.ts'
 import { buildKeyOnlyUnavailableError, buildPoolUnavailableError } from './waterfall-diagnostics.ts'
@@ -137,14 +137,14 @@ export function pickAuxFallbackCandidate(
   const reqSlug = resolveModelSlug(requestedModel)
   const seen = new Set<string>(reqSlug ? [reqSlug] : [])
   const sameFamilyMap: Partial<Record<ModelFamily, readonly string[]>> = {
-    google: [PREFERRED_GEMINI_HYDROGEN],
-    argon: [PREFERRED_GEMINI_HYDROGEN],
+    google: PREFERRED_GEMINI_MODELS,
+    argon: PREFERRED_GEMINI_MODELS,
     anthropic: [PREFERRED_CLAUDE],
     openai: [PREFERRED_OPENAI],
   }
   const ordered = [
     ...(sameFamilyMap[preferredFamily] ?? []),
-    PREFERRED_GEMINI_HYDROGEN,
+    ...PREFERRED_GEMINI_MODELS,
     PREFERRED_CLAUDE,
     PREFERRED_OPENAI,
   ]
@@ -165,16 +165,23 @@ function crossFamilyFallback(
 ): { account: ManagedAccount; family: ModelFamily; activeModel: string } | null {
   const pool = deps.pool
   if (pool === undefined) return null
-  const familyModel: Partial<Record<ModelFamily, string>> = {
-    google: PREFERRED_GEMINI_HYDROGEN,
-    anthropic: PREFERRED_CLAUDE,
-    openai: PREFERRED_OPENAI,
+  const familyModels: Partial<Record<ModelFamily, readonly string[]>> = {
+    google: PREFERRED_GEMINI_MODELS,
+    anthropic: [PREFERRED_CLAUDE],
+    openai: [PREFERRED_OPENAI],
   }
   for (const fbFam of ['google', 'anthropic', 'openai'] as ModelFamily[]) {
     if (fbFam === family) continue
+    const candidates = familyModels[fbFam] ?? []
+    // A newer model needs an account that offers it; the last candidate is the
+    // family's baseline and takes any eligible account.
+    for (const model of candidates.slice(0, -1)) {
+      const acc = pool.selectAccount(fbFam, model)
+      if (acc !== null && acc !== undefined) return { account: acc, family: fbFam, activeModel: model }
+    }
     const fbAcc = pool.selectAccount(fbFam)
     if (fbAcc !== null && fbAcc !== undefined) {
-      return { account: fbAcc, family: fbFam, activeModel: familyModel[fbFam] ?? '' }
+      return { account: fbAcc, family: fbFam, activeModel: candidates.at(-1) ?? '' }
     }
   }
   return null

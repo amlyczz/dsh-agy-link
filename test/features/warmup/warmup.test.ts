@@ -131,11 +131,11 @@ test('non-terminal warmup failure (e.g. 401 / transient network blip) NEVER mark
 
 test('autoWarmup is opt-in: the default config never probes on upgrade', () => {
   assert.equal(defaultConfig().autoWarmup, false)
-  assert.deepEqual(defaultConfig().warmupModels, ['gemini-4-hydrogen', 'claude-sonnet-5-5'])
+  assert.deepEqual(defaultConfig().warmupModels, ['gemini-helium', 'claude-sonnet-5-5'])
 })
 
 test('pickWarmupModelForFamily selects appropriate CLI models honoring monitored preferences', () => {
-  assert.equal(pickWarmupModelForFamily('google'), 'gemini-4-hydrogen')
+  assert.equal(pickWarmupModelForFamily('google'), 'gemini-helium')
   assert.equal(pickWarmupModelForFamily('google', ['gemini-3.7-flash']), 'gemini-3.7-flash')
   assert.equal(pickWarmupModelForFamily('argon'), 'gemini-4-argon')
   assert.equal(pickWarmupModelForFamily('anthropic'), 'claude-sonnet-5-5')

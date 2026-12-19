@@ -11,7 +11,7 @@
 | 模型列表与真实档位 | `agy models`（及配额 `agentModelSorts` 辅助） | `listModels`、`/plugins/agy-link/status.catalogModels`、`/plugins/agy-link/status.accountModels`、`/agy models` |
 | 单账号模型展示收敛（0 冗余） | `buildAccountModelRows()`（`src/common/account-models.ts`） | 账号卡片展开列表（优先该账号真实发现目录 `accountModels[acc.id]`，回退折叠 `-tiered`/档位后缀、过滤 `-sonar`/`-image`、按名称去重；未知余量不伪造 `100%`） |
 
-当前基准阵容（`agy >= 1.5.20`）：`gemini-4-neon`（low/medium/high/xhigh）、`gemini-4-carbon`（low/medium/high）、`gemini-4-hydrogen`（low/medium/high/xhigh）、`gemini-pro-orchestrator-neon`（Orchestrator (Neon)）、`gemini-pro-orchestrator`（Orchestrator (Carbon)）、`gemini-pro-orchestrator-argon`（Orchestrator (Argon)）、`claude-opus-5-5`（low/medium/high）、`claude-sonnet-5-5`（low/medium/high）。已下线型号（`gemini-4-argon`、`gemini-3.8-flash`、`gpt-120b`/`gpt-oss-120b-medium` 与 `claude-*-4-6*`）不进入默认兜底目录（2026-11-30 下线）。
+当前基准阵容（`agy >= 1.5.25`）：`gemini-4-neon`（low/medium/high/xhigh）、`gemini-4-carbon`（low/medium/high）、`gemini-helium`（low/medium/high/xhigh；2026-12-18 上线，id 不带 `4-`，插件默认首选，账号或目录未提供时回退 Hydrogen）、`gemini-4-hydrogen`（low/medium/high/xhigh）、`gemini-pro-orchestrator-neon`（Orchestrator (Neon)）、`gemini-pro-orchestrator`（Orchestrator (Carbon)）、`gemini-pro-orchestrator-argon`（Orchestrator (Argon)）、`claude-opus-5-5`（low/medium/high）、`claude-sonnet-5-5`（low/medium/high）。已下线型号（`gemini-4-argon`、`gemini-3.8-flash`、`gpt-120b`/`gpt-oss-120b-medium` 与 `claude-*-4-6*`）不进入默认兜底目录（2026-11-30 下线）。
 
 ## 2. `agy models` 静默未登录兜底识别（issue #122 根治）
 
@@ -36,7 +36,7 @@
    - `acc.quotas?.argon !== undefined` → `true`
    - `pool?.hasDedicatedGroup(acc.id, 'argon')` → `true`
    - `acc.quotas?.google?.models?.some(isArgonModel)` 或 `isArgonModel(acc.quotas?.google?.description)` → `true`
-   - 若 `acc.quotas?.google?.models` 已枚举单模型列表且不含 Argon，或 `quotas.google.description` 显式列名现代 `Gemini 4` / `Hydrogen` 成员而不含 Argon → `false`（防止陈旧目录污染免费号；传统泛称描述 `Gemini Flash, Gemini Pro` 仍交由 `catalog` 判断以兼容 issue #68）
+   - 若 `acc.quotas?.google?.models` 已枚举单模型列表且不含 Argon，或 `quotas.google.description` 显式列名现代 `Gemini 4` / `Hydrogen` / `Helium` 成员而不含 Argon → `false`（防止陈旧目录污染免费号；传统泛称描述 `Gemini Flash, Gemini Pro` 仍交由 `catalog` 判断以兼容 issue #68）
    - 否则若 `catalog?.source === 'discovered'`（如无单模型明细的共享池，issue #68）→ 以 `catalog.models` 是否含 Argon 决定；`DedicatedGroupSource.catalogForAccount` 通过 `explainIneligibility`、`PoolAdmin` 与 `getPoolData` 透传给选号与可用账号解析。
    - **UI 防幽灵条**：`AccountsPanel` 仅在 `!argonSharesGoogleGroup(acc) && acc.quotas.argon !== undefined && hasArgon` 时渲染独立 `Argon` 配额栏，禁止在无 `quotas.argon` 账本时渲染空 `Argon · 周额度 —`。
 3. **`t=0ms` 切号即时 Argon 投影**：当 `this.current` 来自免费号（不含 Argon），而用户刚切到具备 Argon 额度的 Pro/Ultra 账号且后台 `agy models` 尚未返回时，`getModelsForAccount` 在 `t=0ms` 即刻合并已知 Argon 条目。

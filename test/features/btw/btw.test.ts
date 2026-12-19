@@ -416,7 +416,8 @@ test('BtwService honors btwModel / btwEffort config and DSH_AGY_BTW_* env vars, 
   await svc.ask({ sessionId: 's-cfg', question: 'fallback to defaultModel' })
   assert.deepEqual(calls[2], { model: 'gemini-3.8-flash', effort: 'low' })
 
-  // When btwModel and defaultModel are unset, prefer Gemini 4 Hydrogen with medium effort
+  // When btwModel and defaultModel are unset, prefer Gemini Helium with medium effort
+  let heliumListed = true
   const autoSvc = new BtwService({
     cfg: () => defaultConfig(),
     catalog: () => ({
@@ -425,6 +426,7 @@ test('BtwService honors btwModel / btwEffort config and DSH_AGY_BTW_* env vars, 
         models: [
           { id: 'gemini-3.8-flash', name: 'Gemini 3.8 Flash', efforts: ['low', 'medium', 'high'] },
           { id: 'gemini-4-hydrogen', name: 'Gemini 4 Hydrogen', efforts: ['low', 'medium', 'high', 'xhigh'] },
+          ...(heliumListed ? [{ id: 'gemini-helium', name: 'Gemini Helium', efforts: ['low', 'medium', 'high', 'xhigh'] }] : []),
         ],
         updatedAt: 0,
         lastError: null,
@@ -437,7 +439,12 @@ test('BtwService honors btwModel / btwEffort config and DSH_AGY_BTW_* env vars, 
     },
   })
   await autoSvc.ask({ sessionId: 's-auto', question: 'auto model pick' })
-  assert.deepEqual(calls[3], { model: 'gemini-4-hydrogen', effort: 'medium' })
+  assert.deepEqual(calls[3], { model: 'gemini-helium', effort: 'medium' })
+
+  // ...and Hydrogen when the catalog does not list Helium.
+  heliumListed = false
+  await autoSvc.ask({ sessionId: 's-auto-hydrogen', question: 'auto model pick' })
+  assert.deepEqual(calls[4], { model: 'gemini-4-hydrogen', effort: 'medium' })
 })
 
 test('buildBtwAgySettings preserves safe keys and enforces read-only permissions even when baseSettings allows writes', () => {

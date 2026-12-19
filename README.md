@@ -89,14 +89,14 @@
 | 能力 | 说明 |
 | --- | --- |
 | 🎨 **官方专属品牌与 4 标签控制台** | `assets/icon.svg` 矢量微标自适应深浅主题；顶部 `AGY · 别名` 徽标弹窗与「设置 → 插件 → Antigravity」共用 **账号与配额 / 模型与编排 / 功能与界面 / 运行与生态** 4 标签控制台，窄屏自动切换全屏抽屉并支持触控重排 |
-| 📋 **按账号真实模型目录与编排器配置** | 同步 `agy 1.5.25`（含 `Gemini 4 Neon / Carbon / Hydrogen`、`Orchestrator` 与 `Claude Opus/Sonnet 5.5`）模型目录，提供允许清单勾选（`selectedModels`）、`poolWideCatalog` 并集路由、动态思考档自愈，以及 Orchestrator 上级 Planner / 下级 Executor 独立模型配置 |
+| 📋 **按账号真实模型目录与编排器配置** | 同步 `agy 1.5.25`（含 `Gemini Helium`、`Gemini 4 Neon / Carbon / Hydrogen`、`Orchestrator` 与 `Claude Opus/Sonnet 5.5`）模型目录，提供允许清单勾选（`selectedModels`）、`poolWideCatalog` 并集路由、动态思考档自愈，以及 Orchestrator 上级 Planner / 下级 Executor 独立模型配置 |
 | 🛡️ **4 档权限、OS 沙箱、反向 MCP 桥与提问直连** | 支持 `skip`、`auto`、`accept-edits`、`plan`（`/aplan` 单次只读守卫）与 `--sandbox`；`mcpBridge` 支持 `global/workspace/both/acp`（ACP 会话级直传）、标准 MCP 工具桥接（DSH PTC 模式下隐藏并拒绝原始 `run_code` 程序）、超长工具名自动压缩与独立 `mcpSchemaDoctor`；`askQuestionBridge` 将 CLI `ask_question` 与 MCP `ask_user_question` 直接桥接至 DSH 原生交互提问卡片。详见[桥接配置](docs/CONFIGURATION.md) |
 | ⚡ **默认持久化 `agy acp` / CLI (`-p`) 双传输** | 默认开启持久化 `agy acp` stdio JSON-RPC 会话池（主回合与 `isAux` 辅助请求均复用，支持在途非守护后台任务/子代理/Swarm 自动异步保活并在人工 steer 时立即让行，流前异常无缝回退 `cli`）；后台 `/usage` 配额刷新自动避让活跃对话回合 |
 | 🃏 **全链路工具卡片与 Generative UI** | 镜像 Terminal / Diff / Read / Search / MCP（含 `alwaysLoad` 阈值调控与直调拆解）卡片，并为 `swarm`、`run_workflow`、`schedule`、`manage_task`、子代理与 `image-generator` 提供专属卡片；工具结果会剥离 agy 状态信封、解出 MCP `CallToolResult` 载荷（含内联图片）；支持 `<agent-embed>` 严格 CSP 沙箱微件 |
 | 🧭 **Orchestrator 编排页（右栏）** | 新增「编排」页与头部入口：两个席位卡（planner / executor 及其模型、调用次数、最近上下文）、planner 的计划（Markdown 渲染）、`update_steps` 待办、子代理与后台任务、按席位着色的工具步骤流，以及本轮 token 与真实上下文窗口；支持 `showOrchestration` / `nativeSubagents` 一键显隐与禁用 |
 | 🎬 **多模态附件、内联播放与远程内置预览** | 通过 `--add-dir` / `addDirs` 安全暂存 **图片、PDF、音频、视频** 附件（非图单文件默认上限 `mediaMaxFileBytes` 20 MiB）；聊天内支持图片全屏灯箱、视频预览、**内联 `<audio>` 播放器**、Mermaid 图表、交互决策芯片与上下文压缩卡；支持 `builtInMediaPreviewOnly` 仅内置预览（远程浏览器自动强制启用） |
 | 📊 **原生上下文缓存与 1M 计量** | 无损映射 `cache_read_tokens`、思考 token 与 1M 物理上下文负载计量；超长上下文自动采用 8:2 掐头去尾并按阈值切为临时 `.md` 分页读取 |
-| 🎨 **对话内生图与命令行生图** | 注册 `agy_image` DSH 工具（`imageTool: true`）、`/agy image` 命令、`image-generator` 卡片与 `dsh-agy-image` CLI；默认 `gemini-4-hydrogen`（下架的 `gemini-3.8-flash` 只在更旧的 agy 目录里才会被选到），均衡 `medium` 思考档 |
+| 🎨 **对话内生图与命令行生图** | 注册 `agy_image` DSH 工具（`imageTool: true`）、`/agy image` 命令、`image-generator` 卡片与 `dsh-agy-image` CLI；默认 `gemini-helium`，目录中没有时回退 `gemini-4-hydrogen`（下架的 `gemini-3.8-flash` 只在更旧的 agy 目录里才会被选到），均衡 `medium` 思考档 |
 | 🗣 **`/tsl` 大白话翻译 & `/atw` 旁路提问** | `/tsl`（`tslEnabled` 可开关）每会话 1:1 绑定持久化译文卡片（支持替换原文）；`/atw`（`btwEnabled` 可开关）在输入框上方悬浮流式只读问答卡片（SSE 推送 + 多线程切换 + 只读工具步骤，不打断主回合、不污染会话历史） |
 | 🧩 **定制生态同步与对话存储清理** | 查看/开关主账号 `plugins`，清点 `mcp` / `skills` / `rules` / `agents`，并按白名单镜像同步至隔离账号池（严格排除凭据、私钥与钥匙串）；支持 `/agy conversations` 与控制台内检查、清理与压缩本地对话占用 |
 | ⚡ **全量 `/a*` 快捷斜杠命令族** | 一级命令 `/aplan`、`/agoal`、`/agrill`、`/aboost`、`/aswarm`、`/ateamwork`、`/aschedule`、`/abrowser`、`/acmd`（支持 ACP `available_commands_update` 清单查验与首行索引 0 保序直发主会话），元操作 `/acompact`、`/afork`、`/alearn`、`/atw`（均可通过 `slashCommandsEnabled` 开关） |
@@ -156,7 +156,7 @@ dsh plugin --profile web add dsh-agy-link
 
 ## 🗣 `/tsl` 大白话翻译
 
-`/tsl` 调用 Gemini 模型（默认 `gemini-4-hydrogen` · `low`，耗时约 12 秒；可在设置面板改选 `medium` / `high` 或其他 Gemini 模型）将当前会话的回复重写为通俗口语化的大白话。
+`/tsl` 调用 Gemini 模型（默认 `gemini-helium` · `low`，耗时约 12 秒；可在设置面板改选 `medium` / `high` 或其他 Gemini 模型）将当前会话的回复重写为通俗口语化的大白话。
 
 ```bash
 /tsl                       # 翻译上一轮已完成的回复
@@ -178,7 +178,7 @@ dsh plugin --profile web add dsh-agy-link
 
 ## 🎨 生图（`agy_image` + `/agy image` + `dsh-agy-image`）
 
-插件把 `agy` 内置生图（`generate_image` / `image-generator`）接入三条统一入口，全部底层复用同一个 `ImageService` 与真实 `AgyAdapter`（`purpose: 'image'`），共享号池调度、配额/地区失败自动换号、代理与 `--effort` 自愈重试。未显式配置时自动选用 `gemini-4-hydrogen`（仅在更旧的 agy 目录里没有它时才退回已下架的 `gemini-3.8-flash`），默认思考档为均衡的 `medium`。
+插件把 `agy` 内置生图（`generate_image` / `image-generator`）接入三条统一入口，全部底层复用同一个 `ImageService` 与真实 `AgyAdapter`（`purpose: 'image'`），共享号池调度、配额/地区失败自动换号、代理与 `--effort` 自愈重试。未显式配置时自动选用 `gemini-helium`，目录中没有时用 `gemini-4-hydrogen`（仅在更旧的 agy 目录里两者都没有时才退回已下架的 `gemini-3.8-flash`），默认思考档为均衡的 `medium`。
 
 1. **对话内工具 `agy_image`**：默认开启（`imageTool: true`），任意 DSH 模型（包括非 Antigravity 模型）均可在对话中直接调用 Antigravity 生图或改图。
 2. **斜杠命令 `/agy image`（别名 `/agy img`）**：在聊天框内快速生成或编辑图片，结果直接渲染为内联 Markdown 图片与元信息；模型执行过程中调用的 `image-generator` 子代理也会渲染为带缩略图与灯箱的预览卡片。

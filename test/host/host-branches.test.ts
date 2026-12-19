@@ -436,6 +436,26 @@ test('account-selection: cross-family fallback picks anthropic when google is ex
   assert.deepEqual(synced.at(-1), ['s1', 'claude-sonnet-5-5', undefined])
 })
 
+test('account-selection: cross-family fallback to Gemini prefers Helium and uses Hydrogen where no account offers it', async () => {
+  const fb = account('acc_gemini')
+  for (const heliumOffered of [true, false]) {
+    const { pool } = selPool({ accounts: [fb] })
+    const select = (f: string, model?: string) =>
+      f === 'google' && (model !== 'gemini-helium' || heliumOffered) ? fb : null
+    ;(pool as unknown as { selectAccount: typeof select }).selectAccount = select
+    const { deps } = selectionDeps(pool)
+    const out = await selectSessionAccount({
+      deps,
+      cfg: cfgSelect({ autoFallbackModel: true }),
+      model: 'claude-sonnet-5-5',
+      isAux: false,
+      sessionKey: 's1',
+    })
+    assert.equal(out.account?.id, 'acc_gemini')
+    assert.equal(out.activeModel, heliumOffered ? 'gemini-helium' : 'gemini-4-hydrogen')
+  }
+})
+
 test('account-selection: a short reset is waited out, then the account is re-picked', async () => {
   const a = account('acc_late')
   let n = 0

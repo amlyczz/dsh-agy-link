@@ -316,7 +316,7 @@ test('service retries once without --effort when the model refuses the flag', as
   assert.equal(res.attempts, 1, 'the flag fallback is free, not a retry budget')
 })
 
-test('resolveImageTarget defaults to medium effort, prefers discovered Hydrogen in auto mode, and falls back cleanly', () => {
+test('resolveImageTarget defaults to medium effort, prefers discovered Helium, then Hydrogen, in auto mode, and falls back cleanly', () => {
   const base = defaultConfig()
   assert.equal(base.imageEffort, 'medium')
 
@@ -329,13 +329,18 @@ test('resolveImageTarget defaults to medium effort, prefers discovered Hydrogen 
     effort: 'medium',
   })
 
-  // Falls back to Hydrogen whenever the catalog cannot be read or has not
-  // discovered it; Flash survives only for a discovered catalog that predates
-  // the 2026-11-30 retirement.
-  assert.deepEqual(resolveImageTarget(base), { model: 'gemini-4-hydrogen', effort: 'medium' })
+  assert.deepEqual(
+    resolveImageTarget(base, undefined, { source: 'discovered', models: [{ id: 'gemini-4-hydrogen' }, { id: 'gemini-helium' }] }),
+    { model: 'gemini-helium', effort: 'medium' },
+  )
+
+  // Helium whenever the catalog cannot be read or has not been discovered;
+  // Flash survives only for a discovered catalog that predates the 2026-11-30
+  // retirement.
+  assert.deepEqual(resolveImageTarget(base), { model: 'gemini-helium', effort: 'medium' })
   assert.deepEqual(
     resolveImageTarget(base, undefined, { source: 'fallback', models: [{ id: 'gemini-4-hydrogen' }] }),
-    { model: 'gemini-4-hydrogen', effort: 'medium' },
+    { model: 'gemini-helium', effort: 'medium' },
   )
   assert.deepEqual(
     resolveImageTarget(base, undefined, { source: 'discovered', models: [{ id: 'gemini-3.8-flash' }] }),

@@ -34,7 +34,7 @@ Resolution order (highest first): `DSH_AGY_*` environment variable → runtime o
 | `poolWideCatalog` | `DSH_AGY_POOL_WIDE_CATALOG` | `false` | Show the union of models supported by **all** enabled accounts in the picker instead of only the active account's models; `selectAccount(family, model)` then routes automatically to an account that can serve the chosen model (issue #107) |
 | `hiddenModels` | `DSH_AGY_HIDDEN_MODELS` | `[]` | Slugs hidden from the model picker (comma separated). Applied **after** `selectedModels`, so it always wins |
 | `selectedModels` | `DSH_AGY_SELECTED_MODELS` | `[]` | Allow-list: only these slugs appear in the model picker (comma separated). Empty means "no restriction" — every model shows. Written by the tick-list in the settings page; a deselected model still resolves for sessions already using it (issue #131) |
-| `fallbackModels` | `—` | agy 1.5.20 lineup: Gemini 4 Neon, Gemini 4 Carbon, Gemini 4 Hydrogen, Orchestrator (Neon/Carbon/Argon), Claude Opus 5.5, Claude Sonnet 5.5 | Catalog shown before `agy models` succeeds (signed out or offline); mirrors `agy models` exactly, no retired entries |
+| `fallbackModels` | `—` | agy lineup: Gemini 4 Neon, Gemini 4 Carbon, Gemini Helium, Gemini 4 Hydrogen, Orchestrator (Neon/Carbon/Argon), Claude Opus 5.5, Claude Sonnet 5.5 | Catalog shown before `agy models` succeeds (signed out or offline); mirrors `agy models` exactly, no retired entries |
 | `autoFallbackModel` | `DSH_AGY_AUTO_FALLBACK_MODEL` | `false` | Retry on a fallback model when the selected one cannot run |
 | `modelsCacheTtlMs` | `—` | `300000` | Model catalog cache lifetime |
 
@@ -147,7 +147,7 @@ In non-interactive `plan` or `accept-edits` mode, directory or file reads outsid
 | `poolResetWaitMs` | `—` | `900000` | Upper bound on waiting for a temporarily drained pool's next quota/cooldown reset before picking an account again. The wait is abortable (Stop) and streamed into the session; a reset further away still fails the call with the real state and earliest-reset time. `0` restores the old fail-fast behavior. Auxiliary calls (title / compaction / translation) never wait |
 | `quotaViaCli` | `DSH_AGY_QUOTA_VIA_CLI` | `true` | Prefer the agy CLI path for quota queries. The CLI is only spawned once the account's access token has at least two minutes of life left (refreshed up front when it does not); otherwise that round falls back to the REST quota endpoint |
 | `autoWarmup` | `DSH_AGY_AUTO_WARMUP` | `false` | Opt-in weekly-quota warmup for the `agy` CLI OAuth account pool (invokes `agy --mode plan -p hi`; does not require Gemini Desktop App) |
-| `warmupModels` | `DSH_AGY_WARMUP_MODELS` | `gemini-4-hydrogen,claude-sonnet-5-5` | Models used for warmup probes. A persisted `gemini-3.8-flash` is rewritten to `gemini-4-hydrogen` (retired 2026-11-30) |
+| `warmupModels` | `DSH_AGY_WARMUP_MODELS` | `gemini-helium,claude-sonnet-5-5` | Models used for warmup probes; an account that lists no Helium is probed with `gemini-4-hydrogen`. A persisted `gemini-3.8-flash` is rewritten to `gemini-4-hydrogen` (retired 2026-11-30) |
 | `warmupWindows` | `DSH_AGY_WARMUP_WINDOWS` | `'weekly'` | Target bucket windows for warmup (`weekly`, `5h`, `both`) |
 | `warmupDailyTime` | `DSH_AGY_WARMUP_DAILY_TIME` | `''` | Optional daily warmup time (`HH:MM`) |
 | `warmupTimezone` | `DSH_AGY_WARMUP_TIMEZONE` | `''` | IANA timezone for scheduled daily warmup |
@@ -160,7 +160,7 @@ In non-interactive `plan` or `accept-edits` mode, directory or file reads outsid
 | Key | Environment | Default | Description |
 | --- | --- | --- | --- |
 | `autoTranslate` | `DSH_AGY_AUTO_TRANSLATE` | `false` | Translate every completed turn |
-| `translateModel` | `DSH_AGY_TRANSLATE_MODEL` | `gemini-4-hydrogen` | Translate model, with catalog fallback. A persisted `gemini-3.8-flash` is rewritten to `gemini-4-hydrogen` (retired 2026-11-30) |
+| `translateModel` | `DSH_AGY_TRANSLATE_MODEL` | `gemini-helium` | Translate model, with catalog fallback (`gemini-4-hydrogen` next). A persisted `gemini-3.8-flash` is rewritten to `gemini-4-hydrogen` (retired 2026-11-30) |
 | `translateEffort` | `DSH_AGY_TRANSLATE_EFFORT` | `low` | Reasoning effort for the translate model (`low` faster, `medium` / `high` more rigorous) |
 | `translateTargetLanguage` | `DSH_AGY_TRANSLATE_LANG` | `中文（简体）` | Target language wording in the prompt |
 | `translateDisplay` | `DSH_AGY_TRANSLATE_DISPLAY` | `'card'` | Translation presentation mode (`card` below reply or `replace`) |
@@ -180,7 +180,7 @@ In non-interactive `plan` or `accept-edits` mode, directory or file reads outsid
 | Key | Environment | Default | Description |
 | --- | --- | --- | --- |
 | `imageTool` | `DSH_AGY_IMAGE_TOOL` | `true` | Register the `agy_image` DSH tool so any DSH model can generate or edit images via Antigravity |
-| `imageModel` | `DSH_AGY_IMAGE_MODEL` | (empty) | Chat model that drives the `generate_image` / `image-generator` call; empty → `defaultModel` → `gemini-4-hydrogen` (`gemini-3.8-flash` only for a discovered catalog that predates the 2026-11-30 retirement) |
+| `imageModel` | `DSH_AGY_IMAGE_MODEL` | (empty) | Chat model that drives the `generate_image` / `image-generator` call; empty → `defaultModel` → `gemini-helium` → `gemini-4-hydrogen` (`gemini-3.8-flash` only for a discovered catalog that predates the 2026-11-30 retirement) |
 | `imageEffort` | `DSH_AGY_IMAGE_EFFORT` | `medium` | Reasoning effort for prompt planning and visual self-review (balanced quality and latency) |
 | `imageTimeoutMs` | `DSH_AGY_IMAGE_TIMEOUT_MS` | `240000` | Wall-clock cap for one image generation |
 | `imageMaxBytes` | `DSH_AGY_IMAGE_MAX_BYTES` | `20971520` | Largest artifact the plugin accepts (20 MiB) |
@@ -208,7 +208,7 @@ normal turn uses. `--json` returns the validated artifact (`path`, `mime`,
 | Key | Environment | Default | Description |
 | --- | --- | --- | --- |
 | `btwEnabled` | `DSH_AGY_BTW_ENABLED` | `true` | Register the `/atw` (and legacy `/agy-btw`) side-question command (restart required) |
-| `btwModel` | `DSH_AGY_BTW_MODEL` | (empty) | Antigravity model for `/atw` read-only side questions; empty → `defaultModel` → Gemini 4 Hydrogen → Gemini Flash |
+| `btwModel` | `DSH_AGY_BTW_MODEL` | (empty) | Antigravity model for `/atw` read-only side questions; empty → `defaultModel` → Gemini Helium → Gemini 4 Hydrogen → Gemini Flash |
 | `btwEffort` | `DSH_AGY_BTW_EFFORT` | `medium` | Reasoning effort for `/atw` (`medium` balanced, `low` faster, `high` deeper) |
 
 Both are editable in **Settings → Antigravity** (in the `/atw Side Questions` card).

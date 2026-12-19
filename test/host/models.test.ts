@@ -57,8 +57,8 @@ test('parseModelsOutput handles dotted current-gen slugs', () => {
   assert.deepEqual(base?.efforts, ['medium'])
 })
 
-// Verbatim `agy models` union mirrored in DEFAULT_FALLBACK_MODELS (agy 1.5.20).
-const AGY_1520_MODELS = [
+// Verbatim `agy models` union mirrored in DEFAULT_FALLBACK_MODELS (agy 1.5.20, plus Helium from 1.5.25).
+const AGY_LINEUP_MODELS = [
   'gemini-4-neon-high\tGemini 4 Neon (High)',
   'gemini-4-neon-xhigh\tGemini 4 Neon (XHigh)',
   'gemini-4-neon-medium\tGemini 4 Neon (Medium)',
@@ -66,10 +66,8 @@ const AGY_1520_MODELS = [
   'gemini-4-carbon-medium\tGemini 4 Carbon (Medium)',
   'gemini-4-carbon-high\tGemini 4 Carbon (High)',
   'gemini-4-carbon-low\tGemini 4 Carbon (Low)',
-  'gemini-4-hydrogen-high\tGemini 4 Hydrogen (High)',
-  'gemini-4-hydrogen-xhigh\tGemini 4 Hydrogen (XHigh)',
-  'gemini-4-hydrogen-medium\tGemini 4 Hydrogen (Medium)',
-  'gemini-4-hydrogen-low\tGemini 4 Hydrogen (Low)',
+  ...['High', 'XHigh', 'Medium', 'Low'].map((e) => `gemini-helium-${e.toLowerCase()}\tGemini Helium (${e})`),
+  ...['High', 'XHigh', 'Medium', 'Low'].map((e) => `gemini-4-hydrogen-${e.toLowerCase()}\tGemini 4 Hydrogen (${e})`),
   'gemini-pro-orchestrator-neon\tOrchestrator (Neon)',
   'gemini-pro-orchestrator\tOrchestrator (Carbon)',
   'gemini-pro-orchestrator-argon\tOrchestrator (Argon)',
@@ -81,13 +79,14 @@ const AGY_1520_MODELS = [
   'claude-sonnet-5-5-high\tClaude Sonnet 5.5 (High)',
 ].join('\n')
 
-test('REGRESSION: the DSH catalog is agy 1.5.20 folded — no effort leaks in as a model', () => {
-  const folded = foldEfforts(parseModelsOutput(AGY_1520_MODELS))
+test('REGRESSION: the DSH catalog is the agy lineup folded — no effort leaks in as a model', () => {
+  const folded = foldEfforts(parseModelsOutput(AGY_LINEUP_MODELS))
   assert.deepEqual(
     folded.map((m) => [m.id, m.efforts]),
     [
       ['gemini-4-neon', ['low', 'medium', 'high', 'xhigh']],
       ['gemini-4-carbon', ['low', 'medium', 'high']],
+      ['gemini-helium', ['low', 'medium', 'high', 'xhigh']],
       ['gemini-4-hydrogen', ['low', 'medium', 'high', 'xhigh']],
       ['gemini-pro-orchestrator-neon', null],
       ['gemini-pro-orchestrator', null],
@@ -114,18 +113,19 @@ test('foldEfforts leaves a verbatim non-family id with an effort-like suffix unt
 test('the offline fallback lineup is the same set the live discovery produces', () => {
   // A fallback that disagrees with discovery is a bug the user only sees when
   // signed out — keep them byte-identical in id and effort set.
-  const discovered = foldEfforts(parseModelsOutput(AGY_1520_MODELS)).map((m) => [m.id, m.efforts])
+  const discovered = foldEfforts(parseModelsOutput(AGY_LINEUP_MODELS)).map((m) => [m.id, m.efforts])
   const fallback = buildFallbackCatalog(DEFAULT_FALLBACK_MODELS).map((m) => [m.id, m.efforts])
   assert.deepEqual(fallback, discovered)
 })
 
-test('fallback catalog mirrors agy 1.5.20 exactly — nothing retired lingers', () => {
+test('fallback catalog mirrors the agy lineup exactly — nothing retired lingers', () => {
   const cat = buildFallbackCatalog(DEFAULT_FALLBACK_MODELS)
   const ids = cat.map((e) => e.id)
-  // Ground truth: `agy models` lineup mirrored through 1.5.20.
+  // Ground truth: `agy models` lineup mirrored through 1.5.20, plus Helium from 1.5.25.
   assert.deepEqual(ids, [
     'gemini-4-neon',
     'gemini-4-carbon',
+    'gemini-helium',
     'gemini-4-hydrogen',
     'gemini-pro-orchestrator-neon',
     'gemini-pro-orchestrator',

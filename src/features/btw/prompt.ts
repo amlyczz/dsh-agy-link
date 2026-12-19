@@ -2,7 +2,7 @@
 // formatting helpers for `/atw` side questions (split out of service.ts to stay
 // well below the per-file size budget).
 import type { BtwToolStep } from '../../common/btw-types.ts'
-import { isGeminiFamilyModel, PREFERRED_GEMINI_FLASH, PREFERRED_GEMINI_HYDROGEN } from '../../common/model-lineup.ts'
+import { isGeminiFamilyModel, pickPreferredGemini, PREFERRED_GEMINI_FLASH, PREFERRED_GEMINI_HELIUM } from '../../common/model-lineup.ts'
 import type { AgyEvent, PluginConfig } from '../../common/types.ts'
 
 export interface BtwContextSnapshot {
@@ -143,13 +143,14 @@ export function resolveSideModel(
   if (cfgModel !== '') return cfgModel
   const cat = deps.catalog()?.get()
   if (cat?.source === 'discovered' && cat.models.length > 0) {
-    if (cat.models.some((m) => m.id === PREFERRED_GEMINI_HYDROGEN)) return PREFERRED_GEMINI_HYDROGEN
+    const preferred = pickPreferredGemini(cat.models)
+    if (preferred !== undefined) return preferred
     if (cat.models.some((m) => m.id === PREFERRED_GEMINI_FLASH)) return PREFERRED_GEMINI_FLASH
     const gemini = cat.models.find((m) => isGeminiFamilyModel(m.id))
     if (gemini) return gemini.id
     return cat.models[0]!.id
   }
-  return PREFERRED_GEMINI_HYDROGEN
+  return PREFERRED_GEMINI_HELIUM
 }
 
 export function buildInitialPrompt(question: string, ctx: BtwContextSnapshot): string {

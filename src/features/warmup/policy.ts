@@ -7,7 +7,7 @@ import { isValidationRequiredText } from '../../common/upstream-refusal.ts'
 import { argonSharesGoogleGroup, modelFamilyOf, modelMatches, type FamilyQuotaInfo, type ManagedAccount, type ModelFamily } from '../../common/pool-types.ts'
 import { looksLikeTosViolation, type WarmupWindowMode } from '../../common/types.ts'
 import { isFamilyCooling } from '../../common/quota-bench.ts'
-import { PREFERRED_CLAUDE, PREFERRED_GEMINI_HYDROGEN, PREFERRED_OPENAI } from '../../common/model-lineup.ts'
+import { PREFERRED_CLAUDE, PREFERRED_GEMINI_HELIUM, PREFERRED_GEMINI_HYDROGEN, PREFERRED_OPENAI } from '../../common/model-lineup.ts'
 import { EFFORT_SUFFIXES } from '../../common/reasoning.ts'
 import { quotaDescriptionOmitsFamily } from '../../domain/quota/buckets.ts'
 
@@ -82,6 +82,15 @@ export function isWarmupFamilyActive(
   return true
 }
 
+/** Base slug of the live default Gemini model in `ids`: Helium first, then Hydrogen. */
+function liveGeminiDefault(ids: readonly string[]): string | undefined {
+  for (const name of ['helium', 'hydrogen']) {
+    const live = ids.find((id) => id.toLowerCase().includes(name))
+    if (live) return toCliWarmupModel(live.replace(/-(?:low|medium|high|xhigh|max)$/i, ''))
+  }
+  return undefined
+}
+
 /** Select target CLI model for a given family honoring user monitored_models and live account models. */
 export function pickWarmupModelForFamily(
   family: ModelFamily,
@@ -141,18 +150,22 @@ export function pickWarmupModelForFamily(
       return !normalized.toLowerCase().includes('argon') && catalogFamilyModels.some((c) => modelMatches(normalized, c))
     })
     if (preferred) return toCliWarmupModel(preferred)
-    const liveHydrogen = catalogFamilyModels.find((id) => id.toLowerCase().includes('hydrogen'))
-    if (liveHydrogen) return toCliWarmupModel(liveHydrogen.replace(/-(?:low|medium|high|xhigh|max)$/i, ''))
+    const liveDefault = liveGeminiDefault(catalogFamilyModels)
+    if (liveDefault) return liveDefault
     const nonOrchestrator = catalogFamilyModels.find((id) => !id.toLowerCase().includes('orchestrator'))
     return toCliWarmupModel((nonOrchestrator ?? catalogFamilyModels[0]!).replace(/-(?:low|medium|high|xhigh|max)$/i, ''))
   }
   const found = monitoredModels.find((m) => m.toLowerCase().includes('gemini') && !m.toLowerCase().includes('argon'))
-  if (found) return toCliWarmupModel(found)
   const googleModels = account?.quotas?.google?.models?.map((m) => m.modelId).filter((id) => !isWarmupNoiseModel(id) && !id.toLowerCase().includes('argon')) ?? []
-  const liveHydrogen = googleModels.find((id) => id.toLowerCase().includes('hydrogen'))
-  if (liveHydrogen) return toCliWarmupModel(liveHydrogen.replace(/-(?:low|medium|high|xhigh|max)$/i, ''))
+  const liveDefault = liveGeminiDefault(googleModels)
+  // Helium is the configured default, so an account whose quota rows list only
+  // Hydrogen must not be probed with it: the failure would park the family.
+  if (found && !(modelMatches(found, PREFERRED_GEMINI_HELIUM) && liveDefault === PREFERRED_GEMINI_HYDROGEN)) {
+    return toCliWarmupModel(found)
+  }
+  if (liveDefault) return liveDefault
   if (googleModels.length > 0) return toCliWarmupModel(googleModels[0]!.replace(/-(?:low|medium|high|xhigh|max)$/i, ''))
-  return toCliWarmupModel(PREFERRED_GEMINI_HYDROGEN)
+  return toCliWarmupModel(PREFERRED_GEMINI_HELIUM)
 }
 
 export interface WarmupResult {
@@ -332,7 +345,7 @@ export function planWarmupTargets(params: {
   if (configuredModels !== undefined && configuredModels.length === 0) {
     return { kind: 'skip', model: 'none', reason: 'No warmup models configured' }
   }
-  const monitored = configuredModels ?? [PREFERRED_GEMINI_HYDROGEN, PREFERRED_CLAUDE]
+  const monitored = configuredModels ?? [PREFERRED_GEMINI_HELIUM, PREFERRED_CLAUDE]
   const quotas = account.quotas ?? {}
   const families = Object.keys(quotas) as ModelFamily[]
   const targets: WarmupTarget[] = []

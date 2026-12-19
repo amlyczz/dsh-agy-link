@@ -218,7 +218,7 @@ export function isStaleAccountCatalog(
   const desc = acc.quotas?.google?.description
   return (
     typeof desc === 'string' &&
-    /gemini\s*4|hydrogen/i.test(desc) &&
+    /gemini\s*4|hydrogen|helium/i.test(desc) &&
     !/(?:neon|carbon|argon|orchestrator)/i.test(desc) &&
     acc.quotas?.anthropic === undefined
   )
