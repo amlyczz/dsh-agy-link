@@ -1,5 +1,16 @@
 # Changelog
 
+## 0.6.184 (2026-12-20)
+
+### English
+
+- **Fix(bridge): resolve dynamically loaded MCP tools by their original DSH name when AGY calls the pre-compression name (issue #399).** The stdio bridge now falls back from the advertised `name` to `_dshName` when resolving `tools/call`, so `load_tools` catalogs that still return the original long names (e.g. Notion `notion-create-file-upload`) work after dynamic loading while the 64-character advertised alias remains in place. Unloaded/revoked tools are still rejected by the host's step/scope/allowlist checks.
+
+### 中文
+
+- **修复(bridge)：当 AGY 使用压缩前名称调用动态加载的 MCP 工具时，按原始 DSH 名称解析（issue #399）。** stdio bridge 的 `tools/call` 解析现在从对外公布的 `name` 回退匹配 `_dshName`，因此 `load_tools` 返回原始长名称（如 Notion `notion-create-file-upload`）时可在动态加载后正常调用，同时仍保持 64 字符的对外别名；未加载/已撤销工具仍会经过宿主 step/scope/allowlist 准入检查并被拒绝。
+
+<<<<<<< HEAD
 ## 0.6.183 (2026-12-20)
 
 ### English
@@ -23,6 +34,7 @@
   - 将 Gemini App 桌面端通道纳入**实验性功能**开关（默认关闭，关闭期间隐藏卡片/添加入口且不触发宿主探测），包含 Windows 隔离后台桌面（`DshGeminiBg`）、原生 UIA 对话/思考/用量集成、`--user-data-dir` 多实例隔离、跨 OAuth / Gemini Key / Gemini App 的统一 `credentialOrder` 拖动排序，以及基于 `hiddenModels` 优先的目录可见性持久化。
   - 更新 Orchestrator 规划（Planner）/ 执行（Executor）设置项，在「默认」选项直接展示 `agy 1.6.1` 具体默认模型与思考档位，并在默认态直接调整档位时自动落盘默认模型 ID。
   - 修复 Linux CI 下跨平台 Gemini App 服务/契约测试（注入 `platform` 并按 `detectedDriverKind` 注册驱动），以及 Windows 下 `agy-bin-cache-heal.test.ts` 的 `LOCALAPPDATA` 隔离与临时目录清理。
+
 
 ## 0.6.182 (2026-12-19)
 
