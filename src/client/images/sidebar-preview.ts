@@ -2,22 +2,19 @@
 //
 // Registers three `DocumentPreviewDefinition` entries (`loading: 'renderer'`)
 // with DSH's `documentPreviews` service plus their matching keyed
-// `sidebar.right.tab.document` React slot renderers. This lets users click any
-// video, audio, or TIFF/HEIC file in DSH's native File Explorer or in chat
-// links and preview it directly inside DSH's right sidebar (both locally and
-// over Cloudflare Tunnel) without spawning any host OS application.
+// `sidebar.right.tab.document` React slot renderers. DSH's own PreviewFrame
+// owns the 38px header bar (path, reload, OpenPathAction with "Show file location"),
+// so these bodies render only the media stage and wire native `useContextMenu`.
 import { NS } from '../locales.ts';
 import { h, useEffect, useState } from '../react.ts';
 import { translateOr } from '../i18n-bridge.ts';
 import {
   buildMediaUrl,
   isRemoteUrl,
-  openInSystem,
   probeMediaError,
-  shouldUseBuiltInMediaOnly,
   triggerBrowserDownload,
 } from './media.ts';
-import { openLightbox, showToast } from './lightbox.ts';
+import { readClientService, resolveSessionDirectory } from './native-bridge.ts';
 import { injectStyles } from './styles.ts';
 
 export const SIDEBAR_VIDEO_ID = 'dsh-agy-link/video';
@@ -32,11 +29,11 @@ export const SIDEBAR_AUDIO_EXTENSIONS = [
   '.mp3', '.wav', '.ogg', '.m4a', '.aac', '.flac', '.opus',
 ] as const;
 
-// Standard web images (.png/.jpg/.webp/.gif/.svg/.bmp/.ico/.avif) keep DSH's
-// built-in image previewer; we extend the sidebar with formats that require
-// host-side compatibility conversion.
+// Standard web images (.png/.jpg/.webp/.gif/.svg/.bmp/.ico) keep DSH's built-in
+// image previewer; we extend the sidebar with formats requiring host compat or
+// missing from DSH's built-in image list (including .avif).
 export const SIDEBAR_IMAGE_COMPAT_EXTENSIONS = [
-  '.tif', '.tiff', '.heic', '.heif',
+  '.tif', '.tiff', '.heic', '.heif', '.avif',
 ] as const;
 
 export interface SidebarDocumentContentLike {
@@ -53,6 +50,7 @@ export interface SidebarDocumentSlotProps {
   content?: SidebarDocumentContentLike;
   absolutePath?: string;
   sessionId?: string;
+  useContextMenu?: () => { getTriggerProps?: (target: unknown) => Record<string, unknown> };
 }
 
 interface DocumentPreviewsServiceLike {
@@ -70,23 +68,6 @@ interface SidebarPreviewContextLike {
   [key: string]: unknown;
 }
 
-function readService<T>(ctx: unknown, name: string): T | undefined {
-  const c = ctx as SidebarPreviewContextLike | null | undefined;
-  if (!c) return undefined;
-  try {
-    const fromGet = c.get?.(name);
-    if (fromGet !== undefined && fromGet !== null) return fromGet as T;
-  } catch {
-    // service absent in this composition
-  }
-  try {
-    const direct = c[name];
-    return direct === undefined || direct === null ? undefined : (direct as T);
-  } catch {
-    return undefined;
-  }
-}
-
 function safeDecode(segment: string): string {
   try {
     return decodeURIComponent(segment);
@@ -95,14 +76,9 @@ function safeDecode(segment: string): string {
   }
 }
 
-function sessionCwd(ctx: unknown, sessionId: string): string {
-  if (!sessionId) return '';
-  const sessions = readService<{ list?: { getSnapshot?: () => { byId?: Record<string, { cwd?: unknown }> } } }>(
-    ctx,
-    'sessions',
-  );
-  const cwd = sessions?.list?.getSnapshot?.()?.byId?.[sessionId]?.cwd;
-  return typeof cwd === 'string' ? cwd.replace(/\\/g, '/').replace(/\/+$/, '') : '';
+export function extractSessionIdFromAddress(resourceAddress: string): string {
+  const match = /^dsh-resource:\/\/file\/session\/([^/]+)\//i.exec((resourceAddress || '').trim());
+  return match ? safeDecode(match[1] ?? '') : '';
 }
 
 /**
@@ -130,7 +106,7 @@ export function resolveSidebarResourcePath(
     if (/^[A-Za-z]:\//.test(decodedRel) || decodedRel.startsWith('/') || decodedRel.startsWith('//')) {
       return decodedRel;
     }
-    const cwd = sessionCwd(ctx, sid);
+    const cwd = resolveSessionDirectory(ctx, sid);
     if (cwd) {
       return `${cwd}/${decodedRel.replace(/^\/+/, '')}`;
     }
@@ -149,6 +125,126 @@ type SidebarMediaKind = 'video' | 'audio' | 'image';
 function withCacheBust(url: string, nonce: number): string {
   if (nonce <= 0) return url;
   return `${url}${url.includes('?') ? '&' : '?'}_r=${nonce}`;
+}
+
+function resolveContextTriggerProps(
+  props: SidebarDocumentSlotProps,
+  kind: SidebarMediaKind,
+  resourceAddress: string,
+  filePath: string,
+  fileName: string,
+  mediaSrc: string,
+): Record<string, unknown> {
+  const menuApi = typeof props.useContextMenu === 'function' ? props.useContextMenu() : undefined;
+  if (typeof menuApi?.getTriggerProps !== 'function') return {};
+  const sessionId = props.sessionId || extractSessionIdFromAddress(resourceAddress);
+  if (!sessionId || !filePath) return {};
+  const target = kind === 'image'
+    ? { kind: 'image', value: { sessionId, path: filePath, url: mediaSrc, name: fileName } }
+    : { kind: 'file', value: { sessionId, path: filePath } };
+  const result = menuApi.getTriggerProps(target);
+  return result && typeof result === 'object' ? result : {};
+}
+
+function renderSidebarMediaError(opts: {
+  filePath: string;
+  fileName: string;
+  errorMsg: string;
+  onReload: () => void;
+}): unknown {
+  return h(
+    'div',
+    { className: 'agy-sidebar-media-error', role: 'alert' },
+    h(
+      'svg',
+      {
+        className: 'agy-sidebar-media-error-icon',
+        width: 32,
+        height: 32,
+        viewBox: '0 0 24 24',
+        fill: 'none',
+        stroke: 'currentColor',
+        strokeWidth: 1.5,
+        strokeLinecap: 'round',
+        strokeLinejoin: 'round',
+        'aria-hidden': 'true',
+      },
+      h('circle', { cx: 12, cy: 12, r: 9 }),
+      h('line', { x1: 12, y1: 8, x2: 12, y2: 12 }),
+      h('line', { x1: 12, y1: 16, x2: 12.01, y2: 16 }),
+    ),
+    h('p', { className: 'agy-sidebar-media-error-title' }, translateOr('lightbox.unavailableTitle', 'Preview unavailable')),
+    h('p', { className: 'agy-sidebar-media-error-detail' }, opts.errorMsg),
+    h(
+      'div',
+      { className: 'agy-sidebar-media-error-actions' },
+      h(
+        'button',
+        { type: 'button', className: 'agy-sidebar-media-retry', 'data-agy-action': 'retry', onClick: opts.onReload },
+        translateOr('sidebarMedia.retry', 'Reload'),
+      ),
+      opts.filePath
+        ? h(
+            'button',
+            {
+              type: 'button',
+              className: 'agy-sidebar-media-retry',
+              'data-agy-action': 'download',
+              onClick: () => triggerBrowserDownload(opts.filePath, opts.fileName),
+            },
+            translateOr('sidebarMedia.download', 'Download'),
+          )
+        : null,
+    ),
+  );
+}
+
+function renderSidebarMediaElement(opts: {
+  kind: SidebarMediaKind;
+  fileName: string;
+  mediaSrc: string;
+  contextProps: Record<string, unknown>;
+  onLoaded: () => void;
+  onVideoError: () => void;
+  onFailure: (url: string) => void;
+}): unknown {
+  if (opts.kind === 'video') {
+    return h('video', {
+      ...opts.contextProps,
+      className: 'agy-sidebar-media-video',
+      src: opts.mediaSrc,
+      controls: true,
+      playsInline: true,
+      preload: 'metadata',
+      onLoadedMetadata: opts.onLoaded,
+      onLoadedData: opts.onLoaded,
+      onError: opts.onVideoError,
+    });
+  }
+  if (opts.kind === 'audio') {
+    return h(
+      'div',
+      { ...opts.contextProps, className: 'agy-sidebar-media-audio-box' },
+      h('div', { className: 'agy-sidebar-media-audio-name', title: opts.fileName }, opts.fileName),
+      h('audio', {
+        className: 'agy-sidebar-media-audio',
+        src: opts.mediaSrc,
+        controls: true,
+        preload: 'metadata',
+        onLoadedMetadata: opts.onLoaded,
+        onCanPlay: opts.onLoaded,
+        onError: () => opts.onFailure(opts.mediaSrc),
+      }),
+    );
+  }
+  return h('img', {
+    ...opts.contextProps,
+    className: 'agy-sidebar-media-img',
+    src: opts.mediaSrc,
+    alt: opts.fileName,
+    onLoad: opts.onLoaded,
+    onError: () => opts.onFailure(opts.mediaSrc),
+  });
 }
 
 function createSidebarMediaRenderer(
@@ -192,6 +288,8 @@ function createSidebarMediaRenderer(
         )
       : '';
 
+    const contextProps = resolveContextTriggerProps(props, kind, resourceAddress, filePath, fileName, mediaSrc);
+
     const handleLoaded = (): void => {
       setLoading(false);
       setTranscoding(false);
@@ -234,160 +332,34 @@ function createSidebarMediaRenderer(
       content?.reload?.();
     };
 
-    const handleCopyPath = (): void => {
-      if (!filePath || typeof navigator === 'undefined' || !navigator.clipboard?.writeText) return;
-      void navigator.clipboard.writeText(filePath).then(() => {
-        showToast(translateOr('lightbox.pathCopied', 'File path copied to the clipboard'));
-      }).catch(() => {});
-    };
-
-    const handleOpenInApp = (): void => {
-      if (!filePath) return;
-      void openInSystem(filePath, false).then((res) => {
-        showToast(
-          res.ok
-            ? translateOr('lightbox.openedInApp', 'Opened in the system app')
-            : translateOr('lightbox.openFailed', 'Could not open: {error}', {
-                error: res.error || translateOr('lightbox.unknownError', 'unknown error'),
-              }),
-        );
-      });
-    };
-
-    const builtInOnly = shouldUseBuiltInMediaOnly();
-    const toolbarChildren: unknown[] = [
-      h('span', { className: 'agy-sidebar-media-name', title: filePath }, fileName),
-      h(
-        'div',
-        { className: 'agy-sidebar-media-actions' },
-        kind !== 'audio' && filePath
-          ? h(
-              'button',
-              {
-                type: 'button',
-                className: 'agy-sidebar-media-btn',
-                'data-agy-action': 'fullscreen',
-                onClick: () => openLightbox(mediaSrc, fileName, filePath),
-              },
-              translateOr('sidebarMedia.fullscreen', 'Fullscreen'),
-            )
-          : null,
-        filePath
-          ? h(
-              'button',
-              {
-                type: 'button',
-                className: 'agy-sidebar-media-btn',
-                'data-agy-action': 'download',
-                onClick: () => triggerBrowserDownload(filePath, fileName),
-              },
-              translateOr('sidebarMedia.download', 'Download'),
-            )
-          : null,
-        filePath
-          ? h(
-              'button',
-              {
-                type: 'button',
-                className: 'agy-sidebar-media-btn',
-                'data-agy-action': 'copy-path',
-                onClick: handleCopyPath,
-              },
-              translateOr('sidebarMedia.copyPath', 'Copy path'),
-            )
-          : null,
-        filePath && !builtInOnly
-          ? h(
-              'button',
-              {
-                type: 'button',
-                className: 'agy-sidebar-media-btn',
-                'data-agy-action': 'open',
-                onClick: handleOpenInApp,
-              },
-              translateOr('sidebarMedia.openInApp', 'Open in app'),
-            )
-          : null,
-      ),
-    ];
-
-    let mediaNode: unknown = null;
-    if (filePath && errorMsg === null) {
-      if (kind === 'video') {
-        mediaNode = h('video', {
-          className: 'agy-sidebar-media-video',
-          src: mediaSrc,
-          controls: true,
-          playsInline: true,
-          preload: 'metadata',
-          onLoadedMetadata: handleLoaded,
-          onLoadedData: handleLoaded,
-          onError: handleVideoError,
-        });
-      } else if (kind === 'audio') {
-        mediaNode = h('audio', {
-          className: 'agy-sidebar-media-audio',
-          src: mediaSrc,
-          controls: true,
-          preload: 'metadata',
-          onLoadedMetadata: handleLoaded,
-          onCanPlay: handleLoaded,
-          onError: () => handleFailure(mediaSrc),
-        });
-      } else {
-        mediaNode = h('img', {
-          className: 'agy-sidebar-media-img',
-          src: mediaSrc,
-          alt: fileName,
-          onLoad: handleLoaded,
-          onError: () => handleFailure(mediaSrc),
-        });
-      }
-    }
-
-    const statusBanner =
-      errorMsg !== null
+    const statusBanner = errorMsg !== null
+      ? renderSidebarMediaError({ filePath, fileName, errorMsg, onReload: handleReload })
+      : loading
         ? h(
             'div',
-            { className: 'agy-sidebar-media-error' },
-            h('div', { className: 'agy-sidebar-media-error-title' }, translateOr('lightbox.unavailableTitle', 'Preview unavailable')),
-            h('div', { className: 'agy-sidebar-media-error-detail' }, errorMsg),
-            h(
-              'div',
-              { className: 'agy-sidebar-media-error-actions' },
-              h(
-                'button',
-                { type: 'button', className: 'agy-sidebar-media-btn', 'data-agy-action': 'retry', onClick: handleReload },
-                translateOr('sidebarMedia.retry', 'Reload'),
-              ),
-              filePath
-                ? h(
-                    'button',
-                    {
-                      type: 'button',
-                      className: 'agy-sidebar-media-btn',
-                      'data-agy-action': 'download',
-                      onClick: () => triggerBrowserDownload(filePath, fileName),
-                    },
-                    translateOr('sidebarMedia.download', 'Download'),
-                  )
-                : null,
-            ),
+            { className: 'agy-sidebar-media-status', role: 'status' },
+            h('span', { className: 'agy-sidebar-media-spinner', 'aria-hidden': 'true' }),
+            h('span', null, transcoding
+              ? translateOr('sidebarMedia.transcoding', 'Transcoding to browser-compatible MP4…')
+              : translateOr('lightbox.loading', 'Loading media…')),
           )
-        : loading
-          ? h(
-              'div',
-              { className: 'agy-sidebar-media-status' },
-              transcoding
-                ? translateOr('sidebarMedia.transcoding', 'Transcoding to browser-compatible MP4…')
-                : translateOr('lightbox.loading', 'Loading media…'),
-            )
-          : null;
+        : null;
+
+    const mediaNode = filePath && errorMsg === null
+      ? renderSidebarMediaElement({
+          kind,
+          fileName,
+          mediaSrc,
+          contextProps,
+          onLoaded: handleLoaded,
+          onVideoError: handleVideoError,
+          onFailure: handleFailure,
+        })
+      : null;
 
     return h(
       'div',
       { className: 'agy-sidebar-media', 'data-agy-sidebar-media': kind },
-      h('div', { className: 'agy-sidebar-media-bar' }, ...toolbarChildren),
       h('div', { className: 'agy-sidebar-media-stage' }, statusBanner, mediaNode),
     );
   };
@@ -427,7 +399,7 @@ function buildDefinitions(): Array<Record<string, unknown>> {
 
 function registerPreviewDefinitions(ctx: SidebarPreviewContextLike): () => void {
   const registerAll = (scope: SidebarPreviewContextLike): (() => void) => {
-    const previews = readService<DocumentPreviewsServiceLike>(scope, 'documentPreviews');
+    const previews = readClientService<DocumentPreviewsServiceLike>(scope, 'documentPreviews');
     if (typeof previews?.register !== 'function') return () => {};
     const disposers: Array<() => void> = [];
     for (const def of buildDefinitions()) {

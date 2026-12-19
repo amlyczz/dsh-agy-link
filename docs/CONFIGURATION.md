@@ -83,7 +83,7 @@ Resolution order (highest first): `DSH_AGY_*` environment variable → runtime o
 | `mediaMaxBytes` | `—` | `10485760` | Per-image size cap |
 | `mediaMaxFileBytes` | `DSH_AGY_MEDIA_MAX_FILE_BYTES` | `20971520` | Per-file byte cap for non-image multimodal attachments (PDF, audio, video; 20 MiB) |
 | `mediaMaxImages` | `—` | `8` | Images per turn |
-| `builtInMediaPreviewOnly` | `DSH_AGY_BUILTIN_MEDIA_ONLY` | `false` | Always preview local media inside DSH (right sidebar / lightbox) and hide host OS "Open"/"Reveal" actions even on desktop/localhost; remote browsers enforce this automatically |
+| `builtInMediaPreviewOnly` | `DSH_AGY_BUILTIN_MEDIA_ONLY` | `false` | Always keep local media inside DSH and hide host OS "Open" / "Show file location" fallback actions even on desktop/localhost; remote browsers enforce this automatically |
 
 ## MCP and tools
 
@@ -99,7 +99,7 @@ Resolution order (highest first): `DSH_AGY_*` environment variable → runtime o
 | `mcpToolAllowlist` | `DSH_AGY_MCP_TOOL_ALLOWLIST` | `''` | Only expose these MCP tools (comma separated) |
 | `askQuestionBridge` | `DSH_AGY_ASK_QUESTION_BRIDGE` | `true` | Bridge CLI `-p` `ask_question` (`PostToolUse` hook) and MCP `ask_user_question` directly to DSH's interactive `ctx.userQuestions` UI |
 | `hooksConfigPath` | `DSH_AGY_HOOKS_CONFIG_PATH` | `''` | Explicit agy `hooks.json` path (empty = `<agy home>/.gemini/config/hooks.json`) |
-| `enhanceMediaLinks` | `DSH_AGY_ENHANCE_MEDIA_LINKS` | `true` | Intercept local image/video/audio links and open the agy-link lightbox. Set `false` to delegate clicks to DSH's native file/sidebar handlers. Explicit `addDirs` are always included in media/open confinement. |
+| `enhanceMediaLinks` | `DSH_AGY_ENHANCE_MEDIA_LINKS` | `true` | Route local image/video/audio/file links to DSH's native right sidebar and context menu (falling back to the lightbox only when no sidebar exists), and replace globe icons on un-rewritten `file://` links. Set `false` to leave links completely untouched for DSH. Explicit `addDirs` are always included in media/open confinement. |
 | `mcpUseHostToolPolicy` | `—` | `false` | In `acp` + `host-only` bridge mode, let the live DSH step authorize its five native subagent tools. |
 | `mcpAlwaysLoadMaxBytes` | `DSH_AGY_MCP_ALWAYS_LOAD_MAX_BYTES` | `0` (disabled) | Optional per-tool preload byte cap for all AGY versions. A positive value such as `600` strips the preload flag from larger declarations and preserves their schemas. |
 | `mcpEagerTools` | `DSH_AGY_MCP_EAGER_TOOLS` | `''` | Comma-separated extra tool names to request eager on AGY 1.5.26+ and protect from legacy size pruning. Pins remain bounded by the 1,500-token / 5,400-byte eager caps; names that do not fit are logged and remain lazy. |

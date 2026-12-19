@@ -3,9 +3,8 @@
 import { isInteractionLocked, onScrollSettle } from './scroll-guard.ts';
 import { observeBodyMutations } from './dom-observer.ts';
 import { translateOr } from './i18n-bridge.ts';
-import { getOrigin, openInSystem } from './images/media.ts';
-import { openInRightSidebar } from './images/scanner.ts';
-import { showToast } from './images/lightbox.ts';
+import { getOrigin } from './images/media.ts';
+import { openMediaInSidebarOrFallback } from './images/scanner.ts';
 
 const EMBED_CSS = `
 .agy-embed-card {
@@ -267,17 +266,7 @@ export function installAgentEmbedRenderer(): () => void {
 			openBtn.className = 'agy-embed-btn';
 			openBtn.textContent = translateOr('embed.source', 'Source');
 			openBtn.onclick = () => {
-				if (openInRightSidebar(rawPath)) {
-					showToast(translateOr('file.openedInSidebar', 'Opened in the sidebar: {name}', { name: titleText }));
-					return;
-				}
-				void openInSystem(rawPath, false).then((r) => {
-					if (!r.ok) {
-						showToast(translateOr('file.openFailed', 'Could not open: {error}', {
-							error: r.error || translateOr('file.notFound', 'file not found'),
-						}));
-					}
-				});
+				openMediaInSidebarOrFallback(rawPath, titleText);
 			};
 
 			actions.appendChild(toggleBtn);

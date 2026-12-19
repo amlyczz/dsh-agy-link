@@ -2,18 +2,29 @@
 import { observeBodyMutations } from '../dom-observer.ts';
 import { isInteractionLocked, onScrollSettle } from '../scroll-guard.ts';
 import { translateOr } from '../i18n-bridge.ts';
-import { buildMediaUrl, getOrigin, isImageFile, isVideoFile, isAudioFile, isLocalFilePath, openInSystem, shouldUseBuiltInMediaOnly, isMediaLinkEnhancementEnabled } from './media.ts';
+import { buildMediaUrl, getOrigin, isImageFile, isVideoFile, isAudioFile, isLocalFilePath, isRemoteUrl, openInSystem, setDesktopFileOpener, shouldUseBuiltInMediaOnly, isMediaLinkEnhancementEnabled } from './media.ts';
 import { enhanceAudioLink } from './audio.ts';
 import { openLightbox, setLightboxSidebarOpener, showToast } from './lightbox.ts';
 import { hasRelevantMutation } from './mutation-filter.ts';
+import {
+  normalizeLocalPath,
+  openNativeContextMenu,
+  openViaNativeDesktopFiles,
+  parseLocalFileTarget,
+  readClientService,
+  replaceGlobeWithNativeFileIcon,
+  resolveActiveSessionId,
+  resolveSessionDirectory,
+} from './native-bridge.ts';
 import { injectStyles } from './styles.ts';
 import { localImageMatches, pickLocalImage } from './alt-span-match.ts';
+
+export { normalizeLocalPath };
 
 /**
  * Cached client context. `installImageEnhancer` receives it from `apply(ctx)` so
  * the click handler — which runs long after apply returned — can still reach
- * `ctx.get('sidebarRight')`. Never dereferenced eagerly: Cordis throws on a
- * non-injected service, so every read stays inside a guard.
+ * `ctx.get('sidebarRight')`, `contextMenus`, and `remote.desktopFiles`.
  */
 let clientContext: unknown = null
 
@@ -21,56 +32,15 @@ export function setClientContext(ctx: unknown): void {
   clientContext = ctx
   if (ctx === null || ctx === undefined) {
     setLightboxSidebarOpener(null, null)
+    setDesktopFileOpener(null)
   } else {
     setLightboxSidebarOpener(openInRightSidebar, () => clientContext !== null && canPreviewFiles(clientContext))
+    setDesktopFileOpener((rawPath, reveal) => openViaNativeDesktopFiles(clientContext, rawPath, reveal))
   }
 }
 
 /** The tab type that previews a session file in the right Sidebar (documentpreview's fallback). */
 const DOCUMENT_PREVIEW_TAB = '@deepseek-ai/dsh-client-ui-sidebar-documentpreview'
-
-/**
- * Resolve one Cordis service without an injection declaration.
- *
- * Kept local (not imported from translate-context) on purpose: this module is
- * also loaded by SSR/toolview tests under plain ESM, and translate-context pulls
- * React in through `require`. A guarded `get()` plus a guarded property read is
- * enough here — Cordis throws on a non-injected service property, hence the try.
- */
-function service<T>(ctx: unknown, name: string): T | undefined {
-  const c = ctx as { get?: (key: string) => unknown } & Record<string, unknown>
-  try {
-    const fromGet = c.get?.(name)
-    if (fromGet !== undefined && fromGet !== null) return fromGet as T
-  } catch {
-    // service not present in this composition
-  }
-  try {
-    const direct = c[name]
-    return direct === undefined || direct === null ? undefined : (direct as T)
-  } catch {
-    return undefined
-  }
-}
-
-/** The Session the visible conversation belongs to; `''` when unknown. */
-function currentSessionId(ctx: unknown): string {
-  const uiSession = service<{ current?: { value?: Record<string, unknown> } }>(ctx, 'uiSession')
-  const value = uiSession?.current?.value
-  if (value !== undefined && value !== null) {
-    for (const key of ['key', 'sessionId', 'id']) {
-      const id = value[key]
-      if (typeof id === 'string' && id !== '') return id
-    }
-  }
-  const sessions = service<{ list?: { getSnapshot?: () => { byId?: Record<string, unknown> } } }>(ctx, 'sessions')
-  const byId = sessions?.list?.getSnapshot?.()?.byId
-  if (byId !== undefined && byId !== null) {
-    const ids = Object.keys(byId)
-    if (ids.length === 1 && ids[0] !== undefined) return ids[0]
-  }
-  return ''
-}
 
 interface SidebarRightLike {
   mounted?: { getSnapshot?: () => unknown }
@@ -90,35 +60,8 @@ function sessionFileAddress(sessionId: string, filePath: string): string {
   return `dsh-resource://file/session/${encodeSegment(sessionId)}/${normalized.split('/').map(encodeSegment).join('/')}`
 }
 
-/**
- * `file:///C:/x` | `file://C:/x` | `C:\x` → `C:/x`, dropping a `#L12` / `?v=1` suffix.
- *
- * Percent-decoding happens AFTER the `?#` split (so `%3F` in a name is not
- * mistaken for a query) and before the separator normalization: an encoded href
- * (`Bio%20Fuel%20Cell`, `%5C`) otherwise never matches the session cwd, and the
- * address is then rebuilt with a second round of encoding (issue #141).
- */
-export function normalizeLocalPath(raw: string): string {
-  let p = raw.trim()
-  if (p.startsWith('file://')) p = p.slice(7)
-  // Windows drive paths may arrive with leading slashes even without file://
-  // (issue #369); POSIX absolute paths are untouched because they lack a drive.
-  p = p.replace(/^\/+([A-Za-z]:)/, '$1')
-  const [pathPart] = p.split(/[?#]/)
-  return decodePercent(pathPart ?? '').replace(/\\/g, '/').replace(/^(?:\.\/)+/, '')
-}
-
-/** Decode a percent-encoded path, keeping the raw text when it is malformed. */
-function decodePercent(value: string): string {
-  try {
-    return decodeURIComponent(value)
-  } catch {
-    return value
-  }
-}
-
 function sidebarRightOf(ctx: unknown): OpenableSidebar | undefined {
-  const sidebarRight = service<SidebarRightLike>(ctx, 'sidebarRight')
+  const sidebarRight = readClientService<SidebarRightLike>(ctx, 'sidebarRight')
   return typeof sidebarRight?.openResource === 'function' ? (sidebarRight as OpenableSidebar) : undefined
 }
 
@@ -128,33 +71,13 @@ function sidebarRightOf(ctx: unknown): OpenableSidebar | undefined {
  * the caller must fall back to the OS opener instead of reporting success.
  */
 export function canPreviewFiles(ctx: unknown): boolean {
-  // `get()` is keyed by tab KIND (e.g. 'text'), not by type id, so probing it
-  // with DOCUMENT_PREVIEW_TAB always returned undefined and every file link fell
-  // through to the OS opener (issue #141). Prefer `entries()`, which is keyed by
-  // id; fall back to asking for the 'text' kind and confirming the id, so a
-  // different text tab is never mistaken for the preview.
-  const tabs = service<{
+  const tabs = readClientService<{
     entries?: () => readonly { id?: string }[]
     get?: (kind: string) => { id?: string } | undefined
   }>(ctx, 'sidebarRightTabs')
   const registered = tabs?.entries?.()
   if (Array.isArray(registered) && registered.some((entry) => entry?.id === DOCUMENT_PREVIEW_TAB)) return true
   return tabs?.get?.('text')?.id === DOCUMENT_PREVIEW_TAB
-}
-
-function mountedSessionId(sidebarRight: SidebarRightLike): string {
-  const mounted = sidebarRight.mounted?.getSnapshot?.()
-  return typeof mounted === 'string' ? mounted : ''
-}
-
-/** The on-screen Session's workspace root, normalized to forward slashes. */
-function sessionWorkspace(ctx: unknown, sessionId: string): string {
-  const sessions = service<{ list?: { getSnapshot?: () => { byId?: Record<string, { cwd?: unknown }> } } }>(
-    ctx as never,
-    'sessions',
-  )
-  const cwd = sessions?.list?.getSnapshot?.()?.byId?.[sessionId]?.cwd
-  return typeof cwd === 'string' ? cwd.replace(/\\/g, '/').replace(/\/+$/, '') : ''
 }
 
 /**
@@ -171,27 +94,24 @@ export function openInRightSidebar(rawPath: string): boolean {
   if (sidebarRight === undefined) return false
   if (!canPreviewFiles(clientContext)) return false
 
-  // `mounted` is the Session whose Sidebar is on screen — the one `openResource`
-  // places into. Fall back to the visible conversation when it is not adopted.
-  const sessionId = mountedSessionId(sidebarRight) || currentSessionId(clientContext)
+  const sessionId = resolveActiveSessionId(clientContext)
   if (sessionId === '') return false
 
-  const target = normalizeLocalPath(rawPath)
-  if (target === '') return false
+  const parsed = parseLocalFileTarget(rawPath)
+  if (parsed.path === '') return false
 
-  const cwd = sessionWorkspace(clientContext, sessionId)
-  let addressPath = target
+  const cwd = resolveSessionDirectory(clientContext, sessionId)
+  let addressPath = parsed.path
   if (cwd !== '') {
     const lowerCwd = cwd.toLowerCase()
-    if (target.toLowerCase() === lowerCwd) addressPath = ''
-    else if (target.toLowerCase().startsWith(`${lowerCwd}/`)) addressPath = target.slice(cwd.length + 1)
+    if (parsed.path.toLowerCase() === lowerCwd) addressPath = ''
+    else if (parsed.path.toLowerCase().startsWith(`${lowerCwd}/`)) addressPath = parsed.path.slice(cwd.length + 1)
   }
 
-  const line = /#L(\d+)/.exec(rawPath)
   try {
     sidebarRight.openResource(
       sessionFileAddress(sessionId, addressPath),
-      line === null ? undefined : { params: { line: Number(line[1]) } },
+      parsed.line === undefined ? undefined : { params: { line: parsed.line } },
     )
     return true
   } catch {
@@ -323,7 +243,7 @@ function enhanceAltSpans(): void {
 
       const thumbWrap = document.createElement('div');
       thumbWrap.className = 'agy-image-thumb-wrap';
-      thumbWrap.title = translateOr('image.zoomHint', '{alt} (click to view full screen)', { alt: altText || 'Image' });
+      thumbWrap.title = translateOr('image.zoomHint', '{alt} (click to preview in sidebar)', { alt: altText || 'Image' });
 
       const img = document.createElement('img');
       img.className = 'agy-image-thumb';
@@ -348,7 +268,7 @@ function enhanceAltSpans(): void {
 
       thumbWrap.onclick = (e) => {
         e.stopPropagation();
-        openLightbox(mediaUrl, altText || 'Image Preview', target);
+        openMediaInSidebarOrFallback(target, altText || 'Image Preview', { fallbackToLightbox: true });
       };
 
       span.style.display = 'none';
@@ -361,101 +281,28 @@ function enhanceAltSpans(): void {
   }
 }
 
-function enhanceImageLink(link: HTMLAnchorElement, rawHref: string, resolvedHref: string): void {
-  link.dataset.agyLinkEnhanced = 'true';
-  const pathToUse = rawHref.startsWith('file://') ? rawHref : (resolvedHref.startsWith('file://') ? resolvedHref : (rawHref || resolvedHref));
-  const mediaUrl = buildMediaUrl(pathToUse);
-  const linkText = (link.textContent ?? 'Image').replace(/预览$/, '').trim();
-
-  // Intercept clicking on the filename itself so local file preview opens in Lightbox
-  link.addEventListener('click', (e) => {
-    if (!isMediaLinkEnhancementEnabled()) return;
-    if ((e.target as HTMLElement)?.closest?.('.agy-image-link-chip')) return;
-    e.preventDefault();
-    e.stopPropagation();
-    openLightbox(mediaUrl, linkText, pathToUse);
-  });
-
-  if (!link.querySelector('.agy-image-link-icon')) {
-    const badge = document.createElement('span');
-    badge.className = 'agy-image-link-chip agy-image-link-icon';
-    badge.setAttribute('role', 'button');
-    badge.setAttribute('tabindex', '0');
-    badge.title = translateOr('image.previewTitle', 'Preview ({name})', { name: linkText });
-    badge.innerHTML = '<span class="agy-image-chip-icon"><svg width="12" height="12" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round" style="vertical-align:-1px;display:inline-block;"><path d="M1 8s3-5.5 7-5.5S15 8 15 8s-3 5.5-7 5.5S1 8 1 8z"/><circle cx="8" cy="8" r="2.5"/></svg></span><span class="agy-image-chip-text">' + translateOr('image.previewChip', 'Preview') + '</span>';
-
-    badge.onclick = (e) => {
-      if (!isMediaLinkEnhancementEnabled()) return;
-      e.preventDefault();
-      e.stopPropagation();
-      openLightbox(mediaUrl, linkText, pathToUse);
-    };
-
-    badge.onkeydown = (e) => {
-      if (!isMediaLinkEnhancementEnabled()) return;
-      if (e.key === 'Enter' || e.key === ' ') {
-        e.preventDefault();
-        e.stopPropagation();
-        openLightbox(mediaUrl, linkText, pathToUse);
-      }
-    };
-
-    link.appendChild(badge);
+/**
+ * Unified local media & file opener: always prefer DSH's native right sidebar.
+ * Only when no sidebar is available (headless / detached) does it fall back to
+ * the lightbox (for images/videos when opted in) or OS opener (when allowed).
+ */
+export function openMediaInSidebarOrFallback(
+  pathToUse: string,
+  title = 'Preview',
+  opts?: { fallbackToLightbox?: boolean },
+): void {
+  if (!isRemoteUrl(pathToUse) && openInRightSidebar(pathToUse)) {
+    return;
   }
-}
-
-function enhanceVideoLink(link: HTMLAnchorElement, rawHref: string, resolvedHref: string): void {
-  link.dataset.agyVideoEnhanced = 'true';
-  const pathToUse = rawHref.startsWith('file://') ? rawHref : (resolvedHref.startsWith('file://') ? resolvedHref : (rawHref || resolvedHref));
-  const mediaUrl = buildMediaUrl(pathToUse);
-  const linkText = (link.textContent ?? 'Video').replace(/播放$/, '').trim();
-
-  link.addEventListener('click', (e) => {
-    if (!isMediaLinkEnhancementEnabled()) return;
-    if ((e.target as HTMLElement)?.closest?.('.agy-image-link-chip')) return;
-    e.preventDefault();
-    e.stopPropagation();
-    openLightbox(mediaUrl, linkText, pathToUse);
-  });
-
-  if (!link.querySelector('.agy-video-link-icon')) {
-    const badge = document.createElement('span');
-    badge.className = 'agy-image-link-chip agy-chip-video agy-video-link-icon';
-    badge.setAttribute('role', 'button');
-    badge.setAttribute('tabindex', '0');
-    badge.title = translateOr('image.playTitle', 'Play video ({name})', { name: linkText });
-    badge.innerHTML = '<span class="agy-image-chip-icon"><svg width="10" height="10" viewBox="0 0 24 24" fill="currentColor"><polygon points="5 3 19 12 5 21 5 3"></polygon></svg></span><span class="agy-image-chip-text">' + translateOr('image.playChip', 'Play') + '</span>';
-
-    badge.onclick = (e) => {
-      if (!isMediaLinkEnhancementEnabled()) return;
-      e.preventDefault();
-      e.stopPropagation();
-      openLightbox(mediaUrl, linkText, pathToUse);
-    };
-
-    badge.onkeydown = (e) => {
-      if (!isMediaLinkEnhancementEnabled()) return;
-      if (e.key === 'Enter' || e.key === ' ') {
-        e.preventDefault();
-        e.stopPropagation();
-        openLightbox(mediaUrl, linkText, pathToUse);
-      }
-    };
-
-    link.appendChild(badge);
-  }
-}
-
-function openFileOrFallback(pathToUse: string): void {
-  const fileName = pathToUse.split(/[/\\]/).pop() || pathToUse;
-  if (openInRightSidebar(pathToUse)) {
-    showToast(translateOr('file.openedInSidebar', 'Opened in the sidebar: {name}', { name: fileName }));
+  if (opts?.fallbackToLightbox === true) {
+    openLightbox(buildMediaUrl(pathToUse), title, pathToUse);
     return;
   }
   if (shouldUseBuiltInMediaOnly()) {
     showToast(translateOr('file.remoteOpenBlocked', 'Host OS app launch is disabled in remote / built-in preview mode'));
     return;
   }
+  const fileName = pathToUse.split(/[/\\]/).pop() || pathToUse;
   openInSystem(pathToUse, false).then((res) => {
     showToast(res.ok
       ? translateOr('file.openedInSystem', 'Opened in the system app: {name}', { name: fileName })
@@ -463,18 +310,63 @@ function openFileOrFallback(pathToUse: string): void {
   });
 }
 
-function enhanceFileLink(link: HTMLAnchorElement, rawHref: string, resolvedHref: string): void {
-  link.dataset.agyFileEnhanced = 'true';
-  const pathToUse = rawHref.startsWith('file://') ? rawHref : (resolvedHref.startsWith('file://') ? resolvedHref : (rawHref || resolvedHref));
+function bindNativeFileContextMenu(link: HTMLAnchorElement, pathToUse: string): void {
+  link.addEventListener('contextmenu', (e) => {
+    if (!isMediaLinkEnhancementEnabled()) return;
+    const sessionId = resolveActiveSessionId(clientContext);
+    if (!sessionId) return;
+    const target = parseLocalFileTarget(pathToUse);
+    if (!target.path) return;
+    const opened = openNativeContextMenu(
+      clientContext,
+      {
+        kind: 'file',
+        value: {
+          sessionId,
+          path: target.path,
+          ...(target.line !== undefined ? { line: target.line } : {}),
+        },
+      },
+      { x: e.clientX, y: e.clientY },
+    );
+    if (opened) {
+      e.preventDefault();
+      e.stopPropagation();
+    }
+  });
+}
 
-  // The link text is the affordance: clicking it opens the native right Sidebar
-  // (no extra badge), falling back to the OS opener when no Sidebar can take it.
+function resolveLinkPath(rawHref: string, resolvedHref: string): string {
+  return rawHref.startsWith('file://')
+    ? rawHref
+    : (resolvedHref.startsWith('file://') ? resolvedHref : (rawHref || resolvedHref));
+}
+
+function enhanceMediaLink(
+  link: HTMLAnchorElement,
+  rawHref: string,
+  resolvedHref: string,
+  kind: 'image' | 'video' | 'file',
+): void {
+  if (kind === 'image') link.dataset.agyLinkEnhanced = 'true';
+  else if (kind === 'video') link.dataset.agyVideoEnhanced = 'true';
+  else link.dataset.agyFileEnhanced = 'true';
+
+  const pathToUse = resolveLinkPath(rawHref, resolvedHref);
+  const linkText = (link.textContent ?? (kind === 'video' ? 'Video' : 'Image')).trim();
+
+  replaceGlobeWithNativeFileIcon(link, normalizeLocalPath(pathToUse));
+  bindNativeFileContextMenu(link, pathToUse);
+
   link.addEventListener('click', (e) => {
     if (!isMediaLinkEnhancementEnabled()) return;
-    if ((e.target as HTMLElement)?.closest?.('.agy-image-link-chip')) return;
     e.preventDefault();
     e.stopPropagation();
-    openFileOrFallback(pathToUse);
+    openMediaInSidebarOrFallback(
+      pathToUse,
+      linkText,
+      kind === 'file' ? undefined : { fallbackToLightbox: true },
+    );
   });
 }
 
@@ -493,13 +385,14 @@ function enhanceLinks(): void {
     if (rawHref.includes('/plugins/agy-link/embed') || resolvedHref.includes('/plugins/agy-link/embed')) continue;
 
     if (isImageFile(rawHref) || isImageFile(resolvedHref)) {
-      enhanceImageLink(link, rawHref, resolvedHref);
+      enhanceMediaLink(link, rawHref, resolvedHref, 'image');
     } else if (isVideoFile(rawHref) || isVideoFile(resolvedHref)) {
-      enhanceVideoLink(link, rawHref, resolvedHref);
+      enhanceMediaLink(link, rawHref, resolvedHref, 'video');
     } else if (isAudioFile(rawHref) || isAudioFile(resolvedHref)) {
       enhanceAudioLink(link, rawHref, resolvedHref);
+      bindNativeFileContextMenu(link, resolveLinkPath(rawHref, resolvedHref));
     } else if (rawHref.startsWith('file://') || resolvedHref.startsWith('file://') || isLocalFilePath(rawHref)) {
-      enhanceFileLink(link, rawHref, resolvedHref);
+      enhanceMediaLink(link, rawHref, resolvedHref, 'file');
     }
   }
 }
@@ -521,6 +414,7 @@ let imageEnhancerDispose: (() => void) | null = null;
 let imageScanTimer: ReturnType<typeof setTimeout> | null = null;
 let unbindImageSettle: (() => void) | null = null;
 let delegatedClickListener: ((e: MouseEvent) => void) | null = null;
+let delegatedContextMenuListener: ((e: MouseEvent) => void) | null = null;
 
 function scheduleImageScan(delayMs = 100): void {
   if (isInteractionLocked()) return;
@@ -538,18 +432,60 @@ function handleGlobalLinkClick(e: MouseEvent): void {
   const a = target?.closest('a') as HTMLAnchorElement | null;
   if (!a) return;
   if (a.dataset.agyLinkEnhanced === 'true' || a.dataset.agyVideoEnhanced === 'true' || a.dataset.agyAudioEnhanced === 'true' || a.dataset.agyFileEnhanced === 'true') return;
-  if (target?.closest?.('.agy-image-link-chip')) return;
 
   const rawHref = a.getAttribute('href') ?? '';
   const resolvedHref = a.href ?? '';
   if (rawHref.includes('/plugins/agy-link/embed') || resolvedHref.includes('/plugins/agy-link/embed')) return;
   if (rawHref.startsWith('file://') || resolvedHref.startsWith('file://') || isLocalFilePath(rawHref)) {
-    const pathToUse = rawHref.startsWith('file://') ? rawHref : (resolvedHref.startsWith('file://') ? resolvedHref : (rawHref || resolvedHref));
+    const pathToUse = resolveLinkPath(rawHref, resolvedHref);
     if (/^https?:\/\//i.test(pathToUse) && !pathToUse.includes('/plugins/agy-link/')) return;
 
     e.preventDefault();
     e.stopPropagation();
-    openFileOrFallback(pathToUse);
+    const isVisual = isImageFile(pathToUse) || isVideoFile(pathToUse);
+    openMediaInSidebarOrFallback(
+      pathToUse,
+      (a.textContent ?? 'Preview').trim(),
+      isVisual ? { fallbackToLightbox: true } : undefined,
+    );
+  }
+}
+
+function findLocalMediaImage(target: EventTarget | null): HTMLImageElement | null {
+  const el = target as HTMLElement | null;
+  if (!el) return null;
+  if (el.tagName === 'IMG') {
+    const img = el as HTMLImageElement;
+    return img.src?.includes('/plugins/agy-link/media') ? img : null;
+  }
+  const wrap = el.closest?.('.agy-image-thumb-wrap, .agy-tv-img-preview-box');
+  const img = wrap?.querySelector?.('img') as HTMLImageElement | null | undefined;
+  return img && img.src?.includes('/plugins/agy-link/media') ? img : null;
+}
+
+function handleGlobalImageContextMenu(e: MouseEvent): void {
+  if (!isMediaLinkEnhancementEnabled()) return;
+  const img = findLocalMediaImage(e.target);
+  if (!img) return;
+  const sessionId = resolveActiveSessionId(clientContext);
+  if (!sessionId) return;
+  let rawPath = '';
+  try {
+    rawPath = new URL(img.src, 'http://localhost').searchParams.get('path') ?? '';
+  } catch {
+    return;
+  }
+  const filePath = normalizeLocalPath(rawPath);
+  if (!filePath) return;
+  const name = filePath.split('/').pop() || img.alt || 'image';
+  const opened = openNativeContextMenu(
+    clientContext,
+    { kind: 'image', value: { sessionId, path: filePath, url: img.src, name } },
+    { x: e.clientX, y: e.clientY },
+  );
+  if (opened) {
+    e.preventDefault();
+    e.stopPropagation();
   }
 }
 
@@ -572,7 +508,9 @@ export function installImageEnhancer(ctx?: any): () => void {
   });
 
   delegatedClickListener = handleGlobalLinkClick;
+  delegatedContextMenuListener = handleGlobalImageContextMenu;
   document.addEventListener('click', delegatedClickListener, true);
+  document.addEventListener('contextmenu', delegatedContextMenuListener, true);
 
   const dispose = (): void => {
     unbindBody();
@@ -587,6 +525,10 @@ export function installImageEnhancer(ctx?: any): () => void {
     if (delegatedClickListener !== null) {
       document.removeEventListener('click', delegatedClickListener, true);
       delegatedClickListener = null;
+    }
+    if (delegatedContextMenuListener !== null) {
+      document.removeEventListener('contextmenu', delegatedContextMenuListener, true);
+      delegatedContextMenuListener = null;
     }
     if (imageEnhancerDispose === dispose) imageEnhancerDispose = null;
   };

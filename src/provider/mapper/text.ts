@@ -86,32 +86,86 @@ export function splitPendingEmbedFragment(text: string): { ready: string; pendin
  * Bounded on purpose: a lone `[` far from the tail is emitted rather than
  * buffered for ever (a reply may legitimately contain `[` without a link).
  */
+function findMatchingOpenBracket(text: string, closeIdx: number, floor: number): number {
+  let depth = 0
+  for (let i = closeIdx; i >= floor; i--) {
+    const ch = text[i]
+    if (ch === ']') {
+      depth++
+    } else if (ch === '[') {
+      depth--
+      if (depth === 0) return i
+    }
+  }
+  return -1
+}
+
 export function splitPendingMarkdownLink(text: string): { ready: string; pending: string } {
+  // Case 1: unclosed `](` tail — hold from the matching `[` (or `![`).
   const open = text.lastIndexOf('](')
-  if (open < 0) return { ready: text, pending: '' }
-  if (text.indexOf(')', open + 2) >= 0) return { ready: text, pending: '' }
-  const labelStart = text.lastIndexOf('[', open)
-  if (labelStart < 0) return { ready: text, pending: '' }
-  if (text.length - labelStart > 4096) return { ready: text, pending: '' }
-  return { ready: text.slice(0, labelStart), pending: text.slice(labelStart) }
+  if (open >= 0 && text.indexOf(')', open + 2) < 0) {
+    const labelStart = text.lastIndexOf('[', open)
+    if (labelStart >= 0) {
+      const start = labelStart > 0 && text[labelStart - 1] === '!' ? labelStart - 1 : labelStart
+      if (text.length - start <= 4096) {
+        return { ready: text.slice(0, start), pending: text.slice(start) }
+      }
+    }
+    return { ready: text, pending: '' }
+  }
+
+  const lastNewline = text.lastIndexOf('\n')
+
+  // Case 2: trailing `]` — next chunk may begin with `(file:///...)`.
+  if (text.endsWith(']')) {
+    const labelStart = findMatchingOpenBracket(text, text.length - 1, lastNewline + 1)
+    if (labelStart >= 0) {
+      const start = labelStart > 0 && text[labelStart - 1] === '!' ? labelStart - 1 : labelStart
+      if (text.length - start <= 512) {
+        return { ready: text.slice(0, start), pending: text.slice(start) }
+      }
+    }
+    return { ready: text, pending: '' }
+  }
+
+  // Case 3: unclosed `[` on the current line — chunk may have split inside `[label`.
+  const lastOpen = text.lastIndexOf('[')
+  const lastClose = text.lastIndexOf(']')
+  if (lastOpen > lastClose && lastOpen > lastNewline) {
+    const start = lastOpen > 0 && text[lastOpen - 1] === '!' ? lastOpen - 1 : lastOpen
+    if (text.length - start <= 512) {
+      return { ready: text.slice(0, start), pending: text.slice(start) }
+    }
+  }
+
+  return { ready: text, pending: '' }
+}
+
+function stripFileUriScheme(rawUrl: string): string {
+  let target = rawUrl.trim()
+  if (/^file:\/\//i.test(target)) {
+    target = target.replace(/^file:\/\/(?:localhost)?/i, '')
+  }
+  target = target.replace(/\\/g, '/')
+  if (/^\/+[A-Za-z]:/.test(target)) {
+    target = target.replace(/^\/+([A-Za-z]:)/, '$1')
+  } else if (target.startsWith('/') && !/^\/\/(?:wsl\.localhost|wsl\$)\//i.test(target)) {
+    target = target.replace(/^\/+/, '/')
+  }
+  return target
 }
 
 export function normalizeFileLinks(text: string): string {
   if (!text) return text
-  const rewritten = text.replace(
-    /(^|[^\!])\[([^\]]+)\]\((file:\/\/\/[^\s)]+|file:\/\/[^\s)]+)\)/g,
-    (_, prefix, label, url) => {
-      let target = url.trim()
-      if (target.startsWith('file://')) {
-        target = target.slice(7)
-        if (/^\/[A-Za-z]:/.test(target)) {
-          target = target.slice(1)
-        }
-      }
-      target = target.replace(/\\/g, '/')
-      return `${prefix}[${label}](${target})`
-    },
-  )
+  const rewritten = text
+    .replace(
+      /(^|[^\!])\[([^\]]+)\]\(<(file:\/\/[^>\r\n]+)>\)/gi,
+      (_, prefix, label, url) => `${prefix}[${label}](<${stripFileUriScheme(url)}>)`,
+    )
+    .replace(
+      /(^|[^\!])\[([^\]]+)\]\((file:\/\/[^\s)]+)\)/gi,
+      (_, prefix, label, url) => `${prefix}[${label}](${stripFileUriScheme(url)})`,
+    )
   // Windows hybrid destinations: `<...>` angle brackets (which may contain
   // spaces) and bare destinations, for links AND images, lose only the leading
   // slash in front of the drive letter (issue #369).

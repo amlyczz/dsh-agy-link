@@ -7,6 +7,15 @@ import { translateOr } from '../i18n-bridge.ts';
 
 let builtInMediaPreviewOnlyFlag = false;
 let enhanceMediaLinksFlag = true;
+let desktopFileOpener:
+  | ((rawPath: string, reveal: boolean) => Promise<{ ok: boolean; path?: string; error?: string } | null>)
+  | null = null;
+
+export function setDesktopFileOpener(
+  fn: ((rawPath: string, reveal: boolean) => Promise<{ ok: boolean; path?: string; error?: string } | null>) | null,
+): void {
+  desktopFileOpener = fn;
+}
 
 export function setBuiltInMediaPreviewOnly(enabled: boolean): void {
   builtInMediaPreviewOnlyFlag = enabled === true;
@@ -196,6 +205,14 @@ export async function openInSystem(
   rawPath: string,
   reveal = false,
 ): Promise<{ ok: boolean; path?: string; error?: string }> {
+  if (desktopFileOpener !== null) {
+    try {
+      const native = await desktopFileOpener(rawPath, reveal);
+      if (native !== null) return native;
+    } catch (err) {
+      console.warn('[dsh-agy-link] native desktop open failed, falling back:', err);
+    }
+  }
   try {
     const origin = getOrigin();
     const url = `${origin}/plugins/agy-link/open?path=${encodeURIComponent(rawPath.trim())}${reveal ? '&reveal=1' : ''}`;

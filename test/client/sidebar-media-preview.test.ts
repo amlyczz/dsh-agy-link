@@ -25,6 +25,7 @@ import { enhanceAudioLink } from '../../src/client/images/audio.ts'
 import { scanAndEnhanceImages, setClientContext } from '../../src/client/images/scanner.ts'
 import {
   SIDEBAR_AUDIO_ID,
+  SIDEBAR_IMAGE_COMPAT_EXTENSIONS,
   SIDEBAR_IMAGE_COMPAT_ID,
   SIDEBAR_VIDEO_ID,
   installSidebarMediaPreviews,
@@ -148,8 +149,10 @@ test('lightbox & audio & scanner: hide host Open/Reveal in remote or builtInMedi
   audioLink.textContent = 'voice.mp3'
   document.body.appendChild(audioLink)
   enhanceAudioLink(audioLink, 'file:///D:/work/voice.mp3', 'file:///D:/work/voice.mp3')
+  assert.equal(document.querySelector('.agy-audio-card'), null, 'no upfront audio card injected')
+  audioLink.click()
   const audioCard = document.querySelector('.agy-audio-card') as HTMLElement
-  assert.ok(audioCard)
+  assert.ok(audioCard, 'lazy fallback audio card mounts on click when no sidebar exists')
   assert.equal(audioCard.querySelector('[data-agy-action="open"]'), null, 'remote audio card hides host Open button')
   assert.ok(audioCard.querySelector('[data-agy-action="download"]'), 'remote audio card shows Download button')
 
@@ -272,6 +275,9 @@ test('sidebar-preview: resolves session resource addresses, registers definition
     'C:/abs/clip.mp4',
   )
 
+  // .avif is registered alongside TIFF/HEIC so DSH's unviewable binary list gets a sidebar viewer
+  assert.ok((SIDEBAR_IMAGE_COMPAT_EXTENSIONS as readonly string[]).includes('.avif'))
+
   const dispose = installSidebarMediaPreviews(mockCtx)
   assert.deepEqual(
     registeredDefs.map((d) => d.id),
@@ -286,18 +292,28 @@ test('sidebar-preview: resolves session resource addresses, registers definition
   assert.ok(registeredSlots.has(SIDEBAR_AUDIO_ID))
   assert.ok(registeredSlots.has(SIDEBAR_IMAGE_COMPAT_ID))
 
-  // Mount video sidebar component and test compat retry + error diagnostic + loaded callback
+  // Mount video sidebar component and test no redundant toolbar, context menu, compat retry, diagnostics, and loaded callback
   const VideoComp = registeredSlots.get(SIDEBAR_VIDEO_ID)!
+  const AudioComp = registeredSlots.get(SIDEBAR_AUDIO_ID)!
+  const ImageComp = registeredSlots.get(SIDEBAR_IMAGE_COMPAT_ID)!
   const container = document.createElement('div')
   document.body.appendChild(container)
   const root = ReactDOMClient.createRoot(container)
   let loadedCalls = 0
   let failedCalls = 0
+  const menuTargets: Array<Record<string, unknown>> = []
+  const useContextMenu = () => ({
+    getTriggerProps: (target: unknown) => {
+      menuTargets.push(target as Record<string, unknown>)
+      return { 'data-ctx-target': (target as { kind?: string })?.kind ?? '' }
+    },
+  })
 
   await act(() => {
     root.render(
       h(VideoComp, {
         resourceAddress: 'dsh-resource://file/session/sess-1/out/demo.mp4',
+        useContextMenu,
         content: {
           kind: 'renderer',
           revision: 1,
@@ -312,10 +328,12 @@ test('sidebar-preview: resolves session resource addresses, registers definition
   assert.ok(videoEl, 'sidebar video element rendered')
   assert.ok(videoEl.src.includes('D%3A%2Fproj%2Fdemo%2Fout%2Fdemo.mp4'))
   assert.equal(videoEl.src.includes('compat=1'), false)
-  // Remote origin hides host Open in app button
+  // Native DSH PreviewFrame owns header bar — no duplicate toolbar or extra buttons
+  assert.equal(container.querySelector('.agy-sidebar-media-bar'), null)
+  assert.equal(container.querySelector('[data-agy-action="fullscreen"]'), null)
   assert.equal(container.querySelector('[data-agy-action="open"]'), null)
-  assert.ok(container.querySelector('[data-agy-action="fullscreen"]'))
-  assert.ok(container.querySelector('[data-agy-action="download"]'))
+  assert.equal(container.querySelector('[data-agy-action="copy-path"]'), null)
+  assert.equal(menuTargets.at(-1)?.kind, 'file', 'video registers native file context menu')
 
   // Trigger first video error -> auto-switches to ?compat=1
   await act(() => { videoEl.dispatchEvent(new Event('error')) })
@@ -327,18 +345,79 @@ test('sidebar-preview: resolves session resource addresses, registers definition
   await act(() => { retriedVideo.dispatchEvent(new Event('loadedmetadata')) })
   assert.equal(loadedCalls, 1)
 
-  // Trigger second error -> calls content.failed() and shows HTTP 404 probe diagnostic
+  // Trigger second error -> calls content.failed() and shows HTTP 404 probe diagnostic with DSH-styled retry + download
   await act(async () => {
     retriedVideo.dispatchEvent(new Event('error'))
     await wait(15)
   })
   assert.equal(failedCalls, 1)
   assert.match(container.textContent ?? '', /HTTP 404/)
+  assert.ok(container.querySelector('button.agy-sidebar-media-retry[data-agy-action="retry"]'))
+  assert.ok(container.querySelector('button.agy-sidebar-media-retry[data-agy-action="download"]'))
+
+  // Audio registers kind: 'file' context menu; extended image registers kind: 'image' context menu
+  menuTargets.length = 0
+  await act(() => {
+    root.render(h(AudioComp, {
+      resourceAddress: 'dsh-resource://file/session/sess-1/out/sound.mp3',
+      useContextMenu,
+      content: { kind: 'renderer', revision: 1 },
+    }))
+  })
+  assert.equal(menuTargets.at(-1)?.kind, 'file', 'audio registers native file context menu')
+  assert.ok(container.querySelector('.agy-sidebar-media-audio-box'))
+
+  menuTargets.length = 0
+  await act(() => {
+    root.render(h(ImageComp, {
+      resourceAddress: 'dsh-resource://file/session/sess-1/out/shot.avif',
+      useContextMenu,
+      content: { kind: 'renderer', revision: 1 },
+    }))
+  })
+  assert.equal(menuTargets.at(-1)?.kind, 'image', 'compat image registers native image context menu')
+  assert.ok(container.querySelector('img.agy-sidebar-media-img'))
 
   await act(() => { root.unmount() })
   dispose()
   assert.equal(disposedDefs, 3)
   assert.equal(disposedSlots, 3)
+})
+
+test('unified sidebar routing: image, video, and audio links all open in right sidebar with zero chips or lightbox', () => {
+  installDom('http://127.0.0.1:3000/')
+  const opened: string[] = []
+  const PREVIEW = '@deepseek-ai/dsh-client-ui-sidebar-documentpreview'
+  setClientContext({
+    sidebarRight: {
+      mounted: { getSnapshot: () => 'sess-u1' },
+      openResource: (addr: string) => { opened.push(addr) },
+    },
+    sessions: {
+      list: { getSnapshot: () => ({ projectionsBySession: { 'sess-u1': { values: { workingDirectory: 'D:/work' } } }, byId: {} }) },
+    },
+    sidebarRightTabs: { entries: () => [{ id: PREVIEW }] },
+  })
+
+  for (const href of ['file:///D:/work/a.png', 'file:///D:/work/b.mp4', 'file:///D:/work/c.mp3']) {
+    const a = document.createElement('a')
+    a.setAttribute('href', href)
+    a.textContent = href.split('/').pop() ?? ''
+    document.body.appendChild(a)
+  }
+  scanAndEnhanceImages()
+  assert.equal(document.querySelectorAll('.agy-image-link-chip').length, 0)
+  assert.equal(document.querySelectorAll('.agy-audio-card').length, 0)
+
+  const links = Array.from(document.querySelectorAll('a'))
+  for (const link of links) link.click()
+  assert.deepEqual(opened, [
+    'dsh-resource://file/session/sess-u1/a.png',
+    'dsh-resource://file/session/sess-u1/b.mp4',
+    'dsh-resource://file/session/sess-u1/c.mp3',
+  ])
+  assert.equal(document.querySelector('.agy-lightbox-backdrop'), null)
+  assert.equal(document.querySelectorAll('.agy-audio-card').length, 0)
 })
 
 test('lightbox suspends background scanners while open and tears down through Escape and dispose', async () => {

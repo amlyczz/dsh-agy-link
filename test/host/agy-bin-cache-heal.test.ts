@@ -13,6 +13,8 @@ test('host services bin() re-probes and self-heals when a previously cached exec
   try {
     process.env.HOME = root
     process.env.USERPROFILE = root
+    process.env.LOCALAPPDATA = root
+    process.env.APPDATA = root
     process.env.DSH_HOME = root
     process.env.DSH_STATE_DIR = root
     process.env.PATH = binDir
@@ -42,6 +44,11 @@ test('host services bin() re-probes and self-heals when a previously cached exec
   } finally {
     for (const k of Object.keys(process.env)) if (!(k in saved)) delete process.env[k]
     for (const [k, v] of Object.entries(saved)) if (v !== undefined) process.env[k] = v
-    rmSync(root, { recursive: true, force: true })
+    try {
+      rmSync(root, { recursive: true, force: true, maxRetries: 10, retryDelay: 100 })
+    } catch (err) {
+      const code = (err as NodeJS.ErrnoException)?.code
+      if (process.platform !== 'win32' || (code !== 'EPERM' && code !== 'EBUSY')) throw err
+    }
   }
 })

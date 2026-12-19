@@ -169,8 +169,8 @@ function createActionButtons(rawPath: string | undefined, isVideo: boolean, call
       const btnReveal = document.createElement('button');
       btnReveal.className = 'agy-lightbox-btn';
       btnReveal.dataset.agyAction = 'reveal';
-      btnReveal.title = translateOr('lightbox.reveal', 'Reveal in the file manager');
-      btnReveal.innerHTML = '<span class="agy-lightbox-btn-icon"><svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><path d="M22 19a2 2 0 0 1-2 2H4a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h5l2 3h9a2 2 0 0 1 2 2z"></path></svg></span><span class="agy-btn-text">' + translateOr('lightbox.revealChip', 'Reveal') + '</span>';
+      btnReveal.title = translateOr('lightbox.reveal', 'Show file location');
+      btnReveal.innerHTML = '<span class="agy-lightbox-btn-icon"><svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><path d="M22 19a2 2 0 0 1-2 2H4a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h5l2 3h9a2 2 0 0 1 2 2z"></path></svg></span><span class="agy-btn-text">' + translateOr('lightbox.revealChip', 'Show file location') + '</span>';
       btnReveal.onclick = (e) => {
         e.stopPropagation();
         openInSystem(rawPath, true).then((res) => {
@@ -271,7 +271,7 @@ function buildErrorCard(
       const btnOpen = document.createElement('button');
       btnOpen.className = 'agy-lightbox-btn';
       btnOpen.dataset.agyAction = 'reveal';
-      btnOpen.textContent = translateOr('lightbox.revealAction', 'Reveal in the file manager');
+      btnOpen.textContent = translateOr('lightbox.revealAction', 'Show file location');
       btnOpen.onclick = (e) => {
         e.stopPropagation();
         openInSystem(rawPath, true).then((r) => {

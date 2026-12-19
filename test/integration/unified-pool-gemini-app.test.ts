@@ -560,7 +560,7 @@ describe('Unified pool across OAuth, AI Credits, Gemini Key, and Gemini App', ()
   it('stores fail-closed capabilities when probing an isolated profile throws and skips signed-out accounts during routing', async () => {
     const dir = mkdtempSync(join(tmpdir(), 'gapp-probe-fail-'))
     try {
-      const svc = new GeminiAppHostService({ baseDir: dir, resolveWorkdir: () => dir })
+      const svc = new GeminiAppHostService({ baseDir: dir, resolveWorkdir: () => dir, platform: 'win32' })
       svc.updateConfig({ enabled: true, active: true })
       svc.drivers.register('local-windows', () => ({
         kind: 'local-windows',

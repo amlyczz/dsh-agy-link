@@ -1,6 +1,6 @@
 // Structured body renderer for swarm, run_workflow, schedule, manage_task, subagent, and browser cards.
 import { translateOr } from '../i18n-bridge.ts';
-import { buildMediaUrl, openLightbox } from '../images.ts';
+import { buildMediaUrl, openMediaInSidebarOrFallback } from '../images.ts';
 import { clip, trimTrailingBlankLines, tr, type Translate } from './format.ts';
 import { ensureExtendedToolStyles } from './extended-styles.ts';
 import { hx } from './runtime.ts';
@@ -38,9 +38,9 @@ export function ExtendedCardBody({ model, t }: { model: MirrorCardModel; t?: Tra
 					className: 'agy-tv-img-preview-box',
 					onClick: (e: { stopPropagation: () => void }) => {
 						e.stopPropagation();
-						openLightbox(shotUrl, model.title, shot);
+						openMediaInSidebarOrFallback(shot, model.title, { fallbackToLightbox: true });
 					},
-					title: translateOr('image.lightboxHint', 'Click to open lightbox'),
+					title: translateOr('image.lightboxHint', 'Click to preview in sidebar'),
 				},
 					h('img', {
 						className: 'agy-tv-img-thumb',

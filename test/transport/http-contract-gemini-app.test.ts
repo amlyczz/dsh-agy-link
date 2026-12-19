@@ -198,11 +198,16 @@ describe('HTTP contract: /plugins/agy-link/gemini-app/*', () => {
     assert.deepEqual(ordered, [acc2.id, acc1.id])
 
     // Launch account endpoint
-    ctx.geminiApp.drivers.register('local-windows', () => ({
-      kind: 'local-windows',
+    const mockPlatform = detectedDriverKind === 'local-macos'
+      ? 'darwin'
+      : detectedDriverKind === 'local-windows'
+        ? 'win32'
+        : 'linux'
+    ctx.geminiApp.drivers.register(detectedDriverKind, () => ({
+      kind: detectedDriverKind,
       probeCapabilities: async () => ({
-        platform: 'win32',
-        driverKind: 'local-windows',
+        platform: mockPlatform,
+        driverKind: detectedDriverKind,
         taskMode: true,
         connectedFolders: true,
         backgroundDelivery: true,
@@ -211,8 +216,8 @@ describe('HTTP contract: /plugins/agy-link/gemini-app/*', () => {
         supportsDynamicProxy: true,
       }),
       launchAccount: async () => ({
-        platform: 'win32',
-        driverKind: 'local-windows',
+        platform: mockPlatform,
+        driverKind: detectedDriverKind,
         taskMode: true,
         connectedFolders: true,
         backgroundDelivery: true,

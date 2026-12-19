@@ -224,29 +224,83 @@ test('image scanner: rewrites legacy 127.0.0.1 media srcs to the current origin'
 	assert.ok((img.getAttribute('src') ?? '').startsWith('http://example.com/plugins/agy-link/media'));
 });
 
-test('image scanner: enhances file:// image links but ignores non-images', () => {
+test('image scanner: enhances file:// image links with native icon, sidebar open, lightbox fallback, and contextmenu', async () => {
+	const opened: Array<{ url: string; options?: any }> = [];
+	const menuCalls: Array<{ target: any; point: any }> = [];
+	const PREVIEW = '@deepseek-ai/dsh-client-ui-sidebar-documentpreview';
+	const makeCtx = () => ({
+		sidebarRight: {
+			mounted: { getSnapshot: () => 'sess-img-1' },
+			openResource: (url: string, options?: any) => { opened.push({ url, options }); },
+		},
+		sessions: {
+			list: { getSnapshot: () => ({ byId: { 'sess-img-1': { cwd: '/home/user' } } }) },
+		},
+		sidebarRightTabs: {
+			entries: () => [{ id: PREVIEW }],
+			get: (kind: string) => (kind === 'text' ? { id: PREVIEW } : undefined),
+		},
+		contextMenus: {
+			open: (target: any, point: any) => { menuCalls.push({ target, point }); },
+		},
+	});
+
 	const imgLink = document.createElement('a');
-	imgLink.setAttribute('href', 'file:///tmp/pic.png');
-	imgLink.textContent = 'pic';
+	imgLink.setAttribute('href', 'file:///home/user/pic.png');
+	const globeSvg = document.createElementNS('http://www.w3.org/2000/svg', 'svg');
+	globeSvg.setAttribute('class', 'GRA1Wq_linkIcon');
+	imgLink.appendChild(globeSvg);
+	imgLink.appendChild(document.createTextNode('pic.png'));
 	document.body.appendChild(imgLink);
+
 	const txtLink = document.createElement('a');
-	txtLink.setAttribute('href', 'file:///tmp/notes.txt');
+	txtLink.setAttribute('href', 'file:///home/user/notes.txt');
 	txtLink.textContent = 'notes';
 	document.body.appendChild(txtLink);
 
+	setClientContext(makeCtx());
 	scanAndEnhanceImages();
 	assert.equal(imgLink.dataset.agyLinkEnhanced, 'true');
-	const chip = imgLink.querySelector('.agy-image-link-icon') as HTMLElement;
-	assert.ok(chip, 'preview chip');
-	assert.equal(typeof chip.onclick, 'function', 'chip has click handler for lightbox');
+	assert.equal(imgLink.querySelector('.agy-image-link-icon'), null, 'no redundant preview pill injected');
+	assert.equal(imgLink.dataset.agyNativeIcon, 'true', 'globe icon replaced with native image glyph');
+	assert.equal(globeSvg.querySelectorAll('path').length, 3, 'DSH PhotoGlyph has 3 paths');
 	assert.equal(imgLink.onclick, null, 'native link onclick is NOT hijacked');
-	assert.equal(txtLink.dataset.agyLinkEnhanced, undefined, 'non-image link not marked as image enhanced');
-	assert.equal(txtLink.querySelector('.agy-image-link-icon'), null);
 	assert.equal(txtLink.dataset.agyFileEnhanced, 'true', 'marked as file enhanced');
-	assert.equal(txtLink.querySelector('.agy-file-link-icon'), null, 'no badge is injected — the link text is the affordance');
 	assert.equal(txtLink.textContent, 'notes', 'link text is left untouched');
+
+	// Left-click opens in DSH right sidebar (no lightbox modal opened)
+	imgLink.click();
+	assert.equal(opened.length, 1);
+	assert.equal(opened[0]?.url, 'dsh-resource://file/session/sess-img-1/pic.png');
+	assert.equal(document.querySelector('.agy-lightbox-backdrop'), null);
+
+	// Right-click delegates to native contextMenus.open with kind: 'file'
+	const cm = new (window as any).MouseEvent('contextmenu', { bubbles: true, cancelable: true, clientX: 12, clientY: 34 });
+	imgLink.dispatchEvent(cm);
+	assert.equal(cm.defaultPrevented, true);
+	assert.equal(menuCalls.length, 1);
+	assert.equal(menuCalls[0]?.target?.kind, 'file');
+	assert.equal(menuCalls[0]?.target?.value?.path, '/home/user/pic.png');
+
+	// .agy-image-card click opens in right sidebar when available
+	const container = markdownWithImageSpan('![cardpic](/home/user/card.png)', 'cardpic');
 	scanAndEnhanceImages();
-	assert.equal(imgLink.querySelectorAll('.agy-image-link-icon').length, 1, 'idempotent chip');
+	const thumbWrap = container.querySelector('.agy-image-thumb-wrap') as HTMLElement;
+	assert.ok(thumbWrap);
+	thumbWrap.click();
+	assert.equal(opened.length, 2);
+	assert.equal(opened[1]?.url, 'dsh-resource://file/session/sess-img-1/card.png');
+	assert.equal(document.querySelector('.agy-lightbox-backdrop'), null);
+
+	// Without sidebar context, clicking image falls back to lightbox
+	setClientContext(null);
+	imgLink.click();
+	assert.ok(document.querySelector('.agy-lightbox-backdrop'), 'falls back to lightbox when no sidebar exists');
+	await act(() => { window.dispatchEvent(new (window as any).KeyboardEvent('keydown', { key: 'Escape' })); });
+	await wait(230);
+
+	scanAndEnhanceImages();
+	assert.equal(imgLink.querySelectorAll('.agy-image-link-icon').length, 0, 'idempotent: still no pill');
 });
 
 test('image scanner: marks web links as scanned without enhancing and skips re-scanning', () => {

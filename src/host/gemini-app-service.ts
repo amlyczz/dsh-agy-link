@@ -33,6 +33,7 @@ export interface GeminiAppHostServiceDeps {
   readonly resolveGlobalProxy?: () => string | undefined
   readonly onChanged?: () => void
   readonly log?: (msg: string, level?: 'info' | 'warn') => void
+  readonly platform?: NodeJS.Platform
 }
 
 export interface GeminiAppPublicStatus {
@@ -62,6 +63,7 @@ export class GeminiAppHostService {
   private readonly resolveGlobalProxy: (() => string | undefined) | undefined
   private readonly onChanged: (() => void) | undefined
   private readonly log: ((msg: string, level?: 'info' | 'warn') => void) | undefined
+  private readonly platform: NodeJS.Platform
   private config: GeminiAppConfig
   private cachedCapabilities: DriverCapabilities | null = null
   private readonly cachedAccountCapabilities = new Map<string, DriverCapabilities>()
@@ -69,6 +71,7 @@ export class GeminiAppHostService {
   private inflightProbe: Promise<DriverCapabilities> | null = null
 
   constructor(deps: GeminiAppHostServiceDeps) {
+    this.platform = deps.platform ?? process.platform
     const dir = deps.baseDir ?? join(stateDir(), 'gemini-app-accounts')
     this.baseDir = dir
     this.store = new GeminiAppPoolStore(dir)
@@ -124,7 +127,7 @@ export class GeminiAppHostService {
       getConfig: () => this.config,
       resolveWorkdir: deps.resolveWorkdir,
       getProxyEndpoint: () => this.proxyGateway.url() ?? undefined,
-      supportedDriverKinds: () => compatibleDriverKindsForHost(process.platform),
+      supportedDriverKinds: () => compatibleDriverKindsForHost(this.platform),
       onPoolMutated: () => {
         this.persist()
         this.onChanged?.()
@@ -145,7 +148,7 @@ export class GeminiAppHostService {
    * so already-signed-in profiles never flash as 未登录 while waiting for UIA probes.
    */
   private seedLocalDiskCaps(): void {
-    const kind = GeminiDriverRegistry.defaultDriverKindForPlatform(process.platform)
+    const kind = GeminiDriverRegistry.defaultDriverKindForPlatform(this.platform)
     if (kind !== 'local-windows') return
     const driver = this.drivers.resolve(kind) as { readLocalProfileCaps?: (acc?: GeminiAppAccount) => DriverCapabilities }
     if (typeof driver.readLocalProfileCaps !== 'function') return
@@ -224,7 +227,7 @@ export class GeminiAppHostService {
   }
 
   private async runProbeCapabilities(signal?: AbortSignal): Promise<DriverCapabilities> {
-    const kind = GeminiDriverRegistry.defaultDriverKindForPlatform(process.platform)
+    const kind = GeminiDriverRegistry.defaultDriverKindForPlatform(this.platform)
     const driver = this.drivers.resolve(kind)
     const caps = await driver.probeCapabilities(signal)
     this.cachedCapabilities = caps
@@ -352,12 +355,12 @@ export class GeminiAppHostService {
   }
 
   supportedDriverKinds(): readonly GeminiAppDriverKind[] {
-    return compatibleDriverKindsForHost(process.platform)
+    return compatibleDriverKindsForHost(this.platform)
   }
 
   /** Best-effort detection of the currently signed-in Gemini desktop email. */
   async detectCurrentEmail(
-    driverKind = GeminiDriverRegistry.defaultDriverKindForPlatform(process.platform),
+    driverKind = GeminiDriverRegistry.defaultDriverKindForPlatform(this.platform),
     signal?: AbortSignal,
   ): Promise<string | undefined> {
     const driver = this.drivers.resolve(driverKind)
@@ -393,7 +396,7 @@ export class GeminiAppHostService {
     return {
       enabled: this.config.enabled,
       active: this.config.active,
-      defaultDriverKind: GeminiDriverRegistry.defaultDriverKindForPlatform(process.platform),
+      defaultDriverKind: GeminiDriverRegistry.defaultDriverKindForPlatform(this.platform),
       ...(sysProxy ? { systemProxy: maskProxyUrl(sysProxy) } : {}),
       ...(this.cachedDetectedEmail ? { detectedEmail: this.cachedDetectedEmail } : {}),
       config: this.config,
@@ -427,7 +430,7 @@ export class GeminiAppHostService {
     if (cleanPurpose !== '' && cleanPurpose !== 'chat') return false
     const cleanModel = (options.model ?? '').trim().toLowerCase()
     if (!isGeminiAppModel(cleanModel)) return false
-    const driverKinds = compatibleDriverKindsForHost(process.platform)
+    const driverKinds = compatibleDriverKindsForHost(this.platform)
     const now = Date.now()
     return this.pool.getAccounts().some((acc) => {
       if (!this.pool.isAccountEligible(acc, { driverKinds, now }) || this.isAccountKnownSignedOut(acc.id)) return false
