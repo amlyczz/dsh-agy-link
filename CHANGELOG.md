@@ -1,5 +1,29 @@
 # Changelog
 
+## 0.6.183 (2026-12-20)
+
+### English
+
+- **Fix(client,mapper): unify all multimedia and local file previews into the DSH native right sidebar and align icons, context menus, and file-location actions with DSH native UI.**
+  - Fix `splitPendingMarkdownLink()` buffering across streamed chunks (including trailing `]` / inline `[` / `![`, `<file://...>`, and `file://localhost/...`) so adjacent local file/image links no longer bypass `normalizeFileLinks()` or render with external globe icons.
+  - Add `src/client/images/native-bridge.ts` to bridge DSH native `sessions`, `contextMenus`, `desktopFiles.open`, and 16x16 native file-type icons; route all local image/video/audio/file/toolview/embed clicks into DSH's right sidebar via `openMediaInSidebarOrFallback()` (falling back to lightbox/inline audio only when the sidebar is absent).
+  - Remove redundant inline `[预览]`/`[播放]`/`[试听]` chips, pre-mounted audio cards, and duplicate `.agy-sidebar-media-bar` toolbar; delegate right-click menus (`file` / `image`) and "Show file location" to DSH native `PreviewFrame` / `desktopFiles`; add `.avif` support to sidebar compat previewer and align sidebar styles to DSH `TextPreview` / `ImageBody` / `LoadingIndicator` tokens.
+- **Feat(gemini-app,orchestrator): gate Gemini App as an experimental opt-in channel, add unified multi-credential pool ordering, and align `agy 1.6.1` Orchestrator settings.**
+  - Gate the Gemini App desktop channel behind **Experimental features** (off by default, hiding cards/entry points and avoiding host probes while disabled), with Windows isolated background desktop (`DshGeminiBg`), native UIA turn/thinking/usage integration, `--user-data-dir` multi-profile isolation, unified `credentialOrder` drag-and-drop reordering across OAuth / Gemini Key / Gemini App, and `hiddenModels`-first catalog visibility persistence.
+  - Update Orchestrator Planner/Executor settings UI to display concrete `agy 1.6.1` defaults on the "Default" option and materialize the default model ID when changing effort directly.
+  - Fix cross-platform Gemini App service/contract tests on Linux CI (`platform` injection + `detectedDriverKind` registration) and Windows `LOCALAPPDATA` isolation in `agy-bin-cache-heal.test.ts`.
+
+### 中文
+
+- **修复(client,mapper)：将全部多媒体与本地文件预览统一收敛到 DSH 原生右侧栏，并对齐原生图标、右键菜单与「显示文件位置」。**
+  - 修复 `splitPendingMarkdownLink()` 在流式分块边界的暂存逻辑（覆盖尾部 `]`、行内未闭合 `[` / `![`、`<file://...>` 与 `file://localhost/...`），避免相邻本地文件/图片链接绕过 `normalizeFileLinks()` 后渲染成外链地球图标。
+  - 新增 `src/client/images/native-bridge.ts` 桥接 DSH 原生 `sessions`、`contextMenus`、`desktopFiles.open` 与 16x16 原生文件类型图标；将本地图片/视频/音频/文件、toolview 缩略图与 `<agent-embed>` 点击统一经 `openMediaInSidebarOrFallback()` 打开右侧栏（仅在无右侧栏时回退灯箱/内联音频）。
+  - 移除冗余的 `[预览]`/`[播放]`/`[试听]` 胶囊、前置音频卡片与重复的 `.agy-sidebar-media-bar` 工具栏；右键菜单（`file` / `image`）与「显示文件位置」委托 DSH 原生 `PreviewFrame` / `desktopFiles`；侧栏兼容预览器补齐 `.avif` 支持并对齐 DSH `TextPreview` / `ImageBody` / `LoadingIndicator` 视觉令牌。
+- **新特性(gemini-app,orchestrator)：将 Gemini App 桌面端收敛为默认关闭的实验性通道、支持统一多凭证池混排，并对齐 `agy 1.6.1` Orchestrator 设置。**
+  - 将 Gemini App 桌面端通道纳入**实验性功能**开关（默认关闭，关闭期间隐藏卡片/添加入口且不触发宿主探测），包含 Windows 隔离后台桌面（`DshGeminiBg`）、原生 UIA 对话/思考/用量集成、`--user-data-dir` 多实例隔离、跨 OAuth / Gemini Key / Gemini App 的统一 `credentialOrder` 拖动排序，以及基于 `hiddenModels` 优先的目录可见性持久化。
+  - 更新 Orchestrator 规划（Planner）/ 执行（Executor）设置项，在「默认」选项直接展示 `agy 1.6.1` 具体默认模型与思考档位，并在默认态直接调整档位时自动落盘默认模型 ID。
+  - 修复 Linux CI 下跨平台 Gemini App 服务/契约测试（注入 `platform` 并按 `detectedDriverKind` 注册驱动），以及 Windows 下 `agy-bin-cache-heal.test.ts` 的 `LOCALAPPDATA` 隔离与临时目录清理。
+
 ## 0.6.182 (2026-12-19)
 
 ### English
