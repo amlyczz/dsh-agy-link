@@ -10,7 +10,7 @@
   <a href="https://github.com/amlyczz/dsh-agy-link/stargazers"><img src="https://img.shields.io/github/stars/amlyczz/dsh-agy-link?style=flat&logo=github&color=f59e0b" alt="GitHub stars"/></a>
   <a href="https://github.com/amlyczz/dsh-agy-link/network/members"><img src="https://img.shields.io/github/forks/amlyczz/dsh-agy-link?style=flat&logo=github" alt="GitHub forks"/></a>
   <a href="https://github.com/amlyczz/dsh-agy-link/actions/workflows/ci.yml"><img src="https://github.com/amlyczz/dsh-agy-link/actions/workflows/ci.yml/badge.svg" alt="CI"/></a>
-  <img src="https://img.shields.io/badge/license-MIT-lightgrey" alt="MIT"/>
+  <a href="./LICENSE"><img src="https://img.shields.io/badge/License-MITNC--1.0-red.svg" alt="License: MITNC-1.0"/></a>
   <img src="https://img.shields.io/badge/node-%3E%3D24-green" alt="node"/>
   <img src="https://img.shields.io/badge/agy-%3E%3D1.5-purple" alt="agy >=1.5"/>
 </p>
@@ -360,4 +360,4 @@ DSH 0.3 的 PTC 只公开程序入口 `run_code`。从 DSH 0.2.3 开始，使用
 
 ## 许可证
 
-MIT License.
+[MIT + NO CLAUDE License (MITNC-1.0)](./LICENSE)
