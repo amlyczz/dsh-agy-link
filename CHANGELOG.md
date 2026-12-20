@@ -1,5 +1,15 @@
 # Changelog
 
+## 0.6.185 (2026-12-20)
+
+### English
+
+- **Fix(acp): retry mid-turn `INVALID_ARGUMENT (code 400)` banners after real output and surface an error if retries are exhausted (issue #402).** The banner is now recognized as an agy failure banner but remains non-transient for zero-output/immediate request or schema failures, so those still fail without retry. Only the ACP mid-turn recovery path treats a 400 banner after `sawRealOutput` as transient (same bounded 2-retry loop as the other upstream banners), preventing silent completed empty turns.
+
+### 中文
+
+- **修复(acp)：`INVALID_ARGUMENT (code 400)` 在已有真实输出后按 mid-turn 上游瞬态错误重试，重试耗尽则显式报错（issue #402）。** 该横幅现在会被识别为 agy 失败横幅，但对零输出/即时的请求或 schema 错误仍保持非瞬态、不重试；只有 ACP mid-turn 恢复路径会在 `sawRealOutput` 为真时将其按瞬态处理（沿用其它上游横幅的有界 2 次重试），避免静默结束为空 completed 回合。
+
 ## 0.6.184 (2026-12-20)
 
 ### English

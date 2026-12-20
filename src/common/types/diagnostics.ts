@@ -307,6 +307,8 @@ const AGY_TRANSIENT_BANNER =
   /^⚠\uFE0F?\s*(?:(?:UNAUTHENTICATED\s*\(code 401\)|INTERNAL\s*\(code 500\)|UNAVAILABLE\s*\(code 503\)|DEADLINE_EXCEEDED\s*\(code 504\)|NOT_FOUND\s*\(code 404\))|There was a network issue connecting to the server|Our servers are experiencing high traffic|Model produced invalid output|agent executor error:\s*expected (?:pending )?tool step at index \d+)/i
 const AGY_POLICY_BANNER =
   /^⚠\uFE0F?\s*(?:You do not have a valid license of this product)/i
+const AGY_INVALID_ARGUMENT_BANNER =
+  /^⚠\uFE0F?\s*INVALID_ARGUMENT\s*\(code 400\)/i
 
 const AGY_BANNER_CONTINUATION_RE =
   /(?:try again|unavailable|timeout|timed out|proxyconnect|invalid|error|credentials|administrator|license|code \d+|#\d+)/i
@@ -322,7 +324,7 @@ export function isAgyFailureBanner(text: string): boolean {
   const lines = body.split(/\r?\n/).map((l) => l.trim()).filter(Boolean)
   if (lines.length === 0 || lines.length > 2) return false
   if (lines.length === 2 && !isAgyBannerTwoLineContinuation(lines[0]!, lines[1]!)) return false
-  return AGY_INFRA_BANNER.test(body) || AGY_TRANSIENT_BANNER.test(body) || AGY_POLICY_BANNER.test(body)
+  return AGY_INFRA_BANNER.test(body) || AGY_TRANSIENT_BANNER.test(body) || AGY_POLICY_BANNER.test(body) || AGY_INVALID_ARGUMENT_BANNER.test(body)
 }
 
 /**
