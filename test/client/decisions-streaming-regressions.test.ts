@@ -135,3 +135,82 @@ test('legacy decision card is removed when its option list disappears or becomes
 	scanAndEnhanceDecisions();
 	assert.equal(md2.querySelector('.agy-decision-container'), null, 'card must not linger after its list becomes an ask-list');
 });
+
+test('issue #414: explanatory lists, prose paragraphs, and non-final sections do not get decision cards', () => {
+	// 1. Heading followed by explanatory lead-in <p> + <ul>, then <hr> and a second heading + <ul>.
+	const md1 = document.createElement('div');
+	md1.className = '_markdown_414_a';
+	md1.innerHTML = [
+		'<h3>1. How to choose a vaccine</h3>',
+		'<p>In clinic practice, vaccines fall into two categories:</p>',
+		'<ul><li><strong>Category A (non-covered)</strong>: explanatory paragraph.</li><li><strong>Category B (covered)</strong>: explanatory paragraph.</li></ul>',
+		'<hr>',
+		'<h3>2. Next steps</h3>',
+		'<ul><li>Point one</li><li>Point two</li></ul>',
+	].join('');
+	document.body.appendChild(md1);
+	scanAndEnhanceDecisions();
+	assert.equal(md1.querySelectorAll('.agy-decision-container').length, 0, 'explanatory multi-section answer must not inject quick-fill cards');
+
+	// 2. Non-interrogative / explanatory plain <p> with decision keyword followed by <ol>.
+	const md2 = document.createElement('div');
+	md2.className = '_markdown_414_b';
+	md2.innerHTML = [
+		'<p>关于后续怎么处理，目前主要有两种分类。</p>',
+		'<ol><li>第一类：常规观察</li><li>第二类：复查随访</li></ol>',
+	].join('');
+	document.body.appendChild(md2);
+	scanAndEnhanceDecisions();
+	assert.equal(md2.querySelectorAll('.agy-decision-container').length, 0, 'declarative paragraph without prompt punctuation must not inject card');
+
+	// 3. Plain <p> with explanatory lead-in ending in colon followed by <ol>.
+	const md3 = document.createElement('div');
+	md3.className = '_markdown_414_c';
+	md3.innerHTML = [
+		'<p>临床上请确认以下两类分类：</p>',
+		'<ol><li>非免疫规划疫苗</li><li>免疫规划疫苗</li></ol>',
+	].join('');
+	document.body.appendChild(md3);
+	scanAndEnhanceDecisions();
+	assert.equal(md3.querySelectorAll('.agy-decision-container').length, 0, 'explanatory lead-in paragraph must not inject card');
+
+	// 4. Only the final explicit decision block gets a card when an earlier matching heading + list exists.
+	const md4 = document.createElement('div');
+	md4.className = '_markdown_414_d';
+	md4.innerHTML = [
+		'<h3>1. 请确认两种情况</h3>',
+		'<p>在实际接种时，请确认以下两类：</p>',
+		'<ul><li><strong>类型 A</strong>：说明</li><li><strong>类型 B</strong>：说明</li></ul>',
+		'<hr>',
+		'<h3>请选择下一步：</h3>',
+		'<ul><li>方案 A：展开说明</li><li>方案 B：查看时间表</li></ul>',
+	].join('');
+	document.body.appendChild(md4);
+	scanAndEnhanceDecisions();
+	const cards = md4.querySelectorAll('.agy-decision-container');
+	assert.equal(cards.length, 1, 'only the final decision block should receive a card');
+	assert.ok((cards[0]!.textContent ?? '').includes('方案 A'), 'card must attach to the final choice block');
+
+	// 5. Genuine heading followed by explanatory <p> + <ul> (even as final block) must not hijack the list.
+	const md5 = document.createElement('div');
+	md5.className = '_markdown_414_e';
+	md5.innerHTML = [
+		'<h3>Next steps:</h3>',
+		'<p>In clinic practice, vaccines fall into two categories:</p>',
+		'<ul><li><strong>Category A</strong>: details</li><li><strong>Category B</strong>: details</li></ul>',
+	].join('');
+	document.body.appendChild(md5);
+	scanAndEnhanceDecisions();
+	assert.equal(md5.querySelectorAll('.agy-decision-container').length, 0, 'intervening explanatory paragraph must prevent hijacking following list');
+
+	// 6. Streaming: an earlier card is removed once a subsequent section arrives.
+	const md6 = document.createElement('div');
+	md6.className = '_markdown_414_f';
+	md6.innerHTML = '<h3>请选择方案</h3><ol><li>Alpha</li><li>Beta</li></ol>';
+	document.body.appendChild(md6);
+	scanAndEnhanceDecisions();
+	assert.equal(md6.querySelectorAll('.agy-decision-container').length, 1);
+	md6.insertAdjacentHTML('beforeend', '<hr><h3>2. 总结</h3><ul><li>Note 1</li><li>Note 2</li></ul>');
+	scanAndEnhanceDecisions();
+	assert.equal(md6.querySelectorAll('.agy-decision-container').length, 0, 'non-final decision card must be torn down when a later section streams in');
+});

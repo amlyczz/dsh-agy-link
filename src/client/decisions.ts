@@ -111,8 +111,31 @@ function injectStyles(): void {
 }
 
 /** Check if text header suggests an actionable decision or choice prompt */
-const DECISION_HEADER_REGEX = /(?:请(?:您)?(?:拍板|指示|决定|选择|决策|定夺|确认)|下一步(?:怎么走|安排|计划|行动|可选|建议)?|接下来(?:怎么走|怎么做|安排|可选)|怎么走|怎么选|选哪种|选哪条|可选方案|候选方案|选择方案|待确认|拍板|decision|next\s+step|choose)/i;
-const PROMPT_PARA_DECISION_RE = /(?:想怎么|选哪|请选择|哪种方案|请.{0,8}(?:确认|拍板|定夺|指示)|直接告诉我|打算怎么|选一种|选一个|先从哪一步|挑一个|怎么处理|怎么走).*[:：?？]?\s*$/;
+const DECISION_HEADER_REGEX = /(?:请(?:您)?(?:拍板|指示|决定|选择|决策|定夺|确认)|下一步(?:怎么走|安排|计划|行动|可选|建议)?|接下来(?:怎么走|怎么做|安排|可选)|怎么走|怎么选|选哪种|选哪条|可选方案|候选方案|选择方案|待确认|拍板|\b(?:your\s+decision|decision\s+(?:needed|required)|choose\s+(?:one|an?|the|your|from)|please\s+choose)\b|^\s*(?:decision|next\s+steps?|choose)\s*[:：?？]?\s*$)/i;
+const PROMPT_PARA_DECISION_RE = /(?:想怎么|选哪|请选择|哪种方案|请.{0,8}(?:确认|拍板|定夺|指示)|直接告诉我|打算怎么|选一种|选一个|先从哪一步|挑一个|怎么处理|怎么走)[^。；.!！]{0,20}[:：?？]\s*$/;
+const EXPLANATORY_LEAD_IN_RE = /(?:分为|分成|可分为|可分成|包含|包括|属于|归为|常见有|主要有|大致有|两类|三类|几类|分类|两种情况|三种情况|几种情况|种类型|类情况|以下说明|如下说明|\b(?:fall(?:s|ing)?\s+into|divided\s+into|categor(?:y|ies)|types?\s+of|consists?\s+of|includes?\s+the\s+following)\b)/i;
+
+function isDecisionPromptPara(text: string): boolean {
+  if (!text || EXPLANATORY_LEAD_IN_RE.test(text)) return false;
+  return PROMPT_PARA_DECISION_RE.test(text);
+}
+
+function isInterveningPromptPara(text: string): boolean {
+  if (!text || EXPLANATORY_LEAD_IN_RE.test(text)) return false;
+  return isDecisionPromptPara(text) || /[?？]\s*$/.test(text);
+}
+
+/** True when another section boundary (heading, rule, or list) follows `list`. */
+function hasSubsequentSection(list: HTMLElement): boolean {
+  let sib = list.nextElementSibling;
+  while (sib) {
+    if (sib.tagName === 'HR' || sib.tagName === 'UL' || sib.tagName === 'OL' || /^H[1-6]$/.test(sib.tagName)) {
+      return true;
+    }
+    sib = sib.nextElementSibling;
+  }
+  return false;
+}
 
 interface ExtractedOption {
   num?: string;
@@ -334,7 +357,7 @@ function enhanceLegacyDecisionHeadings(container: HTMLElement): boolean {
     const headingText = (heading.textContent ?? '').trim();
     if (!headingText) continue;
     const isPlainPara = heading.tagName === 'P';
-    if (isPlainPara ? !PROMPT_PARA_DECISION_RE.test(headingText) : !DECISION_HEADER_REGEX.test(headingText)) {
+    if (isPlainPara ? !isDecisionPromptPara(headingText) : !DECISION_HEADER_REGEX.test(headingText)) {
       continue;
     }
 
@@ -348,11 +371,16 @@ function enhanceLegacyDecisionHeadings(container: HTMLElement): boolean {
         targetList = sibling as HTMLElement;
         break;
       }
-      if (isPlainPara || /^H[1-4]$/.test(sibling.tagName)) break;
+      if (isPlainPara || sibling.tagName === 'HR' || /^H[1-6]$/.test(sibling.tagName)) break;
+      if (sibling.tagName === 'P') {
+        const leadText = (sibling.textContent ?? '').trim();
+        if (leadText && !isInterveningPromptPara(leadText)) break;
+      }
       sibling = sibling.nextElementSibling;
     }
 
     if (!targetList || targetList.dataset?.agyAsklistEnhanced === 'true') continue;
+    if (hasSubsequentSection(targetList)) continue;
     if (!belongsToMarkdownContainer(targetList, container)) continue;
     if (typeof targetList.closest === 'function' && targetList.closest(`pre, code, ${NON_CONVERSATION_ANCESTOR_SELECTOR}`)) {
       continue;
