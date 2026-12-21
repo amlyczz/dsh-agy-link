@@ -1,5 +1,15 @@
 # Changelog
 
+## 0.6.190 (2026-12-21)
+
+### English
+
+- **Fix(client): stop treating explanatory lists and non-final sections as Markdown decision quick-fill chips (issue #414, PR #416 thanks @sergiobuilds).** Legacy decision-chip detection now requires explicit decision phrasing/prompt punctuation, skips explanatory lead-in paragraphs and declarative prose, stops sibling scanning at `<hr>`/headings/non-prompt paragraphs, and attaches cards only to the final decision block while tearing down stale earlier cards during streaming.
+
+### 中文
+
+- **修复(client)：避免把解释性列表和非最终段落误判为 Markdown 决策快速填入卡片（issue #414，PR #416，感谢 @sergiobuilds）。** 旧版决策芯片检测现在要求明确的决策措辞/提示标点，跳过解释性引导段与陈述式散文，遇到 `<hr>`/标题/非提示段落即停止扫描，仅在最终决策块注入卡片，并在流式阶段清理更早的过期卡片。
+
 ## 0.6.189 (2026-12-21)
 
 ### English
