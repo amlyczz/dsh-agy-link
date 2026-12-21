@@ -45,6 +45,7 @@ DSH 的 `normalizeUsage()`（宿主 `dsh-token-meter`）要求：`totalTokens` �
 - **原子切模型**：会话响应带 `models.availableModels` 且存在 `${model}-${effort}` 时，用一次 `session/set_model` 完成切换；否则回退 `set_config_option(model) → thought_level` 两步。失败即回退。
 - **每轮缓存日志**：`[cache] hit=..% ctx=.. in=.. cr=.. cw=.. out=.. reason=<none|new-session|resume|rebuild|account-switch|model-switch|idle|retry|aux>`，reason 由 `cache-stats.ts` 纯函数判定，优先级见 `classifyCacheReason`。
 - **报表出口**：内存按本地日聚合（保留 14 天，`host/cache-metrics.ts`）。`GET /plugins/agy-link/status` 返回 `cacheStats`（today / days / last / lastBySession）；`/agy cache-stats`（别名 `/agy cache`）打印逐日命中率与原因占比；`/agy status` 附一行今日摘要。只在进程内，不落盘、不计费。
+- **SQLite WAL 落盘竞态（issue #408）**：`step` 事件可能先于 agy 的 SQLite WAL 刷盘到达，首次读取 miss 会写入 500ms 负缓存；同一步的 `DONE` / 最终 `result` 事件随后落进同一负缓存，工具完整参数与思考文本被永久丢弃。`readFullToolArgs()` / `readStepThoughts()` 增加 `forceRefresh` 参数：只绕过 500ms 负缓存，已缓存的正命中仍直接返回。`src/provider/step-field-retry.ts` 的 `StepFieldRetry` 按 `(conversationId, stepIndex, field)` 合并并发读取，先短暂等待（40ms 起，退避上限 120ms）再带 `forceRefresh` 重试；attempt 预算按 phase 分档（ACTIVE / DONE / final = 1-2 / 3-4 / 8），DONE 与 final 才重试，ACTIVE 思考步不额外等待。锚点：`test/runtime/agy-db-force-refresh.test.ts`、`test/provider/step-field-retry.test.ts`。
 - **会话粘性**：`selectSessionAccount` 严格跟随同模型族当前的单一活跃账号（`activeAccountIds[family]`）：多轮会话在族指针未移动时自动复用原账号及其原生对话；一旦该族因 429、低配额让路或手动切号轮换，全族会话统一收敛到新活跃账号并通过上下文摘要交接（`account-switch`），绝不因旧会话绑定而复活旧号拆散并发账号。
 
 ## 5. 已知取舍（明确不做）

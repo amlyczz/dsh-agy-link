@@ -100,7 +100,7 @@
 | 🗣 **`/tsl` 大白话翻译 & `/atw` 旁路提问** | `/tsl`（`tslEnabled` 可开关）每会话 1:1 绑定持久化译文卡片（支持替换原文）；`/atw`（`btwEnabled` 可开关）在输入框上方悬浮流式只读问答卡片（SSE 推送 + 多线程切换 + 只读工具步骤，不打断主回合、不污染会话历史） |
 | 🧩 **定制生态同步与对话存储清理** | 查看/开关主账号 `plugins`，清点 `mcp` / `skills` / `rules` / `agents`，并按白名单镜像同步至隔离账号池（严格排除凭据、私钥与钥匙串）；支持 `/agy conversations` 与控制台内检查、清理与压缩本地对话占用 |
 | ⚡ **全量 `/a*` 快捷斜杠命令族** | 一级命令 `/aplan`、`/agoal`、`/agrill`、`/aboost`、`/aswarm`、`/ateamwork`、`/aschedule`、`/abrowser`、`/acmd`（支持 ACP `available_commands_update` 清单查验与首行索引 0 保序直发主会话），元操作 `/acompact`、`/afork`、`/alearn`、`/atw`（均可通过 `slashCommandsEnabled` 开关） |
-| 🌐 **四语国际化与 UI 开关** | 原生接入 `zh` / `en` / `es` / `pt-BR` 四语言字典；提供 `showHeaderBadge`、`showTranslateAction`、`showOrchestration` 与 `nativeSubagents` opt-out 开关 |
+| 🌐 **四语国际化与 UI 开关** | 原生接入 `zh` / `en` / `es` / `pt-BR` 四语言字典；提供 `showHeaderBadge`、`showTranslateAction`、`showOrchestration`、`nativeSubagents` 与 `showDecisionChips` opt-out 开关 |
 
 ---
 

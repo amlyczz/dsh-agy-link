@@ -13,6 +13,7 @@ import type { RunRecording } from '../host/recording.ts'
 import type { RunRegistry } from '../host/run-registry.ts'
 import { EventMapper } from './mapper/event-mapper.ts'
 import { readFullToolArgs, readStepThoughts } from '../host/agy-db.ts'
+import { stepFieldRetry, type StepFieldPhase } from './step-field-retry.ts'
 import { getGitHeadContentAsync } from './mirror/git-head.ts'
 import { unwrapMcpTool } from './mirror/args.ts'
 import type { GoalContext } from '../host/dsh-goal.ts'
@@ -113,16 +114,14 @@ async function resolveEventThought(
   const activeConvId = activeConversationId(rec, ev)
   const stepIdx = parseInt(ev.stepKey, 10)
   if (activeConvId === null || !Number.isFinite(stepIdx)) return
+  const expected = ev.state === 'DONE' || ev.state === 'ERROR' || (ev.usage?.thinking_tokens ?? 0) > 0 || ev.stepKind === 'thinking'
+  const phase: StepFieldPhase = expected ? 1 : 0
   try {
-    let th = await readStepThoughts(activeConvId, stepIdx, rec.accountHome)
-    if (th === null && (ev.state === 'DONE' || (ev.usage?.thinking_tokens ?? 0) > 0 || ev.stepKind === 'thinking')) {
-      await new Promise((r) => setTimeout(r, 60))
-      th = await readStepThoughts(activeConvId, stepIdx, rec.accountHome)
-      if (th === null) {
-        await new Promise((r) => setTimeout(r, 100))
-        th = await readStepThoughts(activeConvId, stepIdx, rec.accountHome)
-      }
-    }
+    const th = await stepFieldRetry.read('thoughts', {
+      key: `${activeConvId}|${stepIdx}|thoughts`,
+      phase,
+      read: (forceRefresh) => readStepThoughts(activeConvId, stepIdx, rec.accountHome, forceRefresh),
+    })
     if (th !== null && th.trim() !== '') {
       resolvedThoughts.set(i, th)
       rec.setThoughts(i, th)
@@ -147,7 +146,11 @@ async function resolvePendingThoughts(
     const prevStepIdx = parseInt(prevStepKey, 10)
     if (!Number.isFinite(prevStepIdx)) continue
     try {
-      const th = await readStepThoughts(activeConvId, prevStepIdx, rec.accountHome)
+      const th = await stepFieldRetry.read('thoughts', {
+        key: `${activeConvId}|${prevStepIdx}|thoughts`,
+        phase: 1,
+        read: (forceRefresh) => readStepThoughts(activeConvId, prevStepIdx, rec.accountHome, forceRefresh),
+      })
       if (th !== null && th.trim() !== '') {
         resolvedThoughts.set(prevI, th)
         rec.setThoughts(prevI, th)
@@ -174,12 +177,13 @@ async function resolveEventToolArgs(
   const activeConvId = activeConversationId(rec, ev)
   const stepIdx = parseInt(ev.stepKey, 10)
   if (activeConvId !== null && Number.isFinite(stepIdx)) {
+    const phase: StepFieldPhase = (ev.state === 'DONE' || ev.state === 'ERROR') ? 1 : 0
     try {
-      let full = await readFullToolArgs(activeConvId, stepIdx, rec.accountHome)
-      if (full === null) {
-        await new Promise((r) => setTimeout(r, 50))
-        full = await readFullToolArgs(activeConvId, stepIdx, rec.accountHome)
-      }
+      const full = await stepFieldRetry.read('toolArgs', {
+        key: `${activeConvId}|${stepIdx}|toolArgs`,
+        phase,
+        read: (forceRefresh) => readFullToolArgs(activeConvId, stepIdx, rec.accountHome, forceRefresh),
+      })
       if (full !== null && full.args !== undefined) {
         resolved.set(i, full.args)
         rec.setFullArgs(i, full.args)

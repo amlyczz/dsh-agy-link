@@ -70,7 +70,7 @@ Bring **Google Antigravity, Gemini App, Gemini API Keys, and related channels in
 | 🗣 **`/tsl` translation & `/atw` side questions** | `/tsl` (`tslEnabled`) renders native DSH Gemini translation cards under replies; `/atw` (`btwEnabled`, formerly `/agy-btw`, #197) streams multi-thread read-only side questions, tool calls, and follow-up threads in a dismissible composer dock card without altering main history. |
 | 🎨 **Image generation (`agy_image` / CLI)** | Exposed via the `agy_image` DSH tool (`imageTool: true`), `/agy image` (`/agy img`) slash command, `image-generator` preview cards, and headless `dsh-agy-image` CLI — all sharing `ImageService` and account failover. |
 | ⚡ **Full `/a*` shortcuts, ecosystem & storage** | Direct conversation commands (`/aplan`, `/agoal`, `/agrill`, `/aboost`, `/aswarm`, `/ateamwork`, `/aschedule`, `/abrowser`, `/acmd` with ACP `available_commands_update` inspection & index-0 slash preservation, gated by `slashCommandsEnabled`) plus meta actions (`/acompact`, `/afork`, `/alearn`), credential-free ecosystem sync, and `/agy conversations` storage inspection/cleanup/compaction. |
-| 🌐 **4-locale UI & visibility toggles** | Full `en`, `zh`, `es`, and `pt-BR` localization, responsive `< 680px` mobile drawer, and opt-out `showHeaderBadge`, `showTranslateAction`, `showOrchestration`, and `nativeSubagents` controls. |
+| 🌐 **4-locale UI & visibility toggles** | Full `en`, `zh`, `es`, and `pt-BR` localization, responsive `< 680px` mobile drawer, and opt-out `showHeaderBadge`, `showTranslateAction`, `showOrchestration`, `nativeSubagents`, and `showDecisionChips` controls. |
 
 ## 📋 Requirements
 

@@ -184,3 +184,39 @@ export function withAgyQuietEnv(env: NodeJS.ProcessEnv = process.env): NodeJS.Pr
 export function nodeScriptEnv<T extends object>(env: T): T & { ELECTRON_RUN_AS_NODE: string } {
   return { ...env, ELECTRON_RUN_AS_NODE: '1' }
 }
+
+const PROXY_ENV_KEYS = ['HTTPS_PROXY', 'https_proxy', 'HTTP_PROXY', 'http_proxy', 'ALL_PROXY', 'all_proxy'] as const
+let warnedSystemProxyDetection = false
+
+/**
+ * GUI-launched hosts (especially Windows) often do not inherit the shell's
+ * proxy variables. When the child env has no proxy configured at all, fall
+ * back to the host's detected system proxy so `agy acp` can reach Google
+ * APIs (issue #409). An explicit proxy in the env always wins and is never
+ * overwritten. Loopback hosts are appended to NO_PROXY so the local MCP bridge
+ * / media routes stay direct; Windows case-folding happens afterwards.
+ */
+export function applySystemProxyFallback(
+  env: NodeJS.ProcessEnv,
+  detectProxy: () => string | undefined,
+  log?: (msg: string) => void,
+  platform: string = process.platform,
+): NodeJS.ProcessEnv {
+  if (PROXY_ENV_KEYS.some((key) => (env[key] ?? '').trim() !== '')) return env
+  let proxy: string | undefined
+  try {
+    proxy = detectProxy()
+  } catch (err) {
+    if (!warnedSystemProxyDetection) {
+      warnedSystemProxyDetection = true
+      log?.(`system proxy detection failed: ${err instanceof Error ? err.message : String(err)}`)
+    }
+    return env
+  }
+  const trimmed = proxy?.trim() ?? ''
+  if (trimmed === '') return env
+  Object.assign(env, proxyEnvFor(trimmed))
+  ensureLoopbackNoProxy(env)
+  foldProxyEnvCase(env, platform)
+  return env
+}

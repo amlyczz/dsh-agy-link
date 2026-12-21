@@ -519,6 +519,11 @@ export function installDecisionChips(): () => void {
     clearChipTimers();
     clearAskListTimers();
     cancelPendingComposerSubmits();
+    // Remove every card this installer injected so toggling showDecisionChips
+    // off leaves no leftover UI (#404).
+    try {
+      for (const el of Array.from(document.querySelectorAll<HTMLElement>('.agy-decision-container, .agy-asklist-bar'))) el.remove();
+    } catch (err) { void err; }
     if (decisionChipsDispose === dispose) decisionChipsDispose = null;
   };
   decisionChipsDispose = dispose;

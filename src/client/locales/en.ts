@@ -235,6 +235,8 @@ export const en: AgyDictionary = {
   'config.showOrchestrationDesc': 'Show the header Orchestration chip, sidebar panel, orchestrator role settings, and Orchestrator models',
   'config.nativeSubagents': 'Native AGY subagents',
   'config.nativeSubagentsDesc': 'Allow AGY built-in subagent / browser_subagent tools and header counter; turn off so DSH owns delegation',
+  'config.showDecisionChips': 'Markdown decision quick-fill chips',
+  'config.showDecisionChipsDesc': 'Inject "click an option to fill it in" chips under Markdown decision/confirmation sections; turn off to stop scanning and hide injected cards',
   'config.translateDisplay': 'Translation display',
   'config.translateDisplayDesc': 'Card: the translation sits in a card under the reply. Replace: the reply shows the translation in its place, with a switch back to the original (display only; the session keeps the original)',
   'config.translateDisplayCard': 'Card',

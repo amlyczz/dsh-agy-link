@@ -15,7 +15,7 @@ const BOOLEAN_KEYS = new Set([
   'mcpBridge', 'mcpSchemaDoctor', 'bootProbeEnabled', 'btwEnabled', 'slashCommandsEnabled', 'tslEnabled', 'cloakSystemPrompt',
   'respectExternalSignIn', 'macFileAuthOnly', 'auxNeutralWorkspace', 'builtInMediaPreviewOnly', 'enhanceMediaLinks',
   'autoWarmup', 'autoTranslate', 'translateSkipSameModel', 'translateBindConversation',
-  'showHeaderBadge', 'showTranslateAction', 'showOrchestration', 'nativeSubagents', 'poolWideCatalog',
+  'showHeaderBadge', 'showTranslateAction', 'showOrchestration', 'nativeSubagents', 'showDecisionChips', 'poolWideCatalog',
   'reapStrayAcp', 'agyReaper', 'mcpUseHostToolPolicy', 'useG1Credits', 'lowQuotaCooldown',
 ])
 
@@ -165,7 +165,7 @@ function handleConfig(services: HostServices, req: unknown, res: unknown): void 
           'autoTranslate', 'translateDisplay', 'translateModel', 'translateEffort', 'translateTargetLanguage', 'translateMaxChars', 'translateSkipSameModel', 'translateBindConversation', 'translateMinIntervalMs',
           'imageModel', 'imageEffort', 'imageTimeoutMs', 'imageMaxBytes', 'imageOutputDir', 'imageRetries',
           'btwModel', 'btwEffort',
-          'showHeaderBadge', 'showTranslateAction', 'showOrchestration', 'nativeSubagents', 'poolWideCatalog', 'selectedModels',
+          'showHeaderBadge', 'showTranslateAction', 'showOrchestration', 'nativeSubagents', 'showDecisionChips', 'poolWideCatalog', 'selectedModels',
           'quotaPollIntervalMs', 'promptMaxBytes', 'builtInMediaPreviewOnly', 'enhanceMediaLinks', 'scheduleReleaseSeconds', 'reapStrayAcp',
           'printTimeout', 'printTimeoutMs', 'agyIdleKillMs', 'agyReaper', 'cloudCodeUrl',
           'autoCompactOverride', 'useG1Credits', 'lowQuotaCooldown', 'authMode', 'poolFallbackOrder', 'poolSelectionPolicy', 'credentialOrder', 'geminiBaseUrl',

@@ -398,7 +398,12 @@ it('cold start skips unbound routes and shares the version probe across first to
   })
   const unbound = await list('unbound')
   assert.equal(unbound.status, 200)
-  assert.deepEqual(await unbound.json(), { tools: [], epoch: 0, reason: 'no-step-binding' })
+  const unboundBody = await unbound.json() as { tools: unknown[]; epoch: number; reason?: string; diagnostic?: unknown }
+  assert.deepEqual(
+    { tools: unboundBody.tools, epoch: unboundBody.epoch, reason: unboundBody.reason },
+    { tools: [], epoch: 0, reason: 'no-step-binding' },
+  )
+  assert.ok(unboundBody.diagnostic, 'issue #403: an unbound answer carries a read-only diagnostic')
   assert.equal(checks, 0)
   assert.equal(probes, 0)
 

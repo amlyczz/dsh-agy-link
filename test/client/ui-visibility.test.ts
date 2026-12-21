@@ -15,7 +15,11 @@ import {
 	type StatusPayload,
 } from '../../src/client/status.ts';
 import { createSessionStatus } from '../../src/client/sections/SessionStatus.ts';
-import { renderOrchestrationVisibilityRows, renderVisibilityRows } from '../../src/client/sections/VisibilityRows.ts';
+import {
+	renderDecisionChipsVisibilityRow,
+	renderOrchestrationVisibilityRows,
+	renderVisibilityRows,
+} from '../../src/client/sections/VisibilityRows.ts';
 
 const createElement = (React as { createElement: (type: unknown, props?: unknown, ...children: unknown[]) => unknown }).createElement;
 
@@ -44,6 +48,11 @@ test('isUiVisible is opt-out: only an explicit false hides an affordance', () =>
 	assert.equal(isUiVisible({ showOrchestration: false }, 'showOrchestration'), false)
 	assert.equal(isUiVisible(undefined, 'nativeSubagents'), true)
 	assert.equal(isUiVisible({ nativeSubagents: false }, 'nativeSubagents'), false)
+	// Markdown decision quick-fill chips are an independent opt-out (#404).
+	assert.equal(isUiVisible(null, 'showDecisionChips'), true)
+	assert.equal(isUiVisible({}, 'showDecisionChips'), true)
+	assert.equal(isUiVisible({ showDecisionChips: false }, 'showDecisionChips'), false)
+	assert.equal(isUiVisible({ showHeaderBadge: false }, 'showDecisionChips'), true)
 })
 
 test('orchestration visibility rows render showOrchestration and nativeSubagents switches (#258)', () => {
@@ -75,11 +84,12 @@ test('visibility rows: both switches render and write the correct config keys', 
 		loadingAction: 'config:showHeaderBadge',
 		setCfg: async (key, value) => { written.push([key, value]) },
 	}) as Array<{ props: { right: { props: { children: Array<{ props: { onClick: () => void; disabled: boolean; variant: string } }> } } } }>
-	assert.equal(rows.length, 3)
+	assert.equal(rows.length, 4)
 	const html = renderToStaticMarkup(createElement('div', null, ...rows))
 	assert.match(html, /config\.showHeaderBadge/)
 	assert.match(html, /config\.showTranslateAction/)
 	assert.match(html, /config\.translateDisplay/)
+	assert.match(html, /config\.showDecisionChips/)
 
 	// The hidden row marks "off" active and disables its buttons while a write
 	// is in flight; the visible row marks "on" active.
@@ -102,7 +112,24 @@ test('visibility rows: both switches render and write the correct config keys', 
 		['showHeaderBadge', true], ['showHeaderBadge', false],
 		['showTranslateAction', true], ['showTranslateAction', false],
 		['translateDisplay', 'card'], ['translateDisplay', 'replace'],
+		['showDecisionChips', true], ['showDecisionChips', false],
 	])
+})
+
+test('issue #404: showDecisionChips row toggles the Markdown quick-fill chips', () => {
+	const written: Array<[string, unknown]> = []
+	const row = renderDecisionChipsVisibilityRow({
+		t: ((key: string) => key) as never,
+		status: { showDecisionChips: false },
+		loadingAction: null,
+		setCfg: async (key, value) => { written.push([key, value]) },
+	}) as { props: { right: { props: { children: Array<{ props: { onClick: () => void; disabled: boolean; variant: string } }> } } } }
+	assert.match(renderToStaticMarkup(createElement('div', null, row)), /config\.showDecisionChips/)
+	// Off-state: the "off" button is active and the "on" button would re-enable.
+	assert.equal(row.props.right.props.children[0]!.props.variant, 'seg')
+	assert.equal(row.props.right.props.children[1]!.props.variant, 'segActive')
+	for (const button of row.props.right.props.children) button.props.onClick()
+	assert.deepEqual(written, [['showDecisionChips', true], ['showDecisionChips', false]])
 })
 
 test('issue #105: an explicit status opt-out removes the header badge but keeps the console portal', () => {

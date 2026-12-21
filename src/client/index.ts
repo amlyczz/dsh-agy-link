@@ -24,7 +24,7 @@ import { installAgySlashUi } from './slash-commands.ts';
 import { installCompactionCard } from './compaction.ts';
 import { ensureScrollListener, disposeScrollListener, setOverlaySuspended } from './scroll-guard.ts';
 import { installSettingsNavIcon } from './icons.ts';
-import { disposeStatusPolling, ensureStatusPolling } from './status.ts';
+import { disposeStatusPolling, ensureStatusPolling, getStatusSnapshot, isUiVisible, subscribeStatusSnapshot } from './status.ts';
 import { h } from './react.ts';
 import { injectGlobalStyles } from './styles.ts';
 import { agyModalStore } from './ui/Modal.ts';
@@ -48,6 +48,25 @@ export interface ClientContext extends Context {
 			opts: { name: string; key?: string; id?: string; order?: number; priority?: number; label?: string | (() => string); locale?: string },
 			Component: (props?: unknown) => unknown,
 		): () => void;
+	};
+}
+
+/** Mount the Markdown decision quick-fill chips behind showDecisionChips (#404). */
+function mountDecisionChips(): () => void {
+	let dispose: (() => void) | null = null;
+	const sync = (st: ReturnType<typeof getStatusSnapshot>): void => {
+		if (isUiVisible(st, 'showDecisionChips')) {
+			dispose ??= installDecisionChips();
+		} else if (dispose !== null) {
+			dispose();
+			dispose = null;
+		}
+	};
+	sync(getStatusSnapshot());
+	const unsubscribe = subscribeStatusSnapshot((st) => sync(st));
+	return () => {
+		unsubscribe();
+		if (dispose !== null) { dispose(); dispose = null; }
 	};
 }
 
@@ -232,8 +251,8 @@ export function apply(ctx: ClientContext): void {
 	// Generative UI (<agent-embed>) sandboxed HTML widget renderer.
 	ctx.effect(() => installAgentEmbedRenderer());
 
-	// Interactive user decision & choice chips (recovered working tree).
-	ctx.effect(() => installDecisionChips());
+	// Interactive user decision & choice chips, opt-out via showDecisionChips (#404).
+	ctx.effect(() => mountDecisionChips());
 
 	// Interactive compaction card (DeepSeek Flash native visual parity + token delta metrics).
 	ctx.effect(() => installCompactionCard());

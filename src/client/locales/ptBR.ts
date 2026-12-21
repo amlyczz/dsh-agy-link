@@ -235,6 +235,8 @@ export const ptBR: AgyDictionary = {
   'config.showOrchestrationDesc': 'Exibe o botão de Orquestração no cabeçalho, aba lateral, configurações de papéis e modelos Orchestrator',
   'config.nativeSubagents': 'Subagentes nativos do AGY',
   'config.nativeSubagentsDesc': 'Permite ferramentas nativas subagent / browser_subagent do AGY e o contador no cabeçalho; desative para manter a orquestração no DSH',
+  'config.showDecisionChips': 'Chips rápidos de decisão Markdown',
+  'config.showDecisionChipsDesc': 'Injeta chips "clique para preencher" sob seções Markdown de decisão/confirmação; desative para parar a varredura e remover os cartões',
   'config.translateDisplay': 'Exibição da tradução',
   'config.translateDisplayDesc': 'Cartão: a tradução fica em um cartão abaixo da resposta. Substituir: a resposta mostra a tradução no lugar, com um botão para voltar ao original (só visual; a sessão mantém o original)',
   'config.translateDisplayCard': 'Cartão',

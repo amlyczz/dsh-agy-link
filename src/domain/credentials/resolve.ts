@@ -17,10 +17,12 @@ import {
 } from './docs.ts'
 import type { CredentialPlatform } from './platform.ts'
 import { PrimaryIdentityTransientError } from './errors.ts'
+import { adoptSameEmailConsumerPrimary } from './slot-reconcile.ts'
 
 /** The slice of AccountPoolManager this module needs. */
 export interface AccountPoolLike {
   getAccounts(): readonly ManagedAccount[]
+  clearAuthRequired?(id: string, force?: boolean): void
 }
 
 /** Resolved inputs for {@link resolvePrimaryCredentialAt}. */
@@ -36,6 +38,8 @@ export interface ResolvePrimaryInput {
    * degraded (refresh-token-less) document.
    */
   force?: boolean
+  /** Preserve (and now adopt) an external same-email desktop re-login. */
+  respectExternalSignIn?: boolean
 }
 
 /**
@@ -66,7 +70,29 @@ export async function resolvePrimaryCredentialAt(
   }
 
   const stored = readPrimaryCredentialAt(baseDir)
-  if (stored && force !== true) return stored
+  if (stored && force !== true) {
+    // Windows only: a same-email consumer re-login in the desktop app rotates
+    // the refresh token; adopt it instead of guarding against our stale cache
+    // (issue #407). Strictly scoped — never touches another account or a
+    // non-consumer/GCP credential.
+    if (platform.platform === 'win32' && input.respectExternalSignIn === true) {
+      try {
+        const adopted = adoptSameEmailConsumerPrimary({
+          liveSlotRaw: (platform.readSlotFresh ?? platform.readSlot)(),
+          primaryRaw: stored.raw,
+          ...(primary?.email === undefined ? {} : { expectedEmail: primary.email }),
+          ...(primary?.id === undefined ? {} : { primaryId: primary.id }),
+          baseDir,
+          ...(pool === undefined ? {} : { pool }),
+          log,
+        })
+        if (adopted !== null) return adopted
+      } catch (err) {
+        log(`[agy-link] same-email primary adoption failed: ${err instanceof Error ? err.message : String(err)}`)
+      }
+    }
+    return stored
+  }
 
   const expectedEmail = primary?.email
 

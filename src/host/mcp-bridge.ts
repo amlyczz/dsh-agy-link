@@ -22,6 +22,7 @@ import { executeBridgeToolCall } from './mcp-bridge-dispatch.ts'
 import { agyConfigHome, agyMcpConfigPath, attemptRestores, BRIDGE_SERVER_KEY, fallbackMcpServerKey, hasPendingRestoreFor, matchesBridgeServerKey, mcpRegistryTargets, mcpServerKey, pruneBridgeToolStateCaches, reconcileBridgeRestores, retryPendingRestores, sanitizeShimPath, syncStandaloneSchemaDoctor, writeBridgeRegistryConfig, type ConfigRestore } from './mcp-registry.ts'
 export { agyConfigHome, agyMcpConfigPath, mcpRegistryTargets, mcpServerKey, pruneStaleBridgeToolStateCaches } from './mcp-registry.ts'
 import { pruneBridgeEntries, pruneDeadBridgeEntries } from './mcp-registry-prune.ts'
+import { buildUnboundToolsDiagnostic, type ToolsRegistryLike } from './mcp-tools-diagnostic.ts'
 import { createProcessRouteAliases, handleToolChangeRoute, ToolChangeHub, waitForToolChange } from './tool-change-hub.ts'
 import {
   ASK_USER_QUESTION_TOOL_NAME,
@@ -81,10 +82,7 @@ export interface McpBridge {
   close(): Promise<void>
 }
 
-/** Loopback request-body cap for /call. Tool arguments are tiny; this only
- * exists so a token-holding (possibly prompt-injected) agy child cannot OOM the
- * host by streaming an unbounded body. The bounded reader itself is shared with
- * the plugin's web routes (see ./read-json-body.ts). */
+/** Loopback /call body cap: a token-holding agy child must not OOM the host. */
 const MCP_MAX_BODY_BYTES = 8 * 1024 * 1024
 
 /** Constant-time bearer comparison (the token is a shared secret). */
@@ -231,12 +229,14 @@ async function respondWithTools(
     sendJson(res, 503, { error: budget.code, tokens: budget.tokens, limit: budget.limit, tools: budget.tools })
     return
   }
-  // An empty list with no step binding is a capability state, not "every
-  // tool was filtered": say so, so a client can tell the two apart
-  // (issue #257). Carry the current epoch so `bridge.mjs` can park on
-  // `/tools/wait` without racing a concurrent rebind. MCP clients ignore
-  // unknown fields.
-  sendJson(res, 200, { tools, epoch: toolChanges.current(rawRoute), ...(noStep ? { reason: 'no-step-binding' } : {}) })
+  // No step = capability state, not "everything filtered" (#257); an unbound
+  // call also gets a read-only registry diagnostic (#403).
+  const diagnostic = noStep ? await buildUnboundToolsDiagnostic({
+    svc: svc as unknown as ToolsRegistryLike, scope: () => opts.scope?.() ?? 'all', allowlist: () => opts.allowlist(),
+    sessionHeader: String(req.headers['x-dsh-session'] ?? ''), resolveSessionAgent: () => resolveSessionAgent(req, opts.resolveAgent),
+  }) : undefined
+  sendJson(res, 200, { tools, epoch: toolChanges.current(rawRoute),
+    ...(noStep ? { reason: 'no-step-binding' } : {}), ...(diagnostic !== undefined ? { diagnostic } : {}) })
 }
 
 /**

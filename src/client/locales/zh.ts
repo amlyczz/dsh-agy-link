@@ -235,6 +235,8 @@ export const zh = {
   'config.showOrchestrationDesc': '显示会话头部「编排」按钮、右侧编排页签、编排模型设置与 Orchestrator 模型选项',
   'config.nativeSubagents': 'AGY 原生子代理',
   'config.nativeSubagentsDesc': '允许 AGY 调用内置 subagent / browser_subagent 工具并显示子代理计数；关闭后将强制改由 DSH 调度',
+  'config.showDecisionChips': 'Markdown 决策快捷选项',
+  'config.showDecisionChipsDesc': '在 Markdown 决策/确认段落下方注入「点击选项快速填入」标签；关闭后不再运行扫描，也不注入任何卡片',
   'config.translateDisplay': '译文显示方式',
   'config.translateDisplayDesc': '卡片展示在回复下方，替换直接用译文覆盖展示（可随时切回原文）',
   'config.translateDisplayCard': '卡片',

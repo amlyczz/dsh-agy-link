@@ -392,6 +392,7 @@ class SlotAcquire {
         log: this.log,
         ...(this.proxyUrl === undefined ? {} : { proxyUrl: this.proxyUrl }),
         ...(this.force === undefined ? {} : { force: this.force }),
+        respectExternalSignIn: this.respectExternalSignIn,
       })
       const accountFile = accountTokenFilePath(this.account, this.homeDir)
       const accountRaw = readTokenFileRaw(accountFile)

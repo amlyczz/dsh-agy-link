@@ -155,6 +155,7 @@ export function runBootHygiene(services: HostServices): void {
         baseDir: pool.dir,
         log,
         proxyUrl: getConfig().proxyUrl || detectSystemProxy(),
+        respectExternalSignIn: getConfig().respectExternalSignIn,
       })
         .then((cred) => {
           if (cred) log('primary credential verified' + (cred.email ? ' <' + cred.email + '>' : ''))

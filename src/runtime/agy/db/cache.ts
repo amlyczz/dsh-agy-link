@@ -98,6 +98,7 @@ export async function readFullToolArgs(
   conversationId: string,
   stepIndex: number,
   accountHome?: string,
+  forceRefresh = false,
 ): Promise<{ name: string; args: Record<string, unknown> } | null> {
   if (!isSafeConversationId(conversationId)) return null
 
@@ -107,7 +108,10 @@ export async function readFullToolArgs(
   if (entry) {
     const cached = entry.steps.get(stepIndex)
     if (cached !== undefined) return cached
-    if (entry.checkedSteps.has(stepIndex) && (now - entry.cacheTime) < 500) return null
+    // `forceRefresh` bypasses ONLY the 500ms negative cache (issue #408): a
+    // positive hit above still wins, while a step whose row was still in agy's
+    // WAL when first read can be retried immediately.
+    if (!forceRefresh && entry.checkedSteps.has(stepIndex) && (now - entry.cacheTime) < 500) return null
   }
 
   const updated = await loadCached(conversationId, stepIndex, accountHome)
@@ -152,6 +156,7 @@ export async function readStepThoughts(
   conversationId: string,
   stepIndex: number,
   accountHome?: string,
+  forceRefresh = false,
 ): Promise<string | null> {
   if (!isSafeConversationId(conversationId)) return null
 
@@ -161,7 +166,7 @@ export async function readStepThoughts(
   if (entry) {
     const cached = entry.thoughts.get(stepIndex)
     if (cached !== undefined) return cached
-    if (entry.checkedSteps.has(stepIndex) && (now - entry.cacheTime) < 500) return null
+    if (!forceRefresh && entry.checkedSteps.has(stepIndex) && (now - entry.cacheTime) < 500) return null
   }
 
   const updated = await loadCached(conversationId, stepIndex, accountHome)

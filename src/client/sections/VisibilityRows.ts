@@ -13,7 +13,7 @@ interface VisibilityRowOptions {
 	t: Translator;
 	label: Parameters<Translator>[0];
 	desc: Parameters<Translator>[0];
-	key: 'showHeaderBadge' | 'showTranslateAction' | 'showOrchestration' | 'nativeSubagents';
+	key: 'showHeaderBadge' | 'showTranslateAction' | 'showOrchestration' | 'nativeSubagents' | 'showDecisionChips';
 	visible: boolean;
 	loadingAction: string | null;
 	setCfg: (key: string, value: unknown) => Promise<void>;
@@ -128,6 +128,24 @@ export function renderOrchestrationVisibilityRows(args: {
 	];
 }
 
+/** Markdown decision quick-fill chips (#404). */
+export function renderDecisionChipsVisibilityRow(args: {
+	t: Translator;
+	status: StatusPayload;
+	loadingAction: string | null;
+	setCfg: (key: string, value: unknown) => Promise<void>;
+}): unknown {
+	return visibilityRow({
+		t: args.t,
+		loadingAction: args.loadingAction,
+		setCfg: args.setCfg,
+		label: 'config.showDecisionChips',
+		desc: 'config.showDecisionChipsDesc',
+		key: 'showDecisionChips',
+		visible: args.status.showDecisionChips !== false,
+	});
+}
+
 /** Returns the display rows; React flattens the array inside the parent's children. */
 export function renderVisibilityRows(args: {
 	t: Translator;
@@ -138,5 +156,6 @@ export function renderVisibilityRows(args: {
 	return [
 		renderHeaderBadgeRow(args),
 		...renderTranslateVisibilityRows(args),
+		renderDecisionChipsVisibilityRow(args),
 	];
 }

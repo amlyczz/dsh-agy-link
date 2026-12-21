@@ -7,7 +7,8 @@ import { raceAbort, type PermissionMode } from '../../common/types.ts'
 import { preemptAgyAutoUpdate } from '../../host/auto-updater.ts'
 import { killTree } from '../../runtime/agy/process.ts'
 import { consoleOutputEncoding, makeLineDecoder } from '../../runtime/agy/console.ts'
-import { withAgyQuietEnv } from '../../runtime/agy/env.ts'
+import { applySystemProxyFallback, withAgyQuietEnv } from '../../runtime/agy/env.ts'
+import { detectSystemProxy } from '../../runtime/net/system-proxy.ts'
 import { assertProcessIdentity, awaitAuthEvidence, readAuthEmailFromLog, type AuthEvidence } from './identity.ts'
 import {
   describePermissionRequest,
@@ -193,6 +194,8 @@ export class AcpProcess extends EventEmitter {
   private ensureStarted(): void {
     if (this.child !== null) return
     const env = withAgyQuietEnv(this.opts.env ?? process.env)
+    // GUI hosts often lack shell proxy vars (#409): fall back only when none set.
+    applySystemProxyFallback(env, detectSystemProxy, (msg) => this.opts.log?.(`[acp] ${msg}`))
     if (this.opts.preemptAutoUpdate !== false) preemptAgyAutoUpdate(env)
     const args = buildAcpSpawnArgs(this.opts, this.resolveLogFile())
 
@@ -589,9 +592,7 @@ export class AcpProcess extends EventEmitter {
     const c = this.child
     this.initPromise = null
     if (!c) return
-    // Keep `child` until its close event: a late request must fail cleanly
-    // instead of respawning a replacement that the old child's close event
-    // would then wipe out.
+    // Keep `child` until close: a late request must fail, not respawn.
     try { c.stdin?.end() } catch { /* ignore */ }
     killTree(c)
   }

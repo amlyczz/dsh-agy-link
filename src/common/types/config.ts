@@ -374,6 +374,13 @@ export interface PluginConfig {
    */
   nativeSubagents: boolean
   /**
+   * Markdown decision quick-fill chips (default: true). Set false to skip
+   * installDecisionChips() entirely: no MutationObserver / scroll-settle scans
+   * and no .agy-decision-container injection (#404). Native ask_user_question
+   * cards are unaffected.
+   */
+  showDecisionChips: boolean
+  /**
    * Show the union of models supported by every enabled pool account in the
    * picker (default: false = strict single-account isolation). Opt-in so a
    * multi-account user can pick a model owned by another account and let

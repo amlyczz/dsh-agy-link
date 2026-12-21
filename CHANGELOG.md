@@ -1,5 +1,27 @@
 # Changelog
 
+## 0.6.187 (2026-12-21)
+
+### English
+
+- **Perf(provider): skip the synchronous conversations-directory snapshot when `createAttemptRecorder()` already knows the conversation id (issue #410).** A known initial binding id (ACP reuse / CLI `--resume`) no longer scans the conversations directory on every attempt; omitted/empty ids keep the snapshot-based discovery fallback, and authoritative `init`/`result` conversation ids still override the initial id.
+- **Fix(acp): fall back to the detected system proxy when the ACP spawn env has none (issue #409).** GUI-launched hosts often lack shell proxy variables. `applySystemProxyFallback()` injects the detected proxy only when no `HTTP(S)_PROXY`/`ALL_PROXY` variant is set, appends loopback hosts to `NO_PROXY`, folds Windows casing, logs a detection failure at most once, and otherwise preserves the inherited environment.
+- **Fix(agy-db): stop the 500ms negative cache from eating WAL-lagged tool args and thoughts (issue #408).** `readFullToolArgs()` / `readStepThoughts()` accept `forceRefresh` (bypasses only the negative cache; positive hits still return immediately), and the new `StepFieldRetry` coalesces concurrent reads per `(conversation, step, field)`, waits 40-120ms, and retries with `forceRefresh`, budgeted per phase (ACTIVE 1-2, DONE 3-4, final 8 attempts).
+- **Fix(credentials): adopt a same-email consumer desktop re-login into the primary cache on Windows (issue #407).** With `respectExternalSignIn: true`, `resolvePrimaryCredentialAt()` now reconciles a fresher same-email consumer grant from the credential slot (explicit `consumer`/`oauth-personal` auth method, refresh token present, exact lowercased email match, never non-consumer/GCP), writes the primary cache, updates the last-installed fingerprint and clears a stale `authRequired`.
+- **Fix(mcp): make an unbound `/tools` inspectable (issue #403).** The agy-facing answer keeps `tools: []` + `reason: "no-step-binding"` and adds a read-only `diagnostic` (`session`, `scope`, `allowlist`, `registry: { count, tools }`) projected from the live registry without executing tools, minting routes or taking leases; the payload is capped at 256 KiB (drops `inputSchema`, then entries, and flags `truncated`).
+- **Feat(client): `showDecisionChips` opt-out toggle (issue #404).** New `DSH_AGY_SHOW_DECISION_CHIPS` setting under Settings → Antigravity. When false, `installDecisionChips()` is never mounted (no MutationObserver/scroll scanning/DOM injection), already-injected `.agy-decision-container`/`.agy-asklist-bar` cards are removed live, and native `ask_user_question` cards are untouched.
+- **Also**: `AgyAdapter` delegates Gemini-family turns to the Gemini App channel while `GeminiAppConfig.active` owns the route, the console model catalog now shares the real Gemini App lineup (`hydrogen`/`neon`/`carbon`), and the macOS driver uses the native Accessibility bridge.
+
+### 中文
+
+- **性能(provider)：`createAttemptRecorder()` 已知会话 id 时跳过同步 conversations 目录扫描（issue #410）。** ACP 复用或 CLI `--resume` 已提供初始会话 id 时不再每轮扫描目录；省略/空 id 仍保留基于快照的新库发现回退，事件流中的 `init`/`result` 权威会话 id 仍可覆盖初始值。
+- **修复(acp)：ACP 子进程 env 无代理变量时回退到系统检测代理（issue #409）。** GUI 启动的宿主常常没有 shell 代理变量。`applySystemProxyFallback()` 仅在没有任何 `HTTP(S)_PROXY` / `ALL_PROXY` 变体时注入检测到的代理，追加环回地址到 `NO_PROXY`，Windows 下折叠大小写，检测失败最多记录一次，否则原样保留继承环境，避免把本地 MCP/媒体环回流量也送进外部代理。
+- **修复(agy-db)：500ms 负缓存不再吃掉 WAL 尚未落盘的工具参数与思考文本（issue #408）。** `readFullToolArgs()` / `readStepThoughts()` 新增 `forceRefresh`（只绕过负缓存，正命中仍直接返回）；新增 `StepFieldRetry` 按 `(conversation, step, field)` 合并并发读取，等待 40–120ms 后带 `forceRefresh` 重试，并按 phase 限定预算（ACTIVE 1–2、DONE 3–4、final 8 次）。
+- **修复(credentials)：Windows 下自动采纳同邮箱消费者桌面重登到主账号缓存（issue #407）。** `respectExternalSignIn: true` 时，`resolvePrimaryCredentialAt()` 在返回陈旧缓存前检查凭据槽：仅当 grant 更新、双方都不是非消费者/GCP、`refresh_token` 非空、`auth_method` 显式为 `consumer`/`oauth-personal`、且槽内邮箱与主账号完全一致（小写）时才采纳，随后写回主缓存、更新 last-installed 指纹并清除残留 `authRequired`。
+- **修复(mcp)：未绑定路由的 `/tools` 可被只读诊断（issue #403）。** 对 agy 的响应保持 `tools: []` + `reason: "no-step-binding"`，新增只读 `diagnostic`（`session`、`scope`、`allowlist`、`registry: { count, tools }`），直接投影运行时注册表，不执行工具、不创建路由/租约；payload 上限 256 KiB（先丢 `inputSchema`，再截断条目并置 `truncated`）。
+- **特性(client)：`showDecisionChips` 隐藏开关（issue #404）。** 设置 → Antigravity 新增开关（环境变量 `DSH_AGY_SHOW_DECISION_CHIPS`）。关闭后不再挂载 `installDecisionChips()`（无 MutationObserver / 滚动扫描 / DOM 注入），并即时移除已注入的 `.agy-decision-container` / `.agy-asklist-bar`；原生 `ask_user_question` 卡片不受影响。
+- **另**：`GeminiAppConfig.active` 归属 Gemini 家族时，`AgyAdapter` 把对话委托给 Gemini App 通道；控制台模型目录复用真实桌面模型（`hydrogen`/`neon`/`carbon`）；macOS 驱动使用原生辅助功能桥。
+
 ## 0.6.186 (2026-12-21)
 
 ### English
