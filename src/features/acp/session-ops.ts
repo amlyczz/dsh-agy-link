@@ -168,6 +168,7 @@ export async function restoreAcpSession(
       if (Number.isFinite(n) && n > cachedReadTokens) cachedReadTokens = n
     }
   })
+  let closingUnrestoredSession = false
   try {
     const r = await host.request('session/load', baseParams, 30_000, signal)
     const sid = typeof r.sessionId === 'string' && r.sessionId !== '' ? r.sessionId : sessionId
@@ -181,12 +182,15 @@ export async function restoreAcpSession(
     }
     if (signal?.aborted) throw new Error('ACP session/load aborted')
     if (replayed === 0 && cachedReadTokens === 0) {
+      closingUnrestoredSession = true
       await host.closeSession(sid)
       return null
     }
     return { sessionId: sid, status: 'loaded' }
   } catch (err) {
-    if (signal?.aborted || isAuthRpcError(err)) throw err
+    // A failed close is not evidence that the old session is gone: fail closed
+    // instead of returning null and allowing a replacement while it may live.
+    if (closingUnrestoredSession || signal?.aborted || isAuthRpcError(err)) throw err
     return null
   } finally {
     unsub()

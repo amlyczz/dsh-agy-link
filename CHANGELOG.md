@@ -1,5 +1,17 @@
 # Changelog
 
+## 0.6.188 (2026-12-21)
+
+### English
+
+- **Fix(acp): fail closed when an empty `session/load` cannot confirm closing the unrestored session (issue #412, thanks @Sheldon-Bacchus).** `restoreAcpSession()` previously caught a non-auth `closeSession()` error in the surrounding load handler and returned `null`, making an unconfirmed close indistinguishable from a failed load. A dedicated `closingUnrestoredSession` flag now rethrows that error so callers do not create a replacement while the previous session may still be alive.
+- **Fix(test): normalize the Windows temp-root casing in the transfer-root suite (issue #413).** The test now derives `home` from `realpathSync(mkdtempSync(...))`, so junction targets and `stateDir()` comparisons use the filesystem's canonical casing on machines where `tmpdir()` reports `Temp` and `realpath` reports `temp`.
+
+### 中文
+
+- **修复(ACP)：空 `session/load` 无法确认关闭未恢复会话时失败关闭（issue #412，感谢 @Sheldon-Bacchus）。** `restoreAcpSession()` 此前会把非鉴权的 `closeSession()` 错误交给外层 load 处理器捕获并返回 `null`，使“关闭未确认”与“load 失败”无法区分。现在用独立的 `closingUnrestoredSession` 标记重新抛出该错误，避免旧会话可能仍存活时创建替代会话。
+- **修复(测试)：统一 transfer-root 套件在 Windows 上的临时根目录大小写（issue #413）。** 测试现在通过 `realpathSync(mkdtempSync(...))` 得到 `home`，使 junction 目标与 `stateDir()` 比较使用文件系统的规范大小写，覆盖 `tmpdir()` 返回 `Temp` 而 `realpath` 返回 `temp` 的机器。
+
 ## 0.6.187 (2026-12-21)
 
 ### English

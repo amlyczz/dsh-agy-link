@@ -72,6 +72,15 @@ test('restoreAcpSession still attempts session/load on generic non-32002 errors'
   )
 })
 
+test('empty load fails closed when close is not confirmed', async () => {
+  const { host } = createFakeHost(async (method) => {
+    if (method === 'session/resume') throw new Error('resume failed')
+    return { sessionId: 'sid-1' }
+  })
+  host.closeSession = async () => { throw new Error('close unconfirmed') }
+  await assert.rejects(restoreAcpSession(host, 'sid-1', '/tmp/ws'), /close unconfirmed/)
+})
+
 test('forkAcpSession forwards cwd/addDirs/mcpServers, remembers models, and handles missing sessionId', async () => {
   const { host, calls, remembered } = createFakeHost(async () => ({
     sessionId: 'forked-sid-99',

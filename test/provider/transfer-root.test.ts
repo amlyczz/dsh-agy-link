@@ -10,7 +10,7 @@ import {
   transferReceipt, writeContextTransferFile,
 } from '../../src/provider/context-transfer-file.ts'
 
-const home = mkdtempSync(join(tmpdir(), 'agy-link-root-'))
+const home = realpathSync(mkdtempSync(join(tmpdir(), 'agy-link-root-')))
 const restore = sandboxEnv(home)
 const root = defaultContextTransferDir()
 mkdirSync(join(home, 'agy-link'), { recursive: true })
