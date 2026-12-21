@@ -1,5 +1,15 @@
 # Changelog
 
+## 0.6.189 (2026-12-21)
+
+### English
+
+- **Fix(acp): arm one-shot `schedule` release when agy keeps the call `in_progress` (PR #415, thanks @GUODnuli).** agy 1.6.x can keep a one-shot `schedule(DurationSeconds)` tool call in `in_progress` until the timer expires and emit a background-task handoff update with a display title. The turn previously stayed stuck because the handoff text was treated as generic background work, the schedule only completed on `status === completed`, and renamed updates lost the tracked `toolCallId`. Schedule updates are now tracked by id regardless of title, a started non-pending one-shot schedule is armed on handoff text or when the model resumes streaming, and the handoff regex is skipped only for those tracked one-shot schedules. Cron, daemon, subagent and backgrounded-command work still blocks early release, and failed/pending schedules are not armed.
+
+### 中文
+
+- **修复(ACP)：agy 将一次性 `schedule` 保持为 `in_progress` 时仍能正确武装延迟释放（PR #415，感谢 @GUODnuli）。** agy 1.6.x 可能让一次性 `schedule(DurationSeconds)` 工具调用在计时器到期前一直保持 `in_progress`，并发出带显示标题的后台任务交接更新。此前交接文本被当作普通后台工作、schedule 仅在 `status === completed` 时完成、改名更新又丢失已跟踪的 `toolCallId`，导致回合卡住。现在 schedule 更新按 id 跟踪而不依赖标题；已开始且非 pending 的一次性 schedule 在交接文本或模型恢复流式输出时即视为已武装；仅对这类已跟踪的一次性 schedule 跳过交接正则。Cron、daemon、子代理和后台命令仍会阻止提前释放，失败或 pending 的 schedule 不会被武装。
+
 ## 0.6.188 (2026-12-21)
 
 ### English
