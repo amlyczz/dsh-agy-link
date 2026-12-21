@@ -13,6 +13,7 @@ import { mkdtempSync, rmSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { isScheduleToolName, runAcpTurn, scheduleDurationSeconds, type AcpTurnHost, type AcpPromptOptions } from '../../../src/features/acp/turn.ts'
+import { extractAttemptBackgroundSignals } from '../../../src/features/background/schedule-parse.ts'
 import { defaultConfig } from '../../../src/common/types.ts'
 import type { ManagedAccount } from '../../../src/common/pool-types.ts'
 import { AcpProcess } from '../../../src/features/acp/client.ts'
@@ -284,4 +285,177 @@ test('#225 ACP "Run schedule" title (without name field) also triggers scheduleR
   const result = await pending
   assert.equal(result._agyScheduleRelease, true)
   assert.deepEqual(host.cancelled, ['sess-1'])
+})
+
+test('#225 in_progress schedule with background handoff output and renamed title releases once reply finishes', async (t) => {
+  t.mock.timers.enable({ apis: ['setTimeout', 'Date'] })
+  const host = fakeHost()
+  const pending = runAcpTurn(host, options(host))
+  await Promise.resolve()
+  // Real agy CLI 1.6.x flow: schedule stays in_progress and emits background task handoff text.
+  host.push({ sessionUpdate: 'tool_call', toolCallId: 'tc-sched-bg', name: 'schedule', status: 'in_progress', rawInput: { DurationSeconds: 900, Prompt: 'Check status' } })
+  host.push({
+    sessionUpdate: 'tool_call_update',
+    toolCallId: 'tc-sched-bg',
+    title: 'Timer: 15m',
+    status: 'in_progress',
+    content: [{ type: 'content', content: { type: 'text', text: 'Tool is running as a background task with task id: sess-1/task-344' } }],
+  })
+  // A foreground tool after schedule still blocks release until completed.
+  host.push({ sessionUpdate: 'tool_call', toolCallId: 'tc-read', name: 'read_file', status: 'in_progress' })
+  t.mock.timers.tick(20_000)
+  assert.deepEqual(host.cancelled, [], 'foreground tool still running blocks release')
+  host.push({ sessionUpdate: 'tool_call_update', toolCallId: 'tc-read', status: 'completed' })
+  host.push(REPLY)
+  t.mock.timers.tick(9_500)
+  assert.deepEqual(host.cancelled, [], 'quiet window not elapsed yet')
+  t.mock.timers.tick(1_000)
+  await Promise.resolve()
+  const result = await pending
+  assert.equal(result._agyScheduleRelease, true)
+  assert.equal(result._agyScheduleDelayMs, 900_000)
+  assert.deepEqual(host.cancelled, ['sess-1'])
+})
+
+test('#225 in_progress schedule without handoff text releases after model reply, while pending approval stays open', async (t) => {
+  t.mock.timers.enable({ apis: ['setTimeout', 'Date'] })
+  const started = fakeHost()
+  const pStarted = runAcpTurn(started, options(started))
+  await Promise.resolve()
+  started.push(SCHEDULE_CALL)
+  started.push(REPLY)
+  t.mock.timers.tick(10_500)
+  await Promise.resolve()
+  const res = await pStarted
+  assert.equal(res._agyScheduleRelease, true)
+  assert.deepEqual(started.cancelled, ['sess-1'])
+
+  const pendingApproval = fakeHost()
+  const pPending = runAcpTurn(pendingApproval, options(pendingApproval, { idleTimeoutMs: 60_000 }))
+  await Promise.resolve()
+  pendingApproval.push({ ...SCHEDULE_CALL, status: 'pending' })
+  pendingApproval.push({ sessionUpdate: 'agent_thought_chunk', content: { type: 'text', text: 'Waiting...' } })
+  t.mock.timers.tick(30_000)
+  assert.deepEqual(pendingApproval.cancelled, [], 'pending-approval schedule must not release early')
+  pendingApproval.promptResponse.resolve({ stopReason: 'end_turn' })
+  await pPending
+})
+
+test('#225 real background handoff alongside in_progress schedule still blocks release and failed schedule delay is ignored', async (t) => {
+  t.mock.timers.enable({ apis: ['setTimeout', 'Date'] })
+  const withBg = fakeHost()
+  const pBg = runAcpTurn(withBg, options(withBg, { idleTimeoutMs: 60_000 }))
+  await Promise.resolve()
+  withBg.push(SCHEDULE_CALL)
+  withBg.push({
+    sessionUpdate: 'tool_call_update',
+    toolCallId: 'tc-sched',
+    status: 'in_progress',
+    content: [{ type: 'content', content: { type: 'text', text: 'Tool is running as a background task with task id: sess-1/task-1' } }],
+  })
+  withBg.push({ sessionUpdate: 'tool_call', toolCallId: 'tc-cmd', name: 'run_command', status: 'in_progress' })
+  withBg.push({
+    sessionUpdate: 'tool_call_update',
+    toolCallId: 'tc-cmd',
+    status: 'in_progress',
+    rawOutput: 'Tool is running as a background task with task id: sess-1/task-2',
+  })
+  withBg.push(REPLY)
+  t.mock.timers.tick(30_000)
+  assert.deepEqual(withBg.cancelled, [], 'real background command handoff must keep the turn open')
+  withBg.promptResponse.resolve({ stopReason: 'end_turn' })
+  await pBg
+
+  const mixed = fakeHost()
+  const pMixed = runAcpTurn(mixed, options(mixed))
+  await Promise.resolve()
+  mixed.push({ sessionUpdate: 'tool_call', toolCallId: 'tc-bad', name: 'schedule', status: 'in_progress', rawInput: { DurationSeconds: 3600 } })
+  mixed.push({ sessionUpdate: 'tool_call_update', toolCallId: 'tc-bad', status: 'failed' })
+  mixed.push({ sessionUpdate: 'tool_call', toolCallId: 'tc-good', name: 'schedule', status: 'in_progress', rawInput: { DurationSeconds: 120 } })
+  mixed.push({
+    sessionUpdate: 'tool_call_update',
+    toolCallId: 'tc-good',
+    status: 'in_progress',
+    rawOutput: 'Tool is running as a background task with task id: sess-1/task-3',
+  })
+  mixed.push(REPLY)
+  t.mock.timers.tick(10_500)
+  await Promise.resolve()
+  const mixedRes = await pMixed
+  assert.equal(mixedRes._agyScheduleDelayMs, 120_000)
+})
+
+test('#225 runAcpAttempt preserves extractAttemptBackgroundSignals for in_progress handoff schedule', async () => {
+  const root = mkdtempSync(join(tmpdir(), 'agy-schedule-inprogress-'))
+  const store = new SessionStore(join(root, 'sessions.json'))
+  const account: ManagedAccount = { id: 'acc_3', alias: 'third', email: 'third@example.com', dir: join(root, 'iso'), enabled: true, createdAt: 1, cooldowns: {}, quotas: {} }
+  const listeners = new Set<(u: Record<string, unknown>) => void>()
+  try {
+    const pool = new AcpSessionPool({
+      bin: () => 'agy',
+      cfg: () => ({ ...defaultConfig(), scheduleReleaseSeconds: 1 }),
+      createProcess: () => {
+        let alive = true
+        let finishRequest: ((v: Record<string, unknown>) => void) | null = null
+        return {
+          pid: 701, logFilePath: null, isAlive: () => alive, isBusy: false, hasActivePrompt: () => false, hasOpenSession: () => false,
+          sessionCount: 0, lastUsedAt: Date.now(), advertisedCommands: [], once: () => {}, close: () => { alive = false },
+          stderrOffset: () => 0, readStderrSince: () => '', supportsImageBlocks: false,
+          openSession: async () => ({ sessionId: 'sid-inprog', status: 'created' as const, resumeFailed: false }),
+          prompt: async (opts: AcpPromptOptions) => runAcpTurn({
+            subscribeSession: (_sid, fn) => {
+              listeners.add(fn)
+              return () => listeners.delete(fn)
+            },
+            request: async () => {
+              const emit = (u: Record<string, unknown>) => { for (const fn of listeners) fn(u) }
+              emit({ sessionUpdate: 'tool_call', toolCallId: 'tc-s2', name: 'schedule', status: 'in_progress', rawInput: { DurationSeconds: 180, Prompt: 'Follow up' } })
+              emit({
+                sessionUpdate: 'tool_call_update',
+                toolCallId: 'tc-s2',
+                status: 'in_progress',
+                content: [{ type: 'content', content: { type: 'text', text: 'Tool is running as a background task with task id: sid-inprog/task-99' } }],
+              })
+              emit({ sessionUpdate: 'agent_message_chunk', content: { type: 'text', text: 'Timer armed for 3m.' } })
+              return await new Promise<Record<string, unknown>>((resolve) => {
+                finishRequest = resolve
+                setTimeout(() => resolve({ stopReason: 'end_turn' }), 15_000).unref?.()
+              })
+            },
+            cancelSession: () => { finishRequest?.({ stopReason: 'cancelled' }) },
+          }, { ...opts, scheduleReleaseMs: 250 }),
+          cancelSession: () => { finishRequest?.({ stopReason: 'cancelled' }) },
+          closeSession: async () => {},
+        } as unknown as AcpProcess
+      },
+    })
+    const settledInfos: Array<{ scheduleReleased?: boolean }> = []
+    const deps: AttemptDeps = {
+      acquire: async () => () => {}, runs: new RunRegistry(), store, clearInFlightPrompt: () => {},
+      registerActiveRun: () => {}, unregisterActiveRun: () => {}, isSuperseded: () => false,
+      noteNetworkFailure: () => 0, clearNetworkStreak: () => {}, dropFailoverBudget: () => {}, clearRateLimitFailover: () => {},
+      sharesSingleEgress: () => false, lastAccountSpawnTime: new Map(), minSpawnIntervalMs: 0,
+      backgroundObserver: { onAttemptSettled: (info) => settledInfos.push({ scheduleReleased: info.scheduleReleased }) },
+    }
+    const input: AttemptInput = {
+      cfg: { ...defaultConfig(), transport: 'acp', permissionMode: 'skip', backgroundWakeup: true, scheduleReleaseSeconds: 1 },
+      bin: 'agy', permissionMode: 'skip', sessionKey: 's-rel-inprog', sessionAccountKey: 's-rel-inprog:acc_3',
+      isAux: false, account, prompt: 'hi', model: 'gemini-4-neon', activeModel: 'gemini-4-neon', effort: '', addDirs: [],
+      persistBinding: false, binding: undefined, messages: [], newlySentImageIds: [], family: 'google', sandbox: false, agent: '',
+      workspaceRoot: root, signal: undefined, agyOnEvent: undefined,
+    }
+    const slot: AttemptSlot = { armHandoff: () => ({ onFirstEvent: () => {}, dispose: () => {}, released: () => false, timedOut: () => false }), releaseOnce: () => {} }
+    const rec = await runAcpAttempt(pool, deps, input, slot)
+    assert.ok(rec)
+    const deadline = Date.now() + 5_000
+    while (!(rec as { isSettled?: boolean }).isSettled && Date.now() < deadline) await new Promise((r) => setTimeout(r, 20))
+    assert.equal(settledInfos[0]?.scheduleReleased, true)
+    const signals = extractAttemptBackgroundSignals(rec as Parameters<typeof extractAttemptBackgroundSignals>[0])
+    assert.equal(signals.schedules.length, 1)
+    assert.equal(signals.schedules[0]?.durationSeconds, 180)
+    assert.equal(signals.backgroundTools.length, 0)
+    pool.dispose()
+  } finally {
+    rmSync(root, { recursive: true, force: true })
+  }
 })

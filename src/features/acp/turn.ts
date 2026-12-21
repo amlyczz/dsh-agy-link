@@ -86,11 +86,17 @@ function updateOutputText(update: Record<string, unknown>): string {
   return ''
 }
 
-function isBackgroundWorkUpdate(name: unknown, input: unknown, update: Record<string, unknown>): boolean {
+function isBackgroundWorkUpdate(
+  name: unknown,
+  input: unknown,
+  update: Record<string, unknown>,
+  skipBgHandoff = false,
+): boolean {
   const norm = typeof name === 'string' ? name.trim().toLowerCase() : ''
   if (SUBAGENT_TOOL_NAMES.has(norm)) return true
   if (isScheduleToolName(norm) && hasCronExpression(input) && scheduleDurationSeconds(input) === 0) return true
   if (hasDaemonFlag(input)) return true
+  if (skipBgHandoff) return false
   return BG_HANDOFF_RE.test(updateOutputText(update))
 }
 
@@ -109,8 +115,35 @@ export function scheduleDurationSeconds(input: unknown): number {
 
 interface ScheduleCall {
   durationSeconds: number
+  pending: boolean
   done: boolean
   failed: boolean
+}
+
+function applyScheduleToolUpdate(
+  schedules: Map<string, ScheduleCall>,
+  tcId: string,
+  name: unknown,
+  input: unknown,
+  status: string,
+  update: Record<string, unknown>,
+): boolean {
+  const tracked = schedules.get(tcId)
+  const isTrackedSchedule = tracked !== undefined || isScheduleToolName(name)
+  const duration = scheduleDurationSeconds(input) || tracked?.durationSeconds || 0
+  const isOneShotSchedule = isTrackedSchedule && duration > 0 && !hasDaemonFlag(input) && !(hasCronExpression(input) && scheduleDurationSeconds(input) === 0)
+  if (isOneShotSchedule) {
+    const failed = status === 'failed' || status === 'error' || status === 'cancelled' || status === 'canceled'
+    const pending = status === 'pending' || (status === '' && tracked?.pending === true)
+    const handedOff = !pending && !failed && BG_HANDOFF_RE.test(updateOutputText(update))
+    schedules.set(tcId, {
+      durationSeconds: duration,
+      pending,
+      done: tracked?.done === true || status === 'completed' || handedOff,
+      failed,
+    })
+  }
+  return isOneShotSchedule
 }
 
 /** Stream one prompt to completion, enforcing the per-turn idle / wall-clock budgets. */
@@ -181,8 +214,8 @@ export async function runAcpTurn(host: AcpTurnHost, opts: AcpPromptOptions): Pro
       releaseTimer = null
     }
     if (settled || scheduleReleaseMs <= 0 || hasBackgroundWork) return
-    const armed = [...schedules.values()].some((s) => s.durationSeconds > 0 && s.done && !s.failed)
-    if (!armed) return
+    const armedSchedules = [...schedules.values()].filter((s) => s.durationSeconds > 0 && s.done && !s.failed)
+    if (armedSchedules.length === 0) return
     // A real foreground tool still running means real work: never release then.
     for (const id of activeTools) if (!schedules.has(id)) return
     const quiet = Date.now() - lastActivityAt
@@ -197,7 +230,7 @@ export async function runAcpTurn(host: AcpTurnHost, opts: AcpPromptOptions): Pro
     if (settled || resolvePrompt === null) return
     settled = true
     clearTimers()
-    const delayMs = Math.max(500, Math.round(Math.max(...[...schedules.values()].map((s) => s.durationSeconds)) * 1000))
+    const delayMs = Math.max(500, Math.round(Math.max(...armedSchedules.map((s) => s.durationSeconds)) * 1000))
     // Cancelling kills the timer inside agy; the host re-arms it from the
     // recording and wakes the session itself (backgroundWakeup).
     host.cancelSession(opts.sessionId)
@@ -209,27 +242,22 @@ export async function runAcpTurn(host: AcpTurnHost, opts: AcpPromptOptions): Pro
     lastActivityAt = Date.now()
     const kind = typeof update.sessionUpdate === 'string' ? update.sessionUpdate : ''
     if (kind === 'agent_message_chunk' || kind === 'agent_thought_chunk') {
-      // Model resumed generating text/thought: clear stale open tool markers (aligned with CLI watchdog).
+      // Model resumed generating text/thought: clear stale open tool markers (aligned with CLI watchdog)
+      // and treat any already-started one-shot schedule as armed (agy keeps `schedule` in_progress).
       activeTools.clear()
+      for (const s of schedules.values()) {
+        if (!s.failed && !s.pending) s.done = true
+      }
     } else if (kind === 'tool_call' || kind === 'tool_call_update') {
       const tcId = typeof update.toolCallId === 'string' && update.toolCallId !== '' ? update.toolCallId : ''
       const status = typeof update.status === 'string' ? update.status.toLowerCase() : ''
       if (tcId !== '') {
         // The first `tool_call` names the tool and carries its input; later
-        // `tool_call_update`s for the same call only carry the status.
+        // `tool_call_update`s for the same call may only carry status, output, or a display title.
         const name = typeof update.name === 'string' && update.name !== '' ? update.name : update.title
-        const tracked = schedules.get(tcId)
-        if (isScheduleToolName(name) || (name === undefined && tracked !== undefined)) {
-          const duration = scheduleDurationSeconds(update.rawInput ?? update.args) || tracked?.durationSeconds || 0
-          if (duration > 0) {
-            schedules.set(tcId, {
-              durationSeconds: duration,
-              done: tracked?.done === true || status === 'completed',
-              failed: status === 'failed' || status === 'error' || status === 'cancelled' || status === 'canceled',
-            })
-          }
-        }
-        if (!FAILED_TOOL_STATUS.has(status) && isBackgroundWorkUpdate(name, update.rawInput ?? update.args, update)) {
+        const input = update.rawInput ?? update.args
+        const isOneShotSchedule = applyScheduleToolUpdate(schedules, tcId, name, input, status, update)
+        if (!FAILED_TOOL_STATUS.has(status) && isBackgroundWorkUpdate(name, input, update, isOneShotSchedule)) {
           hasBackgroundWork = true
         }
         if (TERMINAL_TOOL_STATUS.has(status)) activeTools.delete(tcId)
