@@ -306,7 +306,7 @@ export interface AttemptRecorder {
   rec: RunRecording
   parser: StreamJsonParser
   conversationsDir: string
-  before: DirSnapshot
+  before: DirSnapshot | null
   streamCid: string | null
   printTimeoutMinutes: number
   maxTurnMs?: number | undefined
@@ -364,7 +364,10 @@ export function createAttemptRecorder(
   rec.family = quotaCtx?.family
   rec.routeTier = quotaCtx?.routeTier
   const conversationsDir = conversationsDirFor(rec.accountHome)
-  const before = snapshotConversations(conversationsDir)
+  const knownInitialCid = initialConversationId !== undefined && initialConversationId !== '' ? initialConversationId : null
+  // A known conversation id is authoritative; the directory snapshot is only
+  // needed when this run must discover a newly created db (issue #410).
+  const before = knownInitialCid === null ? snapshotConversations(conversationsDir) : null
   const parser = new StreamJsonParser()
   deps.onParser?.(parser)
   const watchdog = createToolWatchdog(deps.log, cfg, isBackgroundAux ? { isBackgroundAux: true } : undefined)
@@ -390,8 +393,8 @@ export function createAttemptRecorder(
     : null
   const tracker = trackSubagents
     ? new SubagentTracker({
-        conversationId: initialConversationId,
-        resumed: Boolean(initialConversationId),
+        conversationId: knownInitialCid ?? undefined,
+        resumed: knownInitialCid !== null,
         accountHome: rec.accountHome,
         log: deps.log,
         onEvent: (ev) => appendConversationEvent(rec, ev),
@@ -411,7 +414,7 @@ export function createAttemptRecorder(
     parser,
     conversationsDir,
     before,
-    streamCid: initialConversationId ?? null,
+    streamCid: knownInitialCid,
     printTimeoutMinutes: watchdog.printTimeoutMinutes,
     maxTurnMs: watchdog.maxTurnMs,
     attachProcess: (proc) => {
@@ -452,7 +455,7 @@ export function createAttemptRecorder(
     stop: () => { watchdog.stop(); tracker?.stop() },
     quotaFailover: () => quotaCtrl?.failoverState() ?? null,
     cooledInLiveFamilies: () => quotaCtrl?.cooledFamilies() ?? new Set<ModelFamily>(),
-    conversationId: () => state.streamCid ?? resolveFallbackConversationId(before, conversationsDir, deps.log, loggedAmbiguousCid),
+    conversationId: () => state.streamCid ?? (before === null ? null : resolveFallbackConversationId(before, conversationsDir, deps.log, loggedAmbiguousCid)),
   }
   return state
 }

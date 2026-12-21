@@ -1,5 +1,15 @@
 # Changelog
 
+## 0.6.186 (2026-12-21)
+
+### English
+
+- **Perf(provider): skip the synchronous conversations-directory snapshot when `createAttemptRecorder()` already knows the conversation id (issue #410).** With a known initial binding id (ACP reuse or CLI resume), `snapshotConversations()` is no longer called on every attempt; omitted/empty ids retain the snapshot-based discovery fallback, and authoritative `init`/`result` conversation ids still override the initial id.
+
+### 中文
+
+- **性能(provider)：`createAttemptRecorder()` 已知会话 id 时跳过同步 conversations 目录扫描（issue #410）。** ACP 复用或 CLI resume 已提供初始会话 id 时不再每轮调用 `snapshotConversations()`；省略/空 id 仍保留基于快照的新库发现回退，事件流中的 `init`/`result` 权威会话 id 仍可覆盖初始值。
+
 ## 0.6.185 (2026-12-20)
 
 ### English
