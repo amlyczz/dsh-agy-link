@@ -345,6 +345,7 @@ export function buildAttemptDispatch(opts: {
       options.agyAgent ?? cfg.agent,
       cfg.mcpBridgeScope,
       cfg.mcpToolAllowlist,
+      ...(cfg.mcpNativeWeb ? ['native-web'] : []),
     ])),
     ...(opts.lease?.sealTurn ? { bridgeTurn: opts.lease.sealTurn() } : {}),
     askBridge: !ctx.isAux && cfg.askQuestionBridge ? (deps.getAskBridge?.() ?? null) : null,

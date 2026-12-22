@@ -424,6 +424,8 @@ export const en: AgyDictionary = {
   'sidebarMedia.transcoding': 'Transcoding to browser-compatible MP4…',
   'sidebarMedia.retry': 'Reload',
   'account.priorityTitle': 'Priority #{num}',
+  'config.mcpNativeWeb': 'Use native web tools',
+  'config.mcpNativeWebDesc': 'Leave search and fetch to agy where available. The bridge omits web_search and web_fetch even when explicitly allowed.',
   'config.mcpSchemaDoctor': 'MCP Schema Doctor',
   'config.mcpSchemaDoctorDesc': 'On by default. Validates and normalizes MCP tool schemas before launch so agy does not reject unsupported JSON Schema keywords.',
   'config.addDirs': 'Extra workspace directories (--add-dir)',

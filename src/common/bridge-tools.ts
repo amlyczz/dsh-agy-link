@@ -15,10 +15,36 @@ const BASIC_TOOLS = new Set([
 
 export const INTERNAL_TOOL_NAMES: ReadonlySet<string> = new Set(['agy_ask', 'agy_tool', 'agy_image'])
 
-export function bridgeAllows(scope: Scope, allowlist: string): (name: string) => boolean {
+export function bridgeAllows(scope: Scope, allowlist: string, nativeWeb = false): (name: string) => boolean {
   const allowed = new Set(allowlist.split(',').map(s => s.trim()).filter(Boolean))
-  return name => !INTERNAL_TOOL_NAMES.has(name) && (scope === 'all' || !BASIC_TOOLS.has(name)) &&
+  return name => !(nativeWeb && (name === 'web_search' || name === 'web_fetch')) &&
+    !INTERNAL_TOOL_NAMES.has(name) && (scope === 'all' || !BASIC_TOOLS.has(name)) &&
     (allowed.size === 0 || allowed.has(name))
+}
+
+// Apply the request's original ceiling plus live restrictions at every dispatch.
+export function requestPolicy(opts: {
+  scope?: () => Scope
+  allowlist: () => string
+  nativeWeb?: () => boolean
+}): (name: string) => boolean {
+  let scope = opts.scope?.() ?? 'all'
+  let allowlist = opts.allowlist()
+  let nativeWeb = opts.nativeWeb?.()
+  const initial = bridgeAllows(scope, allowlist, nativeWeb)
+  let current = initial
+  return name => {
+    const nextScope = opts.scope?.() ?? 'all'
+    const nextList = opts.allowlist()
+    const nextWeb = opts.nativeWeb?.()
+    if (scope !== nextScope || allowlist !== nextList || nativeWeb !== nextWeb) {
+      nativeWeb = nextWeb
+      scope = nextScope
+      allowlist = nextList
+      current = bridgeAllows(scope, allowlist, nativeWeb)
+    }
+    return initial(name) && current(name)
+  }
 }
 
 /** MCP tool names are [a-zA-Z0-9_-]; distinct DSH names may normalize to the same label. */
@@ -75,7 +101,7 @@ export function projectBridgeTools<T extends Tool>(
 }
 
 type BridgePolicy = Pick<PluginConfig, 'mcpBridgeScope' | 'mcpToolAllowlist'> &
-  Partial<Pick<PluginConfig, 'mcpBridge' | 'mcpConfigScope'>>
+  Partial<Pick<PluginConfig, 'mcpBridge' | 'mcpConfigScope' | 'mcpNativeWeb'>>
 
 /** Input schemas are already step-scoped (including PTC expansion). Never union
  * a lease with the original request: even an empty lease is authoritative. */
@@ -85,7 +111,7 @@ export function projectStepTools<T extends Tool>(
 ) {
   if (!server || policy.mcpBridge === false || request?.aux ||
     (policy.mcpConfigScope === 'acp' && request?.transport === 'cli')) return []
-  const allows = bridgeAllows(policy.mcpBridgeScope, policy.mcpToolAllowlist)
+  const allows = bridgeAllows(policy.mcpBridgeScope, policy.mcpToolAllowlist, policy.mcpNativeWeb)
   return projectBridgeTools(request?.lease ?? schemas, allows, toolNameBudget(server))
 }
 

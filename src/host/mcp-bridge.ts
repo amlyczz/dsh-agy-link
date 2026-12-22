@@ -5,7 +5,7 @@
  * [PROTOCOL]: 变更时更新此头部，然后检查 CLAUDE.md
  */
 
-import { bridgeAllows, projectStepTools, INTERNAL_TOOL_NAMES } from '../common/bridge-tools.ts'
+import { requestPolicy, projectStepTools, INTERNAL_TOOL_NAMES } from '../common/bridge-tools.ts'
 import type { PluginConfig } from '../common/types.ts'
 export { toMcpName } from '../common/bridge-tools.ts'
 import { captureTurn, type BridgeStep, type TurnOwner } from './bridge-steps.ts'
@@ -108,6 +108,7 @@ interface McpBridgeOptions {
   bridgeScript: string
   tools: () => ToolsServiceLike | undefined; readImage?: BridgeImageReader
   allowlist: () => string
+  nativeWeb?: () => boolean
   scope?: () => PluginConfig['mcpBridgeScope']
   alwaysLoadMaxBytes?: () => number
   eagerTools?: () => string
@@ -149,24 +150,6 @@ async function resolveSessionAgent(
   return agent
 }
 
-// Apply the request's original ceiling plus live restrictions at every dispatch.
-function requestPolicy(opts: McpBridgeOptions): (name: string) => boolean {
-  let scope = opts.scope?.() ?? 'all'
-  let allowlist = opts.allowlist()
-  const initial = bridgeAllows(scope, allowlist)
-  let current = initial
-  return name => {
-    const nextScope = opts.scope?.() ?? 'all'
-    const nextList = opts.allowlist()
-    if (scope !== nextScope || allowlist !== nextList) {
-      scope = nextScope
-      allowlist = nextList
-      current = bridgeAllows(scope, allowlist)
-    }
-    return initial(name) && current(name)
-  }
-}
-
 async function respondWithTools(
   req: IncomingMessage,
   res: ServerResponse,
@@ -196,7 +179,7 @@ async function respondWithTools(
     const schemas = projectMcpAskSchemas(baseSchemas.map(schema => withToolMetadata(schema,
       definitions ? definitions.get(schema.name) : svc.get?.(schema.name, sessionAgent),
     )), canDirectAsk(opts), !noStep)
-    const policy = { mcpBridgeScope: opts.scope?.() ?? 'all', mcpToolAllowlist: opts.allowlist() }
+    const policy = { mcpBridgeScope: opts.scope?.() ?? 'all', mcpToolAllowlist: opts.allowlist(), mcpNativeWeb: opts.nativeWeb?.() }
     return projectStepTools(policy, serverKey, step ? schemas : schemas.filter(t => t.name !== 'run_code')).map(({ name, tool }) => ({
       name,
       dshName: tool.name,

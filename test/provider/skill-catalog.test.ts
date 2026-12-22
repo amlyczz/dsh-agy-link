@@ -274,3 +274,14 @@ for (const path of ['explicit CLI', 'schema', 'settings', 'prestream fallback'])
     assert.equal(bound.sentSnapshotHashes?.[key], undefined)
   })
 }
+
+test('native web routing keeps the skill catalog without forcing web operations through DSH', async () => {
+  const tools = ['web_search', 'web_fetch', 'skill']
+  for (const mcpBridgeScope of ['all', 'host-only'] as const) {
+    const host = fixture('native-web-' + mcpBridgeScope, { mcpBridgeScope, mcpNativeWeb: true })
+    const hint = await host.send([msg('user', 'task'), catalog()], tools)
+    assert.match(hint, /Only for skill always use MCP server/)
+    assert.match(hint, /native AGY web search and fetch where permitted/)
+    assert.doesNotMatch(hint, /web_search|web_fetch|in workspace and DSH tasks/)
+  }
+})

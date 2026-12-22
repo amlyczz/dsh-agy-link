@@ -328,3 +328,14 @@ test('issue #225: scheduleReleaseSeconds is settable as a whole number 0..600 an
     else process.env.DSH_AGY_SCHEDULE_RELEASE_SECONDS = saved
   }
 })
+
+test('native web routing validates a boolean setting and reports its effective value', async () => {
+  const writes: Array<[string, unknown]> = []
+  const s = setup({ setOverride: (k: string, v: unknown) => writes.push([k, v]) }, { mcpNativeWeb: true })
+  const update = (value: unknown) => s.call('/plugins/agy-link/config', fakeReq('POST', '/', { key: 'mcpNativeWeb', value }))
+  assert.equal((await update(false)).status(), 200)
+  assert.equal((await update('yes')).status(), 400)
+  assert.deepEqual(writes, [['mcpNativeWeb', false]])
+  const status = (await s.call('/plugins/agy-link/status', fakeReq('GET', '/'))).json() as Record<string, unknown>
+  assert.equal(status.mcpNativeWeb, true)
+})
