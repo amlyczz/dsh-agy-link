@@ -156,6 +156,37 @@ export function presenceDirOf(accountDir: string): string {
   return join(accountDir, '.gemini', 'antigravity-cli', 'presence')
 }
 
+/** Where per-account crash dumps live (exported for diagnostics). */
+export function crashesDirOf(accountDir: string): string {
+  return join(accountDir, '.gemini', 'antigravity-cli', 'crashes')
+}
+
+/** Sweep old crash dump files inside one account's `.gemini/antigravity-cli/crashes`. */
+export function sweepOldCrashesAsync(
+  accountDir: string,
+  run: SweepRun,
+  now = Date.now(),
+  maxAgeMs = 7 * 86_400_000,
+): Promise<number> {
+  return sweepDirAsync(crashesDirOf(accountDir), run, {
+    matches: () => true,
+    expired: (st) => st.isFile() && now - st.mtimeMs > maxAgeMs,
+  })
+}
+
+/** Sweep old diagnostic artifacts inside `<stateDir>/diagnostics`. */
+export function sweepDiagnosticsAsync(
+  diagnosticsDir: string,
+  run: SweepRun,
+  now = Date.now(),
+  maxAgeMs = 7 * 86_400_000,
+): Promise<number> {
+  return sweepDirAsync(diagnosticsDir, run, {
+    matches: () => true,
+    expired: (st) => st.isFile() && now - st.mtimeMs > maxAgeMs,
+  })
+}
+
 export interface MaintenanceDeps {
   /** Read lazily: accounts are added and removed while DSH runs. */
   accounts: () => readonly ManagedAccount[]
@@ -164,6 +195,12 @@ export interface MaintenanceDeps {
   /** Used by the scheduled pass instead of the synchronous sweeps when present. */
   sweepStagingAsync?: (run: SweepRun) => Promise<number>
   sweepLogsAsync?: (run: SweepRun) => Promise<number>
+  /** Sweep expired `context-transfer/` archives (24h TTL). */
+  sweepContextTransfersAsync?: () => Promise<number>
+  /** Sweep expired crash dumps across managed accounts. */
+  sweepCrashesAsync?: (run: SweepRun, now: number) => Promise<number>
+  /** Sweep expired files in `<stateDir>/diagnostics`. */
+  sweepDiagnosticsAsync?: (run: SweepRun, now: number) => Promise<number>
   syncEcosystem?: () => void | Promise<unknown>
   log: (msg: string, level?: 'info' | 'warn') => void
   /** Opt-out for operators who do not want the plugin touching any process. */
@@ -209,12 +246,15 @@ function collectMaintenanceSteps(
 
 function logMaintenanceSummary(
   log: (msg: string) => void,
-  result: { presence: number; staging: number; logs: number; reaped: number[] },
+  result: { presence: number; staging: number; logs: number; contextTransfers?: number; crashes?: number; diagnostics?: number; reaped: number[] },
 ): void {
   const parts: string[] = []
   if (result.presence > 0) parts.push(result.presence + ' stale presence lock(s)')
   if (result.staging > 0) parts.push(result.staging + ' staging dir(s)')
   if (result.logs > 0) parts.push(result.logs + ' old log(s)')
+  if ((result.contextTransfers ?? 0) > 0) parts.push(result.contextTransfers + ' expired context-transfer file(s)')
+  if ((result.crashes ?? 0) > 0) parts.push(result.crashes + ' old crash dump(s)')
+  if ((result.diagnostics ?? 0) > 0) parts.push(result.diagnostics + ' old diagnostic file(s)')
   if (result.reaped.length > 0) parts.push(result.reaped.length + ' orphaned MCP process(es)')
   if (parts.length > 0) log('[agy-link] maintenance: swept ' + parts.join(', '))
 }
@@ -245,7 +285,7 @@ async function collectMaintenanceStepsAsync(
   deps: MaintenanceDeps,
   now: number,
   run: SweepRun,
-): Promise<{ presence: number; staging: number; logs: number }> {
+): Promise<{ presence: number; staging: number; logs: number; contextTransfers: number; crashes: number; diagnostics: number }> {
   const warn = (err: unknown): void => {
     if (!run.stopped) run.log('[agy-link] maintenance: ' + String(err), 'warn')
   }
@@ -277,17 +317,41 @@ async function collectMaintenanceStepsAsync(
   } catch (err) {
     warn(err)
   }
-  return { presence, staging, logs }
+  let contextTransfers = 0
+  try {
+    if (!run.stopped && deps.sweepContextTransfersAsync) {
+      contextTransfers = await deps.sweepContextTransfersAsync()
+    }
+  } catch (err) {
+    warn(err)
+  }
+  let crashes = 0
+  try {
+    if (!run.stopped && deps.sweepCrashesAsync) {
+      crashes = await deps.sweepCrashesAsync(run, now)
+    }
+  } catch (err) {
+    warn(err)
+  }
+  let diagnostics = 0
+  try {
+    if (!run.stopped && deps.sweepDiagnosticsAsync) {
+      diagnostics = await deps.sweepDiagnosticsAsync(run, now)
+    }
+  } catch (err) {
+    warn(err)
+  }
+  return { presence, staging, logs, contextTransfers, crashes, diagnostics }
 }
 
 /** Non-blocking maintenance pass: async file sweeps, process reaping and ecosystem sync. */
 export async function runMaintenancePassAsync(
   deps: MaintenanceDeps,
   run: SweepRun = { stopped: false, log: deps.log },
-): Promise<{ presence: number; staging: number; logs: number; reaped: number[] }> {
+): Promise<{ presence: number; staging: number; logs: number; contextTransfers: number; crashes: number; diagnostics: number; reaped: number[] }> {
   const now = (deps.now ?? Date.now)()
-  const { presence, staging, logs } = await collectMaintenanceStepsAsync(deps, now, run)
-  if (run.stopped) return { presence, staging, logs, reaped: [] }
+  const { presence, staging, logs, contextTransfers, crashes, diagnostics } = await collectMaintenanceStepsAsync(deps, now, run)
+  if (run.stopped) return { presence, staging, logs, contextTransfers, crashes, diagnostics, reaped: [] }
   let reaped: number[] = []
   if (deps.reapOrphans) {
     try {
@@ -296,13 +360,13 @@ export async function runMaintenancePassAsync(
       reaped = []
     }
   }
-  if (run.stopped) return { presence, staging, logs, reaped }
+  if (run.stopped) return { presence, staging, logs, contextTransfers, crashes, diagnostics, reaped }
   try {
     await deps.syncEcosystem?.()
   } catch {
     // ignore
   }
-  const result = { presence, staging, logs, reaped }
+  const result = { presence, staging, logs, contextTransfers, crashes, diagnostics, reaped }
   logMaintenanceSummary(deps.log, result)
   return result
 }

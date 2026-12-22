@@ -19,7 +19,6 @@ import type { GeminiAppBridge } from '../provider/adapter-contract.ts'
 import { AuthHelper } from './auth.ts'
 import { BridgeSteps } from './bridge-steps.ts'
 import { createCachedConfigResolver } from './config-cache.ts'
-import { readAccountCredential } from './credential-backup.ts'
 import { collectSessionCwds, readSessionImage, resolveSessionGoal, sessionWorkingCwd } from './dsh-session-bridge.ts'
 import { createEffortUnsupportedStore } from './effort-unsupported-store.ts'
 import { GeminiAppHostService } from './gemini-app-service.ts'
@@ -52,7 +51,7 @@ import {
 } from './services-wiring.ts'
 import { agyHooksConfigPath, registerAskHooksConfig, type AskHooksRegistryState } from './user-questions-bridge.ts'
 import { WarmupService } from './warmup.ts'
-import { detectSystemProxy } from './wincred.ts'
+import { detectSystemProxy, detectSystemProxyNonBlocking } from './wincred.ts'
 
 type LastRunTelemetry = {
   processOk: boolean
@@ -199,11 +198,6 @@ function wirePoolAndAccountRuntime(opts: {
   geminiKeys.onChange = () => { routingBus.notify(); notifyPicker() }
   setGeminiApiKeyReader(readGeminiApiKey)
   setGeminiKeyCredentialsReader((accountId) => geminiKeys.resolveCredentials(accountId, getConfig().geminiBaseUrl))
-  for (const account of pool.getAccounts()) {
-    if (account.dir && !account.systemHome) {
-      readAccountCredential(join(account.dir, '.gemini', 'antigravity-cli', 'antigravity-oauth-token'), log)
-    }
-  }
   const quota = new QuotaService(pool, () => getConfig().proxyUrl || detectSystemProxy() || '', version, {
     ...buildCliQuotaDeps({
       bin, viaCli: () => getConfig().quotaViaCli, preemptAutoUpdate: () => getConfig().suppressAgyAutoUpdate,
@@ -366,7 +360,7 @@ export function createHostServices(ctx: Context, entryConfig: Record<string, unk
   adapterRef = adapter
   const geminiApp = new GeminiAppHostService({
     resolveWorkdir: (sid) => (sid ? sessionWorkspace(sid) : undefined) ?? getConfig().workspaceRoot ?? process.cwd(),
-    resolveGlobalProxy: () => getConfig().proxyUrl.trim() || detectSystemProxy() || undefined,
+    resolveGlobalProxy: () => getConfig().proxyUrl.trim() || detectSystemProxyNonBlocking() || undefined,
     onChanged: notifyPicker,
     log,
   })

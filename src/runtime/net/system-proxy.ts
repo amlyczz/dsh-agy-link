@@ -1,7 +1,7 @@
 // Cross-platform system proxy auto-detection (env vars, Windows registry,
 // macOS scutil, Linux GNOME gsettings). Split out of src/host/wincred.ts so
 // runtime/net/account-env.ts has zero host-layer imports.
-import { execFileSync } from 'node:child_process'
+import { execFile, execFileSync } from 'node:child_process'
 
 /** Parse Windows WinINet ProxyServer string (supports single or multi-protocol format). */
 export function parseWindowsProxyServer(raw: string): string {
@@ -59,10 +59,116 @@ export function parseMacScutilProxy(raw: string): string | undefined {
 }
 
 let cachedProxy: { value: string | undefined; expiresAt: number } | null = null
+let inFlightWarm: Promise<string | undefined> | null = null
+let cacheGeneration = 0
+
+function envProxyValue(): string | undefined {
+  const envProxy =
+    process.env.HTTPS_PROXY ||
+    process.env.https_proxy ||
+    process.env.HTTP_PROXY ||
+    process.env.http_proxy ||
+    process.env.ALL_PROXY ||
+    process.env.all_proxy
+  const trimmed = envProxy?.trim()
+  return trimmed ? trimmed : undefined
+}
+
+function execFileStdoutAsync(file: string, args: readonly string[], timeout: number): Promise<string> {
+  return new Promise((resolve, reject) => {
+    const child = execFile(file, [...args], { encoding: 'utf8', timeout, windowsHide: true }, (err, stdout) => {
+      if (err) reject(err)
+      else resolve(stdout ?? '')
+    })
+    child.unref?.()
+  })
+}
 
 /** Invalidate cached proxy detection (useful in tests). */
 export function invalidateProxyCache(): void {
   cachedProxy = null
+  inFlightWarm = null
+  cacheGeneration++
+}
+
+/**
+ * Non-blocking system proxy warm-up via async `execFile` (`scutil`, `reg`, or
+ * `gsettings`). Deduplicated while in flight and populates the same 5-minute
+ * cache used by `detectSystemProxy()`.
+ */
+export async function warmSystemProxyAsync(platform: NodeJS.Platform = process.platform): Promise<string | undefined> {
+  const now = Date.now()
+  if (cachedProxy && cachedProxy.expiresAt > now) return cachedProxy.value
+  const fromEnv = envProxyValue()
+  if (fromEnv) {
+    cachedProxy = { value: fromEnv, expiresAt: now + 300_000 }
+    return fromEnv
+  }
+  if (inFlightWarm !== null) return inFlightWarm
+  const gen = cacheGeneration
+  const job = (async (): Promise<string | undefined> => {
+    let val: string | undefined
+    if (platform === 'win32') {
+      try {
+        const out = await execFileStdoutAsync('reg', ['query', 'HKCU\\Software\\Microsoft\\Windows\\CurrentVersion\\Internet Settings'], 2000)
+        const enableHex = /ProxyEnable\s+REG_DWORD\s+0x([0-9a-fA-F]+)/.exec(out)?.[1]
+        const serverRaw = enableHex && parseInt(enableHex, 16) === 1
+          ? /ProxyServer\s+REG_SZ\s+(.+)/.exec(out)?.[1]?.trim()
+          : undefined
+        if (serverRaw) val = parseWindowsProxyServer(serverRaw) || undefined
+      } catch {
+        val = undefined
+      }
+    } else if (platform === 'darwin') {
+      try {
+        val = parseMacScutilProxy(await execFileStdoutAsync('scutil', ['--proxy'], 2000))
+      } catch {
+        val = undefined
+      }
+    } else if (platform === 'linux') {
+      try {
+        const mode = (await execFileStdoutAsync('gsettings', ['get', 'org.gnome.system.proxy', 'mode'], 1000)).trim().replace(/^'|'$/g, '')
+        if (mode === 'manual') {
+          const [hostRaw, portRaw] = await Promise.all([
+            execFileStdoutAsync('gsettings', ['get', 'org.gnome.system.proxy.https', 'host'], 1000),
+            execFileStdoutAsync('gsettings', ['get', 'org.gnome.system.proxy.https', 'port'], 1000),
+          ])
+          const host = hostRaw.trim().replace(/^'|'$/g, '')
+          const port = portRaw.trim()
+          if (host && port && port !== '0') val = `http://${host}:${port}`
+        }
+      } catch {
+        val = undefined
+      }
+    }
+    if (gen === cacheGeneration) {
+      cachedProxy = { value: val, expiresAt: Date.now() + 300_000 }
+    }
+    return val
+  })().finally(() => {
+    if (inFlightWarm === job) inFlightWarm = null
+  })
+  inFlightWarm = job
+  return job
+}
+
+/**
+ * Non-blocking read for boot/UI/status hot paths: returns fresh cache or env
+ * var immediately, or triggers `warmSystemProxyAsync()` in the background and
+ * returns the last-known cached value without stalling the event loop.
+ */
+export function detectSystemProxyNonBlocking(platform: NodeJS.Platform = process.platform): string | undefined {
+  const now = Date.now()
+  if (cachedProxy && cachedProxy.expiresAt > now) {
+    return cachedProxy.value
+  }
+  const fromEnv = envProxyValue()
+  if (fromEnv) {
+    cachedProxy = { value: fromEnv, expiresAt: now + 300_000 }
+    return fromEnv
+  }
+  void warmSystemProxyAsync(platform)
+  return cachedProxy?.value
 }
 
 /**
@@ -80,17 +186,10 @@ export function detectSystemProxy(platform: NodeJS.Platform = process.platform):
     return cachedProxy.value
   }
 
-  const envProxy =
-    process.env.HTTPS_PROXY ||
-    process.env.https_proxy ||
-    process.env.HTTP_PROXY ||
-    process.env.http_proxy ||
-    process.env.ALL_PROXY ||
-    process.env.all_proxy
-  if (envProxy?.trim()) {
-    const val = envProxy.trim()
-    cachedProxy = { value: val, expiresAt: now + 300_000 }
-    return val
+  const fromEnv = envProxyValue()
+  if (fromEnv) {
+    cachedProxy = { value: fromEnv, expiresAt: now + 300_000 }
+    return fromEnv
   }
 
   if (platform === 'win32') {

@@ -22,6 +22,7 @@ import { executeBridgeToolCall } from './mcp-bridge-dispatch.ts'
 import { agyConfigHome, agyMcpConfigPath, attemptRestores, BRIDGE_SERVER_KEY, fallbackMcpServerKey, hasPendingRestoreFor, matchesBridgeServerKey, mcpRegistryTargets, mcpServerKey, pruneBridgeToolStateCaches, reconcileBridgeRestores, retryPendingRestores, sanitizeShimPath, syncStandaloneSchemaDoctor, writeBridgeRegistryConfig, type ConfigRestore } from './mcp-registry.ts'
 export { agyConfigHome, agyMcpConfigPath, mcpRegistryTargets, mcpServerKey, pruneStaleBridgeToolStateCaches } from './mcp-registry.ts'
 import { pruneBridgeEntries, pruneDeadBridgeEntries } from './mcp-registry-prune.ts'
+import { resolveLightweightNodeRuntime } from '../runtime/agy/node-bin.ts'
 import { buildUnboundToolsDiagnostic, type ToolsRegistryLike } from './mcp-tools-diagnostic.ts'
 import { isAnthropicClient, writeAnthropicBlocked } from './mcp-anthropic-guard.ts'
 import { createProcessRouteAliases, handleToolChangeRoute, ToolChangeHub, waitForToolChange } from './tool-change-hub.ts'
@@ -448,7 +449,8 @@ export function mcpServerEntry(
 
 /** ACP uses a list of environment variables instead of the registry's env object. */
 export function acpMcpServer(bridge: McpBridge, route: string, serverKey = mcpServerKey(bridge.port)) {
-  const { command, args, env } = mcpServerEntry(bridge, process.execPath, process.versions.electron !== undefined)
+  const rt = resolveLightweightNodeRuntime()
+  const { command, args, env } = mcpServerEntry(bridge, rt.nodeBin, rt.isElectron)
   return {
     name: serverKey,
     command,
@@ -563,15 +565,16 @@ export async function teardownBridgeState(state: BridgeRegistryState): Promise<v
 }
 
 export function writeMcpConfig(file: string, bridge: McpBridge, log?: (message: string) => void, schemaDoctor = true): ConfigRestore {
+  const rt = resolveLightweightNodeRuntime()
   return writeBridgeRegistryConfig({
     file,
     key: mcpServerKey(bridge.port),
-    entry: mcpServerEntry(bridge, process.execPath, process.versions.electron !== undefined),
+    entry: mcpServerEntry(bridge, rt.nodeBin, rt.isElectron),
     doctor: schemaDoctor
       ? {
           shimScript: sanitizeShimPath(bridge.bridgeScript),
-          nodeBin: process.execPath,
-          isElectron: process.versions.electron !== undefined,
+          nodeBin: rt.nodeBin,
+          isElectron: rt.isElectron,
           ...(log === undefined ? {} : { log }),
         }
       : null,

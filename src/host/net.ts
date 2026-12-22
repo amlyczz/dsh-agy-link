@@ -10,17 +10,45 @@
 // Anti-correlation invariant: dispatchers are keyed by `accountScope@@proxy`
 // so two Google accounts sharing one proxy never multiplex Bearer tokens over
 // the same upstream TCP socket / TLS session.
-import { EnvHttpProxyAgent, ProxyAgent, fetch as undiciFetch } from 'undici'
+import { existsSync } from 'node:fs'
+import { createRequire } from 'node:module'
+import { fileURLToPath } from 'node:url'
+import type {
+  EnvHttpProxyAgent as EnvHttpProxyAgentType,
+  ProxyAgent as ProxyAgentType,
+  fetch as UndiciFetchType,
+} from 'undici'
 import { detectSystemProxy } from './wincred.ts'
 
-let defaultEnvAgent: EnvHttpProxyAgent | null = null
-const perProxyAgents = new Map<string, ProxyAgent>()
-const perScopeEnvAgents = new Map<string, EnvHttpProxyAgent>()
+interface UndiciRuntime {
+  EnvHttpProxyAgent: typeof EnvHttpProxyAgentType
+  ProxyAgent: typeof ProxyAgentType
+  fetch: typeof UndiciFetchType
+}
+
+let undiciRuntime: UndiciRuntime | null = null
+let defaultEnvAgent: EnvHttpProxyAgentType | null = null
+const perProxyAgents = new Map<string, ProxyAgentType>()
+const perScopeEnvAgents = new Map<string, EnvHttpProxyAgentType>()
 
 const MAX_CACHED_AGENTS = 32
 
-function getDefaultEnvAgent(): EnvHttpProxyAgent {
-  defaultEnvAgent ??= new EnvHttpProxyAgent()
+function loadUndiciSync(): UndiciRuntime {
+  if (undiciRuntime !== null) return undiciRuntime
+  const req = createRequire(import.meta.url)
+  const bundled = fileURLToPath(new URL('./undici-runtime.cjs', import.meta.url))
+  if (existsSync(bundled)) {
+    undiciRuntime = req(bundled) as UndiciRuntime
+  } else {
+    // Keep specifier opaque to bundlers so undici is never inlined into dist/index.js.
+    const pkg = 'undici'
+    undiciRuntime = req(pkg) as UndiciRuntime
+  }
+  return undiciRuntime
+}
+
+function getDefaultEnvAgent(): EnvHttpProxyAgentType {
+  defaultEnvAgent ??= new (loadUndiciSync().EnvHttpProxyAgent)()
   return defaultEnvAgent
 }
 
@@ -30,7 +58,7 @@ export function dispatcherKeyFor(proxyUrl?: string, accountScope?: string): stri
   return `${scope}@@${effective}`
 }
 
-export function agentForScope(proxyUrl?: string, accountScope?: string): EnvHttpProxyAgent | ProxyAgent {
+export function agentForScope(proxyUrl?: string, accountScope?: string): EnvHttpProxyAgentType | ProxyAgentType {
   const effective = (proxyUrl ?? '').trim() || (detectSystemProxy() ?? '').trim()
   if (effective) {
     const parsed = new URL(effective)
@@ -50,7 +78,7 @@ export function agentForScope(proxyUrl?: string, accountScope?: string): EnvHttp
             void old?.close().catch(() => undefined)
           }
         }
-        agent = new ProxyAgent(effective)
+        agent = new (loadUndiciSync().ProxyAgent)(effective)
         perProxyAgents.set(key, agent)
       }
       return agent
@@ -71,7 +99,7 @@ export function agentForScope(proxyUrl?: string, accountScope?: string): EnvHttp
           void old?.close().catch(() => undefined)
         }
       }
-      envScoped = new EnvHttpProxyAgent()
+      envScoped = new (loadUndiciSync().EnvHttpProxyAgent)()
       perScopeEnvAgents.set(scopeKey, envScoped)
     }
     return envScoped
@@ -81,6 +109,7 @@ export function agentForScope(proxyUrl?: string, accountScope?: string): EnvHttp
 
 /** Close cached per-proxy, per-account, and default dispatchers on plugin disposal. */
 export async function closeProxyAgents(): Promise<void> {
+  if (undiciRuntime === null) return
   const agents: Array<{ close(): Promise<void> }> = [
     ...perProxyAgents.values(),
     ...perScopeEnvAgents.values(),
@@ -103,13 +132,14 @@ export function agyFetch(
   proxyUrl?: string,
   accountScope?: string,
 ): Promise<Response> {
+  const dispatcher = agentForScope(proxyUrl, accountScope)
   const callerSignal = (init as { signal?: AbortSignal | null }).signal ?? undefined
   const signal = callerSignal !== undefined
     ? AbortSignal.any([AbortSignal.timeout(AGY_FETCH_TIMEOUT_MS), callerSignal])
     : AbortSignal.timeout(AGY_FETCH_TIMEOUT_MS)
-  return undiciFetch(url, {
+  return loadUndiciSync().fetch(url, {
     ...(init as object),
     signal,
-    dispatcher: agentForScope(proxyUrl, accountScope),
+    dispatcher,
   }) as unknown as Promise<Response>
 }

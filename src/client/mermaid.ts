@@ -38,6 +38,24 @@ export type { MermaidScanAction } from './mermaid-render.ts'
 let unbindBody: (() => void) | null = null
 let unbindMermaidSettle: (() => void) | null = null
 
+function hasRelevantMermaidMutation(mutations: readonly MutationRecord[]): boolean {
+	for (let i = 0; i < mutations.length; i++) {
+		const m = mutations[i]
+		if (!m) continue
+		const targetEl = m.target?.nodeType === 1 ? (m.target as Element) : m.target?.parentElement
+		if (targetEl?.closest?.('.md-code-block:not([data-agy-mermaid-skip="true"])')) return true
+		for (let j = 0; j < m.addedNodes.length; j++) {
+			const added = m.addedNodes[j]
+			if (!added || added.nodeType !== 1) continue
+			const el = added as Element
+			if (el.matches?.('.md-code-block') || el.querySelector?.('.md-code-block')) {
+				return true
+			}
+		}
+	}
+	return false
+}
+
 /**
  * Install the mermaid overlay. Returns a disposer that disconnects the
  * observer subscription and cancels pending setup — wrap it in ctx.effect so a
@@ -50,7 +68,9 @@ export function installMermaidRendering(): () => void {
 	injectStyles()
 	cleanupTempElements()
 	unbindBody = observeBodyMutations(
-		() => scheduleScan(150),
+		(mutations) => {
+			if (hasRelevantMermaidMutation(mutations)) scheduleScan(150)
+		},
 		() => {
 			cleanupTempElements()
 			scan()

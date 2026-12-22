@@ -36,7 +36,7 @@ export class SessionStore {
 
   private updateStatMtime(): void {
     try {
-      this.lastMtimeMs = existsSync(this.file) ? statSync(this.file).mtimeMs : 0
+      this.lastMtimeMs = statSync(this.file).mtimeMs
     } catch {
       this.lastMtimeMs = 0
     }
@@ -59,7 +59,6 @@ export class SessionStore {
   /** Lazily merge bindings written by another host process when mtime advances. */
   private reloadIfChanged(): void {
     try {
-      if (!existsSync(this.file)) return
       const mtime = statSync(this.file).mtimeMs
       if (mtime === this.lastMtimeMs) return
       const onDisk = this.readParsed(this.file)

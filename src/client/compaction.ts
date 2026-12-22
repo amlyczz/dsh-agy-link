@@ -411,13 +411,52 @@ function scheduleCompactionScan(delayMs = 100): void {
   }, delayMs);
 }
 
+const COMPACTION_MUTATION_SELECTOR = 'a[href*="#agy-compaction"], .agy-compaction-card';
+
+function hasRelevantCompactionMutation(mutations: readonly MutationRecord[]): boolean {
+  for (let i = 0; i < mutations.length; i++) {
+    const m = mutations[i];
+    if (!m) continue;
+    if (m.type === 'characterData') {
+      const val = m.target?.textContent ?? '';
+      if (val.includes('agy-compaction-card') || val.includes('#agy-compaction')) return true;
+      continue;
+    }
+    const targetEl = m.target?.nodeType === 1 ? (m.target as Element) : m.target?.parentElement;
+    if (targetEl?.closest?.('.agy-modal-backdrop, .agy-console, .agy-compaction-card')) continue;
+    for (let j = 0; j < m.addedNodes.length; j++) {
+      const added = m.addedNodes[j];
+      if (!added) continue;
+      if (added.nodeType === 3) {
+        const val = added.textContent ?? '';
+        if (val.includes('agy-compaction-card') || val.includes('#agy-compaction')) return true;
+        continue;
+      }
+      if (added.nodeType !== 1) continue;
+      const el = added as Element;
+      if (el.closest?.('.agy-modal-backdrop, .agy-console, .agy-compaction-card')) continue;
+      if (el.matches?.(COMPACTION_MUTATION_SELECTOR) || el.querySelector?.(COMPACTION_MUTATION_SELECTOR)) {
+        return true;
+      }
+      const tag = el.tagName?.toLowerCase();
+      if (tag === 'p' || tag === 'div' || tag === 'blockquote') {
+        const txt = el.textContent ?? '';
+        if (txt.includes('agy-compaction-card') || txt.includes('#agy-compaction')) return true;
+      }
+    }
+  }
+  return false;
+}
+
 export function installCompactionCard(): () => void {
   if (typeof window === 'undefined' || typeof document === 'undefined') return () => {};
   compactionDispose?.();
   injectStyles();
 
   const unbindBody = observeBodyMutations(
-    () => scheduleCompactionScan(100),
+    (mutations) => {
+      if (hasRelevantCompactionMutation(mutations)) scheduleCompactionScan(100);
+    },
     () => scanAndEnhanceCompactionCards(),
   );
 

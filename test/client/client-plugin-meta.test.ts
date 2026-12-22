@@ -84,7 +84,8 @@ test('settings panel keeps the default thinking-effort row', () => {
   // stay: the model menu can still override it per model. The level buttons are
   // now BUILT from the catalog (no hardcoded high/medium/low literals), so we
   // assert the writer receives the level variable plus the explicit "auto".
-  const source = readFileSync(join(root, 'dist', 'client.js'), 'utf8');
+  // Read source directly because dist/client.js is minified.
+  const source = readFileSync(join(root, 'src', 'client', 'sections', 'ConsoleTabs.ts'), 'utf8');
   assert.match(source, /config\.defaultEffort/)
   assert.match(source, /setCfg\(["']defaultEffort["'],\s*["']['"]\)/)
   assert.match(source, /setCfg\(["']defaultEffort["'],\s*[A-Za-z_$][\w$]*\)/)
@@ -96,7 +97,9 @@ test('settings row exposes translation model and effort as dropdowns', () => {
   // Both writes ride the same /config endpoint as the toggles, and the selects
   // are fed by the pure option builders: the catalog is advisory, so a
   // configured-but-unlisted model id must stay selectable.
-  const source = readFileSync(join(root, 'dist', 'client.js'), 'utf8');
+  const source =
+    readFileSync(join(root, 'src', 'client', 'sections', 'ConsoleTabs.ts'), 'utf8') + '\n' +
+    readFileSync(join(root, 'src', 'client', 'ui', 'Select.ts'), 'utf8');
   assert.match(source, /setCfg\(["']translateModel["']/)
   assert.match(source, /setCfg\(["']translateEffort["']/)
   assert.match(source, /translateModelOptions\(/)
@@ -109,7 +112,9 @@ test('settings row exposes translation model and effort as dropdowns', () => {
 
 
 test('settings row exposes image generation model/effort and the CLI command', () => {
-  const source = readFileSync(join(root, 'dist', 'client.js'), 'utf8');
+  const source =
+    readFileSync(join(root, 'src', 'client', 'sections', 'ImageSettingsRows.ts'), 'utf8') + '\n' +
+    readFileSync(join(root, 'src', 'client', 'sections', 'BtwSettingsRows.ts'), 'utf8');
   assert.match(source, /setCfg\(["']imageModel["']/);
   assert.match(source, /setCfg\(["']imageEffort["']/);
   assert.match(source, /setCfg\(["']btwModel["']/);

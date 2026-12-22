@@ -397,7 +397,9 @@ export function deleteWindowsCredentialRaw(target = 'gemini:antigravity'): boole
 // ---- System Proxy Detection (moved to src/runtime/net/system-proxy.ts) ----
 export {
   detectSystemProxy,
+  detectSystemProxyNonBlocking,
   invalidateProxyCache,
   parseMacScutilProxy,
   parseWindowsProxyServer,
+  warmSystemProxyAsync,
 } from '../runtime/net/system-proxy.ts'

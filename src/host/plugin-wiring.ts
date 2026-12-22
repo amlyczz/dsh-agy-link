@@ -9,6 +9,7 @@ import { AUTH_FAST_REVERIFY_MS } from '../common/pool-types.ts'
 import { PROVIDER_ID } from '../common/types.ts'
 import { agyNotInstalledMessage } from '../provider/call-context.ts'
 import { stopAgyReaper } from '../runtime/agy/reaper.ts'
+import { resolveLightweightNodeRuntime } from '../runtime/agy/node-bin.ts'
 import { agySlashCommandDefinitions } from './agy-slash-commands.ts'
 import { mcpBridgeUserQuestionsOpts, mountAskQuestionBridge } from './ask-bridge-mount.ts'
 import { defineAgyAskTool } from './ask-tool.ts'
@@ -42,7 +43,7 @@ import { compareVersions, isolatedHomeEnv, MIN_AGY_VERSION } from './runner.ts'
 import type { HostServices } from './services.ts'
 import { tslCommandDefinition } from './tsl-command.ts'
 
-const BOOT_PROBE_DELAY_MS = 0
+const BOOT_PROBE_DELAY_MS = 1_500
 const BOOT_PROBE_RETRY_MS = 20_000
 
 /** Mount boot binary/version/catalog probes and periodic catalog refresh. */
@@ -337,11 +338,12 @@ export function mountMcpBridgeController(
   const applyStandaloneDoctor = () => {
     const cur = getConfig()
     const curWant = cur.mcpBridge && cur.enabled
+    const rt = resolveLightweightNodeRuntime()
     syncStandaloneSchemaDoctor(bridgeState, !curWant && cur.enabled ? registryTargets(cur) : [], {
       enabled: cur.enabled && cur.mcpSchemaDoctor && !curWant,
       shimScript: sanitizeShimPath(bridgeScriptPath),
-      nodeBin: process.execPath,
-      isElectron: process.versions.electron !== undefined,
+      nodeBin: rt.nodeBin,
+      isElectron: rt.isElectron,
       log,
     })
   }

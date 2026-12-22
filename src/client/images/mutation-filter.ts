@@ -4,8 +4,10 @@
 const IGNORED_ANCESTOR_SELECTOR =
   '.agy-image-card, .agy-image-link-chip, .agy-lightbox-backdrop, .agy-toast, .agy-modal-backdrop, script, style'
 
-const TRACKED_MARKDOWN_SELECTOR =
-  '[data-agy-alt-md], div[class*="_markdown_"], div[class$="_markdown"], div[class*="_markdown "], [data-markdown-variant]'
+// Only markdown containers that already hold unenhanced imageAlt spans need
+// rescans on plain characterData ticks; new links/images/markdown blocks are
+// matched via RELEVANT_ELEMENT_SELECTOR below.
+const TRACKED_MARKDOWN_SELECTOR = '[data-agy-alt-md]'
 
 const RELEVANT_ELEMENT_SELECTOR =
   'a[href], img, span[class*="imageAlt"], span[class*="_imageAlt_"], div[class*="_markdown_"], div[class$="_markdown"], div[class*="_markdown "], [data-markdown-variant]'

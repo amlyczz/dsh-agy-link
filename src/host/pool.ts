@@ -49,7 +49,7 @@ import { isAccountCreditsEligible } from '../domain/accounts/waterfall.ts'
 import type { PoolSelectionPolicy } from '../common/routing-types.ts'
 import { QUOTA_FAMILIES, normalizeModelFamily } from '../common/quota-bench.ts'
 import { resolveAccountPlanTier } from '../common/plan-tier.ts'
-import { detectSystemProxy } from './wincred.ts'
+import { detectSystemProxy, detectSystemProxyNonBlocking } from './wincred.ts'
 import { ensureIsolatedKeychain } from './runner.ts'
 
 export { defaultPoolDir } from '../domain/accounts/paths.ts'
@@ -107,7 +107,7 @@ export class AccountPoolManager {
     const loaded = this.store.load()
     this.data = loaded.data
     this.recoveredFromLastGood = loaded.recoveredFromLastGood
-    this.data = this.store.bootstrapDefaultAccount(this.data, detectSystemProxy, { firstRun: loaded.firstRun })
+    this.data = this.store.bootstrapDefaultAccount(this.data, detectSystemProxyNonBlocking, { firstRun: loaded.firstRun })
     this.data = this.store.normalizeLegacyPrimary(this.data)
     this.store.snapshot(this.data)
     for (const acc of this.data.accounts) this.store.markKnown(acc.id)
@@ -171,7 +171,7 @@ export class AccountPoolManager {
   }
 
   getPoolData(defaultProxy?: string): Readonly<AccountPoolData> {
-    const sysProxy = defaultProxy || detectSystemProxy()
+    const sysProxy = defaultProxy || detectSystemProxyNonBlocking()
     const now = Date.now()
     const policy = this.policyGetter()
     const resolvedActiveAccountIds: Partial<Record<ModelFamily, string>> = {}

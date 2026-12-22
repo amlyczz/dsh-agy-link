@@ -342,7 +342,6 @@ export function mermaidScanAction(
 export function scan(): void {
 	if (typeof document === 'undefined') return
 	if (isInteractionLocked()) return
-	cleanupTempElements()
 	const blocks = document.querySelectorAll<HTMLElement>('.md-code-block:not([data-agy-mermaid-skip="true"])')
 	for (let i = 0; i < blocks.length; i++) {
 		const block = blocks[i]

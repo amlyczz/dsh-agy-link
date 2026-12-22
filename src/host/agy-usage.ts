@@ -15,6 +15,7 @@ import type { BankedQuotaReset, FamilyQuotaInfo, ModelFamily } from '../common/p
 import { thirdPartyFamiliesForGroup } from '../domain/quota/buckets.ts'
 import { semverAtLeast } from '../domain/quota/identity.ts'
 import { parseBankedQuotaResets } from '../domain/quota/parse.ts'
+import { prepareZeroMcpProbeEnv } from '../runtime/agy/probe-home.ts'
 import { startAgyProcess } from './runner.ts'
 
 /** One window bucket as reported by `agy /usage`. */
@@ -283,7 +284,7 @@ async function spawnUsageCommand(
       cwd: tmpdir(),
       timeoutMs: opts.timeoutMs ?? 20_000,
       signal: opts.signal,
-      env: opts.env,
+      env: prepareZeroMcpProbeEnv(opts.env),
       preemptAutoUpdate: opts.preemptAutoUpdate,
     })
     const outcome = await proc.outcome
@@ -346,7 +347,7 @@ export async function readAgyCredits(opts: ReadAgyUsageOpts): Promise<number | n
       cwd: tmpdir(),
       timeoutMs: opts.timeoutMs ?? 15_000,
       signal: opts.signal,
-      env: opts.env,
+      env: prepareZeroMcpProbeEnv(opts.env),
       preemptAutoUpdate: opts.preemptAutoUpdate,
     })
     const outcome = await proc.outcome

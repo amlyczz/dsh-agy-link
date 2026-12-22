@@ -29,6 +29,16 @@ function uiAndCommandFlags(cfg: ReturnType<HostServices['getConfig']>) {
   }
 }
 
+const sanitizedCatalogCache = new WeakMap<readonly unknown[], Array<{ id: string; name: string; efforts: string[] }>>()
+
+function cachedSanitizedEntries(models: readonly unknown[]): Array<{ id: string; name: string; efforts: string[] }> {
+  const hit = sanitizedCatalogCache.get(models)
+  if (hit) return hit
+  const computed = sanitizeCatalogEntries(models as Parameters<typeof sanitizeCatalogEntries>[0]).entries
+  sanitizedCatalogCache.set(models, computed)
+  return computed
+}
+
 function collectAccountModels(
   catalog: HostServices['catalog'],
   accounts: readonly { id: string }[],
@@ -38,16 +48,19 @@ function collectAccountModels(
   for (const acc of accounts) {
     const accCat = catalog.getAccountCatalog(acc.id)
     if (accCat && accCat.source === 'discovered' && accCat.models.length > 0) {
-      out[acc.id] = sanitizeCatalogEntries(accCat.models).entries
+      out[acc.id] = cachedSanitizedEntries(accCat.models)
     }
   }
   return out
 }
 
+type GeminiAppPublicStatusLike = ReturnType<NonNullable<HostServices['geminiApp']>['publicStatus']>
+
 function resolveStatusCatalogView(
   services: HostServices,
   cfg: ReturnType<HostServices['getConfig']>,
   poolData: ReturnType<HostServices['pool']['getPoolData']> | undefined,
+  geminiAppStatus: GeminiAppPublicStatusLike | null,
 ) {
   const { pool, catalog } = services
   const cat = catalog.get()
@@ -56,17 +69,14 @@ function resolveStatusCatalogView(
       catalog,
       ...(pool ? { pool } : {}),
       ...(services.geminiKeys ? { geminiKeys: services.geminiKeys } : {}),
-      ...(services.geminiApp ? {
-        geminiApp: (() => {
-          const st = services.geminiApp.publicStatus()
-          return {
-            config: { enabled: st.enabled, active: st.active },
-            pool: services.geminiApp.pool.snapshot(),
-            driverKinds: services.geminiApp.supportedDriverKinds(),
-            ...(st.capabilities !== undefined ? { capabilities: st.capabilities } : {}),
-            ...(st.accountCapabilities ? { accountCapabilities: st.accountCapabilities } : {}),
-          }
-        })(),
+      ...(services.geminiApp && geminiAppStatus ? {
+        geminiApp: {
+          config: { enabled: geminiAppStatus.enabled, active: geminiAppStatus.active },
+          pool: services.geminiApp.pool.snapshot(),
+          driverKinds: services.geminiApp.supportedDriverKinds(),
+          ...(geminiAppStatus.capabilities !== undefined ? { capabilities: geminiAppStatus.capabilities } : {}),
+          ...(geminiAppStatus.accountCapabilities ? { accountCapabilities: geminiAppStatus.accountCapabilities } : {}),
+        },
       } : {}),
       getConfig: () => cfg,
       isEffortUnsupported: () => false,
@@ -100,9 +110,8 @@ function resolveStatusCatalogView(
   }
 }
 
-function buildGeminiAppStatusView(geminiApp: HostServices['geminiApp']) {
-  if (!geminiApp) return null
-  const gs = geminiApp.publicStatus()
+function buildGeminiAppStatusView(gs: GeminiAppPublicStatusLike | null) {
+  if (!gs) return null
   return {
     enabled: gs.enabled,
     active: gs.active,
@@ -123,7 +132,8 @@ function handleStatus(services: HostServices, req: unknown, res: unknown): void 
       runRoute(res, async () => {
         const cfg = getConfig()
         const poolData = pool?.getPoolData ? pool.getPoolData(cfg.proxyUrl?.trim() || undefined) : undefined
-        const { activeCredentialKind, sanitizedCatalogModels, activeCat, cat, catalogCount, accountModels } = resolveStatusCatalogView(services, cfg, poolData)
+        const geminiAppStatus = services.geminiApp ? services.geminiApp.publicStatus() : null
+        const { activeCredentialKind, sanitizedCatalogModels, activeCat, cat, catalogCount, accountModels } = resolveStatusCatalogView(services, cfg, poolData, geminiAppStatus)
         const rawAcpStatus = typeof acpPool?.status === 'function' ? acpPool.status() : null
         const acpStatus = rawAcpStatus && typeof rawAcpStatus === 'object' && 'availableCommands' in rawAcpStatus
           ? (({ availableCommands: _omit, ...rest }) => rest)(rawAcpStatus as Record<string, unknown>)
@@ -135,6 +145,8 @@ function handleStatus(services: HostServices, req: unknown, res: unknown): void 
           : buildGeminiKeyPoolView(readGeminiKeyPoolSnapshot(), maskGeminiApiKey)
         const safeGeminiBaseUrl = cfg.geminiBaseUrl ? (maskHttpUrl(cfg.geminiBaseUrl) ?? cfg.geminiBaseUrl) : cfg.geminiBaseUrl
         const activeKeySummary = geminiKeyPool.keys.find((k) => k.id === (geminiKeyPool.activeKeyId ?? geminiKeyPool.resolvedActiveKeyId)) ?? geminiKeyPool.keys[0]
+        const keyConfigured = geminiKeyPool.keys.length > 0 || hasGeminiApiKey()
+        const keyMasked = activeKeySummary?.masked || (keyConfigured ? maskGeminiApiKey(readGeminiApiKey()) : '')
         sendJsonWithEtag(req, res as RawRes, 200, {
           plugin: 'dsh-agy-link',
           bin: bin(),
@@ -154,12 +166,12 @@ function handleStatus(services: HostServices, req: unknown, res: unknown): void 
           autoCompactOverride: cfg.autoCompactOverride,
           geminiBaseUrl: safeGeminiBaseUrl,
           geminiApiKey: {
-            configured: geminiKeyPool.keys.length > 0 || hasGeminiApiKey(),
-            masked: activeKeySummary?.masked || maskGeminiApiKey(readGeminiApiKey()),
+            configured: keyConfigured,
+            masked: keyMasked,
             baseUrl: safeGeminiBaseUrl,
           },
           geminiKeyPool,
-          geminiApp: buildGeminiAppStatusView(services.geminiApp),
+          geminiApp: buildGeminiAppStatusView(geminiAppStatus),
           permissionMode: cfg.permissionMode,
           sandbox: cfg.sandbox,
           agent: cfg.agent,

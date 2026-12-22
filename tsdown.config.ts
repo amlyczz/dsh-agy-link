@@ -24,6 +24,21 @@ export default defineConfig([
     deps: { neverBundle: hostExternals, onlyBundle: false },
   },
   {
+    // Lazy-loaded undici chunk so host boot does not parse/evaluate undici until
+    // a REST quota/OAuth call actually executes.
+    entry: { "undici-runtime": "src/host/undici-runtime.ts" },
+    outDir: "dist",
+    format: ["cjs"],
+    platform: "node",
+    target: "es2024",
+    dts: false,
+    clean: false,
+    minify: true,
+    fixedExtension: false,
+    deps: { neverBundle: [/^node:/], onlyBundle: false },
+    outputOptions: { entryFileNames: "undici-runtime.cjs" },
+  },
+  {
     // Standalone zero-dep stdio MCP server shipped as a plain asset; agy
     // launches it with the node binary per the workspace .mcp.json.
     entry: { bridge: "src/host/bridge.mjs" },
@@ -88,6 +103,7 @@ export default defineConfig([
     target: "es2024",
     dts: false,
     clean: false,
+    minify: true,
     fixedExtension: false,
     deps: { neverBundle: [/^@deepseek-ai\//, "react", "react-dom", "react/jsx-runtime"] },
     outputOptions: {

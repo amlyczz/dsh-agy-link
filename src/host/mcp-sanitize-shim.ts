@@ -44,7 +44,8 @@ if (spec === null) {
   process.exit(2)
 }
 
-const isWinCmd = process.platform === 'win32' && /\.(cmd|bat)$/i.test(spec.command)
+const isWin = process.platform === 'win32'
+const isWinCmd = isWin && /\.(cmd|bat)$/i.test(spec.command)
 let child: ChildProcess
 try {
   child = spawn(spec.command, Array.isArray(spec.args) ? (spec.args as string[]) : [], {
@@ -52,6 +53,9 @@ try {
     stdio: ['pipe', 'pipe', 'pipe'],
     // `.cmd`/`.bat` launchers (npx.cmd and friends) need the shell on Windows.
     shell: isWinCmd,
+    // Isolate POSIX children in their own process group so EOF/SIGTERM can reap
+    // nested uvx/npx/python servers instead of leaving orphans behind.
+    detached: !isWin,
     windowsHide: true,
   })
 } catch (err) {
@@ -59,14 +63,90 @@ try {
   process.exit(1)
 }
 
+let childExited = false
+let shuttingDown = false
+let graceTimer: ReturnType<typeof setTimeout> | null = null
+let killTimer: ReturnType<typeof setTimeout> | null = null
+
+function clearShutdownTimers(): void {
+  if (graceTimer !== null) {
+    clearTimeout(graceTimer)
+    graceTimer = null
+  }
+  if (killTimer !== null) {
+    clearTimeout(killTimer)
+    killTimer = null
+  }
+}
+
+function terminateChildTree(sig: 'SIGTERM' | 'SIGKILL'): void {
+  if (childExited || child.pid === undefined) return
+  if (isWin) {
+    try {
+      const killer = spawn('taskkill', ['/pid', String(child.pid), '/T', '/F'], {
+        stdio: 'ignore',
+        windowsHide: true,
+      })
+      killer.on('error', () => {
+        /* fallback below handles missing taskkill */
+      })
+      return
+    } catch (err) {
+      // fall through to direct child.kill when taskkill cannot be spawned
+      log('taskkill unavailable: ' + (err instanceof Error ? err.message : String(err)))
+    }
+  } else {
+    try {
+      process.kill(-child.pid, sig)
+      return
+    } catch (err) {
+      // fall through if process group already exited or is unavailable
+      if ((err as NodeJS.ErrnoException)?.code === 'ESRCH') return
+    }
+  }
+  try {
+    child.kill(sig)
+  } catch {
+    /* child already gone */
+  }
+}
+
+function beginShutdown(reason: 'SIGINT' | 'SIGTERM' | 'EOF'): void {
+  if (shuttingDown || childExited) return
+  shuttingDown = true
+  endChildStdin()
+  const rawGrace = Number(process.env.DSH_MCP_SANITIZE_EOF_GRACE_MS)
+  const eofGraceMs = Number.isFinite(rawGrace) && rawGrace > 0 ? rawGrace : 1_000
+  const armForceKill = (): void => {
+    terminateChildTree('SIGTERM')
+    killTimer = setTimeout(() => {
+      if (!childExited) terminateChildTree('SIGKILL')
+      process.exit(0)
+    }, 1_000)
+    killTimer.unref?.()
+  }
+  if (reason === 'EOF') {
+    graceTimer = setTimeout(() => {
+      if (!childExited) armForceKill()
+    }, eofGraceMs)
+    graceTimer.unref?.()
+  } else {
+    armForceKill()
+  }
+}
+
 child.stdin?.on('error', () => {
   /* child exited early; avoid uncaught EPIPE */
 })
 child.on('error', (err) => {
+  childExited = true
+  clearShutdownTimers()
   log('child error: ' + err.message)
   process.exit(1)
 })
 child.on('exit', (code, signal) => {
+  childExited = true
+  clearShutdownTimers()
   if (signal !== null && signal !== undefined) {
     log('child exited on signal ' + signal)
     process.exit(0)
@@ -138,10 +218,10 @@ process.stdin.on('end', () => {
     inboundPending = ''
     forwardInbound(line)
   }
-  endChildStdin()
+  beginShutdown('EOF')
 })
 process.stdin.on('error', () => {
-  endChildStdin()
+  beginShutdown('EOF')
 })
 
 let repairedReports = 0
@@ -205,10 +285,6 @@ function safeWrite(text: string): void {
 
 for (const sig of ['SIGINT', 'SIGTERM'] as const) {
   process.on(sig, () => {
-    try {
-      child.kill(sig)
-    } catch {
-      /* ignore */
-    }
+    beginShutdown(sig)
   })
 }

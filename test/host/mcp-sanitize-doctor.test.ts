@@ -410,3 +410,44 @@ rl.on('line', (line) => {
     rmSync(dir, { recursive: true, force: true, maxRetries: 10, retryDelay: 30 })
   }
 })
+
+test('built mcp-sanitize shim terminates an EOF-ignoring child when stdin closes', async () => {
+  const dir = mkdtempSync(join(tmpdir(), 'agy-shim-eof-'))
+  try {
+    const stubborn = join(dir, 'stubborn.mjs')
+    const pidFile = join(dir, 'child.pid')
+    writeFileSync(
+      stubborn,
+      `import { writeFileSync } from 'node:fs'\nwriteFileSync(${JSON.stringify(pidFile)}, String(process.pid))\nprocess.stdin.resume()\nsetInterval(() => {}, 10_000)\n`,
+      'utf8',
+    )
+    const wrapped = wrapServerSpec(
+      { command: NODE, args: [stubborn] },
+      { shimScript: join(process.cwd(), 'dist', 'mcp-sanitize.mjs'), nodeBin: NODE, isElectron: false },
+      'stubborn',
+    )!
+    const shim = spawn(wrapped.command, wrapped.args as string[], {
+      env: { ...process.env, ...(wrapped.env as Record<string, string>), DSH_MCP_SANITIZE_EOF_GRACE_MS: '50' },
+      stdio: ['pipe', 'pipe', 'pipe'],
+    })
+    const deadline = Date.now() + 5_000
+    while (!existsSync(pidFile) && Date.now() < deadline) {
+      await new Promise((r) => setTimeout(r, 15))
+    }
+    assert.equal(existsSync(pidFile), true, 'stubborn child must have started')
+    const childPid = Number(readFileSync(pidFile, 'utf8').trim())
+    const closed = new Promise<number | null>((resolve) => shim.on('exit', (code) => resolve(code)))
+    shim.stdin.end()
+    const code = await Promise.race([
+      closed,
+      new Promise<never>((_, reject) => setTimeout(() => reject(new Error('shim did not exit after stdin EOF')), 4_000)),
+    ])
+    assert.equal(code, 0)
+    await new Promise((r) => setTimeout(r, 100))
+    let alive = true
+    try { process.kill(childPid, 0) } catch { alive = false }
+    assert.equal(alive, false, 'EOF-ignoring child process must be reaped')
+  } finally {
+    rmSync(dir, { recursive: true, force: true, maxRetries: 10, retryDelay: 30 })
+  }
+})

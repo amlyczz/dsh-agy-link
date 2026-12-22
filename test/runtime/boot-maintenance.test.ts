@@ -24,6 +24,8 @@ import {
   runMaintenancePass,
   runMaintenancePassAsync,
   scheduleBootMaintenance,
+  sweepDiagnosticsAsync,
+  sweepOldCrashesAsync,
   sweepStalePresenceLocks,
   type ProcessRow,
 } from '../../src/host/boot-maintenance.ts'
@@ -219,6 +221,8 @@ test('the plugin source wires deferred maintenance instead of doing it inline at
   const hygiene = readFileSync(join(process.cwd(), 'src/host/boot-hygiene.ts'), 'utf8')
   assert.equal(/pool\.sweepStaleStaging\(\)/.test(hygiene), false, 'staging sweep must not run on the load path')
   assert.equal(/ecosystem\?\.syncAll\(\)/.test(hygiene), false, 'the ecosystem mirror must not run on the load path')
+  assert.equal(/repairMacSystemKeychain\(/.test(hygiene), false, 'sync security keychain repair must not run on the load path')
+  assert.equal(/purgeStaleIsolatedKeychain\(/.test(hygiene), false, 'sync security keychain purge must not run on the load path')
   const index = readFileSync(join(process.cwd(), 'src/index.ts'), 'utf8')
   const wiring = readFileSync(join(process.cwd(), 'src/host/plugin-wiring.ts'), 'utf8')
   assert.match(index, /scheduleBootMaintenance\(/)
@@ -351,4 +355,52 @@ test('describeStartupCost is silent about a missing registry and never throws', 
     writeFileSync(broken, '{not json')
     assert.doesNotThrow(() => describeStartupCost(broken, []))
   })
+})
+
+test('runMaintenancePassAsync sweeps expired context transfers, crash dumps, and diagnostics', async () => {
+  const dir = mkdtempSync(join(tmpdir(), 'agy-boot-maint-'))
+  try {
+    const now = Date.now()
+    const stale = new Date(now - 8 * 86_400_000)
+    const crashesDir = join(dir, '.gemini', 'antigravity-cli', 'crashes')
+    const diagDir = join(dir, 'diagnostics')
+    mkdirSync(crashesDir, { recursive: true })
+    mkdirSync(diagDir, { recursive: true })
+    const oldCrash = join(crashesDir, 'old.dmp')
+    const freshCrash = join(crashesDir, 'fresh.dmp')
+    const oldDiag = join(diagDir, 'old.txt')
+    const freshDiag = join(diagDir, 'fresh.txt')
+    writeFileSync(oldCrash, 'x')
+    writeFileSync(freshCrash, 'x')
+    writeFileSync(oldDiag, 'x')
+    writeFileSync(freshDiag, 'x')
+    utimesSync(oldCrash, stale, stale)
+    utimesSync(oldDiag, stale, stale)
+
+    const logs: string[] = []
+    const res = await runMaintenancePassAsync({
+      accounts: () => [],
+      sweepStaging: () => 0,
+      sweepLogs: () => 0,
+      sweepContextTransfersAsync: async () => 3,
+      sweepCrashesAsync: (run, ts) => sweepOldCrashesAsync(dir, run, ts, 7 * 86_400_000),
+      sweepDiagnosticsAsync: (run, ts) => sweepDiagnosticsAsync(diagDir, run, ts, 7 * 86_400_000),
+      log: (m) => { logs.push(m) },
+      reapOrphans: false,
+      now: () => now,
+    })
+
+    assert.equal(res.contextTransfers, 3)
+    assert.equal(res.crashes, 1)
+    assert.equal(res.diagnostics, 1)
+    assert.equal(existsSync(oldCrash), false)
+    assert.equal(existsSync(freshCrash), true)
+    assert.equal(existsSync(oldDiag), false)
+    assert.equal(existsSync(freshDiag), true)
+    assert.match(logs.join('\n'), /3 expired context-transfer file\(s\)/)
+    assert.match(logs.join('\n'), /1 old crash dump\(s\)/)
+    assert.match(logs.join('\n'), /1 old diagnostic file\(s\)/)
+  } finally {
+    rmSync(dir, { recursive: true, force: true, maxRetries: 5, retryDelay: 50 })
+  }
 })

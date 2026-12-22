@@ -37,7 +37,7 @@ export const MIN_AGY_VERSION = '1.1.8'
  * looked: a missing binary is otherwise indistinguishable from a broken PATH,
  * and the user is left guessing which install layout they should match.
  */
-export function agyBinCandidates(cfg: PluginConfig): string[] {
+function staticAgyBinCandidates(cfg: PluginConfig): { primary: string[]; fnm: string[] } {
   const candidates: string[] = []
   if (cfg.agyBin !== '') candidates.push(cfg.agyBin)
   const pathEnv = process.env.PATH ?? ''
@@ -70,42 +70,53 @@ export function agyBinCandidates(cfg: PluginConfig): string[] {
     candidates.push(join(home, '.bun', 'bin', 'agy.exe'))
     candidates.push(join(home, '.cargo', 'bin', 'agy.exe'))
     candidates.push(join(home, 'scoop', 'shims', 'agy.exe'))
-  } else {
-    // macOS / Linux standard system and package manager paths
-    candidates.push(join(home, '.local', 'bin', 'agy'))
-    candidates.push('/usr/local/bin/agy')
-    candidates.push('/opt/homebrew/bin/agy')
-    candidates.push('/opt/homebrew/sbin/agy')
-    candidates.push('/home/linuxbrew/.linuxbrew/bin/agy')
-    candidates.push(join(home, '.bun', 'bin', 'agy'))
-    candidates.push(join(home, '.cargo', 'bin', 'agy'))
-    candidates.push(join(home, '.local', 'share', 'pnpm', 'agy'))
-    candidates.push(join(home, 'Library', 'pnpm', 'agy'))
-    candidates.push(join(home, '.yarn', 'bin', 'agy'))
-    candidates.push(join(home, '.npm-global', 'bin', 'agy'))
-    candidates.push(join(home, '.volta', 'bin', 'agy'))
-    candidates.push(join(home, '.asdf', 'shims', 'agy'))
-    candidates.push(join(home, '.nix-profile', 'bin', 'agy'))
-    candidates.push('/run/current-system/sw/bin/agy')
-
-    // NVM version directories (~/.nvm/versions/node/*/bin/agy)
-    try {
-      const nvmNodeDir = join(home, '.nvm', 'versions', 'node')
-      if (existsSync(nvmNodeDir)) {
-        for (const v of readdirSync(nvmNodeDir)) {
-          candidates.push(join(nvmNodeDir, v, 'bin', 'agy'))
-        }
-      }
-    } catch {
-      // ignore
-    }
-
-    // FNM version directories
-    candidates.push(join(home, '.local', 'share', 'fnm', 'current', 'bin', 'agy'))
-    candidates.push(join(home, '.fnm', 'current', 'bin', 'agy'))
-    candidates.push(join(home, 'Library', 'Application Support', 'fnm', 'current', 'bin', 'agy'))
+    return { primary: candidates, fnm: [] }
   }
-  return candidates
+  // macOS / Linux standard system and package manager paths
+  candidates.push(join(home, '.local', 'bin', 'agy'))
+  candidates.push('/usr/local/bin/agy')
+  candidates.push('/opt/homebrew/bin/agy')
+  candidates.push('/opt/homebrew/sbin/agy')
+  candidates.push('/home/linuxbrew/.linuxbrew/bin/agy')
+  candidates.push(join(home, '.bun', 'bin', 'agy'))
+  candidates.push(join(home, '.cargo', 'bin', 'agy'))
+  candidates.push(join(home, '.local', 'share', 'pnpm', 'agy'))
+  candidates.push(join(home, 'Library', 'pnpm', 'agy'))
+  candidates.push(join(home, '.yarn', 'bin', 'agy'))
+  candidates.push(join(home, '.npm-global', 'bin', 'agy'))
+  candidates.push(join(home, '.volta', 'bin', 'agy'))
+  candidates.push(join(home, '.asdf', 'shims', 'agy'))
+  candidates.push(join(home, '.nix-profile', 'bin', 'agy'))
+  candidates.push('/run/current-system/sw/bin/agy')
+  // FNM version directories (checked after NVM in full candidate order).
+  const fnm = [
+    join(home, '.local', 'share', 'fnm', 'current', 'bin', 'agy'),
+    join(home, '.fnm', 'current', 'bin', 'agy'),
+    join(home, 'Library', 'Application Support', 'fnm', 'current', 'bin', 'agy'),
+  ]
+  return { primary: candidates, fnm }
+}
+
+function nvmAgyBinCandidates(): string[] {
+  if (IS_WIN) return []
+  const out: string[] = []
+  try {
+    const nvmNodeDir = join(homedir(), '.nvm', 'versions', 'node')
+    if (existsSync(nvmNodeDir)) {
+      for (const v of readdirSync(nvmNodeDir)) {
+        out.push(join(nvmNodeDir, v, 'bin', 'agy'))
+      }
+    }
+  } catch {
+    // ignore missing or unreadable NVM directory
+  }
+  return out
+}
+
+export function agyBinCandidates(cfg: PluginConfig): string[] {
+  const { primary, fnm } = staticAgyBinCandidates(cfg)
+  if (IS_WIN) return primary
+  return [...primary, ...nvmAgyBinCandidates(), ...fnm]
 }
 
 /**
@@ -135,18 +146,24 @@ export function agyBinDiagnostics(cfg: PluginConfig): AgyBinDiagnostics {
 }
 
 export function resolveAgyBin(cfg: PluginConfig): string | null {
-  // Prefer a real executable over a cmd shim: keep the first hit of each
-  // PATH dir but rank .exe/extensionless before .cmd/.bat.
-  const hits: string[] = []
-  for (const c of agyBinCandidates(cfg)) {
-    try {
-      accessSync(c, constants.F_OK)
-      hits.push(c)
-    } catch {
-      continue
+  // Prefer a real executable over a cmd shim and short-circuit immediately on
+  // the first non-shim hit so we skip remaining stats and NVM directory scans.
+  let shimHit: string | null = null
+  const scan = (list: readonly string[]): string | null => {
+    for (const c of list) {
+      try {
+        accessSync(c, constants.F_OK)
+        if (!isCmdShim(c)) return c
+        shimHit ??= c
+      } catch {
+        continue
+      }
     }
+    return null
   }
-  return hits.find((h) => !isCmdShim(h)) ?? hits[0] ?? null
+  const { primary, fnm } = staticAgyBinCandidates(cfg)
+  const hit = scan(primary) ?? (IS_WIN ? null : scan(nvmAgyBinCandidates()) ?? scan(fnm))
+  return hit ?? shimHit
 }
 
 export function compareVersions(a: string, b: string): number {

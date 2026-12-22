@@ -33,8 +33,11 @@
 ### Deferred Boot Maintenance 非阻塞不变式
 
 - `scheduleBootMaintenance()` 异步执行 `runMaintenancePassAsync` 并带有重入锁（in-flight guard），避免慢盘或周期调度重叠触发，绝不阻塞宿主 Node 事件循环。
+- 宿主启动路径（`runBootHygiene()` / `apply()`）保持零同步子进程调用：macOS 钥匙串校验/修复/创建由 `runMacKeychainHygieneAsync()`（`src/runtime/agy/keychain-async.ts`）延迟异步执行并按 `login.keychain-db` `mtimeMs + size` 与 `com.apple.security.plist` 缓存跳过健康账号；系统代理探测由 `warmSystemProxyAsync()` 后台预热，`getPoolData()` / `/status` 等读路径统一走 `detectSystemProxyNonBlocking()`；`undici` 拆分至 `dist/undici-runtime.cjs` 并由 `src/host/net.ts` 懒加载。
+- 仅用于探针的 `agy` 启动（`usage`、`/credits`、`models`、`acp` 档位探测与预热探针）经 `prepareZeroMcpProbeEnv()`（`src/runtime/agy/probe-home.ts`）将 `HOME`/`USERPROFILE`/`GEMINI_CLI_HOME`/`ANTIGRAVITY_GEMINI_DIR` 重定向至可复用零 MCP 探针目录（空 `mcp_config.json`/`hooks.json`，符号链接真实 `.gemini/antigravity-cli` 与 macOS `Library`），避免每次探针拉起用户全部 MCP 服务器与 Electron shim。
+- `mcp-sanitize-shim.ts` 在 POSIX 以 `detached: true` 启动真实 MCP 子进程组；收到 stdin EOF、`SIGINT` 或 `SIGTERM` 后先关闭子进程 stdin，再在宽限期（`DSH_MCP_SANITIZE_EOF_GRACE_MS`，默认 `1000ms`）后按进程组 `SIGTERM` → `1000ms` `SIGKILL`（Windows 走 `taskkill /T /F`）收敛，杜绝孤儿 MCP 进程泄漏。在 Electron 宿主下，MCP 桥接与 schema doctor 经 `resolveLightweightNodeRuntime()`（`src/runtime/agy/node-bin.ts`）优先复用系统真实 `node >= 18` 二进制，无可用 `node` 时才回退 `process.execPath` + `ELECTRON_RUN_AS_NODE=1`。
 - 后台孤儿 MCP 收割使用基于异步 `execFile` 的 `readProcessTableAsync()`（绝不在延迟维护路径上调用 `execFileSync`）；同步 `readProcessTable()` 仅保留给同步状态检查与测试调用。
-- `syncEcosystemToPool()` / `syncEcosystemToPoolAsync()` 跳过依赖、版本控制与缓存目录（`node_modules`、`.git`、`.venv`、`venv`、`__pycache__`、`.pytest_cache`、`.mypy_cache`）及系统杂项文件（`.DS_Store`、`Thumbs.db`），自动清剪隔离账号中历史遗留的镜像副本；对超出 racy-mtime 窗口（2s）且 `size` 与 `mtimeMs` 一致的文件直接经 `stat` 跳过读取，复制文件时保留源时间戳。
+- `syncEcosystemToPool()` / `syncEcosystemToPoolAsync()` 通过 `src/features/ecosystem/snapshot.ts` 每轮仅扫描并解析一次主 HOME 目录树与 `mcp_config.json`/`hooks.json`/`config.json`，随后镜像至各隔离账号；跳过依赖、版本控制与缓存目录（`node_modules`、`.git`、`.venv`、`venv`、`__pycache__`、`.pytest_cache`、`.mypy_cache`）及系统杂项文件（`.DS_Store`、`Thumbs.db`），自动清剪隔离账号中历史遗留的镜像副本；对超出 racy-mtime 窗口（2s）且 `size` 与 `mtimeMs` 一致的文件直接经 `stat` 跳过读取，复制文件时保留源时间戳。
 
 ## 4. 验证锚点
 

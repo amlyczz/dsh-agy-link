@@ -30,21 +30,29 @@ const ROW_CSS = `
 	color: var(--dsw-alias-label-primary, #0f172a);
 }
 
-/* Running sweep shimmer animation */
+/* Running sweep shimmer animation (GPU-composited transform only: animating
+   'left' forced full Layout + Paint every frame on every running tool row). */
 .agy-tv-root[data-state="run"] .agy-tv-row:after {
 	content: "";
 	position: absolute;
 	top: 0;
 	bottom: 0;
 	left: 0;
-	width: 300px;
+	width: 100%;
 	background: linear-gradient(90deg, transparent 0%, color-mix(in srgb, var(--dsw-alias-bg-base, #ffffff) 60%, transparent) 55%, transparent 100%);
 	pointer-events: none;
+	transform: translateX(-100%);
 	animation: 2.6s ease-out infinite agy-tv-sweep;
 }
 @keyframes agy-tv-sweep {
-	0% { left: -300px; }
-	90%, 100% { left: 100%; }
+	0% { transform: translateX(-100%); }
+	90%, 100% { transform: translateX(100%); }
+}
+@media (prefers-reduced-motion: reduce) {
+	.agy-tv-root[data-state="run"] .agy-tv-row:after {
+		animation: none;
+		display: none;
+	}
 }
 
 /* Leading Icon with Hover-to-Arrow transition */

@@ -12,6 +12,7 @@ import { parseAcpPlanTier } from '../common/plan-tier.ts'
 import { spawnAcpChild } from '../features/acp/spawn.ts'
 import { consoleOutputEncoding, makeLineDecoder } from '../runtime/agy/console.ts'
 import { withAgyQuietEnv } from '../runtime/agy/env.ts'
+import { prepareZeroMcpProbeEnv } from '../runtime/agy/probe-home.ts'
 import { killTree } from '../runtime/agy/process.ts'
 import { preemptAgyAutoUpdate } from './auto-updater.ts'
 import { runWithCliSlotGate } from './cli-slot-gate.ts'
@@ -52,7 +53,7 @@ function serverSupportsAcpTier(initResult: Record<string, unknown>): boolean {
 export async function readAgyAcpPlanTier(opts: ReadAgyAcpPlanTierOptions): Promise<AccountPlanTier | null> {
   if (opts.signal?.aborted) return null
   const cwd = tmpdir()
-  const env = withAgyQuietEnv(opts.env)
+  const env = withAgyQuietEnv(prepareZeroMcpProbeEnv(opts.env))
   const isNode = /\.(?:m?js|cjs)$/i.test(opts.bin)
   if (opts.preemptAutoUpdate !== false && !isNode) preemptAgyAutoUpdate(env)
 

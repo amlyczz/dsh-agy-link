@@ -6,6 +6,7 @@ import { chmodSync, existsSync, mkdirSync, readFileSync, unlinkSync } from 'node
 import { homedir } from 'node:os'
 import { basename, dirname, join } from 'node:path'
 import { writeFileAtomicSync } from '../common/atomic-write.ts'
+import { resolveLightweightNodeRuntime } from '../runtime/agy/node-bin.ts'
 import type { PluginConfig } from '../common/types.ts'
 
 export const HOOKS_ENTRY_PREFIX = 'dsh-agy-ask'
@@ -216,7 +217,8 @@ export function writeHooksConfig(
     const pid = extractHookPid(val)
     if (pid === null || !isPidAlive(pid)) delete root[existingKey]
   }
-  root[key] = hooksEntry(bridge, process.execPath, process.versions.electron !== undefined)
+  const rt = resolveLightweightNodeRuntime()
+  root[key] = hooksEntry(bridge, rt.nodeBin, rt.isElectron)
   let written = false
   let writtenBytes = ''
   try {

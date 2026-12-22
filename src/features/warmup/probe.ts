@@ -15,6 +15,7 @@ import { StreamJsonParser } from '../../host/parser.ts'
 import type { AccountPoolManager } from '../../host/pool.ts'
 import { resolveAgyBinOrHeal } from '../../runtime/agy/self-heal.ts'
 import { ensureIsolatedKeychain } from '../../runtime/agy/keychain.ts'
+import { prepareZeroMcpProbeEnv } from '../../runtime/agy/probe-home.ts'
 import { probeProcess } from '../../runtime/agy/process.ts'
 import { parseEffortUnsupported, sameModelId } from '../../provider/effort-policy.ts'
 import { supportsSshIsolation } from '../../runtime/agy/env.ts'
@@ -217,7 +218,7 @@ async function runDefaultCliProbe(
       },
       telemetryFlags: Boolean(cfg.disableTelemetry),
     })
-    const out = await probeProcess(bin, args, 45_000, undefined, env, cfg.suppressAgyAutoUpdate)
+    const out = await probeProcess(bin, args, 45_000, undefined, prepareZeroMcpProbeEnv(env), cfg.suppressAgyAutoUpdate)
     return {
       code: out.code,
       stdout: out.stdout,

@@ -96,7 +96,24 @@ export function detectEmailFromAgyLogs(homeDir: string): string | undefined {
  * so the slot rejoins polling — no extra request to Google is made for this
  * check (risk-control neutral).
  */
-export async function sweepPoolQuotas(deps: PoolSweepDeps, force = false): Promise<void> {
+/** True when an account's cached quota snapshot is still fresh enough to skip the boot sweep. */
+export function isAccountQuotaFreshForBoot(acc: ManagedAccount, now: number, minStaleMs: number): boolean {
+  if (acc.authRequired || !acc.quotas || minStaleMs <= 0) return false
+  const rows = Object.values(acc.quotas)
+  let latestUpdate = 0
+  for (const q of rows) {
+    if (!q) continue
+    if ((q.updatedAt ?? 0) > latestUpdate) latestUpdate = q.updatedAt ?? 0
+    for (const tsStr of [q.resetTime, q.weeklyResetTime]) {
+      if (!tsStr) continue
+      const ts = Date.parse(tsStr)
+      if (Number.isFinite(ts) && ts > 0 && ts <= now) return false
+    }
+  }
+  return latestUpdate > 0 && now - latestUpdate < minStaleMs
+}
+
+export async function sweepPoolQuotas(deps: PoolSweepDeps, force = false, opts?: { minStaleMs?: number }): Promise<void> {
   let accounts = deps.pool.getAccounts()
   if (!force) {
     const now = deps.now?.() ?? Date.now()
@@ -128,7 +145,10 @@ export async function sweepPoolQuotas(deps: PoolSweepDeps, force = false): Promi
     // enough: one token-endpoint verification either clears the flag (the
     // common transient false positive) or re-stamps it. This is what makes
     // "needs re-login" self-heal without a manual quota refresh.
-    accounts = accounts.filter((acc) => shouldPollAccount(acc) || needsAuthReverify(acc))
+    const minStaleMs = opts?.minStaleMs ?? 0
+    accounts = accounts.filter((acc) =>
+      needsAuthReverify(acc)
+      || (shouldPollAccount(acc) && !(minStaleMs > 0 && isAccountQuotaFreshForBoot(acc, now, minStaleMs))))
     // Background sweeps stay sequential with a 2-second gap. Only the
     // credential-store owner can spawn a CLI now (see readCliUsageFamilies),
     // so this is no longer about CLI contention — it keeps the unattended,

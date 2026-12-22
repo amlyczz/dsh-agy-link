@@ -472,23 +472,26 @@ test('the style sheet refreshes itself when a reload left a stale tag behind', (
   // Regression: the guard returned early whenever the id already existed, so the
   // rules of an already-installed (older) sheet were never replaced and newly
   // added rules — like the hover hint — silently never applied.
-  assert.match(source, /const existing = doc\.getElementById\(STYLE_ID\)/)
-  // The ACP card sheet now sits in the same bundle, so tsdown suffixes the two
-  // module-level stylesheet constants (CSS / CSS$1) — match the guard loosely.
-  assert.match(source, /if \(existing\.textContent !== CSS\$?\d*\) existing\.textContent = CSS\$?\d*/)
-  assert.match(source, /STYLE_ID = ["']dsh-agy-link-tsl-css-v2["']/)
+  // Check source directly because dist/client.js is minified.
+  const cardSource =
+    fs.readFileSync(new URL('../../src/client/translate-card.ts', import.meta.url), 'utf8') + '\n' +
+    fs.readFileSync(new URL('../../src/client/translate-context.ts', import.meta.url), 'utf8')
+  assert.match(cardSource, /const existing = doc\.getElementById\(STYLE_ID\)/)
+  assert.match(cardSource, /if \(existing\.textContent !== CSS\$?\d*\) existing\.textContent = CSS\$?\d*/)
+  assert.match(cardSource, /STYLE_ID = ["']dsh-agy-link-tsl-css-v2["']/)
 })
 
 test('action state survives a remount and re-derives from the session record', () => {
   // Regression: the chat timeline re-creates the panel on window focus, so a
   // component-local state reset the button to idle mid-flight. State now lives
   // in a module map and is re-read from GET /translate/state on mount.
-  assert.match(source, /ACTION_STATE = /)
-  assert.match(source, /ACTION_INFLIGHT = /)
-  assert.match(source, /agy-link\/translate\/state/)
-  assert.match(source, /state === ["']ready["']\)\s*\{?\s*setActionState\(key, ["']done["']\)/)
+  const stateSource = fs.readFileSync(new URL('../../src/client/translate-state.ts', import.meta.url), 'utf8')
+  assert.match(stateSource, /ACTION_STATE = /)
+  assert.match(stateSource, /ACTION_INFLIGHT = /)
+  assert.match(stateSource, /agy-link\/translate\/state/)
+  assert.match(stateSource, /state === ["']ready["']\)\s*\{?\s*setActionState\(key, ["']done["']\)/)
   // A busy answer keeps probing until the record lands (behaviour: client-dom.test.ts).
-  assert.match(source, /setTimeout\(probe, BUSY_POLL_MS\)/)
+  assert.match(stateSource, /setTimeout\(probe, BUSY_POLL_MS\)/)
 })
 
 test('a panel remount mid-flight still settles to done (no forever spinner)', async () => {

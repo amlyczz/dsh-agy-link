@@ -189,6 +189,24 @@ function scheduleScan(delayMs = 150): void {
 let unbindBody: (() => void) | null = null;
 let unbindSettle: (() => void) | null = null;
 
+function hasRelevantThinkMutation(mutations: readonly MutationRecord[]): boolean {
+	for (let i = 0; i < mutations.length; i++) {
+		const m = mutations[i];
+		if (!m) continue;
+		const targetEl = m.target?.nodeType === 1 ? (m.target as Element) : m.target?.parentElement;
+		if (targetEl?.closest?.('div[data-variant="think"]:not([data-agy-expanded="true"])')) return true;
+		for (let j = 0; j < m.addedNodes.length; j++) {
+			const added = m.addedNodes[j];
+			if (!added || added.nodeType !== 1) continue;
+			const el = added as Element;
+			if (el.matches?.('div[data-variant="think"]') || el.querySelector?.('div[data-variant="think"]')) {
+				return true;
+			}
+		}
+	}
+	return false;
+}
+
 /**
  * Install the auto-expand reasoning overlay. Returns a disposer that
  * disconnects the observer subscription — wrap it in ctx.effect so a plugin
@@ -199,7 +217,9 @@ export function installAutoExpandReasoning(): () => void {
 	disposeAutoExpandReasoning();
 	injectStyles();
 	unbindBody = observeBodyMutations(
-		() => scheduleScan(150),
+		(mutations) => {
+			if (hasRelevantThinkMutation(mutations)) scheduleScan(150);
+		},
 		() => scanThinkingRows(),
 	);
 	unbindSettle = onScrollSettle(() => {

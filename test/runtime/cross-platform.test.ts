@@ -62,6 +62,9 @@ test('isolatedHomeEnv always sets HOME + GEMINI_CLI_HOME', () => {
   const env = isolatedHomeEnv('/tmp/acc1')
   assert.equal(env.HOME, '/tmp/acc1')
   assert.equal(env.GEMINI_CLI_HOME, join('/tmp/acc1', '.gemini'))
+  assert.ok(env.UV_CACHE_DIR, 'UV_CACHE_DIR must be shared outside the isolated slot')
+  assert.ok(!env.UV_CACHE_DIR!.startsWith('/tmp/acc1'), 'shared cache must not live inside the isolated account home')
+  assert.ok(env.XDG_CACHE_HOME && !env.XDG_CACHE_HOME.startsWith('/tmp/acc1'))
   if (process.platform === 'win32') {
     // Windows libuv/Go ignore $HOME — USERPROFILE/HOMEDRIVE/HOMEPATH required.
     assert.equal(env.USERPROFILE, '/tmp/acc1')

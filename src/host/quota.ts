@@ -549,10 +549,10 @@ export class QuotaService {
   }
 
   /** Refresh quota statistics for all accounts in the pool (hourly poll or user sweep). */
-  async refreshAllQuotas(force = false): Promise<void> {
+  async refreshAllQuotas(force = false, opts?: { minStaleMs?: number }): Promise<void> {
     if (force) this.refreshAllDepth++
     try {
-      await sweepPoolQuotas(this.sweepDeps(force), force)
+      await sweepPoolQuotas(this.sweepDeps(force), force, opts)
     } finally {
       if (force) this.refreshAllDepth = Math.max(0, this.refreshAllDepth - 1)
     }

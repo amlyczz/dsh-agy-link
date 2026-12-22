@@ -1,6 +1,6 @@
 // Isolated storage and home-directory wiring for Gemini API Key mode
 // (`GEMINI_API_KEY` + `modelProvider: "gemini"` + optional `GOOGLE_GEMINI_BASE_URL`).
-import { existsSync, readFileSync, rmSync } from 'node:fs'
+import { existsSync, readFileSync, rmSync, statSync } from 'node:fs'
 import { join } from 'node:path'
 import { tryWriteFileAtomic, writeFileAtomicSync } from '../common/atomic-write.ts'
 import { stateDir } from '../common/config.ts'
@@ -21,6 +21,7 @@ export interface GeminiKeyPoolCatalogSource {
   getPool(): { keys: ReadonlyArray<{ id: string; alias?: string; proxyUrl?: string; enabled: boolean }> }
 }
 import { supportsSshIsolation } from '../runtime/agy/env.ts'
+import { prepareZeroMcpProbeEnv } from '../runtime/agy/probe-home.ts'
 import { acquireCredentialSlot } from './credential-slot.ts'
 import { detectSystemProxy } from './wincred.ts'
 import { probeProcess } from './runner.ts'
@@ -42,12 +43,27 @@ export function geminiKeyHomeDir(baseDir = stateDir(), keyId?: string): string {
   return join(baseDir, MULTI_HOME_DIRNAME, safeId)
 }
 
+const secretKeyCache = new Map<string, { exists: boolean; mtimeMs: number; size: number; value: string }>()
+const poolKeyPresenceCache = new Map<string, { exists: boolean; mtimeMs: number; size: number; hasKey: boolean }>()
+
+function invalidateGeminiKeyCaches(resolvedBase: string): void {
+  secretKeyCache.delete(geminiKeySecretPath(resolvedBase))
+  poolKeyPresenceCache.delete(join(resolvedBase, POOL_FILENAME))
+}
+
 export function readGeminiApiKey(baseDir?: string): string {
   const file = geminiKeySecretPath(baseDir)
   try {
-    if (!existsSync(file)) return ''
-    return readFileSync(file, 'utf8').trim()
+    const st = statSync(file)
+    const cached = secretKeyCache.get(file)
+    if (cached && cached.exists && cached.mtimeMs === st.mtimeMs && cached.size === st.size) {
+      return cached.value
+    }
+    const value = readFileSync(file, 'utf8').trim()
+    secretKeyCache.set(file, { exists: true, mtimeMs: st.mtimeMs, size: st.size, value })
+    return value
   } catch {
+    secretKeyCache.set(file, { exists: false, mtimeMs: 0, size: 0, value: '' })
     return ''
   }
 }
@@ -58,6 +74,7 @@ export function writeGeminiApiKey(key: string, baseDir?: string): void {
   if (/[\r\n\0]/.test(clean)) throw new Error('Gemini API key must not contain control characters')
   const resolvedBase = baseDir ?? stateDir()
   writeFileAtomicSync(geminiKeySecretPath(resolvedBase), clean + '\n', 0o600)
+  invalidateGeminiKeyCaches(resolvedBase)
   const poolFile = join(resolvedBase, POOL_FILENAME)
   if (existsSync(poolFile)) {
     try {
@@ -69,6 +86,7 @@ export function writeGeminiApiKey(key: string, baseDir?: string): void {
         else parsed.keys.unshift(entry)
         parsed.activeKeyId ??= GEMINI_KEY_ACCOUNT_ID
         writeFileAtomicSync(poolFile, JSON.stringify(parsed, null, 2) + '\n', 0o600)
+        invalidateGeminiKeyCaches(resolvedBase)
       }
     } catch { /* best-effort mirror */ }
   }
@@ -82,6 +100,7 @@ export function clearGeminiApiKey(baseDir?: string): void {
   } catch {
     // ignore missing/locked file
   }
+  invalidateGeminiKeyCaches(resolvedBase)
   const poolFile = join(resolvedBase, POOL_FILENAME)
   if (existsSync(poolFile)) {
     try {
@@ -94,6 +113,7 @@ export function clearGeminiApiKey(baseDir?: string): void {
           else delete parsed.activeKeyId
         }
         writeFileAtomicSync(poolFile, JSON.stringify(parsed, null, 2) + '\n', 0o600)
+        invalidateGeminiKeyCaches(resolvedBase)
       }
     } catch { /* best-effort mirror */ }
   }
@@ -102,11 +122,18 @@ export function clearGeminiApiKey(baseDir?: string): void {
 export function hasGeminiApiKey(baseDir?: string): boolean {
   if (readGeminiApiKey(baseDir) !== '') return true
   const poolFile = join(baseDir ?? stateDir(), POOL_FILENAME)
-  if (!existsSync(poolFile)) return false
   try {
+    const st = statSync(poolFile)
+    const cached = poolKeyPresenceCache.get(poolFile)
+    if (cached && cached.exists && cached.mtimeMs === st.mtimeMs && cached.size === st.size) {
+      return cached.hasKey
+    }
     const parsed = JSON.parse(readFileSync(poolFile, 'utf8')) as { keys?: Array<{ apiKey?: unknown; enabled?: unknown }> }
-    return Array.isArray(parsed?.keys) && parsed.keys.some((k) => typeof k?.apiKey === 'string' && k.apiKey.trim() !== '')
+    const hasKey = Array.isArray(parsed?.keys) && parsed.keys.some((k) => typeof k?.apiKey === 'string' && k.apiKey.trim() !== '')
+    poolKeyPresenceCache.set(poolFile, { exists: true, mtimeMs: st.mtimeMs, size: st.size, hasKey })
+    return hasKey
   } catch {
+    poolKeyPresenceCache.set(poolFile, { exists: false, mtimeMs: 0, size: 0, hasKey: false })
     return false
   }
 }
@@ -194,7 +221,7 @@ export function createCatalogDiscoverFn(deps: {
         ? { id: resolvedKey.id, alias: resolvedKey.alias, ...(resolvedKey.proxyUrl ? { proxyUrl: resolvedKey.proxyUrl } : {}) }
         : (accountId ? { id: accountId } : undefined)
       const keyAcc = buildGeminiKeyAccount(cfg.proxyUrl?.trim() || undefined, undefined, keyMeta)
-      const out = await probeProcess(b, ['models'], 30_000, signal, deps.getDiscoveryEnv(keyAcc), cfg.suppressAgyAutoUpdate)
+      const out = await probeProcess(b, ['models'], 30_000, signal, prepareZeroMcpProbeEnv(deps.getDiscoveryEnv(keyAcc)), cfg.suppressAgyAutoUpdate)
       if (out.code !== 0 && out.stdout.trim() === '') {
         throw new Error('agy models failed: ' + (out.stderrTail.trim() !== '' ? out.stderrTail.trim().slice(-200) : 'exit ' + String(out.code)))
       }
@@ -243,7 +270,7 @@ export function createCatalogDiscoverFn(deps: {
           })
         : undefined
       try {
-        return await probeProcess(b, ['models'], 30_000, signal, deps.getDiscoveryEnv(acc), cfg.suppressAgyAutoUpdate)
+        return await probeProcess(b, ['models'], 30_000, signal, prepareZeroMcpProbeEnv(deps.getDiscoveryEnv(acc)), cfg.suppressAgyAutoUpdate)
       } finally {
         lease?.release()
       }

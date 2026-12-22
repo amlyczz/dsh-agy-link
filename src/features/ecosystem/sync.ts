@@ -1,36 +1,23 @@
 // Idempotent allowlist mirror of Antigravity customizations (plugins, skills,
 // rules, agents, MCP servers, plugin enablement) from primary HOME into isolated
 // pool account HOMEs. Credentials, logs, conversations, and Keychains are NEVER touched.
-import { existsSync, lstatSync, mkdirSync, readdirSync, readFileSync, realpathSync, rmSync, statSync, utimesSync } from 'node:fs'
-import { lstat, mkdir, readdir, readFile, realpath, rm, stat, utimes } from 'node:fs/promises'
-import { dirname, join, resolve, sep } from 'node:path'
+import { existsSync, mkdirSync, readdirSync, readFileSync, rmSync, statSync, utimesSync } from 'node:fs'
+import { mkdir, readdir, readFile, rm, stat, utimes } from 'node:fs/promises'
+import { dirname, join, resolve } from 'node:path'
 import { writeFileAtomic, writeFileAtomicSync } from '../../common/atomic-write.ts'
 import { isInvalidObjectField, readJsonConfigFile, readJsonConfigFileSync, type JsonConfigRead } from '../../common/json-config-file.ts'
 import type { EcosystemSyncReport } from '../../common/ecosystem-types.ts'
 import type { ManagedAccount } from '../../common/pool-types.ts'
 import { isInternalBridgeKey, isInternalHookKey } from './inventory.ts'
+import {
+  readPrimaryEcosystemSnapshot,
+  readPrimaryEcosystemSnapshotAsync,
+  type DirSnapshot,
+  type PrimaryEcosystemSnapshot,
+  type StatLike,
+} from './snapshot.ts'
 
-const SENSITIVE_NAME_RE = /^(?:\.env(?:\.|$)|antigravity-oauth-token(?:\.bak)?$|\.primary-credential\.json$|id_rsa$|id_ed25519$)|(?:\.pem|\.key)$/i
-const SYNC_SUBDIRS = ['plugins', 'skills', 'rules', 'agents'] as const
-const CONFIG_ALLOWLIST_FILES = ['plugins.json', 'skills.json', 'GEMINI.md', 'AGENTS.md'] as const
-const GEMINI_ROOT_ALLOWLIST_FILES = ['GEMINI.md', 'AGENTS.md'] as const
-const SKIP_DIR_NAMES = new Set(['node_modules', '.git', '.venv', 'venv', '__pycache__', '.pytest_cache', '.mypy_cache'])
-const SKIP_FILE_NAMES = new Set(['.DS_Store', 'Thumbs.db'])
 const RACY_MTIME_WINDOW_MS = 2_000
-
-interface StatLike {
-  size: number
-  mtimeMs: number
-  atime: Date
-  mtime: Date
-  isFile(): boolean
-}
-
-function isInsideRoot(target: string, root: string): boolean {
-  const t = process.platform === 'win32' ? target.toLowerCase() : target
-  const r = process.platform === 'win32' ? root.toLowerCase() : root
-  return t === r || t.startsWith(r.endsWith(sep) ? r : r + sep)
-}
 
 function canSkipByStat(srcStat: StatLike, dstStat: StatLike | null, now = Date.now()): boolean {
   return (
@@ -53,7 +40,6 @@ function buildMergedMcpJson(primaryObj: Record<string, unknown> | null, targetOb
     target.mcpServers && typeof target.mcpServers === 'object' && !Array.isArray(target.mcpServers)
       ? (target.mcpServers as Record<string, unknown>)
       : {}
-
   const nextServers: Record<string, unknown> = {}
   for (const [k, v] of Object.entries(primaryServers)) {
     if (!isInternalBridgeKey(k)) nextServers[k] = v
@@ -89,8 +75,7 @@ function buildMergedHooksJson(primaryObj: Record<string, unknown> | null, target
 function writeIfChanged(dstFile: string, content: Buffer | string, srcStat?: StatLike, mode = 0o644): boolean {
   if (srcStat) {
     try {
-      const dstStat = statSync(dstFile)
-      if (canSkipByStat(srcStat, dstStat)) return false
+      if (canSkipByStat(srcStat, statSync(dstFile))) return false
     } catch {
       // missing or unreadable target stat
     }
@@ -119,8 +104,7 @@ function writeIfChanged(dstFile: string, content: Buffer | string, srcStat?: Sta
 async function writeIfChangedAsync(dstFile: string, readContent: () => Promise<Buffer | string>, srcStat?: StatLike, mode = 0o644): Promise<boolean> {
   if (srcStat) {
     try {
-      const dstStat = await stat(dstFile)
-      if (canSkipByStat(srcStat, dstStat)) return false
+      if (canSkipByStat(srcStat, await stat(dstFile))) return false
     } catch {
       // missing or unreadable target stat
     }
@@ -145,54 +129,27 @@ async function writeIfChangedAsync(dstFile: string, readContent: () => Promise<B
   return true
 }
 
-function mirrorDirectory(
-  srcDir: string,
-  dstDir: string,
-  primaryRealRoot: string,
-  counters: { copied: number; removed: number },
-): void {
+function mirrorSnapshotDir(tree: DirSnapshot, dstDir: string, counters: { copied: number; removed: number }): void {
   mkdirSync(dstDir, { recursive: true })
-  const srcEntries = readdirSync(srcDir, { withFileTypes: true })
   const expectedNames = new Set<string>()
-
-  for (const ent of srcEntries) {
-    if (SENSITIVE_NAME_RE.test(ent.name)) continue
-    const srcPath = join(srcDir, ent.name)
+  for (const ent of tree.entries) {
+    expectedNames.add(ent.name)
     const dstPath = join(dstDir, ent.name)
-    let isDir = ent.isDirectory()
-    let isFile = ent.isFile()
-
-    if (ent.isSymbolicLink()) {
-      try {
-        const real = realpathSync(srcPath)
-        if (!isInsideRoot(real, primaryRealRoot)) continue
-        const st = lstatSync(real)
-        isDir = st.isDirectory()
-        isFile = st.isFile()
-      } catch {
-        continue
-      }
+    if (ent.kind === 'dir') {
+      mirrorSnapshotDir(ent.tree, dstPath, counters)
+      continue
     }
-
-    if (isDir) {
-      if (SKIP_DIR_NAMES.has(ent.name)) continue
-      expectedNames.add(ent.name)
-      mirrorDirectory(srcPath, dstPath, primaryRealRoot, counters)
-    } else if (isFile) {
-      if (SKIP_FILE_NAMES.has(ent.name)) continue
-      expectedNames.add(ent.name)
-      let srcStat: StatLike | undefined
-      try { srcStat = statSync(srcPath) } catch { continue }
-      try {
-        const dstStat = statSync(dstPath)
-        if (canSkipByStat(srcStat, dstStat)) continue
-      } catch {
-        // target does not exist yet
-      }
-      if (writeIfChanged(dstPath, readFileSync(srcPath), srcStat)) counters.copied++
+    try {
+      if (canSkipByStat(ent.stat, statSync(dstPath))) continue
+    } catch {
+      // target does not exist yet
+    }
+    try {
+      if (writeIfChanged(dstPath, readFileSync(ent.srcPath), ent.stat)) counters.copied++
+    } catch {
+      // ignore unreadable source file
     }
   }
-
   for (const existing of readdirSync(dstDir, { withFileTypes: true })) {
     if (expectedNames.has(existing.name)) continue
     rmSync(join(dstDir, existing.name), { recursive: true, force: true })
@@ -200,48 +157,22 @@ function mirrorDirectory(
   }
 }
 
-async function mirrorDirectoryAsync(
-  srcDir: string,
-  dstDir: string,
-  primaryRealRoot: string,
-  counters: { copied: number; removed: number },
-): Promise<void> {
+async function mirrorSnapshotDirAsync(tree: DirSnapshot, dstDir: string, counters: { copied: number; removed: number }): Promise<void> {
   await mkdir(dstDir, { recursive: true })
-  const srcEntries = await readdir(srcDir, { withFileTypes: true })
   const expectedNames = new Set<string>()
-
-  for (const ent of srcEntries) {
-    if (SENSITIVE_NAME_RE.test(ent.name)) continue
-    const srcPath = join(srcDir, ent.name)
+  for (const ent of tree.entries) {
+    expectedNames.add(ent.name)
     const dstPath = join(dstDir, ent.name)
-    let isDir = ent.isDirectory()
-    let isFile = ent.isFile()
-
-    if (ent.isSymbolicLink()) {
-      try {
-        const real = await realpath(srcPath)
-        if (!isInsideRoot(real, primaryRealRoot)) continue
-        const st = await lstat(real)
-        isDir = st.isDirectory()
-        isFile = st.isFile()
-      } catch {
-        continue
-      }
+    if (ent.kind === 'dir') {
+      await mirrorSnapshotDirAsync(ent.tree, dstPath, counters)
+      continue
     }
-
-    if (isDir) {
-      if (SKIP_DIR_NAMES.has(ent.name)) continue
-      expectedNames.add(ent.name)
-      await mirrorDirectoryAsync(srcPath, dstPath, primaryRealRoot, counters)
-    } else if (isFile) {
-      if (SKIP_FILE_NAMES.has(ent.name)) continue
-      expectedNames.add(ent.name)
-      let srcStat: StatLike | undefined
-      try { srcStat = await stat(srcPath) } catch { continue }
-      if (await writeIfChangedAsync(dstPath, () => readFile(srcPath), srcStat)) counters.copied++
+    try {
+      if (await writeIfChangedAsync(dstPath, () => readFile(ent.srcPath), ent.stat)) counters.copied++
+    } catch {
+      // ignore unreadable source file
     }
   }
-
   for (const existing of await readdir(dstDir, { withFileTypes: true })) {
     if (expectedNames.has(existing.name)) continue
     await rm(join(dstDir, existing.name), { recursive: true, force: true })
@@ -249,12 +180,6 @@ async function mirrorDirectoryAsync(
   }
 }
 
-/**
- * Gate one merged-JSON sync file on the three-state reads of both sides
- * (issue #379): a primary or target that exists but is unreadable/unparseable
- * is preserved and reported, never merged as if empty; only a confirmed-
- * missing target is initialised from the primary. The next sync retries.
- */
 function mergedJsonOut(
   label: string,
   primary: JsonConfigRead,
@@ -291,111 +216,65 @@ function pluginsShapeInvalid(primaryDoc: Record<string, unknown>): string | null
   return isInvalidObjectField(primaryDoc.plugins) ? 'primary plugins is not an object' : null
 }
 
-function syncOneAccount(primaryHome: string, primaryRealRoot: string, acc: ManagedAccount): { copied: number; removed: number; warnings: string[] } {
-  const primaryConfigDir = join(primaryHome, '.gemini', 'config')
+function syncOneAccount(snap: PrimaryEcosystemSnapshot, acc: ManagedAccount): { copied: number; removed: number; warnings: string[] } {
   const targetGeminiDir = join(acc.dir, '.gemini')
   const targetConfigDir = join(targetGeminiDir, 'config')
   mkdirSync(targetConfigDir, { recursive: true })
   const counters = { copied: 0, removed: 0, warnings: [] as string[] }
 
-  for (const sub of SYNC_SUBDIRS) {
-    const srcDir = join(primaryConfigDir, sub)
-    if (!existsSync(srcDir)) continue
+  for (const { sub, tree } of snap.subdirs) {
+    mirrorSnapshotDir(tree, join(targetConfigDir, sub), counters)
+  }
+  for (const f of snap.allowlistFiles) {
+    const dst = join(f.dstKind === 'config' ? targetConfigDir : targetGeminiDir, f.name)
     try {
-      if (!lstatSync(srcDir).isDirectory()) continue
+      if (writeIfChanged(dst, readFileSync(f.srcPath), f.stat)) counters.copied++
     } catch {
-      continue
-    }
-    mirrorDirectory(srcDir, join(targetConfigDir, sub), primaryRealRoot, counters)
-  }
-
-  for (const [srcBase, dstBase, list] of [
-    [primaryConfigDir, targetConfigDir, CONFIG_ALLOWLIST_FILES],
-    [join(primaryHome, '.gemini'), targetGeminiDir, GEMINI_ROOT_ALLOWLIST_FILES],
-  ] as const) {
-    for (const fname of list) {
-      const src = join(srcBase, fname)
-      if (!existsSync(src) || SENSITIVE_NAME_RE.test(fname)) continue
-      try {
-        const st = lstatSync(src)
-        if (st.isFile() && writeIfChanged(join(dstBase, fname), readFileSync(src), st)) counters.copied++
-      } catch {
-        // ignore unreadable file
-      }
+      // ignore unreadable file
     }
   }
-
-  const mcpOut = mergedJsonOut('mcp_config.json', readJsonConfigFileSync(join(primaryConfigDir, 'mcp_config.json')), readJsonConfigFileSync(join(targetConfigDir, 'mcp_config.json')), counters.warnings, buildMergedMcpJson, mcpShapeInvalid)
+  const mcpOut = mergedJsonOut('mcp_config.json', snap.mcpJson, readJsonConfigFileSync(join(targetConfigDir, 'mcp_config.json')), counters.warnings, buildMergedMcpJson, mcpShapeInvalid)
   if (mcpOut !== null && writeIfChanged(join(targetConfigDir, 'mcp_config.json'), mcpOut)) counters.copied++
-  const hooksOut = mergedJsonOut('hooks.json', readJsonConfigFileSync(join(primaryConfigDir, 'hooks.json')), readJsonConfigFileSync(join(targetConfigDir, 'hooks.json')), counters.warnings, buildMergedHooksJson)
+  const hooksOut = mergedJsonOut('hooks.json', snap.hooksJson, readJsonConfigFileSync(join(targetConfigDir, 'hooks.json')), counters.warnings, buildMergedHooksJson)
   if (hooksOut !== null && writeIfChanged(join(targetConfigDir, 'hooks.json'), hooksOut)) counters.copied++
-  const cfgOut = mergedJsonOut('config.json', readJsonConfigFileSync(join(primaryConfigDir, 'config.json')), readJsonConfigFileSync(join(targetConfigDir, 'config.json')), counters.warnings, buildMergedPluginsJson, pluginsShapeInvalid)
+  const cfgOut = mergedJsonOut('config.json', snap.configJson, readJsonConfigFileSync(join(targetConfigDir, 'config.json')), counters.warnings, buildMergedPluginsJson, pluginsShapeInvalid)
   if (cfgOut !== null && writeIfChanged(join(targetConfigDir, 'config.json'), cfgOut)) counters.copied++
-  const globalAgentsSkills = join(primaryHome, '.agents', 'skills')
-  if (existsSync(globalAgentsSkills)) {
-    try {
-      const st = lstatSync(globalAgentsSkills)
-      const isAllowedDir = st.isDirectory()
-        || (st.isSymbolicLink() && isInsideRoot(realpathSync(globalAgentsSkills), primaryRealRoot) && statSync(globalAgentsSkills).isDirectory())
-      if (isAllowedDir) {
-        mirrorDirectory(globalAgentsSkills, join(acc.dir, '.agents', 'skills'), primaryRealRoot, counters)
-      }
-    } catch {
-      // ignore unreadable .agents/skills
-    }
+  if (snap.globalAgentsSkills) {
+    mirrorSnapshotDir(snap.globalAgentsSkills, join(acc.dir, '.agents', 'skills'), counters)
   }
   return counters
 }
 
-async function syncOneAccountAsync(primaryHome: string, primaryRealRoot: string, acc: ManagedAccount): Promise<{ copied: number; removed: number; warnings: string[] }> {
-  const primaryConfigDir = join(primaryHome, '.gemini', 'config')
+async function syncOneAccountAsync(snap: PrimaryEcosystemSnapshot, acc: ManagedAccount): Promise<{ copied: number; removed: number; warnings: string[] }> {
   const targetGeminiDir = join(acc.dir, '.gemini')
   const targetConfigDir = join(targetGeminiDir, 'config')
   await mkdir(targetConfigDir, { recursive: true })
   const counters = { copied: 0, removed: 0, warnings: [] as string[] }
 
-  for (const sub of SYNC_SUBDIRS) {
-    const srcDir = join(primaryConfigDir, sub)
+  for (const { sub, tree } of snap.subdirs) {
+    await mirrorSnapshotDirAsync(tree, join(targetConfigDir, sub), counters)
+  }
+  for (const f of snap.allowlistFiles) {
+    const dst = join(f.dstKind === 'config' ? targetConfigDir : targetGeminiDir, f.name)
     try {
-      if (!(await lstat(srcDir)).isDirectory()) continue
+      if (await writeIfChangedAsync(dst, () => readFile(f.srcPath), f.stat)) counters.copied++
     } catch {
-      continue
-    }
-    await mirrorDirectoryAsync(srcDir, join(targetConfigDir, sub), primaryRealRoot, counters)
-  }
-
-  for (const [srcBase, dstBase, list] of [
-    [primaryConfigDir, targetConfigDir, CONFIG_ALLOWLIST_FILES],
-    [join(primaryHome, '.gemini'), targetGeminiDir, GEMINI_ROOT_ALLOWLIST_FILES],
-  ] as const) {
-    for (const fname of list) {
-      if (SENSITIVE_NAME_RE.test(fname)) continue
-      const src = join(srcBase, fname)
-      try {
-        const st = await lstat(src)
-        if (st.isFile() && await writeIfChangedAsync(join(dstBase, fname), () => readFile(src), st)) counters.copied++
-      } catch {
-        // ignore missing or unreadable file
-      }
+      // ignore unreadable file
     }
   }
-
-  const mcpOut = mergedJsonOut('mcp_config.json', await readJsonConfigFile(join(primaryConfigDir, 'mcp_config.json')), await readJsonConfigFile(join(targetConfigDir, 'mcp_config.json')), counters.warnings, buildMergedMcpJson, mcpShapeInvalid)
+  const [targetMcp, targetHooks, targetCfg] = await Promise.all([
+    readJsonConfigFile(join(targetConfigDir, 'mcp_config.json')),
+    readJsonConfigFile(join(targetConfigDir, 'hooks.json')),
+    readJsonConfigFile(join(targetConfigDir, 'config.json')),
+  ])
+  const mcpOut = mergedJsonOut('mcp_config.json', snap.mcpJson, targetMcp, counters.warnings, buildMergedMcpJson, mcpShapeInvalid)
   if (mcpOut !== null && await writeIfChangedAsync(join(targetConfigDir, 'mcp_config.json'), async () => mcpOut)) counters.copied++
-  const hooksOut = mergedJsonOut('hooks.json', await readJsonConfigFile(join(primaryConfigDir, 'hooks.json')), await readJsonConfigFile(join(targetConfigDir, 'hooks.json')), counters.warnings, buildMergedHooksJson)
+  const hooksOut = mergedJsonOut('hooks.json', snap.hooksJson, targetHooks, counters.warnings, buildMergedHooksJson)
   if (hooksOut !== null && await writeIfChangedAsync(join(targetConfigDir, 'hooks.json'), async () => hooksOut)) counters.copied++
-  const cfgOut = mergedJsonOut('config.json', await readJsonConfigFile(join(primaryConfigDir, 'config.json')), await readJsonConfigFile(join(targetConfigDir, 'config.json')), counters.warnings, buildMergedPluginsJson, pluginsShapeInvalid)
+  const cfgOut = mergedJsonOut('config.json', snap.configJson, targetCfg, counters.warnings, buildMergedPluginsJson, pluginsShapeInvalid)
   if (cfgOut !== null && await writeIfChangedAsync(join(targetConfigDir, 'config.json'), async () => cfgOut)) counters.copied++
-  const globalAgentsSkills = join(primaryHome, '.agents', 'skills')
-  try {
-    const st = await lstat(globalAgentsSkills)
-    const isAllowedDir = st.isDirectory()
-      || (st.isSymbolicLink() && isInsideRoot(await realpath(globalAgentsSkills), primaryRealRoot) && (await stat(globalAgentsSkills)).isDirectory())
-    if (isAllowedDir) {
-      await mirrorDirectoryAsync(globalAgentsSkills, join(acc.dir, '.agents', 'skills'), primaryRealRoot, counters)
-    }
-  } catch {
-    // missing or unreadable .agents/skills
+  if (snap.globalAgentsSkills) {
+    await mirrorSnapshotDirAsync(snap.globalAgentsSkills, join(acc.dir, '.agents', 'skills'), counters)
   }
   return counters
 }
@@ -413,24 +292,16 @@ export function syncEcosystemToPool(opts: {
   let removedFiles = 0
 
   const primaryResolved = resolve(primaryHome)
-  let primaryRealRoot = primaryResolved
-  try {
-    primaryRealRoot = realpathSync(primaryResolved)
-  } catch {
-    // primaryHome may not exist in test mocks
-  }
-  const hasPrimaryConfig =
-    existsSync(join(primaryHome, '.gemini', 'config'))
-    || existsSync(join(primaryHome, '.agents', 'skills'))
-    || GEMINI_ROOT_ALLOWLIST_FILES.some((f) => existsSync(join(primaryHome, '.gemini', f)))
+  const hasEligible = accounts.some((acc) => acc.dir && !acc.systemHome && resolve(acc.dir) !== primaryResolved)
+  const snap = hasEligible ? readPrimaryEcosystemSnapshot(primaryHome) : null
 
   for (const acc of accounts) {
-    if (!acc.dir || acc.systemHome || resolve(acc.dir) === primaryResolved || !hasPrimaryConfig) {
+    if (!acc.dir || acc.systemHome || resolve(acc.dir) === primaryResolved || !snap?.hasPrimaryConfig) {
       skippedAccounts.push(acc.id)
       continue
     }
     try {
-      const c = syncOneAccount(primaryHome, primaryRealRoot, acc)
+      const c = syncOneAccount(snap, acc)
       for (const warning of c.warnings) {
         errors.push({ accountId: acc.id, error: warning })
         log?.(`ecosystem sync ${acc.id}: ${warning}`)
@@ -462,35 +333,16 @@ export async function syncEcosystemToPoolAsync(opts: {
   let removedFiles = 0
 
   const primaryResolved = resolve(primaryHome)
-  let primaryRealRoot = primaryResolved
-  try {
-    primaryRealRoot = await realpath(primaryResolved)
-  } catch {
-    // primaryHome may not exist in test mocks
-  }
-  let hasPrimaryConfig = false
-  const primaryRoots = [
-    join(primaryHome, '.gemini', 'config'),
-    join(primaryHome, '.agents', 'skills'),
-    ...GEMINI_ROOT_ALLOWLIST_FILES.map((f) => join(primaryHome, '.gemini', f)),
-  ]
-  for (const dir of primaryRoots) {
-    try {
-      await lstat(dir)
-      hasPrimaryConfig = true
-      break
-    } catch {
-      // try next root
-    }
-  }
+  const hasEligible = accounts.some((acc) => acc.dir && !acc.systemHome && resolve(acc.dir) !== primaryResolved)
+  const snap = hasEligible ? await readPrimaryEcosystemSnapshotAsync(primaryHome) : null
 
   for (const acc of accounts) {
-    if (!acc.dir || acc.systemHome || resolve(acc.dir) === primaryResolved || !hasPrimaryConfig) {
+    if (!acc.dir || acc.systemHome || resolve(acc.dir) === primaryResolved || !snap?.hasPrimaryConfig) {
       skippedAccounts.push(acc.id)
       continue
     }
     try {
-      const c = await syncOneAccountAsync(primaryHome, primaryRealRoot, acc)
+      const c = await syncOneAccountAsync(snap, acc)
       for (const warning of c.warnings) {
         errors.push({ accountId: acc.id, error: warning })
         log?.(`ecosystem sync ${acc.id}: ${warning}`)
