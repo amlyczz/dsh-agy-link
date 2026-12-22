@@ -1,5 +1,15 @@
 # Changelog
 
+## 0.6.192 (2026-12-22)
+
+### English
+
+- **Feat(bridge): let agy handle web search and fetch natively (issue #418, PR #419 thanks @WhiteSailLabs).** Adds the `mcpNativeWeb` / `DSH_AGY_MCP_NATIVE_WEB` switch (default off). When enabled, the reverse bridge removes DSH `web_search` and `web_fetch` before tool projection, dispatch and prompt routing, even when they are allowlisted, so agy can use its native web tools; other DSH tools remain bridged, and the live policy notifies connected clients on toggle changes.
+
+### 中文
+
+- **新特性(bridge)：让 agy 原生处理联网搜索与网页抓取（issue #418，PR #419，感谢 @WhiteSailLabs）。** 新增 `mcpNativeWeb` / `DSH_AGY_MCP_NATIVE_WEB` 开关（默认关闭）。开启后，反向桥在工具投影、分发与提示路由前移除 DSH 的 `web_search` 和 `web_fetch`，即使被允许列表放行，agy 也会使用原生网页工具；其它 DSH 工具仍照常桥接，切换时会通知已连接客户端。
+
 ## 0.6.191 (2026-12-22)
 
 ### English
