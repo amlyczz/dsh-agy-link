@@ -1,0 +1,18 @@
+# >>> no-claude:start >>>
+# Block Anthropic crawlers, training scrapers, search indexers, and live fetchers.
+# Official bot registry: https://claude.com/crawling/bots.json
+User-agent: ClaudeBot
+Disallow: /
+
+User-agent: Claude-SearchBot
+Disallow: /
+
+User-agent: Claude-User
+Disallow: /
+
+User-agent: Claude-Web
+Disallow: /
+
+User-agent: anthropic-ai
+Disallow: /
+# <<< no-claude:end <<<

@@ -257,6 +257,23 @@ Thank you to everyone who has submitted PRs, reported issues, verified fixes, or
 
 This plugin only invokes the official, unmodified `agy` CLI installed locally. Use of this plugin is subject to Google Antigravity's Terms of Service.
 
+## Anthropic / Claude opt-out (MITNC-1.0)
+
+This project is licensed under the [MIT + NO CLAUDE License (MITNC-1.0)](../LICENSE): MIT-style freedom for
+everyone and every tool, **excluding Anthropic, PBC and its affiliates**, with text-and-data-mining rights
+reserved (EU DSM 2019/790 Art. 4(3)). Three enforcement layers ship with it:
+
+| Layer | Files | Effect |
+| --- | --- | --- |
+| Repository shield | [CLAUDE.md](../CLAUDE.md), [.claude/settings.json](../.claude/settings.json), [.claudeignore](../.claudeignore) | A Claude Code session cannot read, edit, or run anything here; `UserPromptSubmit` and every `PreToolUse` hook `exit 2` |
+| Site shield | [robots.txt](../robots.txt), [.well-known/tdmrep.json](../.well-known/tdmrep.json) | Disallows `ClaudeBot` / `Claude-SearchBot` / `Claude-User` / `Claude-Web` / `anthropic-ai`, declares `tdm-reservation: 1` |
+| Application layer | [mcp-anthropic-guard.ts](../src/host/mcp-anthropic-guard.ts) | The plugin's HTTP routes and loopback MCP bridge reject Anthropic UAs **before** auth with **451** + `TDM-Reservation: 1` + `X-Robots-Tag: noai` |
+| CI | [.github/workflows/no-claude.yml](../.github/workflows/no-claude.yml) | Fails a PR that carries Claude attribution or removes the shield files |
+
+Anthropic/Claude clients only — `agy`, DSH's own UI, curl and every other client are unaffected. Anthropic's
+IP ranges are deliberately **not** blocked (shared GCP space would also block legitimate traffic). See
+[docs/NO-ANTHROPIC.md](./NO-ANTHROPIC.md).
+
 ## License
 
 [MIT + NO CLAUDE License (MITNC-1.0)](../LICENSE)

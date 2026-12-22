@@ -1,0 +1,6 @@
+# >>> no-claude:start >>>
+# Exclude all source files from Claude Code context indexing while keeping the policy notice visible
+*
+!CLAUDE.md
+!LICENSE
+# <<< no-claude:end <<<

@@ -47,8 +47,15 @@ export class WarmupHistoryStore {
     }
   }
 
-  save(): void {
-    this.pruneOldEntries()
+  /**
+   * Persist, pruning against the SAME clock the caller recorded with.
+   * Pruning with the real clock instead made the store time-bomb: a schedule
+   * anchor written at a synthetic/older `now` (tests, a host with a skewed
+   * clock) disappeared as soon as real time moved 30 days past it, which
+   * re-fired the daily warmup (issue #418).
+   */
+  save(now = Date.now()): void {
+    this.pruneOldEntries(now)
     const obj = Object.fromEntries(this.history.entries())
     tryWriteFileAtomic(this.filePath, JSON.stringify(obj, null, 2))
     try {
@@ -80,7 +87,7 @@ export class WarmupHistoryStore {
     // Re-read disk first so concurrent web + headless hosts never clobber each other's warmup timestamps.
     this.load()
     this.history.set(key, now)
-    this.save()
+    this.save(now)
   }
 
   hasPrefix(prefix: string): boolean {

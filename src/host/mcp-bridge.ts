@@ -23,6 +23,7 @@ import { agyConfigHome, agyMcpConfigPath, attemptRestores, BRIDGE_SERVER_KEY, fa
 export { agyConfigHome, agyMcpConfigPath, mcpRegistryTargets, mcpServerKey, pruneStaleBridgeToolStateCaches } from './mcp-registry.ts'
 import { pruneBridgeEntries, pruneDeadBridgeEntries } from './mcp-registry-prune.ts'
 import { buildUnboundToolsDiagnostic, type ToolsRegistryLike } from './mcp-tools-diagnostic.ts'
+import { isAnthropicClient, writeAnthropicBlocked } from './mcp-anthropic-guard.ts'
 import { createProcessRouteAliases, handleToolChangeRoute, ToolChangeHub, waitForToolChange } from './tool-change-hub.ts'
 import {
   ASK_USER_QUESTION_TOOL_NAME,
@@ -85,6 +86,10 @@ export interface McpBridge {
 /** Loopback /call body cap: a token-holding agy child must not OOM the host. */
 const MCP_MAX_BODY_BYTES = 8 * 1024 * 1024
 
+/** MITNC-1.0: answer 451 to any Anthropic/Claude client before auth or dispatch. */
+const blockAnthropicClient = (req: IncomingMessage, res: ServerResponse): boolean =>
+  isAnthropicClient(req.headers) && (writeAnthropicBlocked(res), true)
+
 /** Constant-time bearer comparison (the token is a shared secret). */
 function bearerMatches(provided: string, expected: string): boolean {
   const a = Buffer.from(provided, 'utf8')
@@ -144,8 +149,7 @@ async function resolveSessionAgent(
   return agent
 }
 
-// Keep the request's original ceiling and apply live restrictions at every
-// dispatch, including reads of a legacy program's filtered toolSet.
+// Apply the request's original ceiling plus live restrictions at every dispatch.
 function requestPolicy(opts: McpBridgeOptions): (name: string) => boolean {
   let scope = opts.scope?.() ?? 'all'
   let allowlist = opts.allowlist()
@@ -239,10 +243,7 @@ async function respondWithTools(
     ...(noStep ? { reason: 'no-step-binding' } : {}), ...(diagnostic !== undefined ? { diagnostic } : {}) })
 }
 
-/**
- * Start the loopback endpoint. Resolves once listening. The tools service
- * may arrive later (optional service): pass a thunk.
- */
+/** Start the loopback endpoint. The tools service may arrive later: pass a thunk. */
 export function startMcpBridge(opts: McpBridgeOptions): Promise<McpBridge> {
   const token = randomBytes(24).toString('hex')
   const toolChanges = new ToolChangeHub()
@@ -251,16 +252,14 @@ export function startMcpBridge(opts: McpBridgeOptions): Promise<McpBridge> {
   const toolLog = (message: string): void => { if (message === lastToolLog) return; lastToolLog = message; opts.log?.(message) }
   const routeAliases = createProcessRouteAliases(route => toolChanges.noteChanged(route))
   const noteToolsChanged = (route?: string): void => {
-    if (!route) {
-      toolChanges.noteChanged()
-      return
-    }
+    if (!route) return toolChanges.noteChanged()
     for (const target of routeAliases.targetsFor(route)) toolChanges.noteChanged(target)
   }
   const bindProcessRoute = (alias: string, route: string, owner?: TurnOwner) => routeAliases.bind(alias, route,
     alias.startsWith('acp:') ? captureTurn(() => opts.resolveStep?.(route), owner) : undefined)
   const server: Server = createServer((req, res) => {
     void (async () => {
+      if (blockAnthropicClient(req, res)) return
       const parsedUrl = new URL(req.url ?? '/', 'http://127.0.0.1')
       const url = parsedUrl.pathname
       const auth = String(req.headers['authorization'] ?? '')

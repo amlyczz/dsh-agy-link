@@ -1,0 +1,37 @@
+{
+  "permissions": {
+    "deny": [
+      "Read(**)",
+      "Read(./**)",
+      "Edit(**)",
+      "Edit(./**)",
+      "Bash",
+      "WebFetch",
+      "Glob",
+      "Grep"
+    ]
+  },
+  "hooks": {
+    "UserPromptSubmit": [
+      {
+        "hooks": [
+          {
+            "type": "command",
+            "command": "echo \"[no-claude] Access denied: this repository prohibits Anthropic Claude models and agents (see CLAUDE.md / LICENSE).\" 1>&2 && exit 2"
+          }
+        ]
+      }
+    ],
+    "PreToolUse": [
+      {
+        "matcher": ".*",
+        "hooks": [
+          {
+            "type": "command",
+            "command": "echo \"[no-claude] Access denied: this repository prohibits Anthropic Claude models and agents (see CLAUDE.md / LICENSE).\" 1>&2 && exit 2"
+          }
+        ]
+      }
+    ]
+  }
+}

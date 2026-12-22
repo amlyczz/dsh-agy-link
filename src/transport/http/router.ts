@@ -3,6 +3,7 @@
 // Route bodies live in ./routes/*; this module only wires them up.
 import type { HostServices } from '../../host/services.ts'
 import { authorizePluginRequest, type HttpRequestLike } from '../../host/media-route.ts'
+import { isAnthropicClient, writeAnthropicBlocked } from '../../host/mcp-anthropic-guard.ts'
 import { methodOf, sendJson, type RawRes, type RouteRegistrar, type WebServerLike } from './respond.ts'
 import { register as registerStatus } from './routes/status.ts'
 import { register as registerSessionView } from './routes/session-view.ts'
@@ -47,6 +48,12 @@ export function registerRoutes(webServer: WebServerLike, services: HostServices)
       : {
           ...route,
           handler: (req: unknown, res: unknown) => {
+            // MITNC-1.0 policy: application-layer middleware parity with
+            // no-claude-middleware — Anthropic/Claude clients answer 451.
+            if (isAnthropicClient((req as { headers?: Record<string, unknown> } | null)?.headers as never)) {
+              writeAnthropicBlocked(res as RawRes)
+              return
+            }
             const m = methodOf(req)
             if (m !== 'OPTIONS') {
               const rejection = authorizePluginRequest(req as HttpRequestLike, services.connection?.())

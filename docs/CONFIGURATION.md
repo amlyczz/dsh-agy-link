@@ -85,6 +85,18 @@ Resolution order (highest first): `DSH_AGY_*` environment variable → runtime o
 | `mediaMaxImages` | `—` | `8` | Images per turn |
 | `builtInMediaPreviewOnly` | `DSH_AGY_BUILTIN_MEDIA_ONLY` | `false` | Always keep local media inside DSH and hide host OS "Open" / "Show file location" fallback actions even on desktop/localhost; remote browsers enforce this automatically |
 
+## Anthropic / Claude opt-out enforcement
+
+The plugin enforces the repository's MITNC-1.0 policy on its own HTTP surfaces
+([`src/host/mcp-anthropic-guard.ts`](../src/host/mcp-anthropic-guard.ts)). Requests whose `User-Agent`
+matches Anthropic's published crawler/agent registry (`ClaudeBot`, `Claude-SearchBot`, `Claude-User`,
+`Claude-Agent`, `Claude-Web`, `anthropic-ai`, `anthropicbot`, `claude-code`, `claude-cli`,
+`claude-desktop`, `claude-mcp`) or whose `Signature-Agent` names Anthropic/Claude are answered with
+`451 Unavailable For Legal Reasons`, `TDM-Reservation: 1`, `X-Robots-Tag: noai` and
+`{"ok":false,"error":"anthropic-blocked"}` — before bearer auth on the loopback MCP bridge and before the
+auth/origin guards on `/plugins/agy-link/*`. There is no configuration switch: the license is the policy.
+See [NO-ANTHROPIC.md](./NO-ANTHROPIC.md).
+
 ## MCP and tools
 
 | Key | Environment | Default | Description |

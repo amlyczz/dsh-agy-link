@@ -1,5 +1,17 @@
 # Changelog
 
+## 0.6.191 (2026-12-22)
+
+### English
+
+- **Feat(policy): enforce the MITNC-1.0 Anthropic/Claude opt-out in code and in the repo shield (ref v2ex.com/t/1266216).** The repository now ships the full shield set — `CLAUDE.md`, `.claude/settings.json` (denies Read/Edit/Bash/WebFetch/Glob/Grep and `exit 2`s every `UserPromptSubmit`/`PreToolUse` hook), `.claudeignore`, `robots.txt` (ClaudeBot / Claude-SearchBot / Claude-User / Claude-Web / anthropic-ai), `.well-known/tdmrep.json` (`tdm-reservation: 1`), and a `no-claude/guard@v1` CI job that fails PRs carrying Claude attribution or missing shield files. The plugin itself now enforces the policy at runtime: `src/host/mcp-anthropic-guard.ts` answers Anthropic/Claude user agents (and `Signature-Agent` values) with `451 Unavailable For Legal Reasons` + `TDM-Reservation: 1` + `X-Robots-Tag: noai` **before** bearer auth on the loopback MCP bridge and before the auth/origin guards on `/plugins/agy-link/*`. Non-Anthropic clients (`agy`, DSH's own UI, curl, node) are untouched; Anthropic IP ranges are deliberately not blocked (shared GCP space). See `docs/NO-ANTHROPIC.md`.
+- **Fix(warmup): prune the durable history with the recording clock (issue #418).** `WarmupHistoryStore.save()` pruned with `Date.now()`, so a schedule anchor recorded at a synthetic/past timestamp vanished once real time moved 30 days past it and the daily warmup silently re-fired. `record()` now passes its own clock through to pruning.
+
+### 中文
+
+- **特性(policy)：把 MITNC-1.0 的 Anthropic / Claude 排除条款落到代码与仓库盾上（参考 v2ex.com/t/1266216）。** 仓库现在带齐整套盾：`CLAUDE.md`、`.claude/settings.json`（拒绝 Read/Edit/Bash/WebFetch/Glob/Grep，并在 `UserPromptSubmit` 与每个 `PreToolUse` 直接 `exit 2`）、`.claudeignore`、`robots.txt`（ClaudeBot / Claude-SearchBot / Claude-User / Claude-Web / anthropic-ai）、`.well-known/tdmrep.json`（`tdm-reservation: 1`），以及 `no-claude/guard@v1` CI 任务（PR 带 Claude 署名或缺盾文件即失败）。插件本身也在运行时执行该政策：`src/host/mcp-anthropic-guard.ts` 对 Anthropic/Claude 的 User-Agent（及 `Signature-Agent`）返回 `451 Unavailable For Legal Reasons` + `TDM-Reservation: 1` + `X-Robots-Tag: noai`，且发生在 loopback MCP 桥的 Bearer 鉴权之前、`/plugins/agy-link/*` 的鉴权/同源守卫之前。非 Anthropic 客户端（`agy`、DSH 自身 UI、curl、node）完全不受影响；**不封锁** Anthropic 的 IP 段（共享 GCP 段会误伤正常流量）。详见 `docs/NO-ANTHROPIC.md`。
+- **修复(warmup)：持久历史按记录时钟裁剪（issue #418）。** `WarmupHistoryStore.save()` 之前用 `Date.now()` 裁剪，导致以合成/过去时间戳写入的调度锚点一旦被真实时间超过 30 天就被删掉，每日预热会静默重复触发。`record()` 现在把自己的时钟传给裁剪逻辑。
+
 ## 0.6.190 (2026-12-21)
 
 ### English

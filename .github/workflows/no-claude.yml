@@ -1,0 +1,35 @@
+name: No-Claude Policy
+
+on:
+  pull_request:
+  push:
+    branches: [main]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+  pull-requests: read
+
+jobs:
+  guard:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: Verify Anthropic opt-out shield
+        uses: no-claude/guard@v1
+        with:
+          # `block` fails the check; switch to `warn` for annotations only.
+          mode: block
+          require-shield: true
+          require-mitnc: true
+          block-mcp: false
+      - name: Shield files must exist and stay non-empty
+        run: |
+          set -eu
+          for f in CLAUDE.md .claudeignore .claude/settings.json robots.txt .well-known/tdmrep.json; do
+            test -s "$f" || { echo "::error file=$f::MITNC-1.0 shield file missing or empty"; exit 1; }
+          done
+          grep -q 'no-claude:start' CLAUDE.md || { echo '::error file=CLAUDE.md::policy notice marker missing'; exit 1; }
+          grep -q 'tdm-reservation' .well-known/tdmrep.json || { echo '::error file=.well-known/tdmrep.json::TDM reservation missing'; exit 1; }
+          grep -qi 'ClaudeBot' robots.txt || { echo '::error file=robots.txt::Anthropic crawler disallow missing'; exit 1; }
+          grep -q 'MITNC-1.0' LICENSE || { echo '::error file=LICENSE::MITNC-1.0 license text missing'; exit 1; }

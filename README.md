@@ -358,6 +358,21 @@ DSH 0.3 的 PTC 只公开程序入口 `run_code`。从 DSH 0.2.3 开始，使用
 
 本插件仅通过调用用户本地官方安装的未修改 `agy` CLI 进程进行交互。使用本插件需遵循 Google Antigravity 服务条款。
 
+## 反 Anthropic / Claude 政策（MITNC-1.0）
+
+本项目采用 [MIT + NO CLAUDE License (MITNC-1.0)](./LICENSE)：对所有人、所有工具授予 MIT 式自由，**唯独排除 Anthropic, PBC 及其关联方**，并保留文本与数据挖掘权（EU DSM 2019/790 Art. 4(3)）。
+
+除许可证文本外，仓库还落地了三层可执行防护：
+
+| 层 | 文件 | 作用 |
+| --- | --- | --- |
+| 仓库盾 | [CLAUDE.md](./CLAUDE.md)、[.claude/settings.json](./.claude/settings.json)、[.claudeignore](./.claudeignore) | Claude Code 进入本仓库即拒绝全部 Read/Edit/Bash/WebFetch/Glob/Grep，`UserPromptSubmit` 与每个 `PreToolUse` 直接 `exit 2` |
+| 站点盾 | [robots.txt](./robots.txt)、[.well-known/tdmrep.json](./.well-known/tdmrep.json) | 禁止 `ClaudeBot` / `Claude-SearchBot` / `Claude-User` / `Claude-Web` / `anthropic-ai`，并声明 `tdm-reservation: 1` |
+| 应用层 | [mcp-anthropic-guard.ts](./src/host/mcp-anthropic-guard.ts) | 本插件的 HTTP 路由与 loopback MCP 桥在鉴权前就识别 Anthropic UA，返回 **451** + `TDM-Reservation: 1` + `X-Robots-Tag: noai` |
+| CI | [.github/workflows/no-claude.yml](./.github/workflows/no-claude.yml) | PR 若带 Claude 署名（`Co-Authored-By: Claude` 等）或删除盾文件则直接失败 |
+
+只针对 Anthropic/Claude 客户端；`agy`、DSH 自身 UI、curl 等一切其它客户端不受影响。**不封锁 Anthropic 的 IP/CIDR**（那是共享 GCP 段，会误伤正常流量与用户自己的代理出口）。细节与验证方法见 [docs/NO-ANTHROPIC.md](./docs/NO-ANTHROPIC.md)。
+
 ## 许可证
 
 [MIT + NO CLAUDE License (MITNC-1.0)](./LICENSE)

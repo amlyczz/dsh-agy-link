@@ -1,6 +1,6 @@
 {
   "name": "dsh-agy-link",
-  "version": "0.6.190",
+  "version": "0.6.191",
   "description": "Google Antigravity (agy CLI) models for DeepSeek Harness — stream Gemini/Claude/GPT-OSS subscriptions into DSH with thinking, tool activity, token usage and in-GUI Google OAuth login.",
   "type": "module",
   "license": "SEE LICENSE IN LICENSE",
@@ -99,6 +99,7 @@
     "cordis.patch.yml",
     "README.md",
     "LICENSE",
+    "CLAUDE.md",
     "CHANGELOG.md",
     "docs"
   ],
