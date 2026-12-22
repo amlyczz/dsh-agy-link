@@ -358,6 +358,7 @@ export function mountMcpBridgeController(
           tools: () => (ctx.get('tools') as ToolsServiceLike | undefined),
           readImage: ref => services.readSessionImage(ref),
           allowlist: () => getConfig().mcpToolAllowlist,
+          nativeWeb: () => getConfig().mcpNativeWeb,
           scope: () => getConfig().mcpBridgeScope,
           alwaysLoadMaxBytes: () => getConfig().mcpAlwaysLoadMaxBytes,
           eagerTools: () => getConfig().mcpEagerTools,

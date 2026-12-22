@@ -424,6 +424,8 @@ export const es: AgyDictionary = {
   'sidebarMedia.transcoding': 'Transcodificando a MP4 compatible con el navegador…',
   'sidebarMedia.retry': 'Recargar',
   'account.priorityTitle': 'Prioridad #{num}',
+  'config.mcpNativeWeb': 'Usar herramientas web nativas',
+  'config.mcpNativeWebDesc': 'Usa la búsqueda y la lectura web de agy cuando estén disponibles. El puente omite web_search y web_fetch aunque estén permitidas.',
   'config.mcpSchemaDoctor': 'Reparación automática de esquema MCP',
   'config.mcpSchemaDoctorDesc': 'Activado por defecto. Valida y normaliza los esquemas de herramientas MCP antes de iniciar para que agy no los rechace.',
   'config.addDirs': 'Directorios extra de trabajo (--add-dir)',

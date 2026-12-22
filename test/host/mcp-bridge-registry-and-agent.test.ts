@@ -556,3 +556,34 @@ test('host-only filters the live step catalog, direct dispatch and PTC inner too
   assert.deepEqual(executed, ['send_message', 'run_code'])
   ptc.close()
 })
+
+test('native web routing filters discovery and direct calls even with an explicit allowlist', async t => {
+  const names = ['web_search', 'web_fetch', 'web_search_history', 'skill']
+  let nativeWeb = false
+  let calls = 0
+  const bridge = await startMcpBridge({
+    bridgeScript: BRIDGE_SCRIPT, allowlist: () => names.join(','), nativeWeb: () => nativeWeb,
+    tools: () => ({
+      schemas: () => names.map(name => ({ name, description: name, parameters: { type: 'object', properties: {} } })),
+      execute: async () => { calls++; return { content: [] } },
+    }),
+  })
+  t.after(() => bridge.close())
+  const headers = { Authorization: 'Bearer ' + bridge.token }
+  async function list() {
+    const res = await fetch(bridge.url + '/tools', { headers })
+    const body = await res.json() as { tools: Array<{ dshName: string }> }
+    return body.tools.map(tool => tool.dshName)
+  }
+  assert.deepEqual(await list(), names)
+  nativeWeb = true
+  assert.deepEqual(await list(), names.slice(2))
+  for (const dshName of names.slice(0, 2)) {
+    const res = await fetch(bridge.url + '/call', { method: 'POST', headers, body: JSON.stringify({ dshName, arguments: {} }) })
+    await res.text()
+    assert.equal(res.status, 403)
+  }
+  assert.equal(calls, 0)
+  nativeWeb = false
+  assert.deepEqual(await list(), names)
+})

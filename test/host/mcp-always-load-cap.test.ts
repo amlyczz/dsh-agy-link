@@ -189,6 +189,12 @@ it('notifies connected bridges when mcpEagerTools changes', () => {
   assert.equal(notifications, 1)
 })
 
+it('notifies connected bridges when mcpNativeWeb changes', () => {
+  let notifications = 0
+  handleRoutingConfigChange({ bridgeState: { bridge: { noteToolsChanged: () => { notifications++ } } } } as never, 'mcpNativeWeb', true)
+  assert.equal(notifications, 1)
+})
+
 it('pins extra eager tools and publishes a de-duplicated split report', async t => {
   const steps = new BridgeSteps()
   const schemas = [schema('read'), schema('mcp__work__create_ticket')]

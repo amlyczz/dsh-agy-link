@@ -217,6 +217,8 @@ export interface PluginConfig {
   mcpBridge: boolean
   /** Protect third-party MCP servers by auto-wrapping invalid array JSON Schemas (independent of mcpBridge, default: true). */
   mcpSchemaDoctor: boolean
+  /** Leave web search and fetch to AGY instead of exposing the two DSH tools. */
+  mcpNativeWeb: boolean
   mcpBridgeScope: 'all' | 'host-only'
   /** Registry destination, or `acp` to publish directly to each ACP session. */
   mcpConfigScope: 'global' | 'workspace' | 'both' | 'acp'

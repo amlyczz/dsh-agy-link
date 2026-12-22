@@ -301,3 +301,10 @@ test('respectExternalSignIn defaults to true and honours explicit false override
   assert.equal(resolveConfig({}, { DSH_AGY_RESPECT_EXTERNAL_SIGN_IN: 'false' }, {}).respectExternalSignIn, false)
   assert.equal(resolveConfig({}, {}, { respectExternalSignIn: false }).respectExternalSignIn, false)
 })
+
+test('native web routing defaults off and respects runtime and environment overrides', () => {
+  assert.equal(resolveConfig({}, {}, {}).mcpNativeWeb, false)
+  assert.equal(resolveConfig({ mcpNativeWeb: true }, {}, {}).mcpNativeWeb, true)
+  assert.equal(resolveConfig({ mcpNativeWeb: true }, {}, { mcpNativeWeb: false }).mcpNativeWeb, false)
+  assert.equal(resolveConfig({}, { DSH_AGY_MCP_NATIVE_WEB: 'on' }, { mcpNativeWeb: false }).mcpNativeWeb, true)
+})

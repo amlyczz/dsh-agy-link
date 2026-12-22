@@ -54,7 +54,7 @@ export function handleRoutingConfigChange(services: HostServices, key: string, v
     services.routingBus?.notify()
     return
   }
-  if (key === 'mcpEagerTools') {
+  if (key === 'mcpEagerTools' || key === 'mcpNativeWeb') {
     services.bridgeState?.bridge?.noteToolsChanged()
     return
   }

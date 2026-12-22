@@ -70,6 +70,7 @@ export interface StatusPayload {
 	backgroundWakeup?: boolean;
 	mcpBridge?: boolean;
 	mcpBridgeScope?: 'all' | 'host-only';
+	mcpNativeWeb?: boolean;
 	mcpSchemaDoctor?: boolean;
 	bridgeDiagnostic?: import('../common/bridge-tools.ts').BridgeDiagnostic | null;
 	imageTool?: boolean;
