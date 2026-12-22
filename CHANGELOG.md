@@ -1,5 +1,19 @@
 # Changelog
 
+## 0.6.193 (2026-12-22)
+
+### English
+
+- **Fix(client): default `showDecisionChips` off (opt-in) and avoid startup flash.** Because DSH's native `ask_user_question` popup (`askQuestionBridge`) already handles real `agy` questions, injecting Markdown decision chips and `[1][2][3]` ask-lists by default cluttered replies and overlapped native popups. `showDecisionChips` now defaults to `false`, the Settings toggle reflects `status.showDecisionChips === true`, and `mountDecisionChips()` requires an explicit `true` from `/status` so startup and older hosts never flash injected cards.
+- **Fix(client): stop treating `[P0]`/`[P1]`/`[P2]` defect/report lists as interactive ask-lists.** `parseBracketLists()` now rejects duplicate option keys, items containing `<pre>`/`<table>`/`<blockquote>`, explanatory lead-in paragraphs (sharing `EXPLANATORY_LEAD_IN_RE` with legacy decision chips), priority/severity tags (`[P0]–[P9]`, `[S0]–[S9]`) without an explicit question prompt, and non-numeric nested outlines without an explicit question prompt.
+- **Fix(client): align ask-list / question card styles with DSH theme tokens and hide redundant buttons on answered cards.** Replaced hardcoded `#10b981` borders, left accent stripes, and nonexistent `--dsw-alias-bg-l1/l2/hover` variables with DSH's semantic tokens (`--dsw-alias-bg-layer-1/2`, `--dsw-alias-interactive-bg-hover`, `--dsw-alias-state-business-primary`, `--dsw-alias-border-l2/l3`), kept option text selectable, and hid submit/insert buttons in `QuestionCardBody` when `model.output` already contains a settled answer (`A<n>: ...` or JSON `answers`).
+
+### 中文
+
+- **修复(client)：`showDecisionChips` 默认改为关闭（opt-in），并避免启动期闪屏。** DSH 原生 `ask_user_question` 弹窗（`askQuestionBridge`）已接管真实的 `agy` 提问，默认注入 Markdown 决策卡片与 `[1][2][3]` 括号选项条容易造成视觉冗余与误判。现在 `showDecisionChips` 默认 `false`，设置开关以 `status.showDecisionChips === true` 为准，`mountDecisionChips()` 仅在 `/status` 显式返回 `true` 时挂载，避免启动期与旧宿主闪现注入卡片。
+- **修复(client)：不再把 `[P0]`/`[P1]`/`[P2]` 等缺陷/报告列表误判为交互式选项题。** `parseBracketLists()` 现在拒绝重复键、包含 `<pre>`/`<table>`/`<blockquote>` 的条目、说明性/分类引出语后的列表（复用 `EXPLANATORY_LEAD_IN_RE`），以及无明确提问语境时的优先级/严重度标签（`[P0]–[P9]`、`[S0]–[S9]`）和带嵌套子列表的非纯数字大纲。
+- **修复(client)：统一选项条与提问卡片视觉到 DSH 语义主题变量，并在已作答卡片上隐藏多余按钮。** 移除硬编码 `#10b981` 边框、左侧竖条及不存在的 `--dsw-alias-bg-l1/l2/hover` 变量，改用 `--dsw-alias-bg-layer-1/2`、`--dsw-alias-interactive-bg-hover`、`--dsw-alias-state-business-primary` 与 `--dsw-alias-border-l2/l3`，恢复选项内文字可选中；`QuestionCardBody` 在 `model.output` 已包含确定答案（`A<n>: ...` 或 JSON `answers`）时不再重复显示提交/填入按钮。
+
 ## 0.6.192 (2026-12-22)
 
 ### English

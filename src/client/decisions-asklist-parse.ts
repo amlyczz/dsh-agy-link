@@ -10,8 +10,12 @@ export const BRACKET_OPT_RE =
 const MULTI_SELECT_HINT_RE = /(?:多选|可复选|复选|全选|哪几项|哪几个|哪些|select\s+all|multiple|choose\s+all)/i;
 const ASK_PROMPT_HINT_RE =
   /(?:[?？]|请(?:选择|拍板|指示|决定|确认|回复|选|挑)|选哪|哪[个种条项几]|怎么[走选办处理]|打算|想怎么|choose|select\s+(?:one|an?|the|all|your|from)|pick\s+(?:one|an?|the|your)|prefer|which\s+(?:one|approach|option)|reply\s+with|let\s+me\s+know)/i;
+export const EXPLANATORY_LEAD_IN_RE =
+  /(?:分为|分成|可分为|可分成|包含|包括|属于|归为|常见有|主要有|大致有|两类|三类|几类|分类|两种情况|三种情况|几种情况|种类型|类情况|以下说明|如下说明|\b(?:fall(?:s|ing)?\s+into|divided\s+into|categor(?:y|ies)|types?\s+of|consists?\s+of|includes?\s+the\s+following)\b)/i;
 const REFERENCES_HINT_RE =
   /^\s*(?:references?|bibliography|citations?|footnotes?|参考(?:文献|资料)|引用|脚注)\s*[:：]?\s*$/i;
+const PRIORITY_TAG_RE = /^[ps]\d$/i;
+const REPORT_BLOCK_TAG_SELECTOR = 'pre, table, blockquote';
 
 export interface ParsedAskItem {
   li: HTMLElement;
@@ -247,18 +251,29 @@ function isAskListMultiSelect(list: HTMLElement): boolean {
   return false;
 }
 
-function isReferenceListContext(list: HTMLElement): boolean {
+type ListPromptContext = 'blocked' | 'ask' | 'neutral';
+
+function classifyListPromptContext(list: HTMLElement): ListPromptContext {
   let prev = list.previousElementSibling;
   let steps = 0;
-  while (prev && steps < 4) {
+  let nonEmpty = 0;
+  let sawAsk = false;
+  while (prev && steps < 6 && nonEmpty < 3) {
+    if (prev.tagName === 'UL' || prev.tagName === 'OL' || prev.tagName === 'HR' || prev.classList?.contains('agy-asklist-bar')) {
+      break;
+    }
     const txt = (prev.textContent ?? '').trim();
     if (txt) {
-      return REFERENCES_HINT_RE.test(txt);
+      nonEmpty++;
+      if (nonEmpty === 1 && REFERENCES_HINT_RE.test(txt)) return 'blocked';
+      if (EXPLANATORY_LEAD_IN_RE.test(txt)) return 'blocked';
+      if (ASK_PROMPT_HINT_RE.test(txt)) sawAsk = true;
     }
+    if (/^H[1-6]$/.test(prev.tagName)) break;
     prev = prev.previousElementSibling;
     steps++;
   }
-  return false;
+  return sawAsk ? 'ask' : 'neutral';
 }
 
 export function getAskListHeadingLabel(list: HTMLElement): string {
@@ -273,19 +288,40 @@ export function getAskListHeadingLabel(list: HTMLElement): string {
   return 'Options';
 }
 
+function isLikelyReportList(parsed: readonly ParsedAskItem[], ctx: ListPromptContext): boolean {
+  const seenKeys = new Set<string>();
+  let hasPriorityTag = false;
+  let hasNonNumeric = false;
+  let hasNestedList = false;
+  for (const item of parsed) {
+    const key = item.num.toLowerCase();
+    if (seenKeys.has(key)) return true;
+    seenKeys.add(key);
+    if (item.li.querySelector?.(REPORT_BLOCK_TAG_SELECTOR)) return true;
+    if (PRIORITY_TAG_RE.test(item.num)) hasPriorityTag = true;
+    if (!/^\d+$/.test(item.num)) hasNonNumeric = true;
+    if (item.li.querySelector?.('ul, ol')) hasNestedList = true;
+  }
+  // Priority/severity badges ([P0]/[P1]/[P2], [S0]/[S1]) and nested non-numeric outlines
+  // are findings/reports unless an explicit question prompt precedes the list.
+  if (ctx !== 'ask' && (hasPriorityTag || (hasNonNumeric && hasNestedList))) return true;
+  return false;
+}
+
 export function parseBracketLists(container: HTMLElement): MatchedAskList[] {
   const lists = Array.from(container.querySelectorAll<HTMLElement>('ul, ol'));
   const matched: MatchedAskList[] = [];
   for (const list of lists) {
     if (!belongsToMarkdownContainer(list, container)) continue;
     if (isInsideIgnoredContainer(list, `pre, code, ${NON_CONVERSATION_ANCESTOR_SELECTOR}`)) continue;
-    if (isReferenceListContext(list)) continue;
+    const ctx = classifyListPromptContext(list);
+    if (ctx === 'blocked') continue;
     const parsed: ParsedAskItem[] = [];
     for (const li of directListItems(list)) {
       const item = parseAskItemFromLi(li);
       if (item) parsed.push(item);
     }
-    if (parsed.length >= 2) {
+    if (parsed.length >= 2 && !isLikelyReportList(parsed, ctx)) {
       matched.push({ list, parsed, isMulti: isAskListMultiSelect(list) });
     }
   }

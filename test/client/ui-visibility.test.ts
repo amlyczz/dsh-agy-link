@@ -20,6 +20,7 @@ import {
 	renderOrchestrationVisibilityRows,
 	renderVisibilityRows,
 } from '../../src/client/sections/VisibilityRows.ts';
+import { defaultConfig } from '../../src/common/types/config-defaults.ts';
 
 const createElement = (React as { createElement: (type: unknown, props?: unknown, ...children: unknown[]) => unknown }).createElement;
 
@@ -130,6 +131,17 @@ test('issue #404: showDecisionChips row toggles the Markdown quick-fill chips', 
 	assert.equal(row.props.right.props.children[1]!.props.variant, 'segActive')
 	for (const button of row.props.right.props.children) button.props.onClick()
 	assert.deepEqual(written, [['showDecisionChips', true], ['showDecisionChips', false]])
+
+	// Opt-in default: config defaults to false and missing status renders off.
+	assert.equal(defaultConfig().showDecisionChips, false)
+	const defaultRow = renderDecisionChipsVisibilityRow({
+		t: ((key: string) => key) as never,
+		status: {},
+		loadingAction: null,
+		setCfg: async () => {},
+	}) as { props: { right: { props: { children: Array<{ props: { variant: string } }> } } } }
+	assert.equal(defaultRow.props.right.props.children[0]!.props.variant, 'seg')
+	assert.equal(defaultRow.props.right.props.children[1]!.props.variant, 'segActive')
 })
 
 test('issue #105: an explicit status opt-out removes the header badge but keeps the console portal', () => {

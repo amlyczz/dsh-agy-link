@@ -236,7 +236,7 @@ export const es: AgyDictionary = {
   'config.nativeSubagents': 'Subagentes nativos de AGY',
   'config.nativeSubagentsDesc': 'Permite herramientas subagent / browser_subagent integradas de AGY y su contador; desactívalo para delegar solo desde DSH',
   'config.showDecisionChips': 'Chips rápidos de decisión Markdown',
-  'config.showDecisionChipsDesc': 'Inyecta chips de "haz clic para rellenar" bajo secciones Markdown de decisión/confirmación; desactívalo para detener el escaneo y ocultar las tarjetas',
+  'config.showDecisionChipsDesc': 'Desactivado por defecto (el diálogo nativo de DSH ya gestiona ask_question). Actívalo para inyectar chips de relleno rápido bajo secciones Markdown de decisión y listas entre corchetes',
   'config.translateDisplay': 'Mostrar traducción',
   'config.translateDisplayDesc': 'Tarjeta: la traducción va en una tarjeta bajo la respuesta. Reemplazar: la respuesta muestra la traducción en su lugar, con un interruptor para volver al original (solo visual; la sesión conserva el original)',
   'config.translateDisplayCard': 'Tarjeta',

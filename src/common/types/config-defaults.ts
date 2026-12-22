@@ -111,7 +111,7 @@ export function defaultConfig(): PluginConfig {
     showHeaderBadge: true,
     showTranslateAction: true,
     showOrchestration: true,
-    nativeSubagents: true, showDecisionChips: true,
+    nativeSubagents: true, showDecisionChips: false,
     poolWideCatalog: false,
     imageModel: '',
     imageEffort: 'medium',

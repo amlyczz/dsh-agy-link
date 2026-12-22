@@ -128,7 +128,7 @@ export function renderOrchestrationVisibilityRows(args: {
 	];
 }
 
-/** Markdown decision quick-fill chips (#404). */
+/** Markdown decision quick-fill chips (opt-in, default off; #404). */
 export function renderDecisionChipsVisibilityRow(args: {
 	t: Translator;
 	status: StatusPayload;
@@ -142,7 +142,7 @@ export function renderDecisionChipsVisibilityRow(args: {
 		label: 'config.showDecisionChips',
 		desc: 'config.showDecisionChipsDesc',
 		key: 'showDecisionChips',
-		visible: args.status.showDecisionChips !== false,
+		visible: args.status.showDecisionChips === true,
 	});
 }
 

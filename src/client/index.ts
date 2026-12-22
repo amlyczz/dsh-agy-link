@@ -24,7 +24,7 @@ import { installAgySlashUi } from './slash-commands.ts';
 import { installCompactionCard } from './compaction.ts';
 import { ensureScrollListener, disposeScrollListener, setOverlaySuspended } from './scroll-guard.ts';
 import { installSettingsNavIcon } from './icons.ts';
-import { disposeStatusPolling, ensureStatusPolling, getStatusSnapshot, isUiVisible, subscribeStatusSnapshot } from './status.ts';
+import { disposeStatusPolling, ensureStatusPolling, getStatusSnapshot, subscribeStatusSnapshot } from './status.ts';
 import { h } from './react.ts';
 import { injectGlobalStyles } from './styles.ts';
 import { agyModalStore } from './ui/Modal.ts';
@@ -51,11 +51,13 @@ export interface ClientContext extends Context {
 	};
 }
 
-/** Mount the Markdown decision quick-fill chips behind showDecisionChips (#404). */
+/** Mount the Markdown decision quick-fill chips behind showDecisionChips (opt-in, default off). */
 function mountDecisionChips(): () => void {
 	let dispose: (() => void) | null = null;
 	const sync = (st: ReturnType<typeof getStatusSnapshot>): void => {
-		if (isUiVisible(st, 'showDecisionChips')) {
+		// Require an explicit true from /status so startup (null) and older hosts
+		// never momentarily inject or flash choice cards over Markdown replies.
+		if (st?.showDecisionChips === true) {
 			dispose ??= installDecisionChips();
 		} else if (dispose !== null) {
 			dispose();

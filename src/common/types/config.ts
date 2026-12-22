@@ -376,10 +376,10 @@ export interface PluginConfig {
    */
   nativeSubagents: boolean
   /**
-   * Markdown decision quick-fill chips (default: true). Set false to skip
-   * installDecisionChips() entirely: no MutationObserver / scroll-settle scans
-   * and no .agy-decision-container injection (#404). Native ask_user_question
-   * cards are unaffected.
+   * Markdown decision quick-fill chips & `[1][2][3]` bracket option cards (default: false).
+   * Opt-in because DSH's native `ask_user_question` popup (`askQuestionBridge`) already
+   * handles real questions without rewriting assistant Markdown. Set true to mount
+   * installDecisionChips() (#404).
    */
   showDecisionChips: boolean
   /**

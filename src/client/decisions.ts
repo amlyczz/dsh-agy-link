@@ -7,6 +7,7 @@ import {
   enhanceBracketedAskLists,
   needsAskListRefresh,
 } from './decisions-asklist.ts';
+import { EXPLANATORY_LEAD_IN_RE } from './decisions-asklist-parse.ts';
 import {
   cancelPendingComposerSubmits,
   insertTextIntoChatComposer,
@@ -28,17 +29,17 @@ export { insertTextIntoChatComposer, type InsertComposerOptions };
 const DECISION_CSS = `
 .agy-decision-container {
   margin: 10px 0 6px 0;
-  padding: 10px 12px;
+  padding: 8px 10px;
   border-radius: 8px;
-  background: var(--dsw-alias-bg-l2, rgba(127, 127, 127, 0.07));
-  border: 1px dashed var(--dsw-alias-border-l3, rgba(127, 127, 127, 0.3));
+  background: var(--dsw-alias-bg-layer-1, rgba(127, 127, 127, 0.04));
+  border: 1px solid var(--dsw-alias-border-l2, rgba(127, 127, 127, 0.18));
 }
 
 .agy-decision-header {
   font-size: 12px;
-  font-weight: 600;
-  color: var(--dsw-alias-label-secondary, #aaa);
-  margin-bottom: 8px;
+  font-weight: 500;
+  color: var(--dsw-alias-label-secondary, #64748b);
+  margin-bottom: 6px;
   display: flex;
   align-items: center;
   gap: 6px;
@@ -47,43 +48,36 @@ const DECISION_CSS = `
 .agy-decision-chips {
   display: flex;
   flex-wrap: wrap;
-  gap: 8px;
+  gap: 6px;
 }
 
 .agy-decision-chip {
-  background: var(--dsw-alias-bg-l1, rgba(255, 255, 255, 0.05));
-  border: 1px solid var(--dsw-alias-border-l2, rgba(127, 127, 127, 0.25));
-  color: var(--dsw-alias-label-primary, #eee);
-  padding: 5px 12px;
-  border-radius: 999px;
+  background: var(--dsw-alias-bg-layer-2, #ffffff);
+  border: 1px solid var(--dsw-alias-border-l2, rgba(127, 127, 127, 0.22));
+  color: var(--dsw-alias-label-primary, #1e293b);
+  padding: 4px 10px;
+  border-radius: 6px;
   cursor: pointer;
   font-size: 12px;
   font-weight: 500;
   display: inline-flex;
   align-items: center;
   gap: 6px;
-  transition: all 0.15s ease;
+  transition: background 0.12s ease, border-color 0.12s ease;
   user-select: none;
-  box-shadow: 0 1px 3px rgba(0, 0, 0, 0.1);
   text-align: left;
   max-width: 100%;
 }
 
 .agy-decision-chip:hover {
-  background: var(--dsw-alias-bg-hover, rgba(127, 127, 127, 0.18));
-  border-color: var(--dsw-alias-border-l4, rgba(127, 127, 127, 0.5));
-  transform: translateY(-1px);
-  box-shadow: 0 2px 6px rgba(0, 0, 0, 0.18);
-}
-
-.agy-decision-chip:active {
-  transform: translateY(0);
+  background: var(--dsw-alias-interactive-bg-hover, rgba(127, 127, 127, 0.1));
+  border-color: var(--dsw-alias-border-l3, rgba(127, 127, 127, 0.35));
 }
 
 .agy-decision-chip.selected {
-  background: rgba(16, 185, 129, 0.15);
-  border-color: #10b981;
-  color: #10b981;
+  background: rgba(37, 99, 235, 0.08);
+  border-color: var(--dsw-alias-state-business-primary, #2563eb);
+  color: var(--dsw-alias-state-business-primary, #2563eb);
 }
 
 .agy-decision-chip-num {
@@ -113,7 +107,6 @@ function injectStyles(): void {
 /** Check if text header suggests an actionable decision or choice prompt */
 const DECISION_HEADER_REGEX = /(?:请(?:您)?(?:拍板|指示|决定|选择|决策|定夺|确认)|下一步(?:怎么走|安排|计划|行动|可选|建议)?|接下来(?:怎么走|怎么做|安排|可选)|怎么走|怎么选|选哪种|选哪条|可选方案|候选方案|选择方案|待确认|拍板|\b(?:your\s+decision|decision\s+(?:needed|required)|choose\s+(?:one|an?|the|your|from)|please\s+choose)\b|^\s*(?:decision|next\s+steps?|choose)\s*[:：?？]?\s*$)/i;
 const PROMPT_PARA_DECISION_RE = /(?:想怎么|选哪|请选择|哪种方案|请.{0,8}(?:确认|拍板|定夺|指示)|直接告诉我|打算怎么|选一种|选一个|先从哪一步|挑一个|怎么处理|怎么走)[^。；.!！]{0,20}[:：?？]\s*$/;
-const EXPLANATORY_LEAD_IN_RE = /(?:分为|分成|可分为|可分成|包含|包括|属于|归为|常见有|主要有|大致有|两类|三类|几类|分类|两种情况|三种情况|几种情况|种类型|类情况|以下说明|如下说明|\b(?:fall(?:s|ing)?\s+into|divided\s+into|categor(?:y|ies)|types?\s+of|consists?\s+of|includes?\s+the\s+following)\b)/i;
 
 function isDecisionPromptPara(text: string): boolean {
   if (!text || EXPLANATORY_LEAD_IN_RE.test(text)) return false;

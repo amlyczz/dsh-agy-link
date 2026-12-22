@@ -247,7 +247,7 @@ Both are editable in **Settings → Antigravity** (in the `/atw Side Questions` 
 | `showTranslateAction` | `DSH_AGY_SHOW_TRANSLATE_ACTION` | `true` | Show the per-reply "translate to plain language" button; `false` hides only that button, not the translation cards or `/tsl` |
 | `showOrchestration` | `DSH_AGY_SHOW_ORCHESTRATION` | `true` | Show the Orchestration header entry, right-sidebar panel, orchestrator model settings, and `gemini-pro-orchestrator*` picker entries (#258) |
 | `nativeSubagents` | `DSH_AGY_NATIVE_SUBAGENTS` | `true` | Allow AGY native subagent tools (`invoke_subagent`, `define_subagent`, `manage_subagents`, `browser_subagent`) and header activity pill (#258) |
-| `showDecisionChips` | `DSH_AGY_SHOW_DECISION_CHIPS` | `true` | Inject "click an option to fill it in" quick-fill chips under Markdown decision/confirmation sections; `false` stops the MutationObserver/scroll scanning, removes already-injected cards, and leaves native `ask_user_question` cards untouched (#404) |
+| `showDecisionChips` | `DSH_AGY_SHOW_DECISION_CHIPS` | `false` | Opt-in: inject quick-fill chips under Markdown decision/confirmation sections and `[1][2][3]` bracket option lists. Defaults to `false` because DSH's native `ask_user_question` popup (`askQuestionBridge`) already handles real questions; `false` stops the MutationObserver/scroll scanning, removes already-injected cards, and leaves native `ask_user_question` cards untouched (#404) |
 
 All five are opt-out (only an explicit `false` hides anything), settable from **Settings → Antigravity**, and take effect on the next 3 s status poll without a reload. See `.spec/ui-visibility.md`.
 

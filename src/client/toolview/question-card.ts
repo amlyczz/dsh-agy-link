@@ -10,6 +10,16 @@ import { hx, react } from './runtime.ts';
 import type { MirrorCardModel } from './types.ts';
 import { translateOr } from '../i18n-bridge.ts';
 
+function parseQuestionOutputJson(raw: string): { answers?: unknown; pending?: unknown } | null {
+	if (!raw.startsWith('{')) return null;
+	try {
+		const parsed = JSON.parse(raw) as unknown;
+		return parsed && typeof parsed === 'object' ? (parsed as { answers?: unknown; pending?: unknown }) : null;
+	} catch {
+		return null;
+	}
+}
+
 function initialSelectionsFromOutput(
 	questions: ReadonlyArray<{ options?: string[] } | undefined>,
 	output: string | undefined,
@@ -17,19 +27,15 @@ function initialSelectionsFromOutput(
 	const raw = (output ?? '').trim();
 	if (raw === '') return {};
 	const seeded: Record<number, Set<string>> = {};
-	try {
-		const parsed = JSON.parse(raw) as { answers?: Array<{ selected?: unknown }> };
-		if (Array.isArray(parsed?.answers)) {
-			parsed.answers.forEach((ans, idx) => {
-				if (!Array.isArray(ans?.selected)) return;
-				const opts = questions[idx]?.options ?? [];
-				const matches = ans.selected.filter((v): v is string => typeof v === 'string' && opts.includes(v));
-				if (matches.length > 0) seeded[idx] = new Set(matches);
-			});
-			return seeded;
-		}
-	} catch {
-		/* not JSON — fall through to `A1: ...` parser */
+	const parsed = parseQuestionOutputJson(raw);
+	if (Array.isArray(parsed?.answers)) {
+		(parsed.answers as Array<{ selected?: unknown }>).forEach((ans, idx) => {
+			if (!Array.isArray(ans?.selected)) return;
+			const opts = questions[idx]?.options ?? [];
+			const matches = ans.selected.filter((v): v is string => typeof v === 'string' && opts.includes(v));
+			if (matches.length > 0) seeded[idx] = new Set(matches);
+		});
+		return seeded;
 	}
 	for (const line of raw.split(/\r?\n/)) {
 		const m = /^A(\d+):\s*(.+)$/.exec(line.trim());
@@ -217,6 +223,15 @@ function renderQuestionItem(
 	);
 }
 
+function isSettledQuestionOutput(output: string | undefined): boolean {
+	const raw = (output ?? '').trim();
+	if (raw === '') return false;
+	const parsed = parseQuestionOutputJson(raw);
+	if (parsed?.pending === true) return false;
+	if (Array.isArray(parsed?.answers)) return true;
+	return raw.split(/\r?\n/).some((line) => /^A\d+:\s*.+$/.test(line.trim()));
+}
+
 function renderQuestionFooter(opts: {
 	hasSelection: boolean;
 	submitting: boolean;
@@ -227,44 +242,47 @@ function renderQuestionFooter(opts: {
 }): unknown {
 	const h = hx;
 	const { hasSelection, submitting, submitted, inserted, output, onInsert } = opts;
+	const answered = isSettledQuestionOutput(output);
 	const liveAnnouncement = submitted
 		? translateOr('question.submitted', '✓ Submitted')
 		: inserted
 			? translateOr('question.inserted', '✓ Inserted into the chat')
-			: output
+			: (output ?? '').trim() !== ''
 				? translateOr('question.recorded', 'Recorded: {value}', { value: String(output) })
 				: '';
 	return h('div', { className: 'agy-tv-q-footer' },
-		h('div', { style: { display: 'flex', gap: '8px', flexWrap: 'wrap' } },
-			h('button', {
-				type: 'button',
-				className: cls('agy-tv-q-submit-btn', 'agy-tv-q-action-btn', hasSelection && 'active'),
-				disabled: !hasSelection || submitting,
-				onClick: (e: { preventDefault?: () => void; stopPropagation: () => void }) => {
-					e.preventDefault?.();
-					e.stopPropagation();
-					onInsert(true);
+		answered
+			? null
+			: h('div', { style: { display: 'flex', gap: '8px', flexWrap: 'wrap' } },
+				h('button', {
+					type: 'button',
+					className: cls('agy-tv-q-submit-btn', 'agy-tv-q-action-btn', hasSelection && 'active'),
+					disabled: !hasSelection || submitting,
+					onClick: (e: { preventDefault?: () => void; stopPropagation: () => void }) => {
+						e.preventDefault?.();
+						e.stopPropagation();
+						onInsert(true);
+					},
 				},
-			},
-				submitted
-					? translateOr('question.submitted', '✓ Submitted')
-					: translateOr('question.submit', '✓ Submit answer'),
-			),
-			h('button', {
-				type: 'button',
-				className: cls('agy-tv-q-insert-btn', hasSelection && 'active'),
-				disabled: !hasSelection || submitting,
-				onClick: (e: { preventDefault?: () => void; stopPropagation: () => void }) => {
-					e.preventDefault?.();
-					e.stopPropagation();
-					onInsert(false);
+					submitted
+						? translateOr('question.submitted', '✓ Submitted')
+						: translateOr('question.submit', '✓ Submit answer'),
+				),
+				h('button', {
+					type: 'button',
+					className: cls('agy-tv-q-insert-btn', hasSelection && 'active'),
+					disabled: !hasSelection || submitting,
+					onClick: (e: { preventDefault?: () => void; stopPropagation: () => void }) => {
+						e.preventDefault?.();
+						e.stopPropagation();
+						onInsert(false);
+					},
 				},
-			},
-				inserted
-					? translateOr('question.inserted', '✓ Inserted into the chat')
-					: translateOr('question.insert', '💬 Insert into the chat'),
+					inserted
+						? translateOr('question.inserted', '✓ Inserted into the chat')
+						: translateOr('question.insert', '💬 Insert into the chat'),
+				),
 			),
-		),
 		liveAnnouncement
 			? h('div', { className: 'agy-tv-q-answered', role: 'status', 'aria-live': 'polite' }, liveAnnouncement)
 			: null,

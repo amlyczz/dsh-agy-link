@@ -4,6 +4,9 @@ import test, { afterEach, beforeEach } from 'node:test';
 import { createRequire } from 'node:module';
 import { installDecisionChips, scanAndEnhanceDecisions } from '../../src/client/decisions.ts';
 import { cancelPendingComposerSubmits } from '../../src/client/decisions-composer.ts';
+import { QuestionCardBody } from '../../src/client/toolview/question-card.ts';
+import { renderToStaticMarkup } from '../helpers/client-render.ts';
+import { React } from '../helpers/client-render.ts';
 
 const nodeRequire = createRequire(import.meta.url);
 const { JSDOM } = nodeRequire('jsdom') as { JSDOM: new (html?: string, options?: Record<string, unknown>) => any };
@@ -213,4 +216,65 @@ test('issue #414: explanatory lists, prose paragraphs, and non-final sections do
 	md6.insertAdjacentHTML('beforeend', '<hr><h3>2. 总结</h3><ul><li>Note 1</li><li>Note 2</li></ul>');
 	scanAndEnhanceDecisions();
 	assert.equal(md6.querySelectorAll('.agy-decision-container').length, 0, 'non-final decision card must be torn down when a later section streams in');
+});
+
+test('priority/report bracket lists ([P0]/[P1]/[P1]/[P2], code blocks, duplicates, nested outlines) are never enhanced as ask-lists', () => {
+	const report = document.createElement('div');
+	report.className = '_markdown_report';
+	report.innerHTML = [
+		'<h3>一、实锤缺陷 / 漏修</h3>',
+		'<ul>',
+		'<li>[P0] ensure_codeanim_shot_scene 不会修复错位片窗<ul><li>details</li></ul></li>',
+		'<li>[P1] stageProgressToken 条件过宽<ul><li><pre><code>if (last) return;</code></pre></li></ul></li>',
+		'<li>[P1] projector.py 文案顺序不一致<ul><li>details</li></ul></li>',
+		'<li>[P2] 细节隐患<ul><li>details</li></ul></li>',
+		'</ul>',
+	].join('');
+
+	const prioOnly = document.createElement('div');
+	prioOnly.className = '_markdown_prio';
+	prioOnly.innerHTML = '<h3>一、待办</h3><ul><li>[P0] Fix crash</li><li>[P2] Update docs</li></ul>';
+
+	const dupNums = document.createElement('div');
+	dupNums.className = '_markdown_dup';
+	dupNums.innerHTML = '<ul><li>[1] First</li><li>[1] Duplicate</li></ul>';
+
+	const nestedAlpha = document.createElement('div');
+	nestedAlpha.className = '_markdown_nested_alpha';
+	nestedAlpha.innerHTML = '<ul><li>[A] Issue 1<ul><li>sub</li></ul></li><li>[B] Issue 2<ul><li>sub</li></ul></li></ul>';
+
+	const explanatory = document.createElement('div');
+	explanatory.className = '_markdown_exp_bracket';
+	explanatory.innerHTML = '<p>通常分为两类：</p><ul><li>[1] 类型一</li><li>[2] 类型二</li></ul>';
+
+	const genuinePrioAsk = document.createElement('div');
+	genuinePrioAsk.className = '_markdown_prio_ask';
+	genuinePrioAsk.innerHTML = '<p>请选择优先修复哪一项？</p><ul><li>[P0] 错位片窗</li><li>[P1] 文案顺序</li></ul>';
+
+	document.body.append(report, prioOnly, dupNums, nestedAlpha, explanatory, genuinePrioAsk);
+	scanAndEnhanceDecisions();
+
+	assert.equal(report.querySelectorAll('.agy-asklist, .agy-asklist-bar').length, 0, 'bug report list with [P0]/[P1]/[P2] must not become an ask-list');
+	assert.equal(prioOnly.querySelectorAll('.agy-asklist, .agy-asklist-bar').length, 0, 'priority-tagged list without question prompt must not become an ask-list');
+	assert.equal(dupNums.querySelectorAll('.agy-asklist, .agy-asklist-bar').length, 0, 'duplicate option keys must not become an ask-list');
+	assert.equal(nestedAlpha.querySelectorAll('.agy-asklist, .agy-asklist-bar').length, 0, 'non-numeric nested outline without question prompt must not become an ask-list');
+	assert.equal(explanatory.querySelectorAll('.agy-asklist, .agy-asklist-bar').length, 0, 'explanatory lead-in must block ask-list enhancement');
+	assert.equal(genuinePrioAsk.querySelectorAll('li.agy-asklist-item').length, 2, 'explicit question prompt with unique priority options still enhances');
+});
+
+test('already-answered QuestionCardBody hides redundant submit/insert buttons while preserving recorded answer', () => {
+	const createElement = (React as { createElement: (t: unknown, p?: unknown, ...c: unknown[]) => unknown }).createElement;
+	const answeredHtml = renderToStaticMarkup(createElement(QuestionCardBody, {
+		model: {
+			kind: 'question',
+			title: 'Env',
+			questions: [{ question: 'Pick env', options: ['UAT', 'Prod'], is_multi_select: false }],
+			output: 'A1: Prod',
+		},
+		cardKey: 'call:q-answered-hide-btns',
+	}));
+	assert.match(answeredHtml, /agy-tv-q-opt selected/);
+	assert.ok(answeredHtml.includes('A1: Prod'));
+	assert.equal(answeredHtml.includes('agy-tv-q-submit-btn'), false, 'answered card must not render submit button');
+	assert.equal(answeredHtml.includes('agy-tv-q-insert-btn'), false, 'answered card must not render insert button');
 });
