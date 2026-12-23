@@ -143,7 +143,7 @@ export function resolveActiveCredentialKind(
 ): ActiveCredentialKind {
   const cfg = deps.getConfig()
   const now = Date.now()
-  const lq = cfg.lowQuotaCooldown !== false
+  const lq = cfg.lowQuotaCooldown === true
   const keyView = deps.geminiKeys?.getPublicView()
   const hasEnabledKey = deps.geminiKeys ? deps.geminiKeys.hasEnabledKey() : hasGeminiApiKey()
   const hasReadyKey = keyView
@@ -283,10 +283,10 @@ export function resolveUnifiedCatalogSnapshot(
     !cfg.poolWideCatalog &&
     cfg.authMode === 'pool_fallback' &&
     cfg.poolSelectionPolicy === 'manual_order' &&
-    !isOAuthReadyForGoogle(activeAcc, Date.now(), cfg.lowQuotaCooldown !== false)
+    !isOAuthReadyForGoogle(activeAcc, Date.now(), cfg.lowQuotaCooldown === true)
   ) {
     const now = Date.now()
-    const lq = cfg.lowQuotaCooldown !== false
+    const lq = cfg.lowQuotaCooldown === true
     const byId = new Map(enabledAccounts.map((a) => [a.id, a]))
     const order = resolveUnifiedCredentialOrder(
       enabledAccounts.map((a) => a.id),

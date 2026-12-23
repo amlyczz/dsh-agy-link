@@ -121,7 +121,7 @@ function renderFamilyBar(params: {
 	handlers: AccountsPanelHandlers
 	lowQuotaCooldown?: boolean
 }): unknown {
-	const { t, label, familyKey, acc, isSyncing, now, authRequired, activeIds, pinnedIds, loadingAction, unactivated, handlers, lowQuotaCooldown = true } = params
+	const { t, label, familyKey, acc, isSyncing, now, authRequired, activeIds, pinnedIds, loadingAction, unactivated, handlers, lowQuotaCooldown = false } = params
 	const cooling = isFamilyCooling(acc, familyKey, now, lowQuotaCooldown)
 	const isFamActive = Boolean(acc.enabled && !authRequired && !cooling && activeIds[familyKey] === acc.id)
 	const isFamPinned = Boolean(isFamActive && pinnedIds[familyKey] === acc.id)
@@ -154,7 +154,7 @@ function renderOAuthAccountCard(params: {
 }): unknown {
 	const { props, acc, accIndex, unifiedIndex, unifiedTotal, inactiveInStrategy, activeIds, pinnedIds, now } = params;
 	const {
-		t, pool, accounts, accountModels, loadingAction, quotaRefreshing = [], warmupState, lowQuotaCooldown = props.lowQuotaCooldown !== false,
+		t, pool, accounts, accountModels, loadingAction, quotaRefreshing = [], warmupState, lowQuotaCooldown = props.lowQuotaCooldown === true,
 		proxyInputs, setProxyInputs, editingProxyId, setEditingProxyId, aliasInputs, setAliasInputs,
 		editingAliasId, setEditingAliasId, expandedModels, toggleExpand, handlers,
 	} = props;
@@ -216,7 +216,7 @@ function renderOAuthAccountCard(params: {
 			},
 				uiIcon(isExpanded ? 'chevronUp' : 'chevronDown', 10),
 				h('span', null, t((hasClaude || hasOpenAi) ? (isExpanded ? 'account.collapseOthers' : 'account.expandOthers') : (isExpanded ? 'account.collapseModels' : 'account.expandModels'))),
-				...renderCollapsedHints({ t, acc, hasClaude, hasOpenAi, isExpanded, now, lowQuotaCooldown: props.lowQuotaCooldown !== false }),
+				...renderCollapsedHints({ t, acc, hasClaude, hasOpenAi, isExpanded, now, lowQuotaCooldown: props.lowQuotaCooldown === true }),
 			) : null,
 			canExpand && isExpanded ? h('div', { key: 'expanded-details' },
 				hasClaude ? renderQuotaBar('Claude', 'anthropic') : null,
@@ -263,7 +263,7 @@ export function AccountsPanel(props: AccountsPanelProps): unknown {
 		delete pinnedIds.google;
 		delete activeIds.google;
 	}
-	const hasReadyOAuth = accounts.some((a) => a.enabled && accountAuthState(a) === 'healthy' && !isFamilyCooling(a, 'google', now, props.lowQuotaCooldown !== false));
+	const hasReadyOAuth = accounts.some((a) => a.enabled && accountAuthState(a) === 'healthy' && !isFamilyCooling(a, 'google', now, props.lowQuotaCooldown === true));
 	const unifiedTotal = unified.length;
 	const isOAuthInactive = authMode === 'gemini_api_key';
 	const isKeyInactive = authMode === undefined || authMode === 'google_pool';

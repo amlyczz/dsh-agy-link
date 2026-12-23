@@ -21,6 +21,8 @@ import { freshlyExhaustedFamilies } from '../../src/domain/accounts/quota-exhaus
 import { explainIneligibility, isAccountEligible } from '../../src/domain/accounts/selection.ts'
 import { validateConfigValue } from '../../src/transport/http/routes/config.ts'
 import { renderRoutingScheduleRows } from '../../src/client/sections/RoutingPolicyRows.ts'
+import { resolveConsoleHealth } from '../../src/client/health.ts'
+import { buildSessionView } from '../../src/common/session-view.ts'
 import { en } from '../../src/client/locales/en.ts'
 import { zh } from '../../src/client/locales/zh.ts'
 import { ptBR } from '../../src/client/locales/ptBR.ts'
@@ -47,10 +49,10 @@ function lowQuotaAccount(now: number, overrides: Partial<ManagedAccount> = {}): 
   }
 }
 
-test('lowQuotaCooldown defaults to true and honors isolated config & env overrides', () => {
-  assert.equal(defaultConfig().lowQuotaCooldown, true)
-  assert.equal(resolveConfig({}, {}, {}).lowQuotaCooldown, true)
-  assert.equal(resolveConfig({ lowQuotaCooldown: false }, {}, {}).lowQuotaCooldown, false)
+test('lowQuotaCooldown defaults to false and honors isolated config & env overrides', () => {
+  assert.equal(defaultConfig().lowQuotaCooldown, false)
+  assert.equal(resolveConfig({}, {}, {}).lowQuotaCooldown, false)
+  assert.equal(resolveConfig({ lowQuotaCooldown: true }, {}, {}).lowQuotaCooldown, true)
   assert.equal(resolveConfig({ lowQuotaCooldown: true }, { DSH_AGY_LOW_QUOTA_COOLDOWN: '0' }, {}).lowQuotaCooldown, false)
   assert.equal(resolveConfig({ lowQuotaCooldown: false }, { DSH_AGY_LOW_QUOTA_COOLDOWN: '1' }, {}).lowQuotaCooldown, true)
 })
@@ -150,4 +152,26 @@ test('lowQuotaCooldown validates as boolean and UI copy exists in all locales', 
   })))
   assert.ok(html.includes(zh['config.lowQuotaCooldown']))
   assert.ok(html.includes(zh['config.lowQuotaCooldownDesc']))
+})
+
+test('omitted lowQuotaCooldown defaults to false in session view and console health', () => {
+  const now = Date.now()
+  const acc = lowQuotaAccount(now)
+  const poolData = {
+    version: 1 as const,
+    mode: 'sequential' as const,
+    defaultCooldownMs: 900_000,
+    maxCooldownMs: 3_600_000,
+    accounts: [acc],
+    activeAccountIds: { google: acc.id },
+    primaryAccountId: acc.id,
+  }
+  const viewDefault = buildSessionView({ poolData, accounts: [acc], model: 'gemini-helium', stickyAccountId: acc.id, now })
+  assert.equal(viewDefault.cooling, false)
+  const viewOptIn = buildSessionView({ poolData, accounts: [acc], model: 'gemini-helium', stickyAccountId: acc.id, now, lowQuotaCooldown: true })
+  assert.equal(viewOptIn.cooling, true)
+  const healthDefault = resolveConsoleHealth({ authMode: 'google_pool', pool: poolData }, now)
+  assert.equal(healthDefault.state, 'ready')
+  const healthOptIn = resolveConsoleHealth({ authMode: 'google_pool', pool: poolData, lowQuotaCooldown: true }, now)
+  assert.equal(healthOptIn.state, 'warn')
 })

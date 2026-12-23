@@ -256,7 +256,7 @@ All five are opt-out (only an explicit `false` hides anything), settable from **
 | Key | Environment | Default | Description |
 | --- | --- | --- | --- |
 | `useG1Credits` | `DSH_AGY_USE_G1_CREDITS` | `false` | Allow falling back to Antigravity AI Credits when quota buckets are depleted |
-| `lowQuotaCooldown` | `DSH_AGY_LOW_QUOTA_COOLDOWN` | `true` | Proactively rotate accounts at 5h quota ≤ 10% or weekly quota ≤ 5%. Turn off to keep using low-quota accounts until an actual 429; real family/model 429 cooldowns remain active. Applies independently to the host pool and `dsh-agy-image` CLI. |
+| `lowQuotaCooldown` | `DSH_AGY_LOW_QUOTA_COOLDOWN` | `false` | Proactively rotate accounts at 5h quota ≤ 10% or weekly quota ≤ 5%. Off by default so accounts keep serving until an actual 429; real family/model 429 cooldowns remain active. Applies independently to the host pool and `dsh-agy-image` CLI. |
 | `authMode` | `DSH_AGY_AUTH_MODE` | `google_pool` | Primary authentication mode: Google Account Pool (`google_pool`), Pool + AI Credits / Gemini Key Waterfall (`pool_fallback`), or isolated Gemini API Key Pool (`gemini_api_key`) |
 | `poolFallbackOrder` | `DSH_AGY_POOL_FALLBACK_ORDER` | `credits_then_key` | Fallback tier order inside `pool_fallback` mode: AI Credits first (`credits_then_key`) or Gemini API Key first (`key_then_credits`) |
 | `poolSelectionPolicy` | `DSH_AGY_POOL_SELECTION_POLICY` | `expiry_first` | Pool candidate ordering strategy: nearest reset expiry first (`expiry_first`) or explicit list priority order (`manual_order`) |

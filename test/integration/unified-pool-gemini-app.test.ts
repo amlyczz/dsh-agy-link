@@ -430,7 +430,7 @@ describe('Unified pool across OAuth, AI Credits, Gemini Key, and Gemini App', ()
   })
 
   it('keeps DSH provider registration singular and flips catalog cleanly on OAuth cooldown failover', () => {
-    const now = 2_000_000
+    const now = Date.now()
     const registered = new Map<string, { name: string }>()
     const fakeCtx = {
       llm: {

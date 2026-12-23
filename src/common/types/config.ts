@@ -454,7 +454,7 @@ export interface PluginConfig {
   useG1Credits: boolean
   /**
    * Proactively cool down / bench a model family when cached 5h quota <= 10%
-   * or weekly quota <= 5% (default: true). Disable to keep using the account
+   * or weekly quota <= 5% (default: false). When off, accounts keep serving
    * until an actual upstream 429 occurs.
    */
   lowQuotaCooldown: boolean

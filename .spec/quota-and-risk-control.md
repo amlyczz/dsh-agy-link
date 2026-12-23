@@ -72,7 +72,7 @@ Google Cloud Code / Antigravity 风控网关会联合校验 TLS 指纹（Go `cry
 - **规则**：`ingestModelCatalog` 在「该族没有摘要行」时，若读数按上述判据是周窗口，就只写 `weeklyFraction`/`weeklyResetTime`，5 小时槽位保持「未知」；有真 5 小时读数（<6h）才写 5 小时行。摘要权威时行为不变（按 `sameQuotaWindow` 匹配）。
 - **已落盘的错行必须能自愈**：`undoWeeklyInFiveHourSlot()` 把「5 小时行里装着周窗口、且周行缺失或与该窗口同一时刻」的行搬回周行。否则 `mergeFallbackFamilyQuota` 会用它当「last-known-good」把错误和旧时间戳一起永久冻住（面板上的「数据停留在 …」正是这么来的）。
 - **同一窗口的配额分数只降不升（issue #327）**：`agy /usage` 在后台刷新被 print 模式退出取消时可能返回缓存旧值，解析层却会重新盖上 `updatedAt`。CLI 配额持久化前必须经 `keepDrainedWindows()`：reset 边界不变时保留较低的 5h `remainingFraction` 与周 `weeklyFraction`；新 reset 边界、更低传入值或无旧行正常接受。窗口内真实恢复/升级与既有周窗口规则一样等到下次 reset 才体现。
-- **低额度主动让路可配置**：`cfg.lowQuotaCooldown` 默认为 `true`；关闭时 5h ≤10%、周 ≤5% 及匹配模型的低额度桶不触发预冷却/主动切号，真实族级或模型级 429 冷却仍照常阻止请求。池策略由各自 `AccountPoolManager` 持有，并显式传递给纯选号、倒计时、刷新切号、图片 CLI、预热及 UI 路径；不得通过模块全局状态传递。
+- **低额度主动让路可配置**：`cfg.lowQuotaCooldown` 默认为 `false`（持续使用至真实 429 再切号）；开启时 5h ≤10%、周 ≤5% 及匹配模型的低额度桶会触发预冷却/主动切号，真实族级或模型级 429 冷却在任何取值下仍照常阻止请求。池策略由各自 `AccountPoolManager` 持有，并显式传递给纯选号、倒计时、刷新切号、图片 CLI、预热及 UI 路径；不得通过模块全局状态传递。
 - **套餐徽章必须与卡片一致**：`isStalePlanTier('pro', ev, quotaUnavailable)` —— 账号处于 `no_summary_access` 且**没有任何 5h 证据**时，持久化的 `pro` 与证据矛盾，按 Free 呈现。有 5h 读数的付费账号不受瞬时拒绝影响（`has5h` 仍成立）。
 
 ### 订阅档位判别（Free / Plus / Pro Trial / Pro / Ultra / Enterprise）：权威来源为 `agy acp` `_meta.antigravity.tier`（2026-11-24 / 2026-11-29 / 2026-12-07）
@@ -117,7 +117,7 @@ Google Cloud Code PA 使用 Proto3 JSON 序列化：当配额耗尽（`remaining
 1. **Windows 凭据槽隔离全覆盖（`agy models`、`WarmupService` 与 `agy_ask`）**：
    - Windows 下 `agy.exe` 始终读取全局 `gemini:antigravity` 凭据槽。对隔离辅账号执行 `agy models`、`WarmupService` CLI 探针或 `agy_ask`（`runAgyOnce`）前**必须持有 `acquireCredentialSlot`**；若槽被长任务占用则跳过后台发现，**绝不允许在未切换凭据槽的情况下注入辅账号 `HTTPS_PROXY`**（否则会导致主账号同一 Token 在数秒内横跨多个代理 IP 出口，触发异地重放风控）。
 2. **配额节奏智能调度（Quota Pacing & Surplus Tie-Breaking）**：
-   - `lowQuotaCooldown`（默认 `true`；环境变量 `DSH_AGY_LOW_QUOTA_COOLDOWN`）决定是否根据 5h ≤10% / 周 ≤5% 的快照执行主动让路。开启时按阈值主动轮换；关闭时不因剩余量预先排除账号，直到上游实际返回 429。族级、模型级真实 429 冷却不受此开关影响。阈值判断、选号、配额刷新时主动切号、重置倒计时及 warmup/UI 展示均使用同一池实例的显式策略，不得使用模块全局可变开关。Argon 共享池完整继承 `google` 桶的 `nextQuotaResetAt`、`orderByExpiry` 与主动切号判断。
+   - `lowQuotaCooldown`（默认 `false`；环境变量 `DSH_AGY_LOW_QUOTA_COOLDOWN`）决定是否根据 5h ≤10% / 周 ≤5% 的快照执行主动让路。默认关闭，不因剩余量预先排除账号，直到上游实际返回 429；开启时按阈值主动轮换。族级、模型级真实 429 冷却不受此开关影响。阈值判断、选号、配额刷新时主动切号、重置倒计时及 warmup/UI 展示均使用同一池实例的显式策略，不得使用模块全局可变开关。Argon 共享池完整继承 `google` 桶的 `nextQuotaResetAt`、`orderByExpiry` 与主动切号判断。
    - `orderByExpiry()` 对处于 `QUOTA_WINDOW_MATCH_TOLERANCE_MS`（5 分钟）内的同周期重置时间视为同一批次，在同批次内优先选择**零异常计数（`authStrikes=0` 且无连续失败）且配额时间盈余比（`remainingFraction - timeRemainingFraction`）更高**的账号，避免被秒级重置时间戳抖动误导去消耗濒临见底的账号。
 2. **`TOS_VIOLATION` 终态识别与防级联传染熔断**：
    - 同时在 CLI 输出流（如 `[warning] This service has been disabled in this account for violation of Terms of Service`）与 HTTP 错误体中识别 `TOS_VIOLATION`（提取 `appeal_url`）和 `VALIDATION_REQUIRED`（提取 `validation_url`）。

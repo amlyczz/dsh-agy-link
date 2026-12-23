@@ -183,7 +183,7 @@ export function renderRoutingScheduleRows(p: RoutingScheduleRowsProps): unknown[
 				title: t('config.lowQuotaCooldown'),
 				desc: t('config.lowQuotaCooldownDesc'),
 				cfgKey: 'lowQuotaCooldown',
-				value: status.lowQuotaCooldown !== false,
+				value: status.lowQuotaCooldown === true,
 				loadingAction,
 				setCfg,
 			}),

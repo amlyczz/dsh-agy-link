@@ -207,7 +207,7 @@ export const en: AgyDictionary = {
   'config.warmupMaxProbes': 'Probes per run',
   'config.warmupMaxProbesDesc': 'Hard cap on CLI probes per warmup run (0 = unlimited); accounts past the cap are skipped this round and picked up next time',
   'config.lowQuotaCooldown': 'Low-quota proactive cooldown',
-  'config.lowQuotaCooldownDesc': 'On by default. Proactively cool down and rotate away when 5h quota <= 10% or weekly quota <= 5%. Turn off to keep using the account until a real 429 occurs',
+  'config.lowQuotaCooldownDesc': 'Off by default. Keep using the account until a real 429 occurs; turn on to proactively cool down and rotate away when 5h quota <= 10% or weekly quota <= 5%',
   'config.autoWarmup': '7-Day Quota Auto-Warmup',
   'config.autoWarmupDesc': 'Probe once when a quota window becomes activatable (per family: at most 1/week for the weekly window, ~every 4h in 5h mode; accounts are paced 30–120s apart)',
   'config.autoTranslate': 'Auto translate',

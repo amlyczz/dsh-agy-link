@@ -35,7 +35,7 @@ export function renderCollapsedHints(opts: {
 	now: number;
 	lowQuotaCooldown?: boolean;
 }): unknown[] {
-	const { t, acc, hasClaude, hasOpenAi, isExpanded, now, lowQuotaCooldown = true } = opts;
+	const { t, acc, hasClaude, hasOpenAi, isExpanded, now, lowQuotaCooldown = false } = opts;
 	if (isExpanded) return [];
 	const collapsed = (['anthropic', 'openai'] as const).filter((f) => (f === 'anthropic' ? hasClaude : hasOpenAi));
 	const cooling = collapsed.filter((f) => isFamilyCooling(acc, f, now, lowQuotaCooldown)).map((f) => FAMILY_DISPLAY_NAME[f]);

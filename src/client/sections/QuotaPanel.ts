@@ -346,7 +346,7 @@ export function renderFamilyQuotaBar(
 ): unknown {
 	const info = acc.quotas[familyKey];
 	const now = Date.now();
-	const cooling = isFamilyCooling(acc, familyKey, now, familyActions?.lowQuotaCooldown !== false);
+	const cooling = isFamilyCooling(acc, familyKey, now, familyActions?.lowQuotaCooldown === true);
 	const inLocalCooldown = isFamilyInCooldown(acc, familyKey, now);
 	const cooldownText = inLocalCooldown
 		? formatCooldownCountdown(t, familyKey, acc, now)

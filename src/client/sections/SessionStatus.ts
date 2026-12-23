@@ -76,7 +76,7 @@ export function resolveBadgeReadout(input: {
   now: number
   lowQuotaCooldown?: boolean
 }): BadgeReadout {
-  const { pool, accounts, view, sessionScoped, now, lowQuotaCooldown = true } = input
+  const { pool, accounts, view, sessionScoped, now, lowQuotaCooldown = false } = input
   if (view !== null) {
     const account = view.accountId === null ? undefined : accounts.find((a) => a.id === view.accountId)
     return {
@@ -194,7 +194,7 @@ function HeaderBadge({ hostId, sessionId, t }: { hostId: string; sessionId: stri
 	const realSubItems = subItems.filter(isRealSubagentItem);
 	const accounts = pool?.accounts ?? [];
 	const now = Date.now();
-	const readout = resolveBadgeReadout({ pool, accounts, view, sessionScoped: sessionId !== '', now, lowQuotaCooldown: status?.lowQuotaCooldown !== false });
+	const readout = resolveBadgeReadout({ pool, accounts, view, sessionScoped: sessionId !== '', now, lowQuotaCooldown: status?.lowQuotaCooldown === true });
 	const activeAcc = readout.account;
 	const activeAuthRequired = activeAcc ? isAccountCriticalAuth(activeAcc) : false;
 	const health = resolveConsoleHealth(status, now);

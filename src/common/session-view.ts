@@ -169,7 +169,7 @@ export function buildSessionView(input: {
     percent: reading.percent,
     window: reading.window,
     stale: reading.stale,
-    cooling: isFamilyCooling(acc, family, now, input.lowQuotaCooldown !== false),
+    cooling: isFamilyCooling(acc, family, now, input.lowQuotaCooldown === true),
     eligible: acc.enabled === true,
   }
 }

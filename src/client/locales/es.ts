@@ -207,7 +207,7 @@ export const es: AgyDictionary = {
   'config.warmupMaxProbes': 'Sondas por ejecución',
   'config.warmupMaxProbesDesc': 'Límite de sondas CLI por ejecución (0 = sin límite); las cuentas que sobran se omiten esta ronda',
   'config.lowQuotaCooldown': 'Enfriamiento proactivo por cuota baja',
-  'config.lowQuotaCooldownDesc': 'Activado por defecto. Pone la cuenta en enfriamiento y rota cuando la cuota de 5h <= 10% o semanal <= 5%. Desactívalo para seguir usándola hasta recibir un 429 real',
+  'config.lowQuotaCooldownDesc': 'Desactivado por defecto. Sigue usando la cuenta hasta recibir un 429 real; actívalo para enfriarla y rotar cuando la cuota de 5h <= 10% o semanal <= 5%',
   'config.autoWarmup': 'Precalentamiento automático de 7 días',
   'config.autoWarmupDesc': 'Sondea una vez cuando una ventana de cuota se vuelve activable (por familia: máx. 1/semana en la ventana semanal, ~cada 4h en modo 5h; las cuentas van separadas 30–120s)',
   'config.autoTranslate': 'Traducción automática',

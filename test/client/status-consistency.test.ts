@@ -62,6 +62,7 @@ test('per-family cooling isolates card dot color, renders unified cooldown actio
     pool: { mode: 'sequential', accounts: [benchedAcc], primaryAccountId: 'acc_other' } as never,
     accounts: [benchedAcc] as never,
     loadingAction: null,
+    lowQuotaCooldown: true,
     proxyInputs: {},
     setProxyInputs: () => {},
     editingProxyId: null,
@@ -103,6 +104,7 @@ test('per-family cooling isolates card dot color, renders unified cooldown actio
     pool: { mode: 'sequential', accounts: [fullyCoolingAcc], primaryAccountId: 'acc_other' } as never,
     accounts: [fullyCoolingAcc] as never,
     loadingAction: null,
+    lowQuotaCooldown: true,
     proxyInputs: {},
     setProxyInputs: () => {},
     editingProxyId: null,
@@ -123,6 +125,7 @@ test('per-family cooling isolates card dot color, renders unified cooldown actio
   const barTree = JSON.stringify(renderFamilyQuotaBar(t, 'Gemini', 'google', benchedAcc as never, false, {
     isActive: false,
     canSetActive: true,
+    lowQuotaCooldown: true,
     onSetActive: () => {},
     onClearCooldown: () => {},
   }))
@@ -142,6 +145,7 @@ test('per-family cooling isolates card dot color, renders unified cooldown actio
     pool: { mode: 'sequential', accounts: [clearedAcc], primaryAccountId: 'acc_other' } as never,
     accounts: [clearedAcc] as never,
     loadingAction: null,
+    lowQuotaCooldown: true,
     proxyInputs: {},
     setProxyInputs: () => {},
     editingProxyId: null,
@@ -171,6 +175,7 @@ test('SessionStatus turns amber when google/all accounts are cooling, and stays 
     agyModalStore.setOpen(false)
     const now = Date.now()
     publishStatusSnapshot({
+      lowQuotaCooldown: true,
       pool: {
         mode: 'sequential',
         primaryAccountId: 'acc_1',
@@ -196,6 +201,7 @@ test('SessionStatus turns amber when google/all accounts are cooling, and stays 
     assert.ok(html.includes('#f59e0b'), 'header badge dot must turn amber when pool is quota-benched')
 
     publishStatusSnapshot({
+      lowQuotaCooldown: true,
       pool: {
         mode: 'sequential',
         primaryAccountId: 'acc_1',

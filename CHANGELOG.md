@@ -1,5 +1,15 @@
 # Changelog
 
+## 0.6.195 (2026-12-23)
+
+### English
+
+- **Fix(accounts): default `lowQuotaCooldown` to `false` so accounts rotate on real 429s instead of proactively cooling at 5h ≤ 10% or weekly ≤ 5%.** Updated `defaultConfig().lowQuotaCooldown` to `false`, aligned client UI, `buildSessionView()`, `resolveConsoleHealth()`, and `model-resolution.ts` fallbacks from `!== false` to `=== true` so omitted status fields never flash cooling/amber badges, and synced all 4 locales, `docs/CONFIGURATION.md`, and `.spec/` documentation. Family- and model-level real 429 cooldowns remain active; users who prefer early rotation can still opt in via Settings or `DSH_AGY_LOW_QUOTA_COOLDOWN=1`.
+
+### 中文
+
+- **修复(accounts)：`lowQuotaCooldown`（低额度自动预冷却）默认改为关闭（`false`），持续使用至上游返回真实 429 再切号。** 默认不再在 5 小时额度 ≤ 10% 或周额度 ≤ 5% 时提前冷却；同步将前端 UI、`buildSessionView()`、`resolveConsoleHealth()` 与 `model-resolution.ts` 的缺省语义从 `!== false` 统一为 `=== true`（避免字段缺省时闪现「冷却中」或琥珀色状态），并更新四语言文案、`docs/CONFIGURATION.md` 与 `.spec/` 规格文档。真实族级 / 模型级 429 冷却不受影响，需要提前轮换的用户仍可在设置中开启或设置 `DSH_AGY_LOW_QUOTA_COOLDOWN=1`。
+
 ## 0.6.194 (2026-12-22)
 
 ### English
