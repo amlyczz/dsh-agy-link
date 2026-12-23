@@ -1,6 +1,6 @@
 # Changelog
 
-## Unreleased
+## 0.6.196 (2026-12-23)
 
 ### English
 
