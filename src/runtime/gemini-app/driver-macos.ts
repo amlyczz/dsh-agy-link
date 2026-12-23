@@ -264,6 +264,7 @@ export class MacOsGeminiDriver implements GeminiDesktopDriver {
       promptText: handoffInstruction,
       ...(norm.workdir ? { projectDir: norm.workdir } : {}),
       startNewChat: true,
+      preferTaskMode: true,
     })
     const res = await this.runCommand('osascript', ['-l', 'JavaScript', '-e', script], req.signal)
     if (res.exitCode !== 0) {

@@ -1,5 +1,15 @@
 # Changelog
 
+## Unreleased
+
+### English
+
+- **Fix(gemini-app): switch the macOS Gemini.app window to Task mode before dispatching the handoff prompt.** A fresh macOS chat opens in Chat mode, where the model never reads `.gemini-handoff/prompt-<jobId>.md` or writes `progress-<jobId>.jsonl`; `watchHandoffJob` then idled for `taskIdleTimeoutMs` (default 300000 ms) and failed the turn with `handoff job … timed out after 300000ms of inactivity`. `buildMacOsDispatchJxa` now presses the composer's `Task`/`任务` mode control (matching Windows' `preferTaskMode`), verifies the composer switched via the control state or placeholder, and raises a clear `UI_SELECTOR_DRIFT` error if the window stays in Chat mode. Added regression tests; opt out with `preferTaskMode: false`.
+
+### 中文
+
+- **修复(gemini-app)：macOS 派发前先切换到 Gemini.app 的任务（Task）模式。** macOS 新对话默认处于 Chat 模式，模型不会读取 `.gemini-handoff/prompt-<jobId>.md`，也不会写 `progress-<jobId>.jsonl`，导致 `watchHandoffJob` 空等 `taskIdleTimeoutMs`（默认 300000 ms）后以 `handoff job … timed out after 300000ms of inactivity` 失败。`buildMacOsDispatchJxa` 现在会点击输入框的「Task / 任务」模式控件（与 Windows 的 `preferTaskMode` 对齐），通过控件状态或占位文案确认已切到任务模式；若仍停留在 Chat 模式则抛出明确的 `UI_SELECTOR_DRIFT` 错误。已补充回归测试；可用 `preferTaskMode: false` 关闭。
+
 ## 0.6.195 (2026-12-23)
 
 ### English

@@ -111,3 +111,23 @@ test('Windows uses isolated Win32 desktop engine and macOS gates folder dialogs 
   assert.ok(dialogMac.includes('if (true && targetProject)'))
   assert.ok(dialogMac.includes('prevFront'), 'restores previously frontmost app on macOS')
 })
+
+test('macOS dispatch selects Gemini.app Task mode before submitting the handoff prompt', () => {
+  const taskMac = buildMacOsDispatchJxa({
+    processName: 'Gemini',
+    promptText: 'hi',
+    projectDir: '/Users/alice/dsh-agy-link',
+  })
+  assert.ok(taskMac.includes('ta = ensureTaskMode(right, ta);'), 'switches the fresh chat from Chat to Task mode by default')
+  assert.ok(taskMac.includes('AXRadioButton') && taskMac.includes('/^(Task|任务)$/'), 'matches the localized Task mode control')
+  assert.ok(taskMac.includes('placeholderValue'), 'reads the composer placeholder to verify the active mode')
+  assert.ok(taskMac.includes('stayed in Chat mode'), 'fails fast instead of silently waiting for the idle timeout')
+  assert.doesNotThrow(() => new Function(taskMac), 'generated JXA stays syntactically valid')
+
+  const optOutMac = buildMacOsDispatchJxa({
+    processName: 'Gemini',
+    promptText: 'hi',
+    preferTaskMode: false,
+  })
+  assert.ok(!optOutMac.includes('ensureTaskMode'), 'preferTaskMode: false keeps the previous Chat-mode dispatch')
+})
