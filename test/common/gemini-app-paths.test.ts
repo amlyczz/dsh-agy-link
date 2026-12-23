@@ -8,7 +8,7 @@ import {
   workspaceFolderName,
 } from '../../src/common/gemini-app-paths.ts'
 import { buildHandoffJobSpec } from '../../src/domain/gemini-app/handoff-contract.ts'
-import { buildMacOsDispatchJxa } from '../../src/runtime/gemini-app/macos-account-probe.ts'
+import { buildMacOsApprovePendingJxa, buildMacOsDispatchJxa } from '../../src/runtime/gemini-app/macos-account-probe.ts'
 import { buildWindowsDispatchPs } from '../../src/runtime/gemini-app/windows-account-probe.ts'
 
 test('GEMINI_APP_MODEL_LINEUP leads with Helium, supports dynamic per-account filtering, and keeps legacy Hydrogen resolvable', () => {
@@ -110,4 +110,35 @@ test('Windows uses isolated Win32 desktop engine and macOS gates folder dialogs 
   })
   assert.ok(dialogMac.includes('if (true && targetProject)'))
   assert.ok(dialogMac.includes('prevFront'), 'restores previously frontmost app on macOS')
+})
+
+test('macOS dispatch selects Gemini.app Task mode before submitting the handoff prompt', () => {
+  const taskMac = buildMacOsDispatchJxa({
+    processName: 'Gemini',
+    promptText: 'hi',
+    projectDir: '/Users/alice/dsh-agy-link',
+  })
+  assert.ok(taskMac.includes('ta = ensureTaskMode(right, ta);'), 'switches the fresh chat from Chat to Task mode by default')
+  assert.ok(taskMac.includes('chat-input-mode-assign'), 'selects the unlabeled Task toggle by its stable AXIdentifier')
+  assert.ok(taskMac.includes('AXSelected'), 'verifies the toggle reports the selected state after AXPress')
+  assert.ok(!taskMac.includes('placeholderValue'), 'does not rely on placeholder text (AXPlaceholderValue is absent on the composer)')
+  assert.ok(taskMac.includes('Task mode control not found'), 'fails fast instead of silently sending in Chat mode')
+  assert.ok(taskMac.includes('stayed in Chat mode'), 'fails fast instead of silently waiting for the idle timeout')
+  assert.doesNotThrow(() => new Function(taskMac), 'generated JXA stays syntactically valid')
+
+  const optOutMac = buildMacOsDispatchJxa({
+    processName: 'Gemini',
+    promptText: 'hi',
+    preferTaskMode: false,
+  })
+  assert.ok(!optOutMac.includes('ensureTaskMode'), 'preferTaskMode: false keeps the previous Chat-mode dispatch')
+})
+
+test('macOS pending-permission approval targets the localized tab_stop allow button', () => {
+  const approveMac = buildMacOsApprovePendingJxa('Gemini')
+  assert.ok(approveMac.includes('tab_stop_'), 'matches the permission card button AXIdentifier prefix')
+  assert.ok(approveMac.includes('允许') && approveMac.includes('Allow'), 'covers Chinese and English localized buttons')
+  assert.ok(approveMac.includes('AXPress'), 'presses the confirm button')
+  assert.ok(approveMac.includes('pressed:'), 'reports whether a button was pressed')
+  assert.doesNotThrow(() => new Function(approveMac), 'generated approval JXA stays syntactically valid')
 })

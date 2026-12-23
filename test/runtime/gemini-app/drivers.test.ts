@@ -134,6 +134,7 @@ describe('MacOsGeminiDriver', () => {
     assert.equal(dispatchCall.cmd, 'osascript')
     assert.ok(dispatchCall.args.some((a) => a.includes(spec.promptFile)))
     assert.ok(dispatchCall.args.some((a) => a.includes(spec.resultFile)))
+    assert.ok(dispatchCall.args.some((a) => a.includes('ta = ensureTaskMode(right, ta);')), 'enters Task mode before typing the handoff prompt')
   })
 })
 

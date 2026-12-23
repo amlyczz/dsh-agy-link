@@ -21,6 +21,7 @@ import type {
   GeminiDesktopDriver,
 } from './driver.ts'
 import {
+  buildMacOsApprovePendingJxa,
   buildMacOsCancelJxa,
   buildMacOsDispatchJxa,
   buildMacOsProbeJxa,
@@ -264,6 +265,7 @@ export class MacOsGeminiDriver implements GeminiDesktopDriver {
       promptText: handoffInstruction,
       ...(norm.workdir ? { projectDir: norm.workdir } : {}),
       startNewChat: true,
+      preferTaskMode: true,
     })
     const res = await this.runCommand('osascript', ['-l', 'JavaScript', '-e', script], req.signal)
     if (res.exitCode !== 0) {
@@ -283,6 +285,26 @@ export class MacOsGeminiDriver implements GeminiDesktopDriver {
     if (this.platform !== 'darwin') return false
     const res = await this.runCommand('open', ['-a', this.appPath])
     return res.exitCode === 0 && jobId.length > 0
+  }
+
+  async approvePendingPrompt(signal?: AbortSignal): Promise<string | null> {
+    if (this.platform !== 'darwin' || signal?.aborted) return null
+    try {
+      const res = await this.runCommand(
+        'osascript',
+        ['-l', 'JavaScript', '-e', buildMacOsApprovePendingJxa(this.processName)],
+        signal,
+      )
+      if (res.exitCode !== 0) return null
+      const raw = res.stdout.trim()
+      if (!raw.startsWith('{')) return null
+      const parsed = JSON.parse(raw) as { pressed?: unknown; label?: unknown }
+      if (parsed.pressed !== true) return null
+      const label = typeof parsed.label === 'string' && parsed.label ? parsed.label : 'Allow'
+      return label.replace(/^tab_stop_/, '')
+    } catch {
+      return null
+    }
   }
 
   async cancelTask(jobId: string, _account?: GeminiAppAccount): Promise<void> {

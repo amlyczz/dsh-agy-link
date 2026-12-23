@@ -144,6 +144,74 @@ function buttonByHelp(buttons, re) {
   return null;
 }
 `
+// Gemini.app starts every new chat in Chat mode. Task mode is what reads the
+// handoff files, so dispatch must press the composer's Task toggle first
+// (Windows does the same in windows-desktop-ps.ts preferTaskMode). The toggle
+// has no AX title/help, only AXIdentifier chat-input-mode-assign / -ask (and
+// AXSelected for the active side), so select by AXIdentifier rather than label.
+const TASK_MODE_JXA_HELPERS = `
+function axAttr(el, name) {
+  try {
+    const v = el.attributes.byName(name).value();
+    return v === undefined || v === null ? "" : String(v);
+  } catch (e) { return ""; }
+}
+function axIdent(el) {
+  let v = "";
+  try { v = String(el.identifier() || ""); } catch (e) {}
+  if (!v) v = axAttr(el, "AXIdentifier");
+  return v;
+}
+function isTaskModeControl(el) {
+  let role = "";
+  try { role = String(el.role() || ""); } catch (e) { return false; }
+  return role === "AXButton" && axIdent(el) === "chat-input-mode-assign";
+}
+function isTaskModeSelected(el) {
+  const v = axAttr(el, "AXSelected");
+  return v === "1" || v.toLowerCase() === "true";
+}
+function findTaskModeControl(root) {
+  const queue = [root];
+  let visited = 0;
+  while (queue.length > 0 && visited < 800) {
+    const el = queue.shift();
+    visited++;
+    if (isTaskModeControl(el)) return el;
+    let kids = null;
+    try { kids = el.uiElements(); } catch (e) { kids = null; }
+    if (!kids || kids.length === 0 || kids.length > 80) continue;
+    for (let i = 0; i < kids.length; i++) queue.push(kids[i]);
+  }
+  return null;
+}
+function ensureTaskMode(right, ta) {
+  let ctrl = null;
+  for (let i = 0; i < 12 && ctrl === null; i++) {
+    ctrl = findTaskModeControl(right);
+    if (ctrl === null) delay(0.25);
+  }
+  if (ctrl === null) throw new Error("UI_SELECTOR_DRIFT: Gemini.app Task mode control not found");
+  if (isTaskModeSelected(ctrl)) return ta;
+  try {
+    ctrl.actions.byName("AXPress").perform();
+  } catch (e) {
+    throw new Error("UI_SELECTOR_DRIFT: Gemini.app Task mode control could not be pressed");
+  }
+  for (let i = 0; i < 15; i++) {
+    delay(0.25);
+    let liveRight = right;
+    try { liveRight = rightPane(proc.windows()[0]); } catch (e) {}
+    const nowCtrl = findTaskModeControl(liveRight);
+    if (nowCtrl !== null && isTaskModeSelected(nowCtrl)) {
+      let fresh = null;
+      try { fresh = composerOf(liveRight); } catch (e) { fresh = null; }
+      return fresh || ta;
+    }
+  }
+  throw new Error("UI_SELECTOR_DRIFT: Gemini.app stayed in Chat mode after selecting Task mode");
+}
+`
 /** Build JXA script that probes live Gemini.app window, composer, model, and folder without walking message history. */
 export function buildMacOsProbeJxa(processName: string): string {
   const procLiteral = JSON.stringify(processName)
@@ -204,16 +272,19 @@ export function buildMacOsDispatchJxa(opts: {
   readonly projectDir?: string
   readonly allowFolderDialog?: boolean
   readonly startNewChat?: boolean
+  readonly preferTaskMode?: boolean
 }): string {
   const procLiteral = JSON.stringify(opts.processName)
   const promptLiteral = JSON.stringify(opts.promptText)
   const projectLiteral = JSON.stringify(opts.projectDir ?? '')
   const allowDialog = opts.allowFolderDialog === true
   const newChat = opts.startNewChat !== false
+  const preferTaskMode = opts.preferTaskMode !== false
   return `
 const se = Application("System Events");
 const proc = se.processes.byName(${procLiteral});
 ${AX_HELPERS}
+${preferTaskMode ? TASK_MODE_JXA_HELPERS : ''}
 function tryConnectFolder(rightPaneEl, projectDir) {
   if (!projectDir) return false;
   let prevFront = "";
@@ -278,6 +349,7 @@ for (let attempt = 0; attempt < 20 && ta === null; attempt++) {
   if (ta === null) delay(0.15);
 }
 if (ta === null) throw new Error("UI_SELECTOR_DRIFT: Gemini.app composer text area not found");
+${preferTaskMode ? 'ta = ensureTaskMode(right, ta);' : ''}
 ta.value = ${promptLiteral};
 delay(0.25);
 let sent = false;
@@ -292,6 +364,54 @@ for (let attempt = 0; attempt < 20 && !sent; attempt++) {
 }
 if (!sent) throw new Error("UI_SELECTOR_DRIFT: Gemini.app send button not found");
 JSON.stringify({ ok: true });
+`.trim()
+}
+
+/**
+ * Build JXA script that presses a pending in-app permission card's confirm button
+ * (e.g. "Allow Gemini to view and control … folder" in Task mode). The card's
+ * buttons only carry AXIdentifier tab_stop_允许 / tab_stop_Allow (localized), not
+ * AX title/help, so match on the identifier and report the pressed label.
+ */
+export function buildMacOsApprovePendingJxa(processName: string): string {
+  const procLiteral = JSON.stringify(processName)
+  return `
+const se = Application("System Events");
+const proc = se.processes.byName(${procLiteral});
+${AX_HELPERS}
+if (!proc.exists()) {
+  JSON.stringify({ pressed: false });
+} else {
+  let label = "";
+  try {
+    const wins = proc.windows();
+    for (let wi = 0; wi < wins.length && !label; wi++) {
+      let right = null;
+      try { right = rightPane(wins[wi]); } catch (e) { right = null; }
+      if (right === null) continue;
+      const queue = [right];
+      let visited = 0;
+      while (queue.length > 0 && visited < 1500 && !label) {
+        const el = queue.shift();
+        visited++;
+        let role = "";
+        try { role = String(el.role() || ""); } catch (e) {}
+        if (role === "AXButton") {
+          let id = "";
+          try { id = String(el.attributes.byName("AXIdentifier").value() || ""); } catch (e) {}
+          if (/^tab_stop_(允许|Allow|Approve|Grant|同意|批准)/i.test(id)) {
+            try { el.actions.byName("AXPress").perform(); label = id; break; } catch (e) {}
+          }
+        }
+        let kids = null;
+        try { kids = el.uiElements(); } catch (e) { kids = null; }
+        if (!kids || kids.length === 0 || kids.length > 80) continue;
+        for (let k = 0; k < kids.length; k++) queue.push(kids[k]);
+      }
+    }
+  } catch (e) {}
+  JSON.stringify({ pressed: label !== "", label: label });
+}
 `.trim()
 }
 
