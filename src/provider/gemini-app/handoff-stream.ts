@@ -64,6 +64,72 @@ export function computeResultDelta(resultMarkdown: string, accumulatedText: stri
   return `\n\n${resultMarkdown}`
 }
 
+const APPROVAL_POLL_MS = 1_000
+
+/**
+ * Local macOS handoffs run in Task mode, where Gemini.app asks for folder access
+ * in an in-app permission card. Without approving that card the task stalls at
+ * "正在等待输入" and the watcher eventually fails on the idle timeout, so poll
+ * for a pending prompt and confirm it while the handoff watcher runs.
+ */
+async function* observeLocalHandoff(
+  spec: HandoffJobSpec,
+  driver: GeminiDesktopDriver,
+  signal: AbortSignal | undefined,
+  idleTimeoutMs: number,
+): AsyncIterable<HandoffStreamEvent> {
+  const approve = typeof driver.approvePendingPrompt === 'function'
+    ? driver.approvePendingPrompt.bind(driver)
+    : null
+  if (!approve) {
+    yield* watchHandoffJob(spec, {
+      ...(signal ? { signal } : {}),
+      pollIntervalMs: 100,
+      idleTimeoutMs,
+    })
+    return
+  }
+  const localAc = new AbortController()
+  const onParentAbort = (): void => localAc.abort()
+  if (signal?.aborted) localAc.abort()
+  signal?.addEventListener('abort', onParentAbort, { once: true })
+  try {
+    const localIter = watchHandoffJob(spec, {
+      signal: localAc.signal,
+      pollIntervalMs: 100,
+      idleTimeoutMs,
+    })[Symbol.asyncIterator]()
+    let pending = localIter.next()
+    while (true) {
+      if (localAc.signal.aborted) return
+      const timer = new Promise<'approval'>((resolve) => {
+        const handle = setTimeout(() => resolve('approval'), APPROVAL_POLL_MS)
+        handle.unref?.()
+      })
+      const race = await Promise.race([
+        pending.then((res) => ({ tag: 'local' as const, res })),
+        timer.then(() => ({ tag: 'approval' as const })),
+      ])
+      if (race.tag === 'local') {
+        if (race.res.done) return
+        yield race.res.value
+        pending = localIter.next()
+        continue
+      }
+      const label = await approve(localAc.signal).catch(() => null)
+      if (label) {
+        yield {
+          kind: 'progress',
+          progress: { ts: Date.now(), phase: 'running', message: `已自动允许：${label}` },
+        }
+      }
+    }
+  } finally {
+    localAc.abort()
+    signal?.removeEventListener('abort', onParentAbort)
+  }
+}
+
 export async function* observeTaskEvents(
   spec: HandoffJobSpec,
   driver: GeminiDesktopDriver,
@@ -72,11 +138,7 @@ export async function* observeTaskEvents(
   idleTimeoutMs: number,
 ): AsyncIterable<HandoffStreamEvent> {
   if (typeof driver.pollStatus !== 'function') {
-    yield* watchHandoffJob(spec, {
-      ...(signal ? { signal } : {}),
-      pollIntervalMs: 100,
-      idleTimeoutMs,
-    })
+    yield* observeLocalHandoff(spec, driver, signal, idleTimeoutMs)
     return
   }
 

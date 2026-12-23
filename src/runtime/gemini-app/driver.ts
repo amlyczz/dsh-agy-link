@@ -84,6 +84,8 @@ export interface GeminiDesktopDriver {
   dispatchTask(req: DispatchTaskRequest): Promise<DispatchTaskReceipt>
   /** Poll or inspect live status when file-watch fallback is needed. */
   pollStatus?(jobId: string, signal?: AbortSignal, account?: GeminiAppAccount, workdir?: string): Promise<HandoffProgressEvent | null>
+  /** Best-effort approval of a pending in-app permission card during a handoff (e.g. macOS folder access). */
+  approvePendingPrompt?(signal?: AbortSignal): Promise<string | null>
   /** Read native thinking summary, step activities, response Markdown, and completion state from the desktop UI. */
   pollNativeTurn?(req: NativeTurnPollRequest): Promise<NativeTurnSnapshot | null>
   /** Optional on-demand read-only scrape of official Usage limits settings page. */
