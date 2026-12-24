@@ -19,10 +19,9 @@ import {
   resolvePrimaryCredential,
   sameCredentialGrant,
 } from '../src/host/credential-slot.ts'
-import { readWindowsCredentialRaw, writeWindowsCredentialRaw } from '../src/host/wincred.ts'
+import { readAntigravityCredentialRaw, writeAntigravityCredentialRaw } from '../src/host/wincred.ts'
 
 const APPLY = process.argv.includes('--apply')
-const SLOT = 'gemini:antigravity'
 
 const pool = new AccountPoolManager()
 const homeDir = homedir()
@@ -53,7 +52,7 @@ log(`resolved as ${primary.email ?? 'unknown (email not recorded)'}`)
 // ---- 2. Slot contents -----------------------------------------------------
 console.log('')
 console.log('[2] windows credential slot')
-const slotRaw = readWindowsCredentialRaw(SLOT)
+const slotRaw = readAntigravityCredentialRaw(0)
 const slotFp = credentialFingerprint(slotRaw)
 const slotIsPrimary = sameCredentialGrant(slotRaw, primary.raw)
 
@@ -62,7 +61,7 @@ if (slotIsPrimary) {
 } else {
   log(`slot holds a different credential (${slotFp?.slice(0, 20) ?? 'empty'}…) — primary must be restored`)
   if (APPLY) {
-    const ok = writeWindowsCredentialRaw(primary.raw, SLOT)
+    const ok = writeAntigravityCredentialRaw(primary.raw)
     log(ok ? 'slot restored to the primary credential' : '!! failed to write the slot')
   } else {
     log('(dry run) would restore the slot to the primary credential')

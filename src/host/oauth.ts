@@ -22,7 +22,9 @@ import { writeFileAtomicSync } from '../common/atomic-write.ts'
 import { agyFetch } from './net.ts'
 import { agyUserAgent } from '../domain/quota/identity.ts'
 import { AGY_ENDPOINTS, formatLocalIso, OAUTH_USERINFO_URL } from '../common/oauth-constants.ts'
+import { getRuntimeAgyVersion } from '../runtime/agy/runtime-version.ts'
 export { AGY_ENDPOINTS, formatLocalIso, OAUTH_USERINFO_URL }
+export { getRuntimeAgyVersion, setRuntimeAgyVersion } from '../runtime/agy/runtime-version.ts'
 
 /**
  * Public Google consumer-OAuth credentials shipped inside the Antigravity
@@ -63,17 +65,6 @@ export const OAUTH_TOKEN_URL = 'https://oauth2.googleapis.com/token'
 export const OAUTH_CALLBACK_PORT = 51121
 export const OAUTH_CALLBACK_PATH = '/oauth-callback'
 export const OAUTH_REDIRECT_URI = `http://localhost:${OAUTH_CALLBACK_PORT}${OAUTH_CALLBACK_PATH}`
-
-let runtimeAgyVersion: string | null = null
-
-/** Sync the probed `agy --version` so OAuth/UserInfo emit the exact same UA as CloudCode PA. */
-export function setRuntimeAgyVersion(version: string | null): void {
-  runtimeAgyVersion = version
-}
-
-export function getRuntimeAgyVersion(): string | null {
-  return runtimeAgyVersion
-}
 
 export interface PkcePair {
   verifier: string
@@ -129,7 +120,7 @@ async function postTokenForm(
     method: 'POST',
     headers: {
       'Content-Type': 'application/x-www-form-urlencoded',
-      'User-Agent': agyUserAgent(runtimeAgyVersion),
+      'User-Agent': agyUserAgent(getRuntimeAgyVersion()),
     },
     body: body.toString(),
   }, proxyUrl, accountScope)
@@ -202,7 +193,7 @@ export async function fetchUserInfo(
     const res = await agyFetch(OAUTH_USERINFO_URL, {
       headers: {
         Authorization: `Bearer ${accessToken}`,
-        'User-Agent': agyUserAgent(runtimeAgyVersion),
+        'User-Agent': agyUserAgent(getRuntimeAgyVersion()),
       },
     }, proxyUrl, accountScope)
     if (!res.ok) return null
@@ -221,7 +212,7 @@ export async function fetchUserEmailStrict(
   const res = await agyFetch(OAUTH_USERINFO_URL, {
     headers: {
       Authorization: `Bearer ${accessToken}`,
-      'User-Agent': agyUserAgent(runtimeAgyVersion),
+      'User-Agent': agyUserAgent(getRuntimeAgyVersion()),
     },
   }, proxyUrl, accountScope)
   if (!res.ok) return undefined

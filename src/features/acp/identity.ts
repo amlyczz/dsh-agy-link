@@ -1,7 +1,8 @@
 // Gate 2: which account did this `agy acp` process actually authenticate as?
 //
-// The Windows credential slot (`gemini:antigravity`) is machine-wide and agy
-// reads it once at startup. Another agy process refreshing the slot at its own
+// The Windows credential slot (legacy `gemini:antigravity` or unified
+// `gemini:antigravity-unified`) is machine-wide and agy reads it once at
+// startup. Another agy process refreshing the slot at its own
 // hourly mark can therefore hand THIS process a different account than the one
 // we dispatched, and nothing in the JSON-RPC stream says so. agy does record
 // the resolved identity in its own `--log-file`, which is the only offline

@@ -2,9 +2,10 @@
 // runner that launches the official `agy` itself) take part in the Windows
 // credential-slot coordination.
 //
-// WHY: on Windows every agy process reads ONE machine-wide credential
-// (`gemini:antigravity`). This plugin serializes that slot for its own runs,
-// but the fast-path counters and refcounts live in this process's memory, so an
+// WHY: on Windows every agy process reads ONE machine-wide credential slot
+// (legacy `gemini:antigravity` or unified `gemini:antigravity-unified`). This
+// plugin serializes that slot for its own runs, but the fast-path counters and
+// refcounts live in this process's memory, so an
 // external agy run is invisible to it: the plugin may swap the slot under it,
 // and the external caller can never run as a pool secondary. A lease reuses the
 // SAME pieces the plugin's own runs use — `pool.selectAccount`,
