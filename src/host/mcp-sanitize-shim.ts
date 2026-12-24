@@ -151,6 +151,9 @@ child.on('exit', (code, signal) => {
     log('child exited on signal ' + signal)
     process.exit(0)
   }
+  // A child reaped by our own EOF/shutdown path (taskkill on Windows returns
+  // exit code 1) is expected, not a shim failure; keep the shim's exit clean.
+  if (shuttingDown) process.exit(0)
   process.exit(typeof code === 'number' ? code : 0)
 })
 

@@ -1,5 +1,15 @@
 # Changelog
 
+## 0.6.197 (2026-12-24)
+
+### English
+
+- **Fix(windows, mcp): keep the sanitize shim's exit clean when it reaps an EOF-ignoring child.** On Windows, the shim terminates the child tree with `taskkill`, which reports exit code 1; the child exit handler then propagated that code even though the shutdown was intentional, failing the EOF-termination contract. A child that exits after the shim has begun shutting down now exits 0, while unexpected child exits still propagate their real code.
+
+### 中文
+
+- **修复(Windows / MCP)：清理拒绝 EOF 的子进程时，sanitize 垫片现在保持干净退出。** Windows 上垫片用 `taskkill` 终止子进程树，后者返回退出码 1；子进程 exit 处理器此前会把该码继续传播，尽管这是主动关闭，导致 EOF 终止契约测试失败。现在只要垫片已进入 shutdown，子进程退出即返回 0；非预期退出仍保留真实退出码。
+
 ## 0.6.196 (2026-12-23)
 
 ### English
