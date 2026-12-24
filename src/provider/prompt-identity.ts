@@ -66,7 +66,7 @@ function isToolCallAssistantMessage(m: Message): boolean {
   return (m.content as readonly UnknownBlock[]).some((b) => b?.type === 'tool-call')
 }
 
-function hasMediaRefs(m: Message): boolean {
+export function hasMediaRefs(m: Message): boolean {
   const refs: MediaRefLike[] = []
   collectMediaRefs(m, refs)
   return refs.length > 0

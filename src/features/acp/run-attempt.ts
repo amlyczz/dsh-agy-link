@@ -44,6 +44,7 @@ import { AcpTranscriptUsageTailer, flushTranscriptUsageSamples } from './transcr
 import { reportAcpCacheTurn } from './cache-turn.ts'
 import { bindAcpPermissionBridge, bindInteractiveKeepalive, FIRST_OUTPUT_GATE_MS, firstLine, formatScheduleReleaseNotice, loadInlineAcpImages, maybeWarnRestrictedSubagent, mergeAddDirs, resolveAcpPromptBudgets } from './turn-format.ts'
 import { createBackgroundWaitMonitor, persistInterimAcpBinding } from './bg-wait-notice.ts'
+import { bindRunSteer } from './steer.ts'
 import { healAcpAuthOnce, isAcpPreStreamAuthError, needsSharedSlot } from './auth-heal.ts'
 
 /** Drive one prompt and classify what happened. Never settles, never cleans up. */
@@ -96,8 +97,7 @@ async function runAcpPrompt(opts: {
       proc.cancelSession(sid)
     },
   })
-  let keepaliveTurn: (() => void) | null = null
-  let keepaliveHold: (() => void) | null = null
+  let keepaliveTurn: (() => void) | null = null, keepaliveHold: (() => void) | null = null
   const unbindAskPulse = bindInteractiveKeepalive(recorder.rec, () => { keepaliveTurn?.(); keepaliveHold?.() })
   const subTracker = !input.isAux && sid !== ''
     ? new SubagentTracker({
@@ -209,6 +209,7 @@ async function runAcpPrompt(opts: {
         longToolIdleMs,
         maxTurnMs: maxTurnOverride ?? maxTurnMs,
         onKeepaliveReady: (trigger) => { keepaliveTurn = trigger },
+        onSteerReady: bindRunSteer(recorder.rec, input),
         ...(hasBackgroundWork ? { hasBackgroundWork: true } : {}),
         ...(scheduleReleaseMs > 0 ? { scheduleReleaseMs } : {}),
         onScheduleRelease: ({ delayMs }) => {
