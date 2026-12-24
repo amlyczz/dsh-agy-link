@@ -6,6 +6,7 @@
 // module size budget; it talks to the process through a structural interface so
 // the two files do not import each other.
 import { isScheduleToolName } from '../../common/background-types.ts'
+import { sendSteerablePrompt, type AcpSteer } from './steer.ts'
 export { isScheduleToolName }
 
 export interface AcpTurnHost {
@@ -34,6 +35,8 @@ export interface AcpPromptOptions {
   onScheduleRelease?: (info: { delayMs: number }) => void
   /** Receives a keepalive trigger that external observers (e.g. SubagentTracker) can call to refresh idle timers. */
   onKeepaliveReady?: (trigger: () => void) => void
+  /** Receives the steer for this turn once the prompt is sent, and null when the turn is over. */
+  onSteerReady?: (steer: AcpSteer | null) => void
   /** True when this session already owns standing background work (daemons/crons) that session/cancel would kill. */
   hasBackgroundWork?: boolean
   signal?: AbortSignal
@@ -275,17 +278,18 @@ export async function runAcpTurn(host: AcpTurnHost, opts: AcpPromptOptions): Pro
     lastActivityAt = Date.now()
     armIdle()
   })
+  const armTurn = () => {
+    if (settled || maxTurnMs <= 0) return
+    if (turnTimer !== null) clearTimeout(turnTimer)
+    turnTimer = setTimeout(() => failWith(new Error(`ACP session/prompt timed out after ${maxTurnMs}ms (maxTurn)`)), maxTurnMs)
+    turnTimer.unref?.()
+  }
   const onAbort = () => failWith(new Error('ACP session/prompt aborted'))
   opts.signal?.addEventListener('abort', onAbort, { once: true })
 
   try {
     armIdle()
-    if (maxTurnMs > 0) {
-      turnTimer = setTimeout(() => {
-        failWith(new Error(`ACP session/prompt timed out after ${maxTurnMs}ms (maxTurn)`))
-      }, maxTurnMs)
-      turnTimer.unref?.()
-    }
+    armTurn()
     return await new Promise<Record<string, unknown>>((resolve, reject) => {
       rejectPrompt = reject
       resolvePrompt = resolve
@@ -296,30 +300,24 @@ export async function runAcpTurn(host: AcpTurnHost, opts: AcpPromptOptions): Pro
               { type: 'text', text: opts.text },
             ]
           : [{ type: 'text', text: opts.text }]
-      host.request(
-        'session/prompt',
-        {
-          sessionId: opts.sessionId,
-          prompt: promptBlocks,
-        },
-        0,
-      ).then(
-        (res) => {
-          if (settled) return
-          settled = true
-          clearTimers()
-          resolve(res)
-        },
-        (err) => {
-          if (settled) return
-          settled = true
-          clearTimers()
-          reject(err instanceof Error ? err : new Error(String(err)))
-        },
-      )
+      const settleWith = (deliver: () => void) => {
+        if (settled) return
+        settled = true
+        clearTimers()
+        deliver()
+      }
+      const steer = sendSteerablePrompt({
+        request: (prompt) => host.request('session/prompt', { sessionId: opts.sessionId, prompt }, 0),
+        prompt: promptBlocks,
+        onResult: (res) => settleWith(() => resolve(res)),
+        onError: (err) => settleWith(() => reject(err)),
+        onSteered: () => { armIdle(); armTurn() },
+      })
+      opts.onSteerReady?.(steer)
     })
   } finally {
     clearTimers()
+    opts.onSteerReady?.(null)
     opts.signal?.removeEventListener('abort', onAbort)
     unsubscribe()
   }
