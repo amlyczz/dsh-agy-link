@@ -16,6 +16,7 @@ import { defineAgyAskTool } from './ask-tool.ts'
 import { btwCommandDefinition } from './btw-command.ts'
 import { agyCommandDefinition, buildAgyCommandDeps } from './commands.ts'
 import type { GoalServiceLike } from './commands/shared.ts'
+import { sdkDeclaresTool } from './host-tools.ts'
 import { defineAgyImageTool } from './image-tool.ts'
 import { defineAgyMediaTool, defineAgyResearchTool } from './media-tools.ts'
 import {
@@ -36,7 +37,7 @@ import {
 import { createLazyMcpCapability } from './mcp-toolbox.ts'
 import { sweepDir } from './media.ts'
 import { sweepMediaCache } from './media-transcode.ts'
-import { defineAgyMirrorTool, MIRROR_TOOL_NAME } from './mirror-tool.ts'
+import { defineAgyMirrorTool, MIRROR_TOOL_NAME, WRAPPER_TOOL_NAME } from './mirror-tool.ts'
 import { setRuntimeAgyVersion } from './oauth.ts'
 import { optionalService } from './optional-service.ts'
 import type { QuotaPollerHandle } from './quota-poller.ts'
@@ -214,6 +215,32 @@ function toggleToolRegistration(
   return false
 }
 
+interface SessionDerivedMessage {
+  role?: string
+  source?: {
+    reset?: boolean
+    sections?: ReadonlyArray<{ name?: string; contentIndex?: number }>
+  }
+  content?: ReadonlyArray<{ type?: string; text?: string }>
+}
+
+function hasPtcMirror(agent: unknown): boolean {
+  const messages = (agent as { session?: { deriveMessages?: () => SessionDerivedMessage[] } } | undefined)
+    ?.session?.deriveMessages?.() ?? []
+  for (let i = messages.length - 1; i >= 0; i--) {
+    const msg = messages[i]
+    if (!msg || msg.role !== 'system') continue
+    const source = msg.source
+    const sdkSection = source?.sections?.find((s) => s.name === 'tools:sdk')
+    if (sdkSection) {
+      const part = sdkSection.contentIndex === undefined ? undefined : msg.content?.[sdkSection.contentIndex]
+      return part?.type === 'text' && sdkDeclaresTool(part.text, MIRROR_TOOL_NAME)
+    }
+    if (source?.reset) break
+  }
+  return false
+}
+
 /** Register reactive `tools` sub-fiber (`agy_ask`, `agy_image`, `agy_media`, `agy_research`, `agy_tool` mirror). */
 export function mountHostTools(ctx: Context, services: HostServices, isDisposing: () => boolean) {
   const { getConfig, bin, version, pool, catalog, imageService, mediaService, runs, log, readEffortUnsupported, rememberEffortUnsupported } = services
@@ -228,11 +255,17 @@ export function mountHostTools(ctx: Context, services: HostServices, isDisposing
   services.setMirrorToolCheck((sessionId?: string): boolean => {
     if (isDisposing() || mirrorToolDispose.current === null || toolsSvcRef.current === null) return false
     if (typeof toolsSvcRef.current.get === 'function') {
+      let agent: unknown
       try {
-        const agent = sessionId ? resolveAgentsSvcFromCtx(ctx)?.get(sessionId) : undefined
-        return toolsSvcRef.current.get(MIRROR_TOOL_NAME, agent) !== undefined
+        agent = sessionId ? resolveAgentsSvcFromCtx(ctx)?.get(sessionId) : undefined
+        if (toolsSvcRef.current.get(MIRROR_TOOL_NAME, agent) !== undefined) return true
       } catch {
         return true
+      }
+      try {
+        return toolsSvcRef.current.get(WRAPPER_TOOL_NAME, agent) !== undefined && hasPtcMirror(agent)
+      } catch {
+        return false
       }
     }
     return true

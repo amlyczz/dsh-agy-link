@@ -258,6 +258,47 @@ test('host plugin checks tools.get(agy_tool, agent) so restricted agent scopes a
   const ctx = new Context() as FakeCtx
   const restrictedAgent = { id: 'sess-restricted' }
   const allowedAgent = { id: 'sess-allowed' }
+  const ptcWithMirrorAgent = {
+    id: 'sess-ptc-mirror',
+    session: {
+      deriveMessages: () => [
+        {
+          role: 'system',
+          source: { sections: [{ name: 'tools:sdk', contentIndex: 0 }] },
+          content: [{ type: 'text', text: 'tools.agy_tool: (args: { name: string }) => Promise<unknown>' }],
+        },
+      ],
+    },
+  }
+  const ptcWithoutMirrorAgent = {
+    id: 'sess-ptc-no-mirror',
+    session: {
+      deriveMessages: () => [
+        {
+          role: 'system',
+          source: { sections: [{ name: 'tools:sdk', contentIndex: 0 }] },
+          content: [{ type: 'text', text: 'tools.read_file: (args: { path: string }) => Promise<unknown>' }],
+        },
+      ],
+    },
+  }
+  const ptcResetAgent = {
+    id: 'sess-ptc-reset',
+    session: {
+      deriveMessages: () => [
+        {
+          role: 'system',
+          source: { sections: [{ name: 'tools:sdk', contentIndex: 0 }] },
+          content: [{ type: 'text', text: 'tools.agy_tool: (args: { name: string }) => Promise<unknown>' }],
+        },
+        {
+          role: 'system',
+          source: { reset: true, sections: [] },
+          content: [{ type: 'text', text: 'reset system prompt' }],
+        },
+      ],
+    },
+  }
   const registeredTools = new Map<string, unknown>()
 
   ctx.plugin({
@@ -275,6 +316,9 @@ test('host plugin checks tools.get(agy_tool, agent) so restricted agent scopes a
         get(id: string) {
           if (id === 'sess-restricted') return restrictedAgent
           if (id === 'sess-allowed') return allowedAgent
+          if (id === 'sess-ptc-mirror') return ptcWithMirrorAgent
+          if (id === 'sess-ptc-no-mirror') return ptcWithoutMirrorAgent
+          if (id === 'sess-ptc-reset') return ptcResetAgent
           return undefined
         },
       })
@@ -297,6 +341,10 @@ test('host plugin checks tools.get(agy_tool, agent) so restricted agent scopes a
         },
         get(name: string, scope?: unknown) {
           if (scope === restrictedAgent && name === 'agy_tool') return undefined
+          if (scope === ptcWithMirrorAgent || scope === ptcWithoutMirrorAgent || scope === ptcResetAgent) {
+            if (name === 'agy_tool') return undefined
+            if (name === 'run_code') return { name: 'run_code' }
+          }
           return registeredTools.get(name)
         },
       })
@@ -306,6 +354,9 @@ test('host plugin checks tools.get(agy_tool, agent) so restricted agent scopes a
 
   assert.equal(check('sess-allowed'), true, 'true when registered and visible')
   assert.equal(check('sess-restricted'), false, 'false when agent scope restricts agy_tool')
+  assert.equal(check('sess-ptc-mirror'), true, 'true when agy_tool is hidden under PTC run_code but declared in tools:sdk')
+  assert.equal(check('sess-ptc-no-mirror'), false, 'false when PTC tools:sdk does not declare agy_tool')
+  assert.equal(check('sess-ptc-reset'), false, 'false when a newer system reset hides an older tools:sdk declaration')
   assert.equal(check(undefined), true, 'true globally when registered')
 
   await ctx.fiber.dispose()
