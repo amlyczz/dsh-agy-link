@@ -32,12 +32,15 @@ export type HostToolSupport = boolean | Exclude<HostToolAccess, 'unavailable'>
  */
 export function sdkDeclaresTool(system: string | undefined, toolName: string): boolean {
   if (!system || toolName === '') return false
-  const open = system.indexOf('interface ToolArgsMap {')
-  if (open < 0) return false
-  const end = system.indexOf('\n}', open)
-  const body = end < 0 ? system.slice(open) : system.slice(open, end)
   const escaped = toolName.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')
-  return new RegExp(`^\\s*(?:${escaped}|"${escaped}")\\s*:`, 'm').test(body)
+  const open = system.indexOf('interface ToolArgsMap {')
+  if (open >= 0) {
+    const end = system.indexOf('\n}', open)
+    const body = end < 0 ? system.slice(open) : system.slice(open, end)
+    if (new RegExp(`^\\s*(?:${escaped}|"${escaped}")\\s*:`, 'm').test(body)) return true
+  }
+  // Newer DSH PTC SDK format: `tools.agy_tool: (args: ...)` or `tools["my-tool"]: (args: ...)`.
+  return new RegExp(`^tools(?:\\.${escaped}|\\["${escaped}"\\])\\s*:\\s*\\(`, 'm').test(system)
 }
 
 /**
