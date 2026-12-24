@@ -11,7 +11,7 @@ import { agyNotInstalledMessage } from '../provider/call-context.ts'
 import { stopAgyReaper } from '../runtime/agy/reaper.ts'
 import { resolveLightweightNodeRuntime } from '../runtime/agy/node-bin.ts'
 import { agySlashCommandDefinitions } from './agy-slash-commands.ts'
-import { mcpBridgeUserQuestionsOpts, mountAskQuestionBridge } from './ask-bridge-mount.ts'
+import { mcpBridgeUserQuestionsOpts, mountAskQuestionBridge, mountBridgedPlanReviewFix } from './ask-bridge-mount.ts'
 import { defineAgyAskTool } from './ask-tool.ts'
 import { btwCommandDefinition } from './btw-command.ts'
 import { agyCommandDefinition, buildAgyCommandDeps } from './commands.ts'
@@ -332,6 +332,7 @@ export function mountMcpBridgeController(
     bridgeScript: bridgeScriptPath, askState: services.askBridgeState, getConfig, accountDirs,
     resolveAgent: resolveSessionAgent, activeRun: (id) => adapter.activeRun(id), log,
   })
+  mountBridgedPlanReviewFix(ctx)
   const registryTargets = (cfg: ReturnType<typeof getConfig>): string[] =>
     mcpRegistryTargets(cfg, accountDirs(), isolatedHomeEnv, process.cwd())
 

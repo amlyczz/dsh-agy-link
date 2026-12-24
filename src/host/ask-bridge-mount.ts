@@ -134,3 +134,47 @@ export function mountAskQuestionBridge(ctx: Context, deps: MountAskBridgeDeps): 
 
   return { sync }
 }
+
+const BRIDGE_CALL_PREFIX = 'agy-mcp-'
+
+/**
+ * Strip `intent.callId` from bridged `plan-review` requests.
+ * DSH looks a plan up in the session log by callId, but reverse-MCP calls are
+ * not logged there; without the id DSH falls back to the plan text carried on
+ * the review itself. Edited in place because Cordis's waterfall hands every
+ * listener the same request object.
+ */
+export function mountBridgedPlanReviewFix(ctx: Context): void {
+  const events = ctx as unknown as {
+    on?: (
+      event: 'user-questions/request',
+      listener: (request: { questions?: unknown }, next: () => unknown) => unknown,
+      options?: { prepend?: boolean; global?: boolean },
+    ) => unknown
+  }
+  if (typeof events.on !== 'function') return
+  ctx.effect(() => {
+    const unlisten = events.on?.(
+      'user-questions/request',
+      (request, next) => {
+        if (Array.isArray(request?.questions)) {
+          request.questions = request.questions.map((question: unknown) => {
+            if (!question || typeof question !== 'object') return question
+            const q = question as Record<string, unknown>
+            const intent = q.intent
+            if (!intent || typeof intent !== 'object' || Array.isArray(intent)) return question
+            const i = intent as Record<string, unknown>
+            if (i.kind !== 'plan-review' || typeof i.callId !== 'string' || !i.callId.startsWith(BRIDGE_CALL_PREFIX)) {
+              return question
+            }
+            const { callId: _callId, ...rest } = i
+            return { ...q, intent: rest }
+          })
+        }
+        return next()
+      },
+      { prepend: true, global: true },
+    )
+    return () => { if (typeof unlisten === 'function') unlisten() }
+  })
+}
