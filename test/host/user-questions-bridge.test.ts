@@ -5,6 +5,7 @@ import { tmpdir } from 'node:os'
 import { dirname, join, resolve } from 'node:path'
 import { test } from 'node:test'
 import { fileURLToPath } from 'node:url'
+import { mountBridgedPlanReviewFix } from '../../src/host/ask-bridge-mount.ts'
 import { startMcpBridge, type ToolsServiceLike } from '../../src/host/mcp-bridge.ts'
 import { RunRecording } from '../../src/host/recording.ts'
 import {
@@ -389,4 +390,51 @@ test('MCP bridge routes ask_user_question directly to ctx.userQuestions while en
   } finally {
     await bridge.close()
   }
+})
+
+test('mountBridgedPlanReviewFix strips callId only from agy-mcp-* plan-review questions', async () => {
+  type Listener = (request: { questions?: unknown }, next: () => Promise<unknown>) => Promise<unknown>
+  let listener: Listener | undefined
+  let opts: { prepend?: boolean; global?: boolean } | undefined
+  let disposed = false
+  let cleanup: (() => void) | undefined
+
+  const ctx = {
+    effect(fn: () => () => void) {
+      cleanup = fn()
+    },
+    on(event: string, handler: Listener, options?: { prepend?: boolean; global?: boolean }) {
+      if (event === 'user-questions/request') {
+        listener = handler
+        opts = options
+      }
+      return () => { disposed = true }
+    },
+  }
+
+  mountBridgedPlanReviewFix(ctx as never)
+  assert.ok(listener, 'registers user-questions/request listener')
+  assert.deepEqual(opts, { prepend: true, global: true })
+
+  const plan = (callId: string) => ({ question: 'Approve?', intent: { kind: 'plan-review', plan: '# Plan', callId } })
+  const bridged = plan('agy-mcp-abc123')
+  const native = plan('toolu_native')
+  const synthesized = plan('agytc-bridge-plan-1')
+  const otherIntent = { question: 'Confirm?', intent: { kind: 'confirm', callId: 'agy-mcp-xyz' } }
+  const ordinary = { question: 'Which?', options: [{ label: 'A' }] }
+
+  const request: { questions?: unknown } = { questions: [bridged, native, synthesized, otherIntent, ordinary] }
+  const answer = { answers: [] }
+  assert.equal(await listener(request, async () => answer), answer)
+  assert.deepEqual(request.questions, [
+    { question: 'Approve?', intent: { kind: 'plan-review', plan: '# Plan' } },
+    native,
+    synthesized,
+    otherIntent,
+    ordinary,
+  ])
+  assert.equal(bridged.intent.callId, 'agy-mcp-abc123', 'caller question object is not mutated')
+
+  cleanup?.()
+  assert.equal(disposed, true, 'unregisters listener on context disposal')
 })
