@@ -1,5 +1,17 @@
 # Changelog
 
+## 0.6.198 (2026-12-25)
+
+### English
+
+- **Fix(ptc): detect `tools.<name>:` declarations in newer DSH PTC `tools:sdk` format (PR #428, thanks @Ronnoc).** `sdkDeclaresTool()` now also matches line-anchored `tools.<name>: (` / `tools["<name>"]: (` declarations, so PTC tool detection works on newer DSH builds (including `update_goal`, `exit_plan_mode`, `ask_user_question`, and `agy_tool` mirror detection).
+- **Fix(host): strip `callId` from bridged Plan Mode review requests (issue #429, PR #430, thanks @IdLeoO).** Only `agy-mcp-*` `plan-review` intents are cleaned before DSH looks up the plan, so reverse-bridge `exit_plan_mode` no longer shows "无法读取计划 / 未找到这份计划".
+
+### 中文
+
+- **修复(ptc)：识别新版 DSH PTC `tools:sdk` 的 `tools.<name>:` 声明（PR #428，感谢 @Ronnoc）。** `sdkDeclaresTool()` 现在同时匹配行首 `tools.<name>: (` / `tools["<name>"]: (` 声明，避免新 DSH 下 PTC 工具检测失效（影响 `update_goal`、`exit_plan_mode`、`ask_user_question` 与 `agy_tool` 镜像检测）。
+- **修复(host)：从桥接 Plan Mode 审核请求中移除 `callId`（issue #429，PR #430，感谢 @IdLeoO）。** 仅清理 `agy-mcp-*` 的 `plan-review` intent，反向桥调用 `exit_plan_mode` 时不再显示“无法读取计划 / 未找到这份计划”。
+
 ## 0.6.197 (2026-12-24)
 
 ### English
