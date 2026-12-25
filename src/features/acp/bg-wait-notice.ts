@@ -94,15 +94,33 @@ export interface BackgroundWaitMonitorOptions {
   now?: () => number
 }
 
+export interface HoldTaskSource {
+  refreshFromDisk(): boolean
+  activePendingTaskIds(): readonly string[]
+  getResolvedWork(): { tasks?: ReadonlySet<string> | undefined }
+}
+
+function formatWaitElapsed(startedAt: number, nowMs: number): string {
+  if (startedAt <= 0 || nowMs <= startedAt) return ''
+  const secs = Math.floor((nowMs - startedAt) / 1000)
+  if (secs < 15) return ''
+  if (secs < 60) return `${secs}s`
+  const mins = Math.floor(secs / 60)
+  const rem = secs % 60
+  return rem > 0 ? `${mins}m${rem}s` : `${mins}m`
+}
+
 /**
  * Watches an in-flight ACP turn for the "main text finished, now quietly
- * waiting on background task(s)" state and emits one clear explanation so the
- * user knows the turn is NOT stuck and that stopping will cancel those tasks.
+ * waiting on background task(s)" state and emits one clear explanation per
+ * text/tool wave so the user knows the turn is NOT stuck and that stopping
+ * will cancel those tasks.
  */
 export class BackgroundWaitMonitor {
   private sawMainText = false
   private lastEventAt = 0
-  private notified = false
+  private notifiedInWave = false
+  private waveSeq = 0
   private timer: NodeJS.Timeout | null = null
   private readonly opts: BackgroundWaitMonitorOptions
   private readonly quietMs: number
@@ -132,23 +150,43 @@ export class BackgroundWaitMonitor {
   noteEvent(ev: AgyEvent): void {
     if (ev.kind === 'step' && ev.stepKind === 'subagent') return
     this.lastEventAt = this.now()
+    if (ev.kind === 'step' && ev.stepKind === 'tool') {
+      // Tool execution begins a new wave; reset so a later final reply can notify again.
+      this.sawMainText = false
+      this.notifiedInWave = false
+      return
+    }
     if (ev.kind === 'step' && ev.stepKind === 'text' && ev.text.trim() !== '') {
       this.sawMainText = true
+      this.notifiedInWave = false
     }
   }
 
   check(): boolean {
-    if (this.notified || !this.sawMainText || this.lastEventAt === 0) return false
-    if (this.now() - this.lastEventAt < this.quietMs) return false
+    if (this.notifiedInWave || !this.sawMainText || this.lastEventAt === 0) return false
+    const nowMs = this.now()
+    if (nowMs - this.lastEventAt < this.quietMs) return false
     const tasks = this.opts.getActiveTasks()
     if (tasks.length === 0) return false
-    this.notified = true
-    const ids = tasks.map((t) => t.taskId).join(', ')
+    this.notifiedInWave = true
+    this.waveSeq += 1
+    const zhIds = tasks.map((t) => {
+      const el = formatWaitElapsed(t.startedAt, nowMs)
+      return el !== '' ? `${t.taskId} · 已运行 ${el}` : t.taskId
+    }).join(', ')
+    const enIds = tasks.map((t) => {
+      const el = formatWaitElapsed(t.startedAt, nowMs)
+      return el !== '' ? `${t.taskId}, ${el}` : t.taskId
+    }).join(', ')
     const text =
-      `[后台等待] 主回复已输出完毕，agy 正在等待 ${tasks.length} 个后台任务（${ids}）完成后结束本回合；若此时点击停止，这些后台任务也会被一并中止。\n` +
-      `[Background wait] Main reply finished; agy is waiting for ${tasks.length} background task(s) (${ids}) before ending this turn. Stopping now will also cancel them.\n`
-    this.opts.emitNotice(`acp-bg-wait-${tasks[0]!.taskId}`, text, {
+      `[后台等待] 主回复已输出完毕，agy 正在等待 ${tasks.length} 个后台任务（${zhIds}）完成后结束本回合；若此时点击停止，这些后台任务也会被一并中止。\n` +
+      `[Background wait] Main reply finished; agy is waiting for ${tasks.length} background task(s) (${enIds}) before ending this turn. Stopping now will also cancel them.\n`
+    const stepKey = this.waveSeq === 1
+      ? `acp-bg-wait-${tasks[0]!.taskId}`
+      : `acp-bg-wait-${this.waveSeq}-${tasks[0]!.taskId}`
+    this.opts.emitNotice(stepKey, text, {
       kind: 'acp-bg-wait',
+      wave: this.waveSeq,
       tasks: tasks.map((t) => t.taskId),
     })
     return true
@@ -158,10 +196,31 @@ export class BackgroundWaitMonitor {
 export function createBackgroundWaitMonitor(
   subTracker: { activeBackgroundTasks: () => readonly ActiveBackgroundTaskSummary[] } | null,
   recorder: ReturnType<typeof createAttemptRecorder>,
+  getHoldTracker?: () => HoldTaskSource | null,
 ): BackgroundWaitMonitor | null {
-  if (!subTracker) return null
+  if (!subTracker && !getHoldTracker) return null
   return new BackgroundWaitMonitor({
-    getActiveTasks: () => subTracker.activeBackgroundTasks(),
+    getActiveTasks: () => {
+      const hold = getHoldTracker?.() ?? null
+      hold?.refreshFromDisk()
+      const resolved = hold?.getResolvedWork().tasks
+      const merged: ActiveBackgroundTaskSummary[] = []
+      const seen = new Set<string>()
+      for (const t of subTracker?.activeBackgroundTasks() ?? []) {
+        if (resolved?.has(t.taskId)) continue
+        seen.add(t.taskId)
+        merged.push(t)
+      }
+      if (hold) {
+        const now = Date.now()
+        for (const taskId of hold.activePendingTaskIds()) {
+          if (seen.has(taskId) || resolved?.has(taskId)) continue
+          seen.add(taskId)
+          merged.push({ taskId, lastLine: '', startedAt: 0, lastAt: now })
+        }
+      }
+      return merged
+    },
     emitNotice: (stepKey, text, raw) => recorder.rec.append({ kind: 'step', stepKey, stepKind: 'subagent', text, raw }),
   })
 }

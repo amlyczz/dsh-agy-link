@@ -91,12 +91,13 @@ export function OrchestrationButton(props: OrchestrationButtonProps): unknown {
     ? seats.find((s) => s.role === 'executor') ?? seats.find((s) => s.role === 'planner') ?? seats[0]
     : seats[0]
   const color = active === undefined ? 'var(--agy-text-secondary)' : active.role === 'planner' ? PLANNER : active.role === 'executor' ? EXECUTOR : 'var(--agy-text-secondary)'
-  const title = active === undefined
-    ? '打开编排页'
-    : `${LABEL[active.role] ?? '模型'}: ${active.model} · ${active.calls} 次调用 · 本轮 ${active.inputTokens}→${active.outputTokens} tokens`
   // The snapshot's own subagent list and the live tracker can disagree for a
   // tick; the larger count is the one the user can act on right now.
   const running = Math.max(snapshot.subagents.filter((s) => s.running).length, liveRunning)
+  const baseTitle = active === undefined
+    ? '打开编排页'
+    : `${LABEL[active.role] ?? '模型'}: ${active.model} · ${active.calls} 次调用 · 本轮 ${active.inputTokens}→${active.outputTokens} tokens`
+  const title = running > 0 ? `${baseTitle} · ${running} 个子代理/后台任务运行中` : baseTitle
   return h(
     Button,
     {

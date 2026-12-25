@@ -115,7 +115,8 @@ async function runAcpPrompt(opts: {
   const usageTailer = !input.isAux && sid !== ''
     ? new AcpTranscriptUsageTailer(sid, recorder.rec.accountHome)
     : null
-  const bgWait = createBackgroundWaitMonitor(subTracker, recorder)
+  let holdTracker: AcpAsyncHoldTracker | null = null
+  const bgWait = createBackgroundWaitMonitor(subTracker, recorder, () => holdTracker)
   // Orchestration ledger: the only place that knows which seat is speaking, what
   // the agent's plan/checklist is, and the real context window. ACP sends the
   // seat attribution only inside transcript.jsonl, which the tailer above reads,
@@ -142,7 +143,6 @@ async function runAcpPrompt(opts: {
 
   const unbindPermission = bindAcpPermissionBridge(proc, sid, input, deps, streamState.dshApprovalRejections)
   let warnedRestrictedSubagent = false
-  let holdTracker: AcpAsyncHoldTracker | null = null
   try {
     subTracker?.start()
     bgWait?.start()

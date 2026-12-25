@@ -137,6 +137,35 @@ function themeAttrSignature(root: Element): string {
 	return `${tokens}\u0000${dt}\u0000${st}`;
 }
 
+const EMBED_LINK_SELECTOR = 'a[href*="/plugins/agy-link/embed"]:not([data-agy-embed-scanned])';
+const IGNORED_EMBED_ANCESTOR = '.agy-embed-card, script, style';
+
+/** Cheap pre-filter so timer ticks and streaming text never trigger full-DOM embed scans. */
+export function hasRelevantEmbedMutation(mutations: readonly MutationRecord[]): boolean {
+	for (let i = 0; i < mutations.length; i++) {
+		const m = mutations[i];
+		if (!m) continue;
+		const targetEl = m.target?.nodeType === 1 ? (m.target as Element) : m.target?.parentElement;
+		if (targetEl?.closest?.(IGNORED_EMBED_ANCESTOR)) continue;
+		if (m.type === 'characterData') {
+			if (targetEl?.matches?.(EMBED_LINK_SELECTOR)) return true;
+			continue;
+		}
+		if (m.addedNodes.length === 0) continue;
+		if (targetEl?.matches?.(EMBED_LINK_SELECTOR)) return true;
+		for (let j = 0; j < m.addedNodes.length; j++) {
+			const added = m.addedNodes[j];
+			if (!added || added.nodeType !== 1) continue;
+			const el = added as Element;
+			if (el.closest?.(IGNORED_EMBED_ANCESTOR)) continue;
+			if (el.matches?.(EMBED_LINK_SELECTOR) || el.querySelector?.(EMBED_LINK_SELECTOR) !== null) {
+				return true;
+			}
+		}
+	}
+	return false;
+}
+
 export function installAgentEmbedRenderer(): () => void {
 	if (typeof window === 'undefined' || typeof document === 'undefined' || typeof window.addEventListener !== 'function') {
 		return () => {};
@@ -202,7 +231,7 @@ export function installAgentEmbedRenderer(): () => void {
 	const scan = () => {
 		if (isInteractionLocked()) return;
 		pruneDisconnected();
-		const links = document.querySelectorAll<HTMLAnchorElement>('a[href*="/plugins/agy-link/embed"]:not([data-agy-embed-scanned])');
+		const links = document.querySelectorAll<HTMLAnchorElement>(EMBED_LINK_SELECTOR);
 		const origin = getOrigin();
 		for (let i = 0; i < links.length; i++) {
 			const link = links[i];
@@ -305,7 +334,13 @@ export function installAgentEmbedRenderer(): () => void {
 	};
 
 	const themeObserver = typeof MutationObserver === 'function' ? new MutationObserver(() => onThemeMutation()) : null;
-	const unbindBody = observeBodyMutations(() => scheduleScan(100), () => scan(), { deferWhileLoading: false });
+	const unbindBody = observeBodyMutations(
+		(mutations) => {
+			if (hasRelevantEmbedMutation(mutations)) scheduleScan(100);
+		},
+		() => scan(),
+		{ deferWhileLoading: false },
+	);
 	const unbindSettle = onScrollSettle(() => scheduleScan(130));
 
 	window.addEventListener('message', onMessage);

@@ -569,13 +569,9 @@ export class AcpAsyncHoldTracker {
     }
   }
 
-  latestPlannerContent(): string {
-    return this.lastPlannerContent
-  }
+  latestPlannerContent(): string { return this.lastPlannerContent }
 
-  activePendingTaskIds(): string[] {
-    return [...this.pendingTasks]
-  }
+  activePendingTaskIds(): string[] { return [...this.pendingTasks] }
 
   describePending(): string[] {
     return [

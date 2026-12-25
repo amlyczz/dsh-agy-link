@@ -5,6 +5,7 @@ import { join } from 'node:path'
 import { tmpdir } from 'node:os'
 import {
   BackgroundWaitMonitor,
+  createBackgroundWaitMonitor,
   persistInterimAcpBinding,
 } from '../../../src/features/acp/bg-wait-notice.ts'
 import { TaskActivityTracker } from '../../../src/features/subagent/task-activity.ts'
@@ -248,4 +249,82 @@ test('BackgroundWaitMonitor: emits notice once after quiet window only when main
   clock = 40_000
   assert.equal(monitor.check(), false)
   assert.equal(notices.length, 1)
+
+  // Multi-wave turn (session-fc2cb22c regression): a tool step starts a new wave
+  // so pausing during tool execution does NOT fire, and a later final reply DOES
+  // re-notify for newly pending background work with a distinct stepKey & elapsed time.
+  clock = 50_000
+  monitor.noteEvent({ kind: 'step', stepKey: 'tool-1', stepKind: 'tool', text: 'ok', tool: { name: 'write_file', args: {} }, raw: {} } as any)
+  activeTasks = [{ taskId: 'task-77', lastLine: '', startedAt: 40_000, lastAt: 40_000 }]
+  clock = 70_000
+  assert.equal(monitor.check(), false, 'must not claim main reply finished before new wave streams text')
+
+  clock = 200_000
+  monitor.noteEvent({ kind: 'step', stepKey: 't2', stepKind: 'text', text: 'Final document generated.', raw: {} } as any)
+  clock = 212_500
+  assert.equal(monitor.check(), true)
+  assert.equal(notices.length, 2)
+  assert.equal(notices[1]!.stepKey, 'acp-bg-wait-2-task-77')
+  assert.match(notices[1]!.text, /task-77 · 已运行 2m52s/)
+  assert.match(notices[1]!.text, /task-77, 2m52s/)
+})
+
+test('TaskActivityTracker marks expired timers done & createBackgroundWaitMonitor merges holdTracker pending tasks', () => {
+  const root = mkdtempSync(join(tmpdir(), 'agy-bg-merge-'))
+  const brainDir = join(root, '.gemini', 'antigravity-cli', 'brain', 'conv-expire')
+  const tasksDir = join(brainDir, '.system_generated', 'tasks')
+  const msgsDir = join(brainDir, '.system_generated', 'messages')
+  mkdirSync(tasksDir, { recursive: true })
+  mkdirSync(msgsDir, { recursive: true })
+
+  try {
+    writeFileSync(join(tasksDir, 'task-56.log'), '')
+    const ta = new TaskActivityTracker()
+    ta.poll(brainDir, () => {})
+    assert.equal(ta.activeTasks(Date.now(), 60_000).length, 1)
+
+    writeFileSync(
+      join(msgsDir, 'timer-expired.json'),
+      JSON.stringify({ id: 'm-exp', sender: 'conv-expire/task-56', renderDetails: { messageTitle: '2m timer: Timer has expired' }, content: 'check status' }),
+    )
+    ta.poll(brainDir, () => {})
+    assert.equal(ta.activeTasks(Date.now(), 60_000).length, 0, 'expired timer message must mark task-56 completed')
+  } finally {
+    rmSync(root, { recursive: true, force: true })
+  }
+
+  // Merge silent/log-less holdTracker tasks while excluding tasks holdTracker already resolved
+  const appended: Array<{ stepKey: string; text: string }> = []
+  let refreshed = 0
+  const monitor = createBackgroundWaitMonitor(
+    {
+      activeBackgroundTasks: () => [
+        { taskId: 'task-56', lastLine: '', startedAt: 1000, lastAt: 1000 },
+      ],
+    },
+    { rec: { append: (ev: any) => { appended.push({ stepKey: ev.stepKey, text: ev.text }) } } } as any,
+    () => ({
+      refreshFromDisk: () => { refreshed += 1; return false },
+      activePendingTaskIds: () => ['task-77'],
+      getResolvedWork: () => ({ tasks: new Set(['task-56']) }),
+    }),
+  )
+  assert.ok(monitor)
+  monitor.noteEvent({ kind: 'step', stepKey: 't1', stepKind: 'text', text: 'Done writing doc.', raw: {} } as any)
+  // Quiet window not elapsed yet -> refreshFromDisk not called
+  assert.equal(monitor.check(), false)
+  assert.equal(refreshed, 0)
+  // Backdate lastEventAt past quietMs via internal field isn't needed: test via custom monitor timing? Wait: use Date.now override
+  const realNow = Date.now
+  const base = realNow()
+  try {
+    Date.now = () => base + 20_000
+    assert.equal(monitor.check(), true)
+  } finally {
+    Date.now = realNow
+  }
+  assert.equal(refreshed, 1)
+  assert.equal(appended.length, 1)
+  assert.match(appended[0]!.text, /task-77/)
+  assert.doesNotMatch(appended[0]!.text, /task-56/)
 })

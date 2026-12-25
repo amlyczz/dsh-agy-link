@@ -17,7 +17,7 @@ const MAX_READ_BYTES_PER_POLL = 128 * 1024
 const MAX_LINES_PER_POLL = 20
 const MAX_LINE_CHARS = 220
 const MAX_MESSAGE_CHARS = 240
-const TASK_DONE_RE = /\b(completed|finished|exited|done|succeeded|failed|crashed|cancelled|canceled|stopped|terminated|killed)\b|已完成|已结束|已退出|已中止|已取消|执行失败/i
+const TASK_DONE_RE = /\b(completed|finished|exited|done|succeeded|failed|crashed|cancelled|canceled|stopped|terminated|killed|expired)\b|已完成|已结束|已退出|已中止|已取消|已到期|已超时|执行失败/i
 
 interface TrackedTaskLog {
   taskId: string
