@@ -27,7 +27,8 @@ export function defineHostIndependentTool<
   const O extends ValueSchemaSpec,
 >(options: DefineToolOptions<S, O>): HostIndependentToolDefinition {
   const withHost = { ...options, host: 'independent' as const }
-  const tool = defineTool(withHost as DefineToolOptions<S, O>) as HostIndependentToolDefinition
+  const define = defineTool as unknown as (opts: Record<string, unknown>) => HostIndependentToolDefinition
+  const tool = define(withHost as unknown as Record<string, unknown>)
   if (!('host' in tool) && !Object.isFrozen(tool)) {
     (tool as { host?: 'independent' }).host = 'independent'
   }
