@@ -13,7 +13,7 @@ import { shouldMarkAuthRequired } from '../../common/types.ts'
 import { normalizeStoredToken, type StoredToken } from '../../domain/quota/identity.ts'
 import { formatLocalIso } from '../../common/oauth-constants.ts'
 import { refreshTokens } from '../../host/oauth.ts'
-import { readWindowsCredentialRawAsync } from '../../host/wincred.ts'
+import { readAntigravityCredentialRawAsync } from '../../host/wincred.ts'
 import { readAccountCredential, saveCredentialBackup } from '../../domain/credentials/backup.ts'
 import { isExternalDiskSignIn, isNonConsumerCredential } from '../../domain/credentials/docs.ts'
 import { unwrapGoKeyringPayload } from '../../runtime/agy/keychain.ts'
@@ -179,16 +179,18 @@ export async function readMacKeychainToken(): Promise<StoredToken | null> {
 
 /**
  * Read the primary Antigravity OAuth token from Windows Credential Manager.
- * agy on Windows stores it via go-keyring under target `gemini:antigravity`
- * (user `antigravity`) as a UTF-8 JSON blob with the same shape as macOS
- * Keychain / Linux Secret Service. Without this reader the quota panel stays
- * empty on Windows: the on-disk token file is often absent while agy itself
- * still authenticates via CredRead (issue #30).
+ * agy on Windows stores it via go-keyring as a UTF-8 JSON blob with the same
+ * shape as macOS Keychain / Linux Secret Service. The active target is chosen
+ * from agy's unified-session flag (`gemini:antigravity-unified`) or legacy
+ * (`gemini:antigravity`), with unified-to-legacy read fallback (issue #431).
+ * Without this reader the quota panel stays empty on Windows: the on-disk token
+ * file is often absent while agy itself still authenticates via CredRead
+ * (issue #30).
  */
 export async function readWindowsCredentialToken(): Promise<StoredToken | null> {
   if (process.platform !== 'win32') return null
   try {
-    const raw = await readWindowsCredentialRawAsync('gemini:antigravity')
+    const raw = await readAntigravityCredentialRawAsync()
     if (!raw || isNonConsumerCredential(raw)) return null
     return parseGoKeyringPayload(raw)
   } catch {
@@ -212,7 +214,8 @@ export function readSystemKeychainToken(): Promise<StoredToken | null> {
  * load**, which is not always the same as the one the quota panel prefers:
  *
  * - Windows system-HOME primary: agy loads the Credential Manager entry
- *   (`gemini:antigravity`). `.primary-credential.json` is a mirror *we* write.
+ *   (legacy or unified, selected for the installed agy version).
+ *   `.primary-credential.json` is a mirror *we* write.
  *   Reading the mirror let the gate pass a token agy never sees, so agy still
  *   hit its 10s keyring timeout and fell back to interactive OAuth (#199).
  * - Everywhere else the normal stored-token precedence already is "what agy

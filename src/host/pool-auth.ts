@@ -30,7 +30,7 @@ import type { ManagedAccount } from '../common/pool-types.ts'
 import { macFileAuthOnly } from '../common/config.ts'
 import type { AccountPoolManager } from './pool.ts'
 import type { QuotaService } from './quota.ts'
-import { detectSystemProxy, writeWindowsCredentialRaw } from './wincred.ts'
+import { detectSystemProxy, writeAntigravityCredentialRaw } from './wincred.ts'
 import { writePrimaryCredential, syncPrimaryDiskToken } from './credential-slot.ts'
 import { extractRefreshToken, saveCredentialBackup } from './credential-backup.ts'
 import { writeSystemKeyringRaw } from '../runtime/agy/keychain.ts'
@@ -132,7 +132,7 @@ export class PoolAuthFlow {
     this.onUpdate = deps.onUpdate
     this.onIsolatedAccountCommitted = deps.onIsolatedAccountCommitted
     this.onAccountReauthenticated = deps.onAccountReauthenticated
-    this.writeSlot = deps.writeSlot ?? ((raw) => writeWindowsCredentialRaw(raw, 'gemini:antigravity'))
+    this.writeSlot = deps.writeSlot ?? ((raw) => writeAntigravityCredentialRaw(raw))
     this.writeKeyring = deps.writeKeyring ?? ((raw, homeDir) => writeSystemKeyringRaw(raw, homeDir))
   }
 

@@ -9,7 +9,7 @@
 | 落点 | 调用方 |
 | --- | --- |
 | `<HOME>/.gemini/antigravity-cli/antigravity-oauth-token`（原子写 `0600`） | `writeAgyTokenFile()` / `persistRefreshedToken()` |
-| Windows 凭据槽 `gemini:antigravity` + `.primary-credential.json` | `PoolAuthFlow` 主账号登录与导入分支 |
+| Windows 凭据槽（agy ≤ 1.5.29：`gemini:antigravity`；agy ≥ 1.5.30：`gemini:antigravity-unified`）+ `.primary-credential.json` | `PoolAuthFlow` 主账号登录与导入分支 |
 | macOS 登录钥匙串 / Linux Secret Service（`service=gemini, account=antigravity`） | `PoolAuthFlow` 主账号登录与导入分支同步更新，防止旧失效钥匙串凭据遮蔽新磁盘文件 |
 
 不变式：
@@ -36,6 +36,7 @@
 - **Windows 凭据槽瞬时网络错误与文件缺失解耦**：`resolvePrimaryCredentialAt` 因网络不可达无法在线核验主账号身份时，抛可重试瞬时错误而非把当前调度的辅账号标为 `authRequired`；仅当账号自身凭据文件确实缺失或损坏时才标 `authRequired`。
 - **macOS 启动钥匙串自愈无损化（`boot-hygiene.ts` / `keychain.ts` / `routing-sync.ts`）**：`security` 命令超时不删除隔离钥匙串文件；`restoreTokenFromMacKeychain` 复用统一的 `unwrapGoKeyringPayload`（同时兼容 `go-keyring-base64:` 与明文 JSON）。启用 `macFileAuthOnly` 时（含启动期 `runBootHygiene()` 与设置热切换 `handleRoutingConfigChange()`），`quarantineIsolatedKeychain()` 仅针对非 `systemHome` 的隔离账号目录、在不调用 `security` 且不跟随符号链接的前提下，将遗留的 `Library/Keychains/login.keychain-db` 重命名隔离为 `login.keychain-db.quarantine-*`（保留最近 2 份并完整保留 `antigravity-oauth-token`，issue #333），热开启时同步停用已启用的 `systemHome` 主账号。
 - **Windows 槽位必须是「解信封后的文档」（issue #203）**：AGY 桌面版通过 Go `keyring` 写入 `gemini:antigravity` 的内容带 `go-keyring-base64:` 前缀。`parseCredentialDoc()` 必须先 `unwrapGoKeyringPayload()` 再 `JSON.parse`，否则真实槽位被当成垃圾 → `credentialFingerprint()` 返回 null → `isExternalSlotSignIn()` 恒为 false → `respectExternalSignIn` 失效、主账号覆盖外部登录。信封知识只存在于 `src/common/go-keyring.ts`，`domain/credentials` 不依赖 `runtime/`。
+- **Windows 统一凭据槽位（issue #431）**：agy 1.5.30+ 将 go-keyring 的账户从 `antigravity` 迁移到 `antigravity-unified`，Windows Credential Manager 目标相应变为 `gemini:antigravity-unified`（用户名 `antigravity-unified`）。活跃轨道不是由版本或“哪个槽有值”决定，而是与 agy 一致：`AGY_UNIFIED_LOGIN` 未关闭且 `~/.gemini/antigravity-unified-session` 存在时走 unified，无标志走 legacy；旧版本始终 legacy；版本未知时以标志为准，标志不可读时 fail-closed。`src/host/wincred.ts` 的 CredRead helper 区分 `not_found` 与 I/O error；`readAntigravityCredentialRaw*()` 仅在 unified 明确 `not_found` 时才回退 legacy，读取错误绝不静默回退。写入/删除跟随当前活跃槽位，不依据 legacy 是否存在猜测目标。`defaultSlotIo()`、`PoolAuthFlow`、`readWindowsCredentialToken()` 与 `scripts/repair-pool.mts` 必须统一走这些入口，禁止再硬编码旧目标。回归锚点：`test/host/wincred-targets.test.ts`。
 - **macOS/Linux `systemHome` 与 OS 钥匙串互不踩踏（`token.ts` / `services.ts`）**：
   - 隔离池账号使用各自目录的 `Library/Keychains/login.keychain-db`（macOS）与 `.gemini/antigravity-cli/antigravity-oauth-token`，绝不触碰系统默认钥匙串；仅 `systemHome`（`acc_primary`）与 `Antigravity.app` / 系统终端 `agy` 共用单一钥匙串项（`service=gemini, account=antigravity`）。
   - 非 Windows 下对 `systemHome` 刷新 OAuth token 时，落盘前再次校验实时系统钥匙串 `refreshToken` 未切换；若用户在刷新途中于 `Antigravity.app` 切号则直接丢弃本次旧响应，且当 `~/.gemini/antigravity-cli/antigravity-oauth-token` 不存在时不创建磁盘残片。

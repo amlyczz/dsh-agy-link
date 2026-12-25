@@ -3,11 +3,13 @@
 // WHY THIS MODULE EXISTS
 // ---------------------
 // On Windows every `agy.exe` process resolves its Google credential from ONE
-// process-global store: Windows Credential Manager target `gemini:antigravity`.
+// process-global Credential Manager slot. agy <= 1.5.29 uses
+// `gemini:antigravity`; agy >= 1.5.30 supports the unified
+// `gemini:antigravity-unified` target selected by its unified-session flag.
 // `agy` ignores HOME/USERPROFILE there, so an isolated per-account directory
 // does NOT isolate credentials the way a per-account Keychain does on macOS.
-// Multi-account support therefore requires handing the single slot back and
-// forth around each run.
+// Multi-account support therefore requires handing the single active slot back
+// and forth around each run.
 //
 // The previous implementation corrupted real accounts. Three defects:
 //
@@ -45,7 +47,10 @@
 import type { ManagedAccount } from '../common/pool-types.ts'
 import type { AccountPoolManager } from './pool.ts'
 import { defaultPoolDir } from './pool.ts'
-import { readWindowsCredentialRaw, writeWindowsCredentialRaw } from './wincred.ts'
+import {
+  readAntigravityCredentialRaw,
+  writeAntigravityCredentialRaw,
+} from './wincred.ts'
 import { fetchUserEmail, fetchUserEmailStrict, refreshTokens } from './oauth.ts'
 import {
   accountTokenFilePath,
@@ -66,8 +71,6 @@ import {
 import type { SlotIo } from '../domain/credentials/platform.ts'
 import type { SlotLease } from '../domain/credentials/lease.ts'
 
-const SLOT_TARGET = 'gemini:antigravity'
-
 const noop = (): void => {}
 
 // ---- platform seam ---------------------------------------------------------
@@ -75,9 +78,9 @@ const noop = (): void => {}
 export function defaultSlotIo(): SlotIo {
   return {
     platform: process.platform,
-    readSlot: () => readWindowsCredentialRaw(SLOT_TARGET),
-    readSlotFresh: () => readWindowsCredentialRaw(SLOT_TARGET, 0),
-    writeSlot: (raw) => writeWindowsCredentialRaw(raw, SLOT_TARGET),
+    readSlot: () => readAntigravityCredentialRaw(),
+    readSlotFresh: () => readAntigravityCredentialRaw(0),
+    writeSlot: (raw) => writeAntigravityCredentialRaw(raw),
     identify: identifyCredential,
     identifyDetailed: identifyCredentialStrict,
   }

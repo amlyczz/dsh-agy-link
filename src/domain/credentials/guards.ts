@@ -1,8 +1,9 @@
 // Machine-wide Windows credential-slot guards (gates 1 and 3).
 //
-// The Windows slot (`gemini:antigravity`) is ONE store shared by every agy
-// process on the machine, and agy reads it once at startup. Two failure modes
-// are guarded here:
+// The Windows slot (legacy `gemini:antigravity` or unified
+// `gemini:antigravity-unified`, selected by agy's unified-session flag) is ONE
+// store shared by every agy process on the machine, and agy reads it once at
+// startup. Two failure modes are guarded here:
 //
 //   1. A slot whose document names a DIFFERENT account than the one requested.
 //      Matching refresh grants are NOT proof of identity — signing the same
