@@ -1,5 +1,5 @@
 import assert from 'node:assert/strict'
-import { existsSync, lstatSync, mkdirSync, mkdtempSync, readFileSync, readlinkSync, rmSync, writeFileSync } from 'node:fs'
+import { existsSync, lstatSync, mkdirSync, mkdtempSync, readFileSync, readlinkSync, rmSync, symlinkSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join, resolve } from 'node:path'
 import { test } from 'node:test'
@@ -42,18 +42,75 @@ test('prepareZeroMcpProbeEnv creates reusable zero-MCP home and preserves antigr
     assert.equal(next.HOME, probeDir)
     assert.equal(next.GEMINI_CLI_HOME, join(probeDir, '.gemini'))
     assert.equal(next.ANTIGRAVITY_GEMINI_DIR, join(probeDir, '.gemini'))
-    assert.equal(next.ANTIGRAVITY_APP_DATA_DIR, cliDir)
     assert.deepEqual(JSON.parse(readFileSync(join(probeDir, '.gemini', 'config', 'mcp_config.json'), 'utf8')), { mcpServers: {} })
     assert.deepEqual(JSON.parse(readFileSync(join(probeDir, '.gemini', 'config', 'hooks.json'), 'utf8')), {})
-    assert.equal(lstatSync(join(probeDir, '.gemini', 'antigravity-cli')).isSymbolicLink(), true)
-    assert.equal(resolve(readlinkSync(join(probeDir, '.gemini', 'antigravity-cli'))), resolve(cliDir))
+    const probeCliStat = lstatSync(join(probeDir, '.gemini', 'antigravity-cli'))
+    if (process.platform === 'win32') {
+      assert.equal(next.ANTIGRAVITY_APP_DATA_DIR, join(probeDir, '.gemini', 'antigravity-cli'))
+      assert.equal(probeCliStat.isSymbolicLink(), false)
+      assert.equal(probeCliStat.isDirectory(), true)
+      assert.equal(
+        readFileSync(join(probeDir, '.gemini', 'antigravity-cli', 'antigravity-oauth-token'), 'utf8'),
+        '{"token":{"refresh_token":"1//test"}}',
+      )
+    } else {
+      assert.equal(next.ANTIGRAVITY_APP_DATA_DIR, cliDir)
+      assert.equal(probeCliStat.isSymbolicLink(), true)
+      assert.equal(resolve(readlinkSync(join(probeDir, '.gemini', 'antigravity-cli'))), resolve(cliDir))
+    }
     if (process.platform === 'darwin') {
       assert.equal(lstatSync(join(probeDir, 'Library')).isSymbolicLink(), true)
     }
 
-    // Idempotent second call reuses existing links
+    // Idempotent second call reuses existing setup
     const again = prepareZeroMcpProbeEnv({ HOME: dir }, { probeDir })
     assert.equal(again.HOME, probeDir)
+  } finally {
+    rmSync(dir, { recursive: true, force: true })
+  }
+})
+
+test('issue #421 & #431: Windows probe home uses real antigravity-cli dir, self-heals legacy link, and mirrors unified session flag', () => {
+  const dir = mkdtempSync(join(tmpdir(), 'agy-probe-win-'))
+  try {
+    const cliDir = join(dir, '.gemini', 'antigravity-cli')
+    const cfgDir = join(dir, '.gemini', 'config')
+    mkdirSync(join(cliDir, 'cache'), { recursive: true })
+    mkdirSync(cfgDir, { recursive: true })
+    writeFileSync(join(cliDir, 'antigravity-oauth-token'), '{"token":{"refresh_token":"1//win"}}')
+    writeFileSync(join(cliDir, 'settings.json'), '{"useG1Credits":true}')
+    writeFileSync(join(cliDir, 'last_check.timestamp'), '1700000000')
+    writeFileSync(join(cliDir, 'cache', 'default_project_id.txt'), 'proj-123\n')
+    writeFileSync(join(dir, '.gemini', 'antigravity-unified-session'), '')
+    writeFileSync(join(cfgDir, 'mcp_config.json'), JSON.stringify({ mcpServers: { heavy: { command: 'uvx' } } }))
+
+    const probeDir = join(dir, '.probe-home')
+    const probeCliDir = join(probeDir, '.gemini', 'antigravity-cli')
+    // Seed a legacy symlink/junction from v0.6.194-v0.6.198 so we verify lossless self-healing.
+    mkdirSync(join(probeDir, '.gemini'), { recursive: true })
+    symlinkSync(cliDir, probeCliDir, process.platform === 'win32' ? 'junction' : 'dir')
+    assert.equal(lstatSync(probeCliDir).isSymbolicLink(), true)
+
+    const next = prepareZeroMcpProbeEnv({ HOME: dir }, { probeDir, platform: 'win32' })
+    assert.equal(next.HOME, probeDir)
+    assert.equal(next.USERPROFILE, probeDir)
+    assert.equal(next.ANTIGRAVITY_APP_DATA_DIR, probeCliDir)
+    const st = lstatSync(probeCliDir)
+    assert.equal(st.isSymbolicLink(), false, 'Windows probe antigravity-cli must be a real dir so Go os.MkdirAll succeeds')
+    assert.equal(st.isDirectory(), true)
+    assert.equal(readFileSync(join(probeCliDir, 'antigravity-oauth-token'), 'utf8'), '{"token":{"refresh_token":"1//win"}}')
+    assert.equal(readFileSync(join(probeCliDir, 'settings.json'), 'utf8'), '{"useG1Credits":true}')
+    assert.equal(readFileSync(join(probeCliDir, 'cache', 'default_project_id.txt'), 'utf8'), 'proj-123\n')
+    assert.equal(existsSync(join(probeDir, '.gemini', 'antigravity-unified-session')), true)
+    // Original directory files remain untouched after replacing the legacy link.
+    assert.equal(readFileSync(join(cliDir, 'antigravity-oauth-token'), 'utf8'), '{"token":{"refresh_token":"1//win"}}')
+
+    // Removing the unified-session flag and token from sourceHome removes stale mirrors on next call.
+    rmSync(join(dir, '.gemini', 'antigravity-unified-session'))
+    rmSync(join(cliDir, 'antigravity-oauth-token'))
+    prepareZeroMcpProbeEnv({ HOME: dir }, { probeDir, platform: 'win32' })
+    assert.equal(existsSync(join(probeDir, '.gemini', 'antigravity-unified-session')), false)
+    assert.equal(existsSync(join(probeCliDir, 'antigravity-oauth-token')), false)
   } finally {
     rmSync(dir, { recursive: true, force: true })
   }

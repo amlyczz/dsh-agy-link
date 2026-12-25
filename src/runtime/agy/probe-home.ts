@@ -4,9 +4,20 @@
 // `agy` loads MCP servers and hooks from `$HOME/.gemini/config/mcp_config.json`
 // (overriding only `GEMINI_CLI_HOME` is ignored for MCP spawning), so every
 // probe otherwise forks every user MCP server wrapped in Electron shims.
-import { existsSync, lstatSync, mkdirSync, readFileSync, readlinkSync, symlinkSync, unlinkSync, writeFileSync } from 'node:fs'
+import {
+  existsSync,
+  lstatSync,
+  mkdirSync,
+  readFileSync,
+  readlinkSync,
+  rmSync,
+  rmdirSync,
+  symlinkSync,
+  unlinkSync,
+  writeFileSync,
+} from 'node:fs'
 import { homedir } from 'node:os'
-import { join, resolve } from 'node:path'
+import { dirname, join, resolve } from 'node:path'
 import { stateDir } from '../../common/config.ts'
 
 const EMPTY_MCP_CONFIG = '{"mcpServers":{}}\n'
@@ -50,14 +61,42 @@ function writeIfDifferent(file: string, content: string): void {
   writeFileSync(file, content, 'utf8')
 }
 
-function ensureLink(linkPath: string, targetPath: string): boolean {
+function syncOptionalFile(src: string, dst: string, opts?: { mode?: number; removeWhenMissing?: boolean }): void {
+  if (!existsSync(src)) {
+    if (opts?.removeWhenMissing && existsSync(dst)) rmSync(dst, { force: true })
+    return
+  }
+  const st = lstatSync(src)
+  if (!st.isFile()) return
+  const data = readFileSync(src)
+  if (existsSync(dst)) {
+    const existing = readFileSync(dst)
+    if (existing.equals(data)) return
+  }
+  mkdirSync(dirname(dst), { recursive: true })
+  writeFileSync(dst, data, opts?.mode !== undefined ? { mode: opts.mode } : undefined)
+}
+
+function removeLinkOnly(linkPath: string): void {
+  // On Windows, NTFS directory junctions are removed via rmdirSync; POSIX
+  // symlinks use unlinkSync. Neither ever traverses into the target directory.
+  try {
+    unlinkSync(linkPath)
+  } catch (err) {
+    const code = (err as NodeJS.ErrnoException)?.code
+    if (code === 'EPERM' || code === 'EISDIR') rmdirSync(linkPath)
+    else throw err
+  }
+}
+
+function ensureLink(linkPath: string, targetPath: string, platform: NodeJS.Platform): boolean {
   const desired = resolve(targetPath)
   try {
     const st = lstatSync(linkPath)
     if (st.isSymbolicLink()) {
       const current = resolve(readlinkSync(linkPath))
       if (current === desired) return true
-      unlinkSync(linkPath)
+      removeLinkOnly(linkPath)
     } else {
       // Never replace a real directory/file with a symlink.
       return false
@@ -65,7 +104,33 @@ function ensureLink(linkPath: string, targetPath: string): boolean {
   } catch (err) {
     if ((err as NodeJS.ErrnoException)?.code !== 'ENOENT') return false
   }
-  symlinkSync(desired, linkPath, process.platform === 'win32' ? 'junction' : 'dir')
+  symlinkSync(desired, linkPath, platform === 'win32' ? 'junction' : 'dir')
+  return true
+}
+
+/**
+ * Windows: Go's `os.MkdirAll` fails with `ERROR_ALREADY_EXISTS` ("Cannot create
+ * a file when that file already exists") when traversing an NTFS junction at
+ * `probe-home/.gemini/antigravity-cli` to create `log`/`crashes` (issue #421).
+ * Use a real directory there (self-healing any legacy junction from v0.6.194+)
+ * and mirror only the small files probes read.
+ */
+function ensureWindowsProbeCliDir(probeCliDir: string, cliDataSrc: string): boolean {
+  try {
+    const st = lstatSync(probeCliDir)
+    if (st.isSymbolicLink()) {
+      removeLinkOnly(probeCliDir)
+    } else if (!st.isDirectory()) {
+      return false
+    }
+  } catch (err) {
+    if ((err as NodeJS.ErrnoException)?.code !== 'ENOENT') return false
+  }
+  mkdirSync(probeCliDir, { recursive: true })
+  syncOptionalFile(join(cliDataSrc, 'antigravity-oauth-token'), join(probeCliDir, 'antigravity-oauth-token'), { mode: 0o600, removeWhenMissing: true })
+  syncOptionalFile(join(cliDataSrc, 'settings.json'), join(probeCliDir, 'settings.json'), { removeWhenMissing: true })
+  syncOptionalFile(join(cliDataSrc, 'last_check.timestamp'), join(probeCliDir, 'last_check.timestamp'))
+  syncOptionalFile(join(cliDataSrc, 'cache', 'default_project_id.txt'), join(probeCliDir, 'cache', 'default_project_id.txt'))
   return true
 }
 
@@ -81,14 +146,17 @@ function winProfileVars(dir: string): Record<string, string> {
 
 /**
  * Return an env pointing `HOME` (and `USERPROFILE`/`GEMINI_CLI_HOME`/
- * `ANTIGRAVITY_GEMINI_DIR`) at a reusable zero-MCP probe home while linking the
- * real `.gemini/antigravity-cli` (and macOS `Library`) so OAuth tokens remain
- * live. Falls back to `env` unchanged when nothing is configured or linking fails.
+ * `ANTIGRAVITY_GEMINI_DIR`) at a reusable zero-MCP probe home while keeping
+ * OAuth credentials and `antigravity-unified-session` live (POSIX symlinks
+ * `.gemini/antigravity-cli` + macOS `Library`; Windows uses a real directory to
+ * avoid Go `os.MkdirAll` NTFS junction failures, issue #421). Falls back to
+ * `env` unchanged when nothing is configured or setup fails.
  */
 export function prepareZeroMcpProbeEnv(
   env: NodeJS.ProcessEnv,
-  opts?: { probeDir?: string },
+  opts?: { probeDir?: string; platform?: NodeJS.Platform },
 ): NodeJS.ProcessEnv {
+  const platform = opts?.platform ?? process.platform
   const sourceHome = resolveProbeSourceHome(env)
   if (!sourceHome || !existsSync(sourceHome) || !hasConfiguredMcpOrHooks(sourceHome)) return env
   const cliDataSrc = join(sourceHome, '.gemini', 'antigravity-cli')
@@ -102,14 +170,23 @@ export function prepareZeroMcpProbeEnv(
   try {
     const probeGemini = join(probeDir, '.gemini')
     const probeCfg = join(probeGemini, 'config')
+    const probeCliDir = join(probeGemini, 'antigravity-cli')
     mkdirSync(probeCfg, { recursive: true })
     writeIfDifferent(join(probeCfg, 'mcp_config.json'), EMPTY_MCP_CONFIG)
     writeIfDifferent(join(probeCfg, 'hooks.json'), EMPTY_HOOKS_CONFIG)
-    if (!ensureLink(join(probeGemini, 'antigravity-cli'), cliDataSrc)) return env
-    if (process.platform === 'darwin') {
+    syncOptionalFile(
+      join(sourceHome, '.gemini', 'antigravity-unified-session'),
+      join(probeGemini, 'antigravity-unified-session'),
+      { removeWhenMissing: true },
+    )
+    const appDataDir = platform === 'win32'
+      ? (ensureWindowsProbeCliDir(probeCliDir, cliDataSrc) ? probeCliDir : null)
+      : (ensureLink(probeCliDir, cliDataSrc, platform) ? cliDataSrc : null)
+    if (appDataDir === null) return env
+    if (platform === 'darwin') {
       const libSrc = join(sourceHome, 'Library')
       if (existsSync(libSrc)) {
-        if (!ensureLink(join(probeDir, 'Library'), libSrc)) return env
+        if (!ensureLink(join(probeDir, 'Library'), libSrc, platform)) return env
       }
     }
     return {
@@ -117,8 +194,8 @@ export function prepareZeroMcpProbeEnv(
       HOME: probeDir,
       GEMINI_CLI_HOME: probeGemini,
       ANTIGRAVITY_GEMINI_DIR: probeGemini,
-      ANTIGRAVITY_APP_DATA_DIR: cliDataSrc,
-      ...(process.platform === 'win32' ? winProfileVars(probeDir) : {}),
+      ANTIGRAVITY_APP_DATA_DIR: appDataDir,
+      ...(platform === 'win32' ? winProfileVars(probeDir) : {}),
     }
   } catch {
     return env
