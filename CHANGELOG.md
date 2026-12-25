@@ -1,5 +1,23 @@
 # Changelog
 
+## 0.6.200 (2026-12-25)
+
+### English
+
+- **Perf(client, http): memoize tool-card parsing and rendering, slim DOM observers, add `/session-view` & `/status` ETag `304`, and respect `prefers-reduced-motion`.**
+  - **Toolview caching & memoization:** Cache `parseArgs`, `mirrorInfo`, `mirrorCardModel`, `runCodeModel`, and synthetic `run_code` mirror blocks per `ToolBlock` via `WeakMap`, reuse parsed `info` in `buildCardModel`, and wrap registered `agy_tool` and `run_code` toolviews with `React.memo` using `sameToolViewProps` / `sameToolBlock` comparators so streaming ticks skip unchanged cards.
+  - **DOM observer slimming:** Update `hasRelevantCompactionMutation` to match exact selectors and inspect legacy escaped text only on leaf `<p>` nodes (`childElementCount === 0`) or small containers (≤3 children) instead of flattening `el.textContent` on large added `<div>`/`<blockquote>` subtrees; scope `installSettingsNavIcon` observer triggers to `[role="dialog"]` / `.dsh-settings-nav` mutations.
+  - **HTTP polling ETag `304`:** Send `If-None-Match` in client `/session-view` polling (skipping JSON parsing and re-renders on `304`, interval `1.5s` → `2.5s`); extend `sendJsonWithEtag` with optional `etagBody` and compute `/status` ETags excluding volatile diagnostic fields (`cacheStats`, `lastRun`) while still returning them on `200`.
+  - **Reduced-motion support:** Honor `@media (prefers-reduced-motion: reduce)` across `.agy-spinner`, `.agy-live-dot`, `.agy-shimmer-track::after`, `.agy-tsl-spinner`, and image/sidebar media spinners.
+
+### 中文
+
+- **性能(client, http)：缓存工具卡解析与渲染、瘦身 DOM 观察器、补齐 `/session-view` 与 `/status` 的 `ETag / 304` 并尊重 `prefers-reduced-motion`。**
+  - **工具卡缓存与 memo：** 对 `parseArgs`、`mirrorInfo`、`mirrorCardModel`、`runCodeModel` 与 `run_code` 合成镜像块按 `ToolBlock` 做 `WeakMap` 缓存并在 `buildCardModel` 中复用已解析的 `info`；为注册的 `agy_tool` 与 `run_code` 视图外包 `React.memo`（`sameToolViewProps` / `sameToolBlock`），流式输出跳过未变化卡片。
+  - **DOM 观察器瘦身：** `hasRelevantCompactionMutation` 禁止对大 `<div>`/`<blockquote>` 读取全子树 `el.textContent`，改为先匹配精确选择器并仅对叶子 `<p>` 或 ≤3 子节点的小容器检查旧版转义文本；`installSettingsNavIcon` 仅在 `[role="dialog"]` / `.dsh-settings-nav` 相关变动时触发同步。
+  - **轮询 ETag `304`：** 客户端 `/session-view` 轮询携带 `If-None-Match`（命中 `304` 零解析零重渲染，周期由 `1.5s` 调至 `2.5s`）；`sendJsonWithEtag` 新增可选 `etagBody`，`/status` 排除易变诊断字段（`cacheStats`、`lastRun`）计算 ETag，`200` 响应仍完整携带。
+  - **减弱动态效果：** 为 `.agy-spinner`、`.agy-live-dot`、`.agy-shimmer-track::after`、`.agy-tsl-spinner` 及图片/侧栏媒体转圈动画补齐 `@media (prefers-reduced-motion: reduce)` 停止规则。
+
 ## 0.6.199 (2026-12-25)
 
 ### English
