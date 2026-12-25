@@ -187,6 +187,12 @@ function ingestSummaryGroups(
   familyQuotas: Partial<Record<ModelFamily, FamilyQuotaInfo>>,
   stale5hFamilies: Set<ModelFamily>,
 ): void {
+  const hasReal5hBucket = summaryGroups.some((g) =>
+    (g.buckets || []).some((b) => {
+      const w = (b.window || b.bucketId || '').toLowerCase()
+      return (w.includes('5h') || w.includes('five_hour') || w.includes('5-hour')) && !isEpochZeroReset(b.resetTime)
+    }),
+  )
   for (const group of summaryGroups) {
     const dName = (group.displayName || '').toLowerCase()
     const desc = (group.description || '').toLowerCase()
@@ -208,6 +214,9 @@ function ingestSummaryGroups(
         if (!isEpochZeroReset(b.resetTime)) {
           fiveHourFrac = frac
           fiveHourReset = b.resetTime
+        } else if (hasReal5hBucket && !isGoogle && frac === 1) {
+          fiveHourFrac = 1
+          fiveHourReset = undefined
         }
       } else if (w.includes('weekly') || w.includes('week')) {
         weeklyFrac = frac

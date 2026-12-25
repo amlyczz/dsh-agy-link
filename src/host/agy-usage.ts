@@ -174,6 +174,13 @@ export function usageGroupsToFamilies(
   const out: Partial<Record<ModelFamily, FamilyQuotaInfo>> = {}
   if (groups === null) return out
 
+  const hasReal5hBucket = groups.some((g) =>
+    g.buckets.some((b) => {
+      const w = (b.window || b.id).toLowerCase()
+      return (w.includes('5h') || w.includes('five')) && !isEpochZeroReset(b.resetTime)
+    }),
+  )
+
   for (const group of groups) {
     const name = group.name.toLowerCase()
     const desc = (group.description ?? '').toLowerCase()
@@ -195,11 +202,16 @@ export function usageGroupsToFamilies(
         weeklyReset = bucket.resetTime
       } else if (w.includes('5h') || w.includes('five')) {
         // Free accounts emit a protobuf zero-timestamp sentinel (`1970-01-01T00:00:00Z`)
-        // on `3p-5h` to signal "no 5-hour bucket". Ignore that sentinel so weekly-only
-        // cards reflect the real quota structure instead of a fake 100% 5h bar.
+        // on `3p-5h` to signal "no 5-hour bucket" (#143). Paid accounts that already
+        // carry a real 5h bucket (e.g. `gemini-5h`) also emit `remaining_fraction: 1`
+        // + `1970-01-01T00:00:00Z` on `3p-5h` when the 5h window is freshly reset/idle;
+        // keep the 100% fraction there while omitting the epoch-zero resetTime.
         if (!isEpochZeroReset(bucket.resetTime)) {
           fiveHourFrac = bucket.remainingFraction
           fiveHourReset = bucket.resetTime
+        } else if (hasReal5hBucket && !isGoogle && bucket.remainingFraction === 1) {
+          fiveHourFrac = 1
+          fiveHourReset = undefined
         }
       }
     }
