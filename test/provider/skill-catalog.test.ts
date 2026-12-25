@@ -212,8 +212,9 @@ test('a pre-upgrade receipt may represent an unreadable file and must not suppre
 test('host-only keeps native readers; all constrains only projected, normalized names', async () => {
   const messages = [msg('user', 'task'), catalog()]
   const host = await fixture('host-only', { mcpBridgeScope: 'host-only' }).send(messages, ['skill', 'read', 'bash'])
-  assert.match(host, /Only for skill always use MCP server .*Use native AGY workspace readers where permitted/)
-  assert.doesNotMatch(host, /workspace and DSH tasks|\bbash\b/)
+  assert.match(host, /Only for skill always use MCP server .*Use native AGY workspace file, image, and terminal tools where permitted/)
+  assert.doesNotMatch(host, /workspace and DSH tasks|\bbash\b|Only for exact context-transfer/)
+  assert.match(host, /For context-transfer or media files staged by the adapter, use AGY built-in read_file\/view_file only on the exact indicated paths/)
   const long = 'read_' + 'ticket'.repeat(20)
   const limited = fixture('limited', { mcpToolAllowlist: long + ',send.message,send_message' })
   const actual = await limited.send(messages, ['read', long, 'send.message', 'send_message', 'skill'])

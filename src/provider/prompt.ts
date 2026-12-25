@@ -95,14 +95,16 @@ function bridgeRouting({ bridgeServer: server, routingTools, cfg, options, ctx }
   const listed = names.length <= 640 ? names : 'the operations listed by this server'
   const scope = cfg.mcpBridgeScope === 'all' && !cfg.mcpNativeWeb && !cfg.mcpToolAllowlist.trim() ? ' in workspace and DSH tasks' : ''
   let hint = `Only for ${listed}${scope} always use MCP server ${server} with its advertised tool names and schemas.`
-  if (cfg.mcpBridgeScope === 'host-only') hint += ' Use native AGY workspace readers where permitted.'
+  if (cfg.mcpBridgeScope === 'host-only') hint += ' Use native AGY workspace file, image, and terminal tools where permitted.'
   if (cfg.mcpNativeWeb) hint += ' Use native AGY web search and fetch where permitted.'
   hint += ' Respect plan limits. Report missing tools or denials. Never bypass restrictions or read MCP config files.'
   if (colliding.length) {
     const labels = colliding.map(({ tool, name }) => tool.name === name ? name : `${tool.name} (MCP name ${name})`)
     hint += ` For workspace operations with ${labels.join(', ')}, you MUST use MCP server ${server}. Never call AGY's same-named built-in tools for these operations.`
   }
-  hint += ' Only for exact context-transfer or media files staged by the adapter, use AGY built-in read_file/view_file as indicated, never DSH MCP. Do not browse adjacent files.'
+  hint += cfg.mcpBridgeScope === 'host-only'
+    ? ' For context-transfer or media files staged by the adapter, use AGY built-in read_file/view_file only on the exact indicated paths, never DSH MCP. Do not browse adjacent files.'
+    : ' Only for exact context-transfer or media files staged by the adapter, use AGY built-in read_file/view_file as indicated, never DSH MCP. Do not browse adjacent files.'
   return { hint: hint + '\n\n', skill: exposed.some(({ tool }) => tool.name === 'skill') }
 }
 

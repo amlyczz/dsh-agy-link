@@ -1,5 +1,17 @@
 # Changelog
 
+## 0.6.201 (2026-12-26)
+
+### English
+
+- **Fix(provider): recognize `{ kind: 'memory', form: 'recall' }` snapshots from `@restregular/dsh-memory` as synthetic context (issue #441).** Memory recall messages now ride through the snapshot channel without being mistaken for a new human request, preventing false ACP `session/cancel` / lifecycle-continuation preemption.
+- **Fix(bridge): include Windows `win_bash` in the `host-only` basic-tool filter and remove the contradictory host-only routing sentence (issue #442).** `win_bash` no longer appears on the reverse MCP bridge in host-only scope; host-only routing now explicitly permits native AGY workspace file/image/terminal tools while the adapter-staging-only wording applies only there.
+
+### 中文
+
+- **修复(provider)：将 `@restregular/dsh-memory` 的 `{ kind: 'memory', form: 'recall' }` 快照识别为合成上下文（issue #441）。** 记忆 recall 消息会通过 snapshot 通道传递，不再被误当成新的用户请求，避免错误的 ACP `session/cancel` / lifecycle continuation 抢占。
+- **修复(bridge)：`host-only` 基础工具过滤纳入 Windows `win_bash`，并去掉自相矛盾的 host-only 路由提示（issue #442）。** `host-only` 下 `win_bash` 不再暴露到反向 MCP 桥；host-only 路由提示明确允许 AGY 原生工作区文件/图片/终端工具，adapter 暂存文件的限定文案只在该模式使用。
+
 ## 0.6.200 (2026-12-25)
 
 ### English

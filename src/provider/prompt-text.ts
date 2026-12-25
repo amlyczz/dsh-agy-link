@@ -135,7 +135,7 @@ export function snapshotSource(message: Message): string | undefined {
   if (message.role !== 'user' || !source?.kind || source.kind === 'user') return
   // Tool metadata has its own exposure gate, even if a host labels it a snapshot.
   if (isSkillCatalog(message)) return
-  if (source.kind === 'runtime-context' || source.form === 'snapshot') return JSON.stringify([source.kind, source.plugin])
+  if (source.kind === 'runtime-context' || source.kind === 'memory' || source.form === 'snapshot') return JSON.stringify([source.kind, source.plugin])
 }
 
 export function isSyntheticHarnessMessage(m: Message): boolean {
