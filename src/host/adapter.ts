@@ -304,6 +304,7 @@ export class AgyAdapter extends LlmAdapter {
     const ctx = resolveCallContext({
       options, cfg, bin: this.deps.bin(),
       ...(this.deps.sessionCwd === undefined ? {} : { sessionCwd: (id: string) => this.deps.sessionCwd?.(id) }),
+      ...(this.deps.sessionWorkspaceDirs === undefined ? {} : { sessionWorkspaceDirs: (id: string) => this.deps.sessionWorkspaceDirs?.(id) ?? [] }),
       warnOnce: (key: string, message: string) => this.warnOnce(key, message),
     })
     const { isTitle, isCompaction, isAux, permissionMode, sessionKey, isCodeMode, hasToolSupport } = ctx

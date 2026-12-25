@@ -102,6 +102,12 @@ export interface AgyAdapterDeps {
    */
   sessionCwd?: (sessionId: string) => string | undefined
   /**
+   * Resolve additional DSH multi-folder workspace directories for this session
+   * (DSH v0.4.0-alpha.1+ `workspaceRegistry.environments`). Ignored when
+   * explicit config `workspaceRoot` is pinned or during neutral aux calls.
+   */
+  sessionWorkspaceDirs?: (sessionId: string) => readonly string[]
+  /**
    * Resolve the live goal info (goalId, revision) for this session.
    * `null` means "authoritatively no active, armed goal"; `undefined` means the
    * live goal service is unavailable and history detection may be used instead.

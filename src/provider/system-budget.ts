@@ -3,6 +3,7 @@ import type { Message } from '@deepseek-ai/dsh-llm'
 import type { SessionBinding } from '../host/sessions.ts'
 import { cloakPromptText } from './prompt-cloak.ts'
 import { snapshotSource, textOf, trimToUtf8Bytes, utf8Bytes } from './prompt-text.ts'
+import { WORKSPACE_DIRS_SNAPSHOT_KEY } from './workspace-dirs.ts'
 
 export interface SystemWatermarks {
   nextSystemHash?: string
@@ -61,6 +62,7 @@ export function collectEffectiveSystem(messages: readonly Message[]): string {
 export function systemDelta(
   rawSystem: string | undefined, messages: readonly Message[], cloak: boolean,
   includeSnapshots: boolean, binding?: SessionBinding, skillCatalog?: Message,
+  workspaceDirsSnapshot?: string,
 ): SystemDelta {
   const fallback = rawSystem === undefined ? collectEffectiveSystem(messages) : ''
   const system = cloakPromptText(rawSystem ?? fallback, cloak)
@@ -79,6 +81,11 @@ export function systemDelta(
     const digest = hash(text)
     hashes.push([key, digest])
     if (binding?.sentSnapshotHashes?.[key] !== digest) snapshots.push(text)
+  }
+  if (workspaceDirsSnapshot !== undefined && workspaceDirsSnapshot !== '') {
+    const digest = hash(workspaceDirsSnapshot)
+    hashes.push([WORKSPACE_DIRS_SNAPSHOT_KEY, digest])
+    if (binding?.sentSnapshotHashes?.[WORKSPACE_DIRS_SNAPSHOT_KEY] !== digest) snapshots.push(workspaceDirsSnapshot)
   }
   const text = skillCatalog ? renderSkillCatalog(textOf(skillCatalog), cloak) : ''
   let pending: SystemDelta['skillCatalog']
