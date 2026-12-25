@@ -426,9 +426,11 @@ export class AcpAsyncHoldTracker {
     let changed = false
     const nowMs = this.now()
     const entries = readTranscriptEntries(this.brainDir, this.transcriptCursor)
+    let lastCausalBoundaryIdx = -1
     if (entries.length > 0) {
       changed = true
-      for (const entry of entries) {
+      for (let idx = 0; idx < entries.length; idx++) {
+        const entry = entries[idx]!
         if (entry.type === 'PLANNER_RESPONSE') {
           const allNonHold = updateDaemonCommandsFromPlanner(entry.toolCalls, this.daemonCommands, this.scheduleReleaseArmed, CMD_OR_WORKFLOW_TOOLS, this.transcriptSchedules, entry.createdAtMs)
           if (allNonHold !== null) this.lastPlannerAllBgNonHold = allNonHold
@@ -443,6 +445,7 @@ export class AcpAsyncHoldTracker {
               })
             } else if (classified?.kind === 'task' && !this.killedTasks.has(classified.token) && !this.completedTasks.has(classified.token) && !this.resolvedScheduleTokens.has(classified.token)) {
               this.pendingTasks.add(classified.token)
+              lastCausalBoundaryIdx = idx
             }
           } else if (entry.content.includes('Created the following subagent')) {
             const subId = extractSubagentIdFromText(entry.content)
@@ -453,7 +456,7 @@ export class AcpAsyncHoldTracker {
           }
         } else if (entry.type === 'SYSTEM_MESSAGE') {
           const sender = /sender=([^\s\n>]+)/i.exec(entry.content)?.[1]?.trim()
-          this.resolveCompletionSignal(sender, entry.content, entry.createdAtMs)
+          if (this.resolveCompletionSignal(sender, entry.content, entry.createdAtMs)) lastCausalBoundaryIdx = idx
         }
       }
     }
@@ -493,7 +496,8 @@ export class AcpAsyncHoldTracker {
 
     if (entries.length > 0) {
       // Re-check newly spawned tasks before reading PLANNER_RESPONSE so seq preserves causal order.
-      for (const entry of entries) {
+      for (let idx = Math.max(0, lastCausalBoundaryIdx + 1); idx < entries.length; idx++) {
+        const entry = entries[idx]!
         if (entry.type === 'PLANNER_RESPONSE' && (entry.status === '' || entry.status === 'DONE' || entry.status === 'COMPLETED')) {
           if (entry.toolCallsCount === 0 && this.holdEntered && !this.preHoldMatchConsumed && this.lastCompletionSeq === 0) {
             if (matchesPreHoldResponse(entry.content, this.preHoldTextNorm)) {

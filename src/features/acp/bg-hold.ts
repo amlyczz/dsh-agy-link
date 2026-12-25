@@ -191,7 +191,7 @@ export async function holdAcpAsyncTurnIfNeeded(opts: HoldLoopOptions): Promise<R
       sawUsageAfterText = false
     } else if (kind === 'tool_call' || kind === 'tool_call_update') {
       autonomousActive = true
-      sawAutonomousTextSinceTool = false
+      sawAutonomousTextSinceTool = false; sawAutonomousTextChunk = false
       sawAutonomousToolInWave = true
       sawUsageAfterText = false
       const callId = typeof update.toolCallId === 'string' ? update.toolCallId : ''
@@ -311,7 +311,7 @@ export async function holdAcpAsyncTurnIfNeeded(opts: HoldLoopOptions): Promise<R
           } else {
             if (!sawAutonomousTextChunk && opts.tracker.sawNewFinalPlannerSince(waveStartSeq)) {
               const synthetic = opts.tracker.latestPlannerContent().trim()
-              if (synthetic !== '') opts.emitSyntheticText(`acp-hold-reply-${continuations + 1}`, synthetic)
+              if (synthetic !== '' && !opts.streamState.accumulatedText.trimEnd().endsWith(synthetic)) opts.emitSyntheticText(`acp-hold-reply-${continuations + 1}`, synthetic)
             }
             opts.tracker.finishAutonomousWave(true)
             opts.tracker.refreshFromDisk()
