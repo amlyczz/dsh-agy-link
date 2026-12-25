@@ -340,8 +340,123 @@ export function sessionWorkingCwd(ctx: unknown, sessionsSvc: unknown, sessionId:
   return typeof headerCwd === 'string' && headerCwd.trim() !== '' ? headerCwd : undefined
 }
 
+interface WorkspaceEnvironmentLike {
+  readonly resources?: readonly { readonly kind?: unknown; readonly path?: unknown }[]
+}
+
+interface WorkspaceRegistryLike {
+  resolveBySession?(sessionId: unknown): { readonly defaultEnvironmentId?: unknown } | undefined
+  readonly environments?: { get?(id: unknown): WorkspaceEnvironmentLike | undefined }
+}
+
+interface SessionWorkspaceLike {
+  readonly id?: unknown
+  readonly header?: { readonly cwd?: unknown; readonly origin?: unknown; readonly parentSession?: unknown }
+  readonly log?: readonly { readonly type?: unknown; readonly data?: unknown }[]
+  snapshotEvents?(): readonly { readonly type?: unknown; readonly data?: unknown }[]
+  ownEvents?(): readonly { readonly type?: unknown; readonly data?: unknown }[]
+  readonly events?: readonly { readonly type?: unknown; readonly data?: unknown }[]
+}
+
+function recordedEnvironmentId(session: SessionWorkspaceLike | undefined): string | undefined {
+  if (!session) return undefined
+  try {
+    const events = session.snapshotEvents?.() ?? session.ownEvents?.() ?? session.log ?? session.events
+    if (!events) return undefined
+    for (let i = events.length - 1; i >= 0; i--) {
+      const ev = events[i]
+      if (ev?.type !== 'environment/change' || !ev.data || typeof ev.data !== 'object') continue
+      const id = (ev.data as { id?: unknown }).id
+      if (typeof id === 'string' && id.trim() !== '') return id
+    }
+    return undefined
+  } catch {
+    return undefined
+  }
+}
+
+function resolveSessionEnvironmentId(
+  registry: WorkspaceRegistryLike,
+  sessionsSvc: unknown,
+  session: SessionWorkspaceLike | undefined,
+  sessionId: string,
+  visited = new Set<string>(),
+): string | undefined {
+  const fromLog = recordedEnvironmentId(session)
+  if (fromLog !== undefined) return fromLog
+  if (sessionId !== '' && !visited.has(sessionId)) {
+    visited.add(sessionId)
+    try {
+      const ws = registry.resolveBySession?.(sessionId)
+      if (typeof ws?.defaultEnvironmentId === 'string' && ws.defaultEnvironmentId.trim() !== '') {
+        return ws.defaultEnvironmentId
+      }
+    } catch {
+      return undefined
+    }
+  }
+  const parentId = session?.header?.origin === 'subagent' && typeof session.header.parentSession === 'string'
+    ? session.header.parentSession
+    : undefined
+  if (parentId && !visited.has(parentId)) {
+    let parent: SessionWorkspaceLike | undefined
+    try {
+      parent = (sessionsSvc as { get?: (id: unknown) => SessionWorkspaceLike | undefined } | undefined)?.get?.(parentId)
+    } catch {
+      parent = undefined
+    }
+    return resolveSessionEnvironmentId(registry, sessionsSvc, parent, parentId, visited)
+  }
+  return undefined
+}
+
+function sessionEnvironmentDirs(
+  ctx: unknown,
+  sessionsSvc: unknown,
+  session: SessionWorkspaceLike | undefined,
+  sessionId: string,
+): string[] {
+  if (ctx === undefined || ctx === null) return []
+  const registry = optionalService<WorkspaceRegistryLike>(ctx as Context, 'workspaceRegistry')
+  if (!registry?.environments || typeof registry.environments.get !== 'function') return []
+  const envId = resolveSessionEnvironmentId(registry, sessionsSvc, session, sessionId)
+  if (envId === undefined) return []
+  let env: WorkspaceEnvironmentLike | undefined
+  try {
+    env = registry.environments.get(envId)
+  } catch {
+    return []
+  }
+  if (!Array.isArray(env?.resources)) return []
+  const headerCwd = typeof session?.header?.cwd === 'string' ? session.header.cwd.trim() : ''
+  const liveCwd = sessionWorkingDirectory(ctx, session ?? sessionId)?.trim() ?? ''
+  const out: string[] = []
+  for (const res of env.resources) {
+    if (res?.kind !== 'dir' || typeof res.path !== 'string') continue
+    const dir = res.path.trim()
+    if (dir === '' || dir === headerCwd || dir === liveCwd || out.includes(dir)) continue
+    out.push(dir)
+  }
+  return out
+}
+
+/** Resolve a session's additional DSH multi-folder workspace directories
+ * (from `environment/change` or `workspaceRegistry.resolveBySession`), in
+ * environment order, excluding the session's main/live working directory. */
+export function sessionWorkspaceDirs(ctx: unknown, sessionsSvc: unknown, sessionId: string): string[] {
+  if (sessionId === '') return []
+  let session: SessionWorkspaceLike | undefined
+  try {
+    session = (sessionsSvc as { get?: (id: unknown) => SessionWorkspaceLike | undefined } | undefined)?.get?.(sessionId)
+  } catch {
+    session = undefined
+  }
+  return sessionEnvironmentDirs(ctx, sessionsSvc, session, sessionId)
+}
+
 /** Collect unique workspace cwds from DSH's active session store, including
- * each session's live workingDirectory path when the service is mounted. */
+ * each session's live workingDirectory path and multi-folder environment
+ * directories when those services are mounted. */
 export function collectSessionCwds(sessionsSvc: unknown, ctx?: unknown): string[] {
   const list: string[] = []
   const add = (cwd: unknown): void => {
@@ -349,12 +464,14 @@ export function collectSessionCwds(sessionsSvc: unknown, ctx?: unknown): string[
   }
   try {
     const svc = sessionsSvc as
-      | { list?: () => Iterable<{ header?: { cwd?: string } }>; values?: () => Iterable<{ header?: { cwd?: string } }> }
+      | { list?: () => Iterable<SessionWorkspaceLike>; values?: () => Iterable<SessionWorkspaceLike> }
       | undefined
     const source = typeof svc?.list === 'function' ? svc.list() : typeof svc?.values === 'function' ? svc.values() : []
     for (const s of source) {
       add(s?.header?.cwd)
       add(sessionWorkingDirectory(ctx, s))
+      const sid = typeof s?.id === 'string' ? s.id : ''
+      for (const dir of sessionEnvironmentDirs(ctx, sessionsSvc, s, sid)) add(dir)
     }
     return list
   } catch {

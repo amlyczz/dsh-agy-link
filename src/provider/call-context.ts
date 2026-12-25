@@ -10,6 +10,7 @@ import type { AgyGenerateOptions, AgyTranslateSession } from '../common/protocol
 import { Err, type PermissionMode, type PluginConfig } from '../common/types.ts'
 import { stateDir } from '../common/config.ts'
 import { agyBinDiagnostics } from '../runtime/agy/bin.ts'
+import { mergeWorkspaceDirs } from './workspace-dirs.ts'
 
 /** Purposes this adapter gives dedicated behaviour to. */
 export type KnownCallPurpose = 'chat' | 'compaction' | 'session-title' | 'translation' | 'image'
@@ -44,6 +45,8 @@ export interface CallContext {
   permissionMode: PermissionMode
   sessionKey: string
   workspaceRoot: string
+  /** Additional DSH multi-folder workspace directories (empty when pinned/aux). */
+  workspaceDirs?: readonly string[]
   /** True when this is a pure-text aux call running in the neutral dir. */
   neutralAuxWorkspace: boolean
   isCodeMode: boolean
@@ -55,6 +58,7 @@ export interface CallContextInput {
   cfg: PluginConfig
   bin: string | null
   sessionCwd?: (sessionKey: string) => string | undefined
+  sessionWorkspaceDirs?: (sessionKey: string) => readonly string[]
   warnOnce: (key: string, message: string) => void
   /** Process cwd override for tests; defaults to process.cwd(). */
   cwd?: string
@@ -199,6 +203,9 @@ export function resolveCallContext(input: CallContextInput): CallContext {
   if (neutralAuxWorkspace) {
     workspaceRoot = auxWorkspaceDir()
   }
+  const workspaceDirs = cfg.workspaceRoot === '' && !neutralAuxWorkspace && sessionKey !== ''
+    ? mergeWorkspaceDirs(workspaceRoot, input.sessionWorkspaceDirs?.(sessionKey))
+    : []
 
   return {
     cfg,
@@ -216,6 +223,7 @@ export function resolveCallContext(input: CallContextInput): CallContext {
     permissionMode,
     sessionKey,
     workspaceRoot,
+    workspaceDirs,
     neutralAuxWorkspace,
     isCodeMode,
     hasToolSupport,

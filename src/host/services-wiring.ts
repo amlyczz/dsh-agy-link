@@ -238,6 +238,7 @@ export function createAgyAdapterForHost(opts: {
   effortUnsupported: () => readonly string[]
   onEffortUnsupported: (model: string) => void
   sessionWorkspace: (sessionId: string) => string | undefined
+  sessionWorkspaceDirs?: (sessionId: string) => readonly string[]
   consumeForcedPlanMode: (sessionId: string) => boolean
   appendAcpNotice: (sessionKey: string, notice: { kind: 'acp-reset' | 'acp-drain-aborted'; text: string }) => void
   isMirrorToolAvailable: (sessionId?: string) => boolean
@@ -291,6 +292,7 @@ export function createAgyAdapterForHost(opts: {
     effortUnsupported: opts.effortUnsupported,
     onEffortUnsupported: opts.onEffortUnsupported,
     sessionCwd: opts.sessionWorkspace,
+    ...(opts.sessionWorkspaceDirs === undefined ? {} : { sessionWorkspaceDirs: opts.sessionWorkspaceDirs }),
     sessionGoal: (sessionId) => resolveSessionGoal(ctx, sessionId),
     sessionPlanMode: (sessionId) => resolveSessionPlanMode(ctx, sessionId),
     consumeForcedPlanMode: opts.consumeForcedPlanMode,

@@ -19,7 +19,7 @@ import type { GeminiAppBridge } from '../provider/adapter-contract.ts'
 import { AuthHelper } from './auth.ts'
 import { BridgeSteps } from './bridge-steps.ts'
 import { createCachedConfigResolver } from './config-cache.ts'
-import { collectSessionCwds, readSessionImage, resolveSessionGoal, sessionWorkingCwd } from './dsh-session-bridge.ts'
+import { collectSessionCwds, readSessionImage, resolveSessionGoal, sessionWorkingCwd, sessionWorkspaceDirs } from './dsh-session-bridge.ts'
 import { createEffortUnsupportedStore } from './effort-unsupported-store.ts'
 import { GeminiAppHostService } from './gemini-app-service.ts'
 import { GeminiKeyPoolManager } from './gemini-key-pool.ts'
@@ -353,7 +353,7 @@ export function createHostServices(ctx: Context, entryConfig: Record<string, unk
     geminiAppBridge: makeGeminiAppBridge(() => geminiAppRef),
     quota, quotaRefresher, semaphore, runs, acpPool, backgroundWakeup, bridgeState, askBridgeState,
     bridgeSteps, webServerPort, effortUnsupported: () => effortStore.read(), onEffortUnsupported: rememberEffortGuarded,
-    sessionWorkspace, consumeForcedPlanMode: forcedPlan.consume, appendAcpNotice,
+    sessionWorkspace, sessionWorkspaceDirs: (id: string) => sessionWorkspaceDirs(ctx, sessionsSvc(), id), consumeForcedPlanMode: forcedPlan.consume, appendAcpNotice,
     isMirrorToolAvailable: (sessionId) => (mirrorToolCheck ? mirrorToolCheck(sessionId) : true),
     onRun: (info) => { state.lastRun = info }, onParser: (p) => { state.lastParser = p },
   })
