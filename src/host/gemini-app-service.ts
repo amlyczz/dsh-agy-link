@@ -13,6 +13,7 @@ import {
   type GeminiAppPoolData,
   type GeminiAppPoolPolicy,
 } from '../common/gemini-app-types.ts'
+import type { MediaCapability } from '../common/media-capability-types.ts'
 import { isGeminiAppModel } from '../common/gemini-app-models.ts'
 import { maskProxyUrl } from '../common/proxy-validate.ts'
 import { GeminiAppPool, type AddGeminiAppAccountInput } from '../domain/gemini-app/pool.ts'
@@ -25,7 +26,7 @@ import { WindowsGeminiDriver } from '../runtime/gemini-app/driver-windows.ts'
 import { GeminiAppPoolStore } from '../runtime/gemini-app/pool-store.ts'
 import { GeminiAppSessionThreadStore } from '../runtime/gemini-app/session-threads-store.ts'
 import { DynamicProxyGateway, type ProxyGatewayStatus } from '../runtime/net/dynamic-proxy-gateway.ts'
-import { compatibleDriverKindsForHost, failedIsolatedCaps, maskPoolData } from './gemini-app-caps.ts'
+import { compatibleDriverKindsForHost, failedIsolatedCaps, maskPoolData, mergeGeminiAppConfig } from './gemini-app-caps.ts'
 
 export interface GeminiAppHostServiceDeps {
   readonly baseDir?: string
@@ -104,7 +105,11 @@ export class GeminiAppHostService {
 
     this.slot = new GeminiAppSlotCoordinator({
       maxConcurrent: this.config.maxConcurrentPerAccount,
-      onSwitchProxy: async (proxyUrl) => {
+      onSwitchProxy: async (proxyUrl, accountId) => {
+        // Isolated Windows profiles bind their own per-profile proxy directly at process launch;
+        // never clobber the shared DynamicProxyGateway when parallel profiles are active.
+        const acc = this.pool.getAccount(accountId)
+        if (acc?.driverKind === 'local-windows' && acc.profileDir) return
         const effectiveProxy = proxyUrl || this.effectiveGlobalProxy()
         if (!effectiveProxy && !this.proxyGateway.status().running) return
         if (effectiveProxy && !this.proxyGateway.status().running) {
@@ -173,32 +178,7 @@ export class GeminiAppHostService {
 
   updateConfig(patch: Partial<GeminiAppConfig>): GeminiAppConfig {
     const prevPort = this.config.dynamicProxyPort
-    this.config = {
-      ...this.config,
-      ...(typeof patch.enabled === 'boolean' ? { enabled: patch.enabled } : {}),
-      ...(typeof patch.active === 'boolean' ? { active: patch.active } : {}),
-      ...(patch.poolPolicy === 'manual_order' || patch.poolPolicy === 'least_recently_used'
-        ? { poolPolicy: patch.poolPolicy }
-        : {}),
-      ...(typeof patch.dispatchTimeoutMs === 'number' && patch.dispatchTimeoutMs > 0
-        ? { dispatchTimeoutMs: patch.dispatchTimeoutMs }
-        : {}),
-      ...(typeof patch.slotWaitTimeoutMs === 'number' && patch.slotWaitTimeoutMs > 0
-        ? { slotWaitTimeoutMs: patch.slotWaitTimeoutMs }
-        : {}),
-      ...(typeof patch.defaultCooldownMs === 'number' && patch.defaultCooldownMs > 0
-        ? { defaultCooldownMs: patch.defaultCooldownMs }
-        : {}),
-      ...(typeof patch.maxConcurrentPerAccount === 'number' && patch.maxConcurrentPerAccount >= 1
-        ? { maxConcurrentPerAccount: Math.min(15, Math.floor(patch.maxConcurrentPerAccount)) }
-        : {}),
-      ...(typeof patch.taskIdleTimeoutMs === 'number' && patch.taskIdleTimeoutMs >= 0
-        ? { taskIdleTimeoutMs: patch.taskIdleTimeoutMs }
-        : {}),
-      ...(typeof patch.dynamicProxyPort === 'number' && patch.dynamicProxyPort >= 0 && patch.dynamicProxyPort <= 65535
-        ? { dynamicProxyPort: Math.floor(patch.dynamicProxyPort) }
-        : {}),
-    }
+    this.config = mergeGeminiAppConfig(this.config, patch)
     if (!this.config.enabled) {
       if (this.config.active) this.config = { ...this.config, active: false }
       this.pool.clearActivePin()
@@ -386,6 +366,30 @@ export class GeminiAppHostService {
   private effectiveGlobalProxy(): string | undefined {
     const raw = this.resolveGlobalProxy?.()?.trim()
     return raw || undefined
+  }
+
+  effectiveProxyFor(account?: GeminiAppAccount): string | undefined {
+    return account?.proxyUrl?.trim() || this.effectiveGlobalProxy()
+  }
+
+  recordCapabilityCooldown(
+    id: string,
+    capability: MediaCapability,
+    durationMs: number,
+    reason?: string,
+    unsupported = false,
+  ): void {
+    if (this.pool.recordCapabilityCooldown(id, capability, durationMs, reason, unsupported)) {
+      this.persist()
+      this.onChanged?.()
+    }
+  }
+
+  clearCapabilityCooldown(id: string, capability?: MediaCapability): void {
+    if (this.pool.clearCapabilityCooldown(id, capability)) {
+      this.persist()
+      this.onChanged?.()
+    }
   }
 
   publicStatus(): GeminiAppPublicStatus {

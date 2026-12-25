@@ -69,7 +69,8 @@
 | 能力 | 入口 | 说明 |
 | --- | --- | --- |
 | 文本/工具 | `AgyAdapter` | 文件、命令、搜索、浏览器、子代理等由 agy 内部工具执行并镜像为 `agy_tool` 卡片 |
-| 生图 | `agy_image` / `dsh-agy-image` / `/agy image` | 驱动模型 + 图片模型桶；支持参考图、比例、产物校验、局部轮换 |
+| 生图 | `agy_image` / `dsh-agy-image` / `/agy image` | 驱动模型 + 图片模型桶；支持参考图、比例、产物校验、局部轮换与跨池溢出（`agy_oauth → gemini_app → Cost-Gated gemini_api_key`） |
+| 媒体与研究 | `agy_media` / `agy_research` / `/agy video\|music\|tts\|research\|media-jobs` | 按能力桶独立冷却与局部轮换（不动粘性指针）、Cost Gate 防静默扣费、持久化异步 Job，且经反向 MCP 桥对 `agy` 开放（零递归） |
 | 翻译 | `/tsl` | `TranslationService`，独立重试预算 |
 | 子代理/后台 | `SubagentTracker`、`backgroundWakeup` | transcript tail、看门狗保活 |
 | 预热 | `WarmupService` | 避开冷却/让路账号 |

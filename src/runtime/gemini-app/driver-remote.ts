@@ -8,6 +8,8 @@ import type {
   HandoffProgressEvent,
 } from '../../common/gemini-app-types.ts'
 import type {
+  ChatMediaPollRequest,
+  ChatMediaPollSnapshot,
   DispatchTaskReceipt,
   DispatchTaskRequest,
   GeminiDesktopDriver,
@@ -129,6 +131,9 @@ export class RemoteGeminiWorkerDriver implements GeminiDesktopDriver {
         progressFile: req.spec.progressFile,
         resultFile: req.spec.resultFile,
         promptText: req.promptText,
+        ...(req.appMode ? { appMode: req.appMode } : {}),
+        ...(req.chatTool ? { chatTool: req.chatTool } : {}),
+        ...(req.downloadDir ? { downloadDir: req.downloadDir } : {}),
         ...(req.modelHint ? { modelHint: req.modelHint } : {}),
         ...(req.account.proxyUrl ? { proxyUrl: req.account.proxyUrl } : {}),
       }),
@@ -175,6 +180,24 @@ export class RemoteGeminiWorkerDriver implements GeminiDesktopDriver {
       headers: this.headers(),
     })
     return res.ok
+  }
+
+  async pollChatMediaTurn(req: ChatMediaPollRequest): Promise<ChatMediaPollSnapshot | null> {
+    const endpoint = this.requireEndpoint(req.account)
+    const res = await this.fetchImpl(`${endpoint}/chat-media/poll`, {
+      method: 'POST',
+      headers: this.headers(),
+      body: JSON.stringify({
+        chatTool: req.chatTool,
+        prevRespCount: req.prevRespCount,
+        ...(req.prevRespId ? { prevRespId: req.prevRespId } : {}),
+        ...(req.autoConfirmResearch ? { autoConfirmResearch: true } : {}),
+        ...(req.triggerDownload ? { triggerDownload: true } : {}),
+      }),
+      ...(req.signal ? { signal: req.signal } : {}),
+    }).catch(() => null)
+    if (!res || !res.ok) return null
+    return (await res.json()) as ChatMediaPollSnapshot
   }
 
   async cancelTask(jobId: string, account?: GeminiAppAccount): Promise<void> {

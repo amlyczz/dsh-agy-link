@@ -16,10 +16,17 @@ import type {
   GeminiAppAccount,
 } from '../../common/gemini-app-types.ts'
 import type {
+  ChatMediaPollRequest,
+  ChatMediaPollSnapshot,
   DispatchTaskReceipt,
   DispatchTaskRequest,
   GeminiDesktopDriver,
 } from './driver.ts'
+import {
+  buildMacOsChatDispatchJxa,
+  buildMacOsPollChatMediaJxa,
+  parseMacOsChatMediaPoll,
+} from './macos-chat-ax.ts'
 import {
   buildMacOsApprovePendingJxa,
   buildMacOsCancelJxa,
@@ -249,6 +256,24 @@ export class MacOsGeminiDriver implements GeminiDesktopDriver {
   }
 
   async dispatchTask(req: DispatchTaskRequest): Promise<DispatchTaskReceipt> {
+    if (req.appMode === 'chat') {
+      const script = buildMacOsChatDispatchJxa({
+        processName: this.processName,
+        promptText: req.promptText,
+        chatTool: req.chatTool ?? 'none',
+        startNewChat: req.isFollowUp !== true,
+      })
+      const res = await this.runCommand('osascript', ['-l', 'JavaScript', '-e', script], req.signal)
+      if (res.exitCode !== 0) {
+        const msg = res.stderr.trim()
+        if (/not allowed|assistive|accessibility|-25211|-1719/i.test(msg)) {
+          throw new Error(`PERMISSION_DENIED: ${msg}`)
+        }
+        throw new Error(msg || 'EXECUTION_FAILED: macOS Gemini.app chat dispatch failed')
+      }
+      return { jobId: req.spec.jobId, startedAt: Date.now() }
+    }
+
     const norm = normalizeWorkspacePathForPlatform(
       req.spec.workdir,
       'darwin',
@@ -305,6 +330,23 @@ export class MacOsGeminiDriver implements GeminiDesktopDriver {
     } catch {
       return null
     }
+  }
+
+  async pollChatMediaTurn(req: ChatMediaPollRequest): Promise<ChatMediaPollSnapshot | null> {
+    if (this.platform !== 'darwin' || req.signal?.aborted) return null
+    const script = buildMacOsPollChatMediaJxa({
+      processName: this.processName,
+      chatTool: req.chatTool,
+      ...(req.autoConfirmResearch ? { autoConfirmResearch: true } : {}),
+      ...(req.triggerDownload ? { triggerDownload: true } : {}),
+    })
+    const res = await this.runCommand('osascript', ['-l', 'JavaScript', '-e', script], req.signal).catch(() => null)
+    if (!res || res.exitCode !== 0) return null
+    return parseMacOsChatMediaPoll(res.stdout)
+  }
+
+  prepareDownloadDir(_account: GeminiAppAccount, _baseDownloadRoot: string): string | null {
+    return this.homeDir ? join(this.homeDir, 'Downloads') : null
   }
 
   async cancelTask(jobId: string, _account?: GeminiAppAccount): Promise<void> {

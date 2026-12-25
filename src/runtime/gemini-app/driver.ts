@@ -5,7 +5,9 @@
 import type {
   DriverCapabilities,
   GeminiAppAccount,
+  GeminiAppChatTool,
   GeminiAppDriverKind,
+  GeminiAppMode,
   GeminiAppUsageLimits,
   HandoffJobSpec,
   HandoffProgressEvent,
@@ -18,6 +20,14 @@ export interface DispatchTaskRequest {
   readonly modelHint?: string
   readonly proxyEndpoint?: string
   readonly signal?: AbortSignal
+  /** Explicit Gemini App mode ('task' default for backward compatibility, 'chat' for media/research). */
+  readonly appMode?: GeminiAppMode
+  /** Optional Chat-mode creation/research tool chip to select before sending. */
+  readonly chatTool?: GeminiAppChatTool
+  /** Optional local attachment paths to supply when supported by the driver. */
+  readonly attachments?: readonly string[]
+  /** Optional isolated download directory prepared for this profile/run. */
+  readonly downloadDir?: string
   /** When true, send `promptText` verbatim into Gemini App instead of wrapping with `.gemini-handoff` instructions. */
   readonly nativeMode?: boolean
   /** When true, continue the existing Gemini App conversation instead of clicking New chat. */
@@ -26,6 +36,29 @@ export interface DispatchTaskRequest {
   readonly threadTitle?: string
   /** First user turn fingerprint to disambiguate duplicate sidebar titles. */
   readonly firstUserHint?: string
+}
+
+export interface ChatMediaPollRequest {
+  readonly account: GeminiAppAccount
+  readonly chatTool: GeminiAppChatTool
+  readonly prevRespCount: number
+  readonly prevRespId?: string
+  /** Auto-click "Start research" confirmation button when Deep Research presents a plan. */
+  readonly autoConfirmResearch?: boolean
+  /** Trigger the media download button once generation finishes. */
+  readonly triggerDownload?: boolean
+  readonly signal?: AbortSignal
+}
+
+export interface ChatMediaPollSnapshot {
+  readonly phase: 'running' | 'completed' | 'quota_reached' | 'awaiting_takeover' | 'failed' | ''
+  readonly isGenerating: boolean
+  readonly hasDownloadButton?: boolean
+  readonly downloadTriggered?: boolean
+  readonly researchConfirmed?: boolean
+  readonly responseText?: string
+  readonly quotaMessage?: string
+  readonly errorMessage?: string
 }
 
 export interface DispatchTaskReceipt {
@@ -88,6 +121,10 @@ export interface GeminiDesktopDriver {
   approvePendingPrompt?(signal?: AbortSignal): Promise<string | null>
   /** Read native thinking summary, step activities, response Markdown, and completion state from the desktop UI. */
   pollNativeTurn?(req: NativeTurnPollRequest): Promise<NativeTurnSnapshot | null>
+  /** Poll Chat-mode media/research generation state, auto-confirm Deep Research, and optionally trigger download. */
+  pollChatMediaTurn?(req: ChatMediaPollRequest): Promise<ChatMediaPollSnapshot | null>
+  /** Prepare/return the isolated download directory used by this account when downloading Chat media. */
+  prepareDownloadDir?(account: GeminiAppAccount, baseDownloadRoot: string): string | null
   /** Optional on-demand read-only scrape of official Usage limits settings page. */
   readUsageLimits?(account: GeminiAppAccount, signal?: AbortSignal): Promise<GeminiAppUsageLimits | null>
   /** Bring the desktop window / thread forward when user takeover is required. */

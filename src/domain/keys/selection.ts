@@ -1,6 +1,7 @@
 // Pure multi-key selection, cooldown backoff, and countdown helpers for the
 // Gemini Developer API Key pool (`GEMINI_API_KEY`).
 import { maskHttpUrl, maskProxyUrl, redactSecretsInText } from '../../common/proxy-validate.ts'
+import type { CapabilityCooldownMap, MediaCapability } from '../../common/media-capability-types.ts'
 import {
   GEMINI_KEY_ACCOUNT_ID,
   extractGeminiKeyId,
@@ -9,6 +10,7 @@ import {
   type GeminiKeySummary,
 } from '../../common/routing-types.ts'
 import { parseResetDurationMs } from '../../common/types.ts'
+import { isCapabilityCooling } from '../media/bucket-cooldown.ts'
 
 export interface StoredGeminiKey {
   id: string
@@ -21,6 +23,7 @@ export interface StoredGeminiKey {
   lastUsedAt?: number
   cooldownUntil?: number
   cooldownReason?: string
+  capabilityCooldowns?: CapabilityCooldownMap
   consecutiveFailures?: number
   authInvalid?: boolean
   authError?: string
@@ -54,6 +57,34 @@ export function explainGeminiKeyIneligibility(
 
 export function isGeminiKeyEligible(key: StoredGeminiKey, now = Date.now()): boolean {
   return explainGeminiKeyIneligibility(key, now) === null
+}
+
+export function isGeminiKeyEligibleForCapability(
+  key: StoredGeminiKey,
+  capability: MediaCapability,
+  now = Date.now(),
+): boolean {
+  return isGeminiKeyEligible(key, now) && !isCapabilityCooling(key.capabilityCooldowns, capability, now)
+}
+
+/** Local rotation selector for media/research API calls (never alters chat activeKeyId). */
+export function selectEligibleGeminiKeyForCapability(
+  pool: StoredGeminiKeyPool,
+  capability: MediaCapability,
+  now = Date.now(),
+  avoidAccountIds?: readonly string[],
+): StoredGeminiKey | undefined {
+  const avoid = new Set(avoidAccountIds ?? [])
+  const candidates = pool.keys.filter((k) => !isKeyAvoided(k, avoid) && isGeminiKeyEligibleForCapability(k, capability, now))
+  if (candidates.length === 0) return undefined
+  if (pool.activeKeyId) {
+    const pinned = candidates.find((k) => k.id === pool.activeKeyId)
+    if (pinned) return pinned
+  }
+  const ordered = [...candidates].sort(
+    (a, b) => cyclicKeyDistance(pool.keys, pool.activeKeyId, a.id) - cyclicKeyDistance(pool.keys, pool.activeKeyId, b.id),
+  )
+  return ordered[0]
 }
 
 export function isKeyAvoided(key: StoredGeminiKey, avoid: ReadonlySet<string>): boolean {
@@ -158,6 +189,7 @@ export function toGeminiKeySummary(key: StoredGeminiKey, maskFn: (raw: string) =
     ...(key.lastUsedAt !== undefined ? { lastUsedAt: key.lastUsedAt } : {}),
     ...(key.cooldownUntil !== undefined ? { cooldownUntil: key.cooldownUntil } : {}),
     ...(safeCooldownReason !== undefined ? { cooldownReason: safeCooldownReason } : {}),
+    ...(key.capabilityCooldowns !== undefined ? { capabilityCooldowns: key.capabilityCooldowns } : {}),
     ...(key.consecutiveFailures !== undefined ? { consecutiveFailures: key.consecutiveFailures } : {}),
     ...(key.authInvalid === true ? { authInvalid: true } : {}),
     ...(safeAuthError !== undefined ? { authError: safeAuthError } : {}),

@@ -1,5 +1,6 @@
 // Shared types and constants for the image feature (spec: .spec/image.md).
 // Split out of src/host/image.ts; that file still re-exports the public surface.
+import type { MediaBackendPreference } from '../../common/media-capability-types.ts'
 import type { PermissionMode, PluginConfig } from '../../common/types.ts'
 
 export const SUPPORTED_ASPECT_RATIOS = [
@@ -54,6 +55,8 @@ export interface ImageRequest {
   permissionMode?: PermissionMode
   /** Maximum accepted artifact size; defaults to cfg.imageMaxBytes. */
   maxBytes?: number
+  /** Optional backend preference (`auto` | `agy_oauth` | `gemini_app` | `gemini_api_key`). */
+  backend?: MediaBackendPreference
   /** Bypass the in-memory result cache and generate a fresh image. */
   force?: boolean
 }
@@ -149,6 +152,12 @@ export interface ImageServiceDeps {
   imageQuotaModel?: () => string
   /** A successful run clears a stale model-scoped cooldown for that bucket. */
   onModelSuccess?: (accountId: string, quotaModel: string) => void
+  /**
+   * Optional cross-pool overflow generator (Gemini App subscription -> Cost-Gated
+   * Gemini API Key) invoked on explicit backend selection, missing agy binary,
+   * or agy OAuth image-bucket exhaustion (never on TOS_VIOLATION).
+   */
+  fallbackGenerate?: (req: ImageRequest, signal?: AbortSignal) => Promise<ImageResult | null>
   log?: (msg: string) => void
   now?: () => number
 }

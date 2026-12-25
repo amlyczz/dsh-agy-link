@@ -143,6 +143,7 @@ export class ImageService {
       req.aspectRatio ?? '',
       req.imagePaths ?? [],
       req.outPath ?? '',
+      req.backend ?? 'auto',
     ])
   }
 
@@ -184,8 +185,9 @@ export class ImageService {
       }
       refs.push(abs)
     }
+    const explicitFallback = req.backend === 'gemini_app' || req.backend === 'gemini_api_key'
     const bin = this.deps.bin()
-    if (bin === null || bin === '') {
+    if (!explicitFallback && (bin === null || bin === '') && !this.deps.fallbackGenerate) {
       return { ok: false, result: { ...emptyImageResult(req, target.model, target.effort), code: 'AGY_NOT_INSTALLED', error: 'agy binary not found — install it via https://antigravity.google/docs/cli/install' } }
     }
     const cacheKey = this.cacheKey({ ...req, prompt }, target)
@@ -193,6 +195,21 @@ export class ImageService {
     const maxAttempts = Math.max(1, 1 + Math.round(cfg.imageRetries))
     const bridgePrompt = buildImageAgentPrompt({ prompt, name, ...(aspectRatio === undefined ? {} : { aspectRatio }), ...(refs.length === 0 ? {} : { imagePaths: refs }) })
     return { ok: true, value: { prompt, aspectRatio, name, refs, maxBytes, maxAttempts, cacheKey, bridgePrompt } }
+  }
+
+  private async tryFallback(input: PreparedInput, req: ImageRequest, signal?: AbortSignal): Promise<ImageResult | null> {
+    if (!this.deps.fallbackGenerate) return null
+    const fallbackReq: ImageRequest = {
+      ...req,
+      prompt: input.prompt,
+      name: input.name,
+      ...(input.aspectRatio !== undefined ? { aspectRatio: input.aspectRatio } : {}),
+      ...(input.refs.length > 0 ? { imagePaths: input.refs } : {}),
+      maxBytes: input.maxBytes,
+    }
+    const res = await this.deps.fallbackGenerate(fallbackReq, signal)
+    if (res && res.ok) this.remember(input.cacheKey, { ...res })
+    return res
   }
 
   async generate(req: ImageRequest, signal?: AbortSignal): Promise<ImageResult> {
@@ -209,8 +226,26 @@ export class ImageService {
       this.cache.delete(input.cacheKey)
     }
 
+    const explicitFallback = req.backend === 'gemini_app' || req.backend === 'gemini_api_key'
+    const bin = this.deps.bin()
+    if (explicitFallback || bin === null || bin === '') {
+      const fb = await this.tryFallback(input, req, signal)
+      if (fb !== null) return fb
+      return { ...emptyImageResult(req, target.model, target.effort), code: 'AGY_NOT_INSTALLED', error: 'agy binary not found — install it via https://antigravity.google/docs/cli/install' }
+    }
+
     const last: ImageResult = { ...emptyImageResult({ ...req, name: input.name, ...(input.aspectRatio === undefined ? {} : { aspectRatio: input.aspectRatio }) }, target.model, target.effort) }
-    return this.runAttempts({ ...input, req, cfg, target, last }, signal)
+    const primary = await this.runAttempts({ ...input, req, cfg, target, last }, signal)
+    if (
+      !primary.ok
+      && req.backend !== 'agy_oauth'
+      && !looksLikeTosViolation(primary.error)
+      && (primary.code === 'NO_ACCOUNT' || primary.code === 'IMAGE_REGION_UNSUPPORTED')
+    ) {
+      const fb = await this.tryFallback(input, req, signal)
+      if (fb !== null && fb.ok) return fb
+    }
+    return primary
   }
 
   private async runAttempts(ctx: AttemptContext, signal?: AbortSignal): Promise<ImageResult> {

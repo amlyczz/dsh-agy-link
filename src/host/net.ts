@@ -131,12 +131,14 @@ export function agyFetch(
   init: RequestInit = {},
   proxyUrl?: string,
   accountScope?: string,
+  timeoutMs = AGY_FETCH_TIMEOUT_MS,
 ): Promise<Response> {
   const dispatcher = agentForScope(proxyUrl, accountScope)
   const callerSignal = (init as { signal?: AbortSignal | null }).signal ?? undefined
+  const effectiveTimeout = Number.isFinite(timeoutMs) && timeoutMs > 0 ? timeoutMs : AGY_FETCH_TIMEOUT_MS
   const signal = callerSignal !== undefined
-    ? AbortSignal.any([AbortSignal.timeout(AGY_FETCH_TIMEOUT_MS), callerSignal])
-    : AbortSignal.timeout(AGY_FETCH_TIMEOUT_MS)
+    ? AbortSignal.any([AbortSignal.timeout(effectiveTimeout), callerSignal])
+    : AbortSignal.timeout(effectiveTimeout)
   return loadUndiciSync().fetch(url, {
     ...(init as object),
     signal,

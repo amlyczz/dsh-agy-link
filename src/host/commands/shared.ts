@@ -87,6 +87,7 @@ export interface CommandDeps {
   goals?: () => GoalServiceLike | undefined
   agents?: () => { get(id: unknown): unknown } | undefined
   imageService?: () => import('../image.ts').ImageService
+  mediaService?: () => import('../../features/media/index.ts').MediaCapabilityService
   readImage?: import('../media.ts').MediaReader
   mediaDir?: () => string
   acpStatus?: () => AcpStatusView
@@ -152,7 +153,12 @@ export const HELP = [
   '- `/agy auth-code <code>` — finish login by pasting the code (fallback)',
   '- `/agy import <refresh_token_or_json> [alias]` (`/agy import-token`) — import account via refresh token or JSON',
   '- `/agy models` — refresh and list discovered models',
-  '- `/agy image <prompt> [-a ratio] [-n name] [-i ref] [-o out] [--model id] [--effort lvl]` (`/agy img`) — generate/edit image',
+  '- `/agy image <prompt> [-a ratio] [-n name] [-i ref] [-o out] [--model id] [--effort lvl] [--backend auto|agy_oauth|gemini_app|gemini_api_key]` (`/agy img`) — generate/edit image',
+  '- `/agy video <prompt> [-a 16:9|9:16] [-d sec] [--format video|gif] [-i ref] [-o out] [--backend ...] [--wait]` — generate Veo video (accepts image attachments for I2V)',
+  '- `/agy music <prompt> [--genre g] [-d sec] [--instrumental] [--format mp3|wav] [--prev id] [-o out] [--backend ...] [--wait]` — generate Lyria music',
+  '- `/agy tts <text> [--voice name] [--style style] [-o out]` — synthesize speech (RIFF WAV) via Gemini TTS API',
+  '- `/agy research <query> [--depth standard|max] [-o out] [--backend ...] [--wait]` — run Gemini Deep Research',
+  '- `/agy media-jobs [list|status <jobId>|cancel <jobId>]` — inspect or cancel async media/research jobs',
   '- `/agy btw <question>` — ask an isolated side question in read-only mode without altering session state',
   '- `/agy fork [list|restore <id>|<prompt>]` — snapshot, branch, or restore an agy conversation fork',
   '- `/agy grill [topic]` / `/agy grill-me [topic]` — structured design interview to surface trade-offs & decisions',

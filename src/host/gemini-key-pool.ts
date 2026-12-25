@@ -20,9 +20,16 @@ import {
   geminiKeyCooldownUntil,
   nextGeminiKeyAfter,
   selectEligibleGeminiKey,
+  selectEligibleGeminiKeyForCapability,
   type StoredGeminiKey,
   type StoredGeminiKeyPool,
 } from '../domain/keys/selection.ts'
+import type { MediaCapability } from '../common/media-capability-types.ts'
+import {
+  clearCapabilityCooldown,
+  normalizeCapabilityCooldowns,
+  setCapabilityCooldown,
+} from '../domain/media/bucket-cooldown.ts'
 import {
   ensureGeminiKeyHome,
   geminiKeySecretPath,
@@ -51,6 +58,7 @@ function normalizeStoredKey(raw: unknown): StoredGeminiKey | null {
   const apiKey = typeof r.apiKey === 'string' ? r.apiKey.trim() : ''
   if (id === '' || apiKey === '' || /[\r\n\0]/.test(apiKey)) return null
   const alias = typeof r.alias === 'string' && r.alias.trim() !== '' ? r.alias.trim() : (id === GEMINI_KEY_ACCOUNT_ID ? 'Gemini Key' : id)
+  const capCooldowns = normalizeCapabilityCooldowns(r.capabilityCooldowns)
   return {
     id,
     alias,
@@ -62,6 +70,7 @@ function normalizeStoredKey(raw: unknown): StoredGeminiKey | null {
     ...(typeof r.lastUsedAt === 'number' && Number.isFinite(r.lastUsedAt) ? { lastUsedAt: r.lastUsedAt } : {}),
     ...(typeof r.cooldownUntil === 'number' && Number.isFinite(r.cooldownUntil) ? { cooldownUntil: r.cooldownUntil } : {}),
     ...(typeof r.cooldownReason === 'string' ? { cooldownReason: r.cooldownReason } : {}),
+    ...(capCooldowns ? { capabilityCooldowns: capCooldowns } : {}),
     ...(typeof r.consecutiveFailures === 'number' ? { consecutiveFailures: r.consecutiveFailures } : {}),
     ...(r.authInvalid === true ? { authInvalid: true } : {}),
     ...(typeof r.authError === 'string' ? { authError: r.authError } : {}),
@@ -225,6 +234,46 @@ export class GeminiKeyPoolManager {
   selectKey(now = Date.now(), avoidAccountIds?: readonly string[]): StoredGeminiKey | undefined {
     const picked = selectEligibleGeminiKey(this.ensureFresh(), now, avoidAccountIds)
     return picked ? { ...picked } : undefined
+  }
+
+  /** Local rotation selector for media/research calls: NEVER mutates chat activeKeyId. */
+  selectKeyForCapability(
+    capability: MediaCapability,
+    now = Date.now(),
+    avoidAccountIds?: readonly string[],
+  ): StoredGeminiKey | undefined {
+    const picked = selectEligibleGeminiKeyForCapability(this.ensureFresh(), capability, now, avoidAccountIds)
+    return picked ? { ...picked } : undefined
+  }
+
+  /** Record a capability-scoped cooldown or unsupported marker without affecting chat routing. */
+  recordCapabilityCooldown(
+    idOrAccId: string,
+    capability: MediaCapability,
+    durationMs: number,
+    reason: string,
+    unsupported = false,
+  ): void {
+    this.ensureFresh()
+    const targetId = extractGeminiKeyId(idOrAccId) ?? idOrAccId
+    const entry = this.data.keys.find((k) => k.id === idOrAccId || k.id === targetId)
+    if (!entry) return
+    const ms = Number.isFinite(durationMs) && durationMs > 0 ? durationMs : 15 * 60_000
+    const safeReason = redactSecretsInText(reason).slice(0, 240)
+    entry.capabilityCooldowns = setCapabilityCooldown(entry.capabilityCooldowns, capability, Date.now() + ms, safeReason, unsupported)
+    this.persist()
+  }
+
+  recordCapabilitySuccess(idOrAccId: string, capability: MediaCapability): void {
+    this.ensureFresh()
+    const targetId = extractGeminiKeyId(idOrAccId) ?? idOrAccId
+    const entry = this.data.keys.find((k) => k.id === idOrAccId || k.id === targetId)
+    if (!entry) return
+    entry.lastUsedAt = Date.now()
+    const next = clearCapabilityCooldown(entry.capabilityCooldowns, capability)
+    if (next) entry.capabilityCooldowns = next
+    else delete entry.capabilityCooldowns
+    this.persist()
   }
 
   resolveCredentials(accountId?: string, globalBaseUrl = ''): {
@@ -496,9 +545,10 @@ export class GeminiKeyPoolManager {
     let changed = false
     for (const k of this.data.keys) {
       if (targetId && k.id !== idOrAccId && k.id !== targetId) continue
-      if (k.cooldownUntil !== undefined || k.cooldownReason !== undefined || k.consecutiveFailures !== undefined || k.authInvalid || k.authError) {
+      if (k.cooldownUntil !== undefined || k.cooldownReason !== undefined || k.capabilityCooldowns !== undefined || k.consecutiveFailures !== undefined || k.authInvalid || k.authError) {
         delete k.cooldownUntil
         delete k.cooldownReason
+        delete k.capabilityCooldowns
         delete k.consecutiveFailures
         delete k.authInvalid
         delete k.authError

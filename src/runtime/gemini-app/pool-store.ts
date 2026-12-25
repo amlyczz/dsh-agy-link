@@ -9,6 +9,7 @@ import {
   type GeminiAppPoolData,
 } from '../../common/gemini-app-types.ts'
 import { createEmptyGeminiAppPool } from '../../domain/gemini-app/pool.ts'
+import { normalizeCapabilityCooldowns } from '../../domain/media/bucket-cooldown.ts'
 
 export interface GeminiAppPoolLoadResult {
   readonly data: GeminiAppPoolData
@@ -22,7 +23,14 @@ function parsePoolJson(raw: string): GeminiAppPoolData | null {
     version: 1,
     policy: parsed.policy === 'least_recently_used' ? 'least_recently_used' : 'manual_order',
     ...(typeof parsed.activeAccountId === 'string' ? { activeAccountId: parsed.activeAccountId } : {}),
-    accounts: parsed.accounts.map((a) => ({ ...a })),
+    ...(typeof parsed.manualPinAt === 'number' && Number.isFinite(parsed.manualPinAt) ? { manualPinAt: parsed.manualPinAt } : {}),
+    accounts: parsed.accounts.map((a) => {
+      const normalized = normalizeCapabilityCooldowns(a.capabilityCooldowns)
+      const copy = { ...a }
+      if (normalized) copy.capabilityCooldowns = normalized
+      else delete copy.capabilityCooldowns
+      return copy
+    }),
   }
 }
 

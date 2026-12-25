@@ -3,6 +3,7 @@
 // hot changes and survives restarts; the env is read per call so a changed
 // process environment is honored without reload.
 import { defaultConfig, type PluginConfig } from './types.ts'
+import { applyMediaConfigOverrides } from './media-config.ts'
 import {
   asAuthMode,
   asAutoCompactOverride,
@@ -584,5 +585,5 @@ export function resolveConfig(
   if (env.DSH_AGY_GEMINI_BASE_URL !== undefined) {
     cfg.geminiBaseUrl = asGeminiBaseUrl(env.DSH_AGY_GEMINI_BASE_URL) ?? cfg.geminiBaseUrl
   }
-  return cfg
+  applyMediaConfigOverrides(cfg, e, overrides, env); return cfg
 }

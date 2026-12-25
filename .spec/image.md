@@ -10,7 +10,8 @@
 - **不提供 HTTP API**：不再另开 `/plugins/agy-link/image` 路由；CLI（`dsh-agy-image`）、工具（`agy_image`）与斜杠命令（`/agy image`）全部共享同一个 `ImageService`。
 - **不另写 spawn/选号**：全部通过 `ImageService` + `runViaAdapter`（`src/features/image/adapter-runner.ts`）驱动真实的 `AgyAdapter`（`purpose:'image'`），账号选择、额度冷却、换号、代理、失败分类、`--effort` 被拒重放全部复用主流程。
 - 形态：agy CLI 没有「直接调某个工具」的 RPC，只能**桥接 + 提示词**让模型调用 `generate_image`；提示词负责“让工具被调用且参数不被改写”，代码负责“产物必须真的是图、尺寸能读、比例对得上”。
-- 不做：文生视频 / 音乐 / 音频（agy 无内置工具）；像素级尺寸（图片模型只按比例出图）。
+- 跨池溢出：宿主为 `ImageService` 注入 `fallbackGenerate`（委托 `MediaCapabilityService`，见 [media-capabilities.md](media-capabilities.md)）。支持 `backend?: 'auto' | 'agy_oauth' | 'gemini_app' | 'gemini_api_key'`（及 `/agy image --backend ...`）；当 `agy` 未安装或 `agy_oauth` 全池图片桶耗尽 / 地区受限时自动溢出至 `gemini_app`（Tier S），仅在 Cost Gate 放行时溢出至 `gemini_api_key`；命中 `TOS_VIOLATION` 永不跨池溢出。
+- 非图片能力（文生视频 / 音乐 / TTS / Deep Research）独立收口于 [media-capabilities.md](media-capabilities.md)，不混入 `dsh-agy-image` 桥接提示词。
 
 ## 2. CLI `dsh-agy-image`
 

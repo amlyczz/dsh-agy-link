@@ -2,6 +2,7 @@
 import type { CommandResult } from '@deepseek-ai/dsh-commands'
 import { isAbsolute, resolve } from 'node:path'
 import { stateDir } from '../../common/config.ts'
+import { isMediaBackendId, type MediaBackendPreference } from '../../common/media-capability-types.ts'
 import { formatImageResultMarkdown } from '../image-tool.ts'
 import type { ImageRequest } from '../image.ts'
 import { defaultMediaDir, stageImages, type ImageReader, type ImageRefLike } from '../media.ts'
@@ -63,6 +64,7 @@ export function parseImageCommandInput(raw: string): ImageRequest | { error: str
   let outPath: string | undefined
   let model: string | undefined
   let effort: string | undefined
+  let backend: MediaBackendPreference | undefined
   let force = false
 
   for (let i = 0; i < tokens.length; i++) {
@@ -92,6 +94,10 @@ export function parseImageCommandInput(raw: string): ImageRequest | { error: str
       const v = takeVal()
       if (v === undefined) return { error: `missing value for ${tok}\n${IMAGE_USAGE}` }
       effort = v
+    } else if (tok === '--backend') {
+      const v = takeVal()?.trim().toLowerCase()
+      if (!v || (v !== 'auto' && !isMediaBackendId(v))) return { error: `unsupported backend "${v ?? ''}"\n${IMAGE_USAGE}` }
+      backend = v
     } else if (tok === '--force') {
       force = true
     } else if (tok === '-p' || tok === '--prompt') {
@@ -113,6 +119,7 @@ export function parseImageCommandInput(raw: string): ImageRequest | { error: str
     ...(outPath !== undefined ? { outPath } : {}),
     ...(model !== undefined ? { model } : {}),
     ...(effort !== undefined ? { effort } : {}),
+    ...(backend !== undefined ? { backend } : {}),
     ...(force ? { force: true } : {}),
   }
 }

@@ -10,6 +10,12 @@ import {
   type GeminiAppPoolPolicy,
   type GeminiAppUsageLimits,
 } from '../../common/gemini-app-types.ts'
+import type { MediaCapability } from '../../common/media-capability-types.ts'
+import {
+  clearCapabilityCooldown,
+  isCapabilityCooling,
+  setCapabilityCooldown,
+} from '../media/bucket-cooldown.ts'
 
 export interface AddGeminiAppAccountInput {
   id: string
@@ -291,6 +297,61 @@ export class GeminiAppPool {
     return isGeminiAppAccountEligible(acc, opts)
   }
 
+  /** Eligibility check scoped to a specific media/research capability bucket (never moves activeAccountId). */
+  isAccountEligibleForCapability(
+    acc: GeminiAppAccount,
+    capability: MediaCapability,
+    opts: SelectAccountOptions = {},
+  ): boolean {
+    const now = opts.now ?? Date.now()
+    if (!this.isAccountEligible(acc, { ...opts, now })) return false
+    return !isCapabilityCooling(acc.capabilityCooldowns, capability, now)
+  }
+
+  /** Local rotation selector for media/research runs: NEVER mutates `activeAccountId`. */
+  selectAccountForCapability(
+    capability: MediaCapability,
+    opts: SelectAccountOptions = {},
+  ): GeminiAppAccount | null {
+    const now = opts.now ?? Date.now()
+    const candidates = this.data.accounts.filter((a) =>
+      this.isAccountEligibleForCapability(a, capability, { ...opts, now }),
+    )
+    if (candidates.length === 0) return null
+    if (this.data.policy === 'least_recently_used') {
+      return [...candidates].sort((a, b) => (a.lastUsedAt ?? 0) - (b.lastUsedAt ?? 0))[0] ?? null
+    }
+    const sticky = this.data.activeAccountId
+      ? candidates.find((a) => a.id === this.data.activeAccountId)
+      : undefined
+    return sticky ?? candidates[0] ?? null
+  }
+
+  /** Cool down ONLY one capability bucket on an account without touching Task chat availability. */
+  recordCapabilityCooldown(
+    id: string,
+    capability: MediaCapability,
+    durationMs: number,
+    reason?: string,
+    unsupported = false,
+    now = Date.now(),
+  ): boolean {
+    const acc = this.getAccount(id)
+    if (!acc) return false
+    const ms = Number.isFinite(durationMs) && durationMs > 0 ? durationMs : this.defaultCooldownMs
+    acc.capabilityCooldowns = setCapabilityCooldown(acc.capabilityCooldowns, capability, now + ms, reason, unsupported)
+    return true
+  }
+
+  clearCapabilityCooldown(id: string, capability?: MediaCapability): boolean {
+    const acc = this.getAccount(id)
+    if (!acc || !acc.capabilityCooldowns) return false
+    const next = clearCapabilityCooldown(acc.capabilityCooldowns, capability)
+    if (next) acc.capabilityCooldowns = next
+    else delete acc.capabilityCooldowns
+    return true
+  }
+
   selectAccount(opts: SelectAccountOptions = {}): GeminiAppAccount | null {
     const now = opts.now ?? Date.now()
     if (opts.pinnedAccountId) {
@@ -416,6 +477,7 @@ export class GeminiAppPool {
       if (id && acc.id !== id) continue
       delete acc.cooldownUntil
       delete acc.cooldownReason
+      delete acc.capabilityCooldowns
     }
   }
 

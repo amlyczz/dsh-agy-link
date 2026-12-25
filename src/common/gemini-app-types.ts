@@ -1,7 +1,20 @@
 // Pure types, capability descriptors, error codes, and config contracts for
-// the Gemini App (Task Mode) peer channel. Leaf module: no host/runtime imports.
+// the Gemini App (Task & Chat Mode) peer channel. Leaf module: no host/runtime imports.
+
+import type { CapabilityCooldownMap } from './media-capability-types.ts'
 
 export const GEMINI_APP_PROVIDER_ID = 'gemini-app' as const
+
+export type GeminiAppMode = 'task' | 'chat'
+
+export type GeminiAppChatTool =
+  | 'none'
+  | 'image'
+  | 'video'
+  | 'music'
+  | 'deep_research'
+  | 'canvas'
+  | 'guided_learning'
 
 export type GeminiAppPlatform = 'darwin' | 'win32' | 'linux' | 'remote'
 
@@ -92,6 +105,8 @@ export interface GeminiAppAccount {
   /** Epoch ms until which this account is cooled down. */
   cooldownUntil?: number
   cooldownReason?: string
+  /** Per-capability cooldown/unsupported map so media/research 429s never cool Task chat. */
+  capabilityCooldowns?: CapabilityCooldownMap
   /** Sticky auth-required flag; requires user re-login before re-enabling. */
   authRequired?: boolean
   authRequiredReason?: string

@@ -17,6 +17,7 @@ import { btwCommandDefinition } from './btw-command.ts'
 import { agyCommandDefinition, buildAgyCommandDeps } from './commands.ts'
 import type { GoalServiceLike } from './commands/shared.ts'
 import { defineAgyImageTool } from './image-tool.ts'
+import { defineAgyMediaTool, defineAgyResearchTool } from './media-tools.ts'
 import {
   agyMcpConfigPath,
   createBridgeReadyGate,
@@ -194,12 +195,33 @@ export function resolveAgentsSvcFromCtx(ctx: Context): { get(id: unknown): unkno
   return svc ?? (ctx as unknown as { agents?: { get(id: unknown): unknown } }).agents
 }
 
-/** Register reactive `tools` sub-fiber (`agy_ask`, `agy_image`, `agy_tool` mirror, pre-execute allow). */
+function toggleToolRegistration(
+  ref: { current: null | (() => void) },
+  svc: { register: (t: unknown) => unknown } | null,
+  want: boolean,
+  factory: () => unknown,
+): boolean {
+  if (want && ref.current === null && svc) {
+    const reg = svc.register(factory()) as unknown as () => void
+    ref.current = typeof reg === 'function' ? reg : null
+    return ref.current !== null
+  }
+  if (!want && ref.current !== null) {
+    ref.current()
+    ref.current = null
+    return true
+  }
+  return false
+}
+
+/** Register reactive `tools` sub-fiber (`agy_ask`, `agy_image`, `agy_media`, `agy_research`, `agy_tool` mirror). */
 export function mountHostTools(ctx: Context, services: HostServices, isDisposing: () => boolean) {
-  const { getConfig, bin, version, pool, catalog, imageService, runs, log, readEffortUnsupported, rememberEffortUnsupported } = services
+  const { getConfig, bin, version, pool, catalog, imageService, mediaService, runs, log, readEffortUnsupported, rememberEffortUnsupported } = services
   const toolsSvcRef: { current: { register: (t: unknown) => unknown; get?: (name: string, scope?: unknown) => unknown } | null } = { current: null }
   const askToolDispose = { current: null as null | (() => void) }
   const imageToolDispose = { current: null as null | (() => void) }
+  const mediaToolDispose = { current: null as null | (() => void) }
+  const researchToolDispose = { current: null as null | (() => void) }
   const mirrorToolDispose = { current: null as null | (() => void) }
   const preExecuteDispose = { current: null as null | (() => void) }
 
@@ -216,48 +238,45 @@ export function mountHostTools(ctx: Context, services: HostServices, isDisposing
     return true
   })
 
-  const syncAskTool = (): void => {
-    const want = getConfig().askTool && bin() !== null
-    if (want && askToolDispose.current === null && toolsSvcRef.current) {
-      const reg = toolsSvcRef.current.register(
-        defineAgyAskTool({
-          cfg: getConfig, bin, pool: () => pool, geminiKeys: () => services.geminiKeys,
-          agyVersion: version, resolveAgyVersion: services.resolveVersion,
-          acquire: (sig) => services.semaphore.acquire(sig), log, catalog: () => catalog.get(),
-          effortUnsupported: () => readEffortUnsupported(), onEffortUnsupported: (m) => rememberEffortUnsupported(m),
-        }),
-      ) as unknown as () => void
-      askToolDispose.current = typeof reg === 'function' ? reg : null
-    } else if (!want && askToolDispose.current !== null) {
-      askToolDispose.current()
-      askToolDispose.current = null
-    }
-  }
-  const syncImageTool = (): void => {
-    const want = getConfig().enabled && getConfig().imageTool && bin() !== null
-    if (want && imageToolDispose.current === null && toolsSvcRef.current) {
-      const reg = toolsSvcRef.current.register(defineAgyImageTool({ imageService: () => imageService, log })) as unknown as () => void
-      imageToolDispose.current = typeof reg === 'function' ? reg : null
-    } else if (!want && imageToolDispose.current !== null) {
-      imageToolDispose.current()
-      imageToolDispose.current = null
-    }
-  }
-  const syncMirrorTool = (): void => {
-    const want = getConfig().enabled && bin() !== null
-    if (want && mirrorToolDispose.current === null && toolsSvcRef.current) {
-      const reg = toolsSvcRef.current.register(defineAgyMirrorTool({ runs })) as unknown as () => void
-      mirrorToolDispose.current = typeof reg === 'function' ? reg : null
-      if (mirrorToolDispose.current !== null) log('agy_tool mirror registered with the tools service')
-    } else if (!want && mirrorToolDispose.current !== null) {
-      mirrorToolDispose.current()
-      mirrorToolDispose.current = null
-    }
+  const syncAllTools = (): boolean => {
+    const cfg = getConfig()
+    const hasBin = bin() !== null
+    const hasImage = cfg.enabled && cfg.imageTool && (hasBin || mediaService.hasAnyBackendFor('image'))
+    const hasMedia = cfg.enabled && cfg.mediaTool && (
+      mediaService.hasAnyBackendFor('video') || mediaService.hasAnyBackendFor('music') || mediaService.hasAnyBackendFor('tts')
+    )
+    const hasResearch = cfg.enabled && cfg.researchTool && mediaService.hasAnyBackendFor('deep_research')
+    let changed = false
+    changed = toggleToolRegistration(askToolDispose, toolsSvcRef.current, cfg.askTool && hasBin, () =>
+      defineAgyAskTool({
+        cfg: getConfig, bin, pool: () => pool, geminiKeys: () => services.geminiKeys,
+        agyVersion: version, resolveAgyVersion: services.resolveVersion,
+        acquire: (sig) => services.semaphore.acquire(sig), log, catalog: () => catalog.get(),
+        effortUnsupported: () => readEffortUnsupported(), onEffortUnsupported: (m) => rememberEffortUnsupported(m),
+      }),
+    ) || changed
+    changed = toggleToolRegistration(imageToolDispose, toolsSvcRef.current, hasImage, () =>
+      defineAgyImageTool({ imageService: () => imageService, log }),
+    ) || changed
+    changed = toggleToolRegistration(mediaToolDispose, toolsSvcRef.current, hasMedia, () =>
+      defineAgyMediaTool({ mediaService: () => mediaService, log }),
+    ) || changed
+    changed = toggleToolRegistration(researchToolDispose, toolsSvcRef.current, hasResearch, () =>
+      defineAgyResearchTool({ mediaService: () => mediaService, log }),
+    ) || changed
+    const mirrorChanged = toggleToolRegistration(mirrorToolDispose, toolsSvcRef.current, cfg.enabled && hasBin, () =>
+      defineAgyMirrorTool({ runs }),
+    )
+    if (mirrorChanged && mirrorToolDispose.current !== null) log('agy_tool mirror registered with the tools service')
+    return changed || mirrorChanged
   }
 
   ctx.inject(['tools'], (sub) => {
     toolsSvcRef.current = sub.get('tools') as { register: (t: unknown) => unknown }
-    syncAskTool(); syncImageTool(); syncMirrorTool()
+    syncAllTools()
+    const unsubRouting = services.routingBus.subscribe(() => {
+      if (syncAllTools()) services.bridgeState.bridge?.noteToolsChanged()
+    })
     const unlisten = sub.on(
       'tools/pre-execute',
       async (exec: ToolExecution, next: () => Promise<PreToolDecision>): Promise<PreToolDecision> =>
@@ -266,17 +285,23 @@ export function mountHostTools(ctx: Context, services: HostServices, isDisposing
     )
     preExecuteDispose.current = typeof unlisten === 'function' ? unlisten : null
     return () => {
+      unsubRouting()
       preExecuteDispose.current?.(); preExecuteDispose.current = null
       askToolDispose.current?.(); askToolDispose.current = null
       imageToolDispose.current?.(); imageToolDispose.current = null
+      mediaToolDispose.current?.(); mediaToolDispose.current = null
+      researchToolDispose.current?.(); researchToolDispose.current = null
       mirrorToolDispose.current?.(); mirrorToolDispose.current = null
       toolsSvcRef.current = null
     }
   })
 
   return {
-    syncTools: () => { syncAskTool(); syncImageTool(); syncMirrorTool() },
-    disposeTools: () => { askToolDispose.current?.(); imageToolDispose.current?.(); mirrorToolDispose.current?.() },
+    syncTools: () => { syncAllTools() },
+    disposeTools: () => {
+      askToolDispose.current?.(); imageToolDispose.current?.()
+      mediaToolDispose.current?.(); researchToolDispose.current?.(); mirrorToolDispose.current?.()
+    },
   }
 }
 

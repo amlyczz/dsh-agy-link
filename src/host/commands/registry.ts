@@ -13,6 +13,7 @@ import { handleModels } from './models.ts'
 import { handleDoctor } from './doctor.ts'
 import { handleCacheStats } from './cache.ts'
 import { handleImage } from './image.ts'
+import { handleMediaCommand } from './media.ts'
 import { handleEcosystem } from './ecosystem.ts'
 import { handleSlashBridge } from './slash-bridge.ts'
 import { handleConversations } from './conversations.ts'
@@ -52,6 +53,7 @@ export const COMMAND_REGISTRY: readonly CommandEntry[] = [
   { subs: ['session'], handle: handleSession },
   { subs: ['clear'], handle: handleClear },
   { subs: ['image', 'img'], handle: handleImage },
+  { subs: ['video', 'music', 'tts', 'research', 'media-jobs'], handle: handleMediaCommand },
   { subs: ['btw', 'fork', 'grill', 'grill-me', 'learn', 'compact'], handle: handleSlashBridge },
   { subs: ['plugins', 'mcp', 'agents', 'skills', 'sync-ecosystem', 'sync'], handle: handleEcosystem },
   { subs: ['doctor'], handle: handleDoctor },
@@ -61,7 +63,7 @@ export const COMMAND_REGISTRY: readonly CommandEntry[] = [
 /** Route one parsed invocation to its group handler; `help`/unknown returns HELP. */
 export async function dispatchCommand(deps: CommandDeps, ctx: CommandContext): Promise<CommandResult> {
   const hasImages = Boolean(ctx.invocation?.attachments && ctx.invocation.attachments.length > 0)
-  if (hasImages && ctx.sub !== 'image' && ctx.sub !== 'img') {
+  if (hasImages && ctx.sub !== 'image' && ctx.sub !== 'img' && ctx.sub !== 'video') {
     return err(`/agy ${ctx.sub} does not accept image attachments.`)
   }
   for (const entry of COMMAND_REGISTRY) {

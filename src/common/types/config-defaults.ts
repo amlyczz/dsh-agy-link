@@ -1,5 +1,6 @@
 // Default configuration factory for dsh-agy-link (re-exported by ./config.ts).
 import { DEFAULT_FALLBACK_MODELS, PREFERRED_CLAUDE, PREFERRED_GEMINI_HELIUM } from '../model-lineup.ts'
+import { DEFAULT_MEDIA_CONFIG } from '../media-config.ts'
 import type { PluginConfig } from './config.ts'
 
 export function defaultConfig(): PluginConfig {
@@ -11,9 +12,9 @@ export function defaultConfig(): PluginConfig {
     sandbox: false,
     agent: '',
     agySettings: '',
-    // ACP is the default transport (resident `agy acp` process); pre-stream failure falls back to `-p` CLI.
     transport: 'acp',
     imageTool: true,
+    ...DEFAULT_MEDIA_CONFIG,
     syncAccountCustomizations: true,
     mediaMaxFileBytes: 20 * 1024 * 1024,
     defaultModel: '',

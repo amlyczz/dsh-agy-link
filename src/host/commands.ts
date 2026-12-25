@@ -34,6 +34,7 @@ export function buildAgyCommandDeps(opts: {
     onConfigWritten: (key, value) => services.onConfigWritten?.(key, value),
     lastRun: () => services.lastRun,
     imageService: () => imageService,
+    mediaService: () => services.mediaService,
     readImage: readSessionImage,
     mediaDir,
     acpStatus: () => acpPool.status(),
@@ -83,7 +84,7 @@ export function agyCommandDefinition(deps: CommandDeps): CommandDefinition {
     recordInput: false,
     // Without `input`, DSH's composer treats `/agy <sub>` as an illegal bare
     // command and silently falls back to a normal chat message (issue #27).
-    input: { hint: '<status|pool|use|add-account|enable-account|disable-account|remove-account|refresh-quota|clear-cooldown|credits|reset-card|auth|auth-status|auth-code|import|auth-mode|fallback-order|pool-policy|gemini-key|image|goal|session|conversations|btw|fork|grill|learn|compact|mcp|plugins|agents|skills|sync-ecosystem|models|mode|sandbox|agent|settings|transport|wakeup|effort|dispatch|dispatch-retries|parallel|max-concurrent|workspace|add-dir|clear|doctor|help>', images: true },
+    input: { hint: '<status|pool|use|add-account|enable-account|disable-account|remove-account|refresh-quota|clear-cooldown|credits|reset-card|auth|auth-status|auth-code|import|auth-mode|fallback-order|pool-policy|gemini-key|image|video|music|tts|research|media-jobs|goal|session|conversations|btw|fork|grill|learn|compact|mcp|plugins|agents|skills|sync-ecosystem|models|mode|sandbox|agent|settings|transport|wakeup|effort|dispatch|dispatch-retries|parallel|max-concurrent|workspace|add-dir|clear|doctor|help>', images: true },
     handler: (invocation) => handle(deps, invocation.rawInput, invocation),
   }
 }

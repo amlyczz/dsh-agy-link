@@ -19,7 +19,8 @@
 | [cache-and-usage.md](cache-and-usage.md) | ACP 缓存命中/上下文占用的计算口径、agy 1.5.x usage 形状、冷启动归因与每轮缓存日志 | 修改 usage 上报、上下文圆环、辅助调用工作区、切模型或换号策略时 |
 | [translation.md](translation.md) | 人话翻译：`/tsl` 入口、译文持久记录卡片、自动后处理与额度切号 | 修改翻译服务、`/tsl` 命令或客户端译文条时 |
 | [btw.md](btw.md) | 旁路提问：`/atw` 顶级快捷命令、非阻塞只读问答流、工具步骤、追问线程与输入框上方 `BtwDock` 卡片 | 修改 `/atw` 服务、命令、HTTP 流路由或 `BtwDock` UI 时 |
-| [image.md](image.md) | 生图：`generate_image` 桥接、`dsh-agy-image` CLI、产物魔数/比例校验与失败分类 | 修改生图服务或 `dsh-agy-image` CLI 时 |
+| [image.md](image.md) | 生图：`generate_image` 桥接、`dsh-agy-image` CLI、产物魔数/比例校验、跨池溢出与失败分类 | 修改生图服务或 `dsh-agy-image` CLI 时 |
+| [media-capabilities.md](media-capabilities.md) | 多模态媒体与深度研究：`agy_media` / `agy_research`、Cost Gate、能力桶冷却、出口×实例并发、Gemini App Chat 驱动与 Gemini API `v1beta` 后端 | 修改视频/音乐/TTS/Deep Research、媒体作业存储或跨池溢出策略时 |
 | [subagent-activity.md](subagent-activity.md) | 子代理活动镜像：`transcript.jsonl` 增量 tail、去重与看门狗保活 | 修改 `SubagentTracker` 或子代理思考流展示时 |
 | [client-scanner.md](client-scanner.md) | 客户端 DOM 扫描预算、流式指纹可恢复性与全屏控制台浮层防闪屏契约 | 修改前端 DOM 扫描器、图片增强、样式或控制台弹层时 |
 | [ui-visibility.md](ui-visibility.md) | UI 可见性开关：会话头徽标与单条翻译按钮的 opt-out 语义及窄屏降级 | 修改顶栏状态胶囊或设置页界面开关时 |

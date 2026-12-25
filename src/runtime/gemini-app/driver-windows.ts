@@ -19,12 +19,21 @@ import type {
   HandoffProgressEvent,
 } from '../../common/gemini-app-types.ts'
 import type {
+  ChatMediaPollRequest,
+  ChatMediaPollSnapshot,
   DispatchTaskReceipt,
   DispatchTaskRequest,
   GeminiDesktopDriver,
   NativeTurnPollRequest,
   NativeTurnSnapshot,
 } from './driver.ts'
+import {
+  buildWindowsChatMediaDispatchPs,
+  buildWindowsChatMediaPollPs,
+  ensureWindowsIsolatedDownloadPrefs,
+  parseWindowsChatMediaPoll,
+  parseWindowsNativeTurnJson,
+} from './windows-chat-media.ts'
 import type { CommandRunner, ExecCommandResult } from './driver-macos.ts'
 import defaultSelectors from './selectors.json' with { type: 'json' }
 import {
@@ -394,6 +403,17 @@ export class WindowsGeminiDriver implements GeminiDesktopDriver {
   }
 
   async dispatchTask(req: DispatchTaskRequest): Promise<DispatchTaskReceipt> {
+    if (req.appMode === 'chat') {
+      const chatPs = buildWindowsChatMediaDispatchPs({
+        promptText: req.promptText,
+        chatTool: req.chatTool ?? 'none',
+        ...(req.account.profileDir ? { profileDir: req.account.profileDir } : {}),
+        startNewChat: req.isFollowUp !== true,
+      })
+      const chatRes = await this.runPowerShell(chatPs, req.signal)
+      if (chatRes.exitCode !== 0) throw new Error(chatRes.stderr.trim() || 'EXECUTION_FAILED: Windows Gemini.exe chat dispatch failed')
+      return { jobId: req.spec.jobId, startedAt: Date.now() }
+    }
     const wslDistro = await this.resolveWslDistroIfNeeded(req.spec.workdir.trim(), req.signal)
     const norm = normalizeWorkspacePathForPlatform(req.spec.workdir, 'win32', wslDistro ? { wslDistro } : {})
     const isNative = req.nativeMode === true
@@ -497,36 +517,7 @@ export class WindowsGeminiDriver implements GeminiDesktopDriver {
     })
     const res = await this.runPowerShell(script, req.signal).catch(() => null)
     if (!res || res.exitCode !== 0) return null
-    const start = res.stdout.indexOf('{')
-    if (start < 0) return null
-    try {
-      const parsed = JSON.parse(res.stdout.slice(start)) as Partial<NativeTurnSnapshot>
-      const phase = parsed.phase === 'completed' || parsed.phase === 'running' || parsed.phase === 'awaiting_takeover'
-        ? parsed.phase
-        : ''
-      if (!phase) return null
-      return {
-        phase,
-        hasNewResponse: parsed.hasNewResponse === true,
-        isGenerating: parsed.isGenerating === true,
-        ...(typeof parsed.respId === 'string' && parsed.respId ? { respId: parsed.respId } : {}),
-        ...(typeof parsed.respCount === 'number' ? { respCount: parsed.respCount } : {}),
-        ...(typeof parsed.userCount === 'number' ? { userCount: parsed.userCount } : {}),
-        ...(typeof parsed.hasActionBar === 'boolean' ? { hasActionBar: parsed.hasActionBar } : {}),
-        ...(typeof parsed.thinkingDone === 'boolean' ? { thinkingDone: parsed.thinkingDone } : {}),
-        ...(typeof parsed.thinkingSummary === 'string' && parsed.thinkingSummary ? { thinkingSummary: parsed.thinkingSummary } : {}),
-        ...(Array.isArray(parsed.thinkingSteps)
-          ? { thinkingSteps: parsed.thinkingSteps.filter((s): s is string => typeof s === 'string' && s.trim() !== '') }
-          : {}),
-        ...(typeof parsed.responseText === 'string' ? { responseText: parsed.responseText } : {}),
-        ...(typeof parsed.threadTitle === 'string' && parsed.threadTitle ? { threadTitle: parsed.threadTitle } : {}),
-        ...(parsed.autoAllowed === true ? { autoAllowed: true } : {}),
-        ...(typeof parsed.message === 'string' && parsed.message ? { message: parsed.message } : {}),
-        ...(typeof parsed.takeoverReason === 'string' && parsed.takeoverReason ? { takeoverReason: parsed.takeoverReason } : {}),
-      }
-    } catch {
-      return null
-    }
+    return parseWindowsNativeTurnJson(res.stdout)
   }
 
   async focusForTakeover(jobId: string, account?: GeminiAppAccount): Promise<boolean> {
@@ -579,6 +570,19 @@ export class WindowsGeminiDriver implements GeminiDesktopDriver {
     }
   }
 
+  async pollChatMediaTurn(req: ChatMediaPollRequest): Promise<ChatMediaPollSnapshot | null> {
+    if (this.platform !== 'win32' || req.signal?.aborted) return null
+    const ps = buildWindowsChatMediaPollPs({
+      chatTool: req.chatTool, ...(req.account.profileDir ? { profileDir: req.account.profileDir } : {}),
+      ...(req.autoConfirmResearch ? { autoConfirmResearch: true } : {}), ...(req.triggerDownload ? { triggerDownload: true } : {}),
+    })
+    const res = await this.runPowerShell(ps, req.signal).catch(() => null)
+    return res && res.exitCode === 0 ? parseWindowsChatMediaPoll(res.stdout) : null
+  }
+  prepareDownloadDir(account: GeminiAppAccount, baseDownloadRoot: string): string | null {
+    if (!account.profileDir) return null
+    return ensureWindowsIsolatedDownloadPrefs(account.profileDir, join(baseDownloadRoot, account.id))
+  }
   async cancelTask(jobId: string, account?: GeminiAppAccount): Promise<void> {
     if (this.platform !== 'win32' || !jobId) return
     await this.runPowerShell(buildWindowsCancelPs(account?.profileDir)).catch(() => undefined)

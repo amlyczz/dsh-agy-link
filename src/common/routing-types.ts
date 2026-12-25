@@ -1,6 +1,7 @@
 // Shared 3-tier waterfall routing types, auth modes, policy enums, and
 // Gemini API Key compatibility predicates.
 import { isGeminiFamilyModel } from './model-lineup.ts'
+import type { CapabilityCooldownMap } from './media-capability-types.ts'
 import { isOrchestratorModel } from './orchestrator.ts'
 import { EFFORT_SUFFIX_RE } from './reasoning.ts'
 
@@ -50,6 +51,7 @@ export interface GeminiKeySummary {
   lastUsedAt?: number
   cooldownUntil?: number
   cooldownReason?: string
+  capabilityCooldowns?: CapabilityCooldownMap
   consecutiveFailures?: number
   authInvalid?: boolean
   authError?: string

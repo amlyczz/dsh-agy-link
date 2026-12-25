@@ -3,11 +3,41 @@
 
 import type {
   DriverCapabilities,
+  GeminiAppConfig,
   GeminiAppDriverKind,
   GeminiAppPoolData,
 } from '../common/gemini-app-types.ts'
 import { maskProxyUrl } from '../common/proxy-validate.ts'
 import { GeminiDriverRegistry } from '../runtime/gemini-app/driver.ts'
+
+export function mergeGeminiAppConfig(cur: GeminiAppConfig, patch: Partial<GeminiAppConfig>): GeminiAppConfig {
+  return {
+    ...cur,
+    ...(typeof patch.enabled === 'boolean' ? { enabled: patch.enabled } : {}),
+    ...(typeof patch.active === 'boolean' ? { active: patch.active } : {}),
+    ...(patch.poolPolicy === 'manual_order' || patch.poolPolicy === 'least_recently_used'
+      ? { poolPolicy: patch.poolPolicy }
+      : {}),
+    ...(typeof patch.dispatchTimeoutMs === 'number' && patch.dispatchTimeoutMs > 0
+      ? { dispatchTimeoutMs: patch.dispatchTimeoutMs }
+      : {}),
+    ...(typeof patch.slotWaitTimeoutMs === 'number' && patch.slotWaitTimeoutMs > 0
+      ? { slotWaitTimeoutMs: patch.slotWaitTimeoutMs }
+      : {}),
+    ...(typeof patch.defaultCooldownMs === 'number' && patch.defaultCooldownMs > 0
+      ? { defaultCooldownMs: patch.defaultCooldownMs }
+      : {}),
+    ...(typeof patch.maxConcurrentPerAccount === 'number' && patch.maxConcurrentPerAccount >= 1
+      ? { maxConcurrentPerAccount: Math.min(15, Math.floor(patch.maxConcurrentPerAccount)) }
+      : {}),
+    ...(typeof patch.taskIdleTimeoutMs === 'number' && patch.taskIdleTimeoutMs >= 0
+      ? { taskIdleTimeoutMs: patch.taskIdleTimeoutMs }
+      : {}),
+    ...(typeof patch.dynamicProxyPort === 'number' && patch.dynamicProxyPort >= 0 && patch.dynamicProxyPort <= 65535
+      ? { dynamicProxyPort: Math.floor(patch.dynamicProxyPort) }
+      : {}),
+  }
+}
 
 export function maskPoolData(data: GeminiAppPoolData): GeminiAppPoolData {
   return {

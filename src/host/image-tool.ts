@@ -4,6 +4,7 @@
 // failover, and artifact validation).
 import { pathToFileURL } from 'node:url'
 import { defineTool } from '@deepseek-ai/dsh-tools'
+import { isMediaBackendId, type MediaBackendPreference } from '../common/media-capability-types.ts'
 import type { ImageRequest, ImageResult, ImageService } from './image.ts'
 import { SUPPORTED_ASPECT_RATIOS } from './image.ts'
 
@@ -64,6 +65,10 @@ export function defineAgyImageTool(deps: {
         type: 'string',
         description: 'Optional reasoning effort (e.g. low, medium, high).',
       },
+      backend: {
+        type: 'string',
+        description: 'Optional backend: "auto" (default: agy_oauth -> gemini_app -> cost-gated gemini_api_key), "agy_oauth", "gemini_app", or "gemini_api_key".',
+      },
     },
     output: {
       schema: { type: 'string' },
@@ -74,6 +79,12 @@ export function defineAgyImageTool(deps: {
       const refList = typeof args.imagePaths === 'string' && args.imagePaths.trim() !== ''
         ? args.imagePaths.split(/[\n,]+/).map((s) => s.trim()).filter(Boolean)
         : []
+      const rawBackend = typeof args.backend === 'string' ? args.backend.trim().toLowerCase() : ''
+      const backend: MediaBackendPreference | undefined = rawBackend === 'auto'
+        ? 'auto'
+        : isMediaBackendId(rawBackend)
+          ? rawBackend
+          : undefined
       const req: ImageRequest = {
         prompt: String(args.prompt ?? ''),
         ...(typeof args.name === 'string' && args.name.trim() !== '' ? { name: args.name.trim() } : {}),
@@ -82,6 +93,7 @@ export function defineAgyImageTool(deps: {
         ...(typeof args.outPath === 'string' && args.outPath.trim() !== '' ? { outPath: args.outPath.trim() } : {}),
         ...(typeof args.model === 'string' && args.model.trim() !== '' ? { model: args.model.trim() } : {}),
         ...(typeof args.effort === 'string' && args.effort.trim() !== '' ? { effort: args.effort.trim() } : {}),
+        ...(backend ? { backend } : {}),
       }
       deps.log?.(`agy_image tool invoked: ratio=${req.aspectRatio ?? 'auto'} refs=${refList.length}`)
       const res = await deps.imageService().generate(req, exec.signal)

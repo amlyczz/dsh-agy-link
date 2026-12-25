@@ -1,6 +1,7 @@
 // Plugin identity, the user-facing config shape, and its defaults.
 
 import type { FallbackModelDef } from '../model-lineup.ts'
+import type { MediaConfigFields } from '../media-config.ts'
 import type { AuthMode, PoolFallbackOrder, PoolSelectionPolicy, RouteTier } from '../routing-types.ts'
 
 export type { AuthMode, PoolFallbackOrder, PoolSelectionPolicy, RouteTier }
@@ -17,7 +18,7 @@ export type WarmupWindowMode = 'weekly' | '5h' | 'both'
 export type TranslateDisplayMode = 'card' | 'replace'
 
 
-export interface PluginConfig {
+export interface PluginConfig extends MediaConfigFields {
   enabled: boolean
   /** Absolute path to the agy binary; empty string = resolve from PATH. */
   agyBin: string
