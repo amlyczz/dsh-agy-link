@@ -44,6 +44,10 @@ g.KeyboardEvent = dom.window.KeyboardEvent;
 g.IS_REACT_ACT_ENVIRONMENT = true;
 
 const wait = (ms: number): Promise<void> => new Promise((r) => setTimeout(r, ms));
+const waitFor = async (predicate: () => boolean, timeoutMs = 1500, stepMs = 15): Promise<void> => {
+	const deadline = Date.now() + timeoutMs;
+	while (!predicate() && Date.now() < deadline) await wait(stepMs);
+};
 
 function mountComposerForm(initialValue = '', opts: { clearOnSubmit?: boolean; clearDelayMs?: number } = {}): {
 	form: HTMLFormElement;
@@ -127,7 +131,7 @@ test('insertTextIntoChatComposer autoSubmit clicks composer send button and repo
 		}),
 		true,
 	);
-	await wait(120);
+	await waitFor(() => reported !== undefined);
 	assert.equal(getClicks(), 1);
 	assert.equal(reported, true);
 });
@@ -318,7 +322,7 @@ test('REGRESSION: submit in-flight guard blocks duplicate submits, never claims 
 	submitBtn.click();
 	// Before the 60ms submit completes, button must not prematurely claim Submitted.
 	assert.notEqual(submitBtn.textContent, '✓ Submitted');
-	await wait(120);
+	await waitFor(() => submitBtn.textContent === '✓ Submitted');
 	assert.equal(getClicks(), 1, 'repeated clicks must not queue duplicate 60ms submits');
 	assert.equal(submitBtn.textContent, '✓ Submitted');
 
@@ -359,7 +363,7 @@ test('REGRESSION: incremental MutationObserver enhances added conversation nodes
 		md.innerHTML = '<ul><li>[1] Live A</li><li>[2] Live B</li></ul>';
 		document.body.appendChild(md);
 
-		await wait(150);
+		await waitFor(() => md.querySelectorAll('li.agy-asklist-item').length === 2);
 		assert.equal(md.querySelectorAll('li.agy-asklist-item').length, 2, 'MutationObserver should incrementally enhance added container');
 	} finally {
 		dispose();
@@ -491,7 +495,7 @@ test('QuestionCardBody: authoritative model.output overrides stale cache, fallba
 		submitBtn.click();
 		submitBtn.click(); // duplicate click must be blocked
 	});
-	await act(async () => { await wait(160); });
+	await act(async () => { await waitFor(() => submitBtn.textContent === '✓ Submitted'); });
 	assert.equal(ta.value, '', 'submitted composer value should be cleared');
 	assert.equal(getClicks(), 1, 'duplicate clicks on QuestionCardBody submit must fire once');
 	assert.equal(submitBtn.textContent, '✓ Submitted');

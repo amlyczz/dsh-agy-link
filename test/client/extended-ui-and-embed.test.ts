@@ -502,7 +502,9 @@ test('embed mutation pre-filter skips streaming text/timer ticks and still upgra
     link.textContent = 'Widget: chart.html'
     wrap.appendChild(link)
     w.document.body.appendChild(wrap)
-    await new Promise((r) => setTimeout(r, 160))
+    for (let deadline = Date.now() + 1500; Date.now() < deadline && !w.document.querySelector('.agy-embed-card'); ) {
+      await new Promise((r) => setTimeout(r, 20))
+    }
     assert.equal(embedQueries, 1, 'real embed link insertion triggers one scan')
     assert.ok(w.document.querySelector('.agy-embed-card'), 'new embed link was upgraded')
 

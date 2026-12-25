@@ -59,22 +59,33 @@ test('binCandidates are per-platform', () => {
 })
 
 test('isolatedHomeEnv always sets HOME + GEMINI_CLI_HOME', () => {
-  const env = isolatedHomeEnv('/tmp/acc1')
-  assert.equal(env.HOME, '/tmp/acc1')
-  assert.equal(env.GEMINI_CLI_HOME, join('/tmp/acc1', '.gemini'))
-  assert.ok(env.UV_CACHE_DIR, 'UV_CACHE_DIR must be shared outside the isolated slot')
-  assert.ok(!env.UV_CACHE_DIR!.startsWith('/tmp/acc1'), 'shared cache must not live inside the isolated account home')
-  assert.ok(env.XDG_CACHE_HOME && !env.XDG_CACHE_HOME.startsWith('/tmp/acc1'))
-  if (process.platform === 'win32') {
-    // Windows libuv/Go ignore $HOME — USERPROFILE/HOMEDRIVE/HOMEPATH required.
-    assert.equal(env.USERPROFILE, '/tmp/acc1')
-    const drive = isolatedHomeEnv('C:\\Users\\acc1')
-    assert.equal(drive.HOMEDRIVE, 'C:')
-    assert.equal(drive.HOMEPATH, '\\Users\\acc1')
-  } else if (process.platform === 'linux') {
-    // Linux/Unix: DBUS_SESSION_BUS_ADDRESS must be blocked so agy doesn't fall
-    // through to the desktop user's Secret Service session bus (gnome-keyring).
-    assert.equal(env.DBUS_SESSION_BUS_ADDRESS, 'unix:path=' + join('/tmp/acc1', '.no-dbus-session'))
+  const prevUv = process.env.UV_CACHE_DIR
+  const prevXdg = process.env.XDG_CACHE_HOME
+  delete process.env.UV_CACHE_DIR
+  delete process.env.XDG_CACHE_HOME
+  try {
+    const env = isolatedHomeEnv('/tmp/acc1')
+    assert.equal(env.HOME, '/tmp/acc1')
+    assert.equal(env.GEMINI_CLI_HOME, join('/tmp/acc1', '.gemini'))
+    assert.ok(env.UV_CACHE_DIR, 'UV_CACHE_DIR must be shared outside the isolated slot')
+    assert.ok(!env.UV_CACHE_DIR!.startsWith('/tmp/acc1'), 'shared cache must not live inside the isolated account home')
+    assert.ok(env.XDG_CACHE_HOME && !env.XDG_CACHE_HOME.startsWith('/tmp/acc1'))
+    if (process.platform === 'win32') {
+      // Windows libuv/Go ignore $HOME — USERPROFILE/HOMEDRIVE/HOMEPATH required.
+      assert.equal(env.USERPROFILE, '/tmp/acc1')
+      const drive = isolatedHomeEnv('C:\\Users\\acc1')
+      assert.equal(drive.HOMEDRIVE, 'C:')
+      assert.equal(drive.HOMEPATH, '\\Users\\acc1')
+    } else if (process.platform === 'linux') {
+      // Linux/Unix: DBUS_SESSION_BUS_ADDRESS must be blocked so agy doesn't fall
+      // through to the desktop user's Secret Service session bus (gnome-keyring).
+      assert.equal(env.DBUS_SESSION_BUS_ADDRESS, 'unix:path=' + join('/tmp/acc1', '.no-dbus-session'))
+    }
+  } finally {
+    if (prevUv === undefined) delete process.env.UV_CACHE_DIR
+    else process.env.UV_CACHE_DIR = prevUv
+    if (prevXdg === undefined) delete process.env.XDG_CACHE_HOME
+    else process.env.XDG_CACHE_HOME = prevXdg
   }
 })
 

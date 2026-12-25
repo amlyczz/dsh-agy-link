@@ -44,6 +44,14 @@ g.KeyboardEvent = dom.window.KeyboardEvent;
 g.IS_REACT_ACT_ENVIRONMENT = true;
 
 const wait = (ms: number): Promise<void> => new Promise((r) => setTimeout(r, ms));
+async function waitFor(predicate: () => unknown, timeoutMs = 1500, stepMs = 20): Promise<boolean> {
+	const deadline = Date.now() + timeoutMs;
+	while (Date.now() < deadline) {
+		if (predicate()) return true;
+		await wait(stepMs);
+	}
+	return Boolean(predicate());
+}
 
 function mountComposerForm(initialValue = '', opts: { clearOnSubmit?: boolean; clearDelayMs?: number } = {}): {
 	form: HTMLFormElement;
@@ -186,7 +194,7 @@ test('REGRESSION (#339 blockers 1-4 + a11y/refs/links): no false Submitted, fres
 	(md1.querySelectorAll('li.agy-asklist-item')[0] as HTMLElement).click();
 	const askSubmit = md1.querySelector<HTMLButtonElement>('[data-agy-asklist-submit]')!;
 	askSubmit.click();
-	await wait(190);
+	await waitFor(() => noOpForm.getClicks() === 1 && noOpForm.ta.value === '');
 	assert.equal(noOpForm.getClicks(), 1);
 	assert.notEqual(askSubmit.textContent, '✓ Submitted', 'ask-list must not show Submitted when composer stays uncleared');
 
@@ -220,7 +228,7 @@ test('REGRESSION (#339 blockers 1-4 + a11y/refs/links): no false Submitted, fres
 		autoSubmit: true,
 		onSubmitResult: (ok) => { asyncReported = ok; },
 	});
-	await wait(200);
+	await waitFor(() => asyncReported !== undefined);
 	assert.equal(asyncReported, true);
 	assert.deepEqual(asyncForm.getSubmittedValues(), ['Async Choice']);
 
@@ -377,7 +385,7 @@ test('composer submit never treats disabled or disconnected input as proof of su
 		autoSubmit: true,
 		onSubmitResult: (ok) => { resDisabled = ok; },
 	});
-	await wait(200);
+	await waitFor(() => resDisabled !== undefined);
 	assert.equal(resDisabled, false, 'disabled composer without cleared text must settle false');
 
 	// 2) Composer disconnects during the 60ms delay -> must report false
@@ -391,7 +399,7 @@ test('composer submit never treats disabled or disconnected input as proof of su
 	});
 	await wait(20);
 	form2.form.remove();
-	await wait(200);
+	await waitFor(() => resDetached !== undefined);
 	assert.equal(resDetached, false, 'disconnected composer must settle false');
 
 	// 3) cancelPendingComposerSubmits invokes onSubmitResult(false) so callers do not stay latched
@@ -416,7 +424,7 @@ test('installed MutationObserver reaches quiet state with zero self-induced resc
 		document.body.appendChild(md);
 
 		// Allow initial observer debounce + enhancement pass to settle.
-		await wait(220);
+		await waitFor(() => md.querySelectorAll('.agy-asklist-bar').length === 1);
 		assert.equal(md.querySelectorAll('.agy-asklist-bar').length, 1);
 
 		let mutations = 0;
@@ -463,7 +471,7 @@ test('collapse then regrowth unbinds stale listeners and binds cleanly to the ne
 	firstLi.click();
 	assert.equal(submitBtn.disabled, false, 'clicking regrown item must update the new action bar');
 	submitBtn.click();
-	await wait(200);
+	await waitFor(() => form.getSubmittedValues().length > 0);
 	assert.deepEqual(form.getSubmittedValues(), ['[1] First']);
 });
 

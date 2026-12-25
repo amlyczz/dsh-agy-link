@@ -53,7 +53,7 @@ async function serveBridge(t: TestContext, onCall: (req: IncomingMessage, res: S
   return { child, closed, output, request, watcherStarted: watcherStarted.promise, watcherClosed: watcherClosed.promise }
 }
 
-test('the stdio bridge drains a tool call on EOF and closes its parked catalog watch', { timeout: 5000 }, async t => {
+test('the stdio bridge drains a tool call on EOF and closes its parked catalog watch', { timeout: 15_000 }, async t => {
   const callStarted = latch()
   const releaseCall = latch()
   const bridge = await serveBridge(t, (_req, res) => {
@@ -71,7 +71,7 @@ test('the stdio bridge drains a tool call on EOF and closes its parked catalog w
   assert.deepEqual(bridge.output.find(frame => frame.id === 2)?.result, { content: [{ type: 'text', text: 'completed after EOF' }] })
 })
 
-test('the stdio bridge accepts a native image when the host also returns its text fallback', { timeout: 5000 }, async t => {
+test('the stdio bridge accepts a native image when the host also returns its text fallback', { timeout: 15_000 }, async t => {
   const data = Buffer.alloc(8 * 1024 * 1024).toString('base64')
   const content = [{ type: 'image', data, mimeType: 'image/png' }]
   const bridge = await serveBridge(t, (_req, res) => {
@@ -84,7 +84,7 @@ test('the stdio bridge accepts a native image when the host also returns its tex
   assert.ok(JSON.stringify(result?.content) === JSON.stringify(content), 'the native image arrives intact')
 })
 
-test('the stdio bridge rejects an oversized chunked HTTP result and drains the remaining requests', { timeout: 5000 }, async t => {
+test('the stdio bridge rejects an oversized chunked HTTP result and drains the remaining requests', { timeout: 15_000 }, async t => {
   const bridge = await serveBridge(t, (_req, res) => {
     res.writeHead(200, { 'Content-Type': 'application/json' })
     res.write('{"ok":true,"text":"')

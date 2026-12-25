@@ -3,7 +3,7 @@ import { renderToStaticMarkup } from "../helpers/client-render.ts";
 import assert from "node:assert/strict";
 import test from "node:test";
 import {
-  act, createElement, getClipboardWrites, installDom, mount, registerDomHooks, setGlobal, track, wait,
+  act, createElement, getClipboardWrites, installDom, mount, registerDomHooks, setGlobal, track, wait, waitFor,
 } from "../helpers/client-dom-harness.ts";
 import { openLightbox } from '../../src/client/images/lightbox.ts';
 import { hasRelevantMutation } from '../../src/client/images/mutation-filter.ts';
@@ -151,7 +151,7 @@ test('decisions: installer observes (complete + loading paths) and disposes', as
 	const dispose2 = installDecisionChips();
 	dispose1();
 	decisionContainer();
-	await wait(140);
+	await waitFor(() => document.querySelector('.agy-decision-container'));
 	assert.ok(document.querySelector('.agy-decision-container'), 'observer scan ran');
 	dispose2();
 
@@ -243,7 +243,7 @@ test('compaction: installer (complete + loading) and dispose', async () => {
 	a.setAttribute('href', '#agy-compaction?before=9&after=3');
 	p.appendChild(a);
 	document.body.appendChild(p);
-	await wait(140);
+	await waitFor(() => document.querySelector('.agy-compaction-card'));
 	assert.ok(document.querySelector('.agy-compaction-card'), 'observer scan ran');
 	dispose2();
 

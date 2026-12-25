@@ -25,6 +25,14 @@ g.InputEvent = dom.window.InputEvent;
 g.KeyboardEvent = dom.window.KeyboardEvent;
 
 const wait = (ms: number): Promise<void> => new Promise((resolve) => setTimeout(resolve, ms));
+async function waitFor(predicate: () => unknown, timeoutMs = 1500, stepMs = 20): Promise<boolean> {
+	const deadline = Date.now() + timeoutMs;
+	while (Date.now() < deadline) {
+		if (predicate()) return true;
+		await wait(stepMs);
+	}
+	return Boolean(predicate());
+}
 
 beforeEach(() => {
 	cancelPendingComposerSubmits();
@@ -42,12 +50,12 @@ test('text-node characterData updates trigger the incremental decision scanner',
 		md.className = '_markdown_char';
 		md.innerHTML = '<h3>请选择方案</h3><ol><li>Alpha</li><li>Beta</li></ol>';
 		document.body.appendChild(md);
-		await wait(150);
+		await waitFor(() => md.querySelector('.agy-decision-chips'));
 		const chips = md.querySelector<HTMLElement>('.agy-decision-chips');
 		assert.ok(chips, 'initial childList mutation must inject decision chips');
 		const firstOption = md.querySelector('li')!;
 		firstOption.firstChild!.textContent = 'Alpha updated';
-		await wait(150);
+		await waitFor(() => md.querySelector('.agy-decision-chip-text')?.textContent?.includes('Alpha updated'));
 		const updated = md.querySelector<HTMLElement>('.agy-decision-chip-text');
 		assert.ok(updated, 'characterData-only mutation must be observed');
 		assert.ok(updated!.textContent!.includes('Alpha updated'), 'decision chips must refresh from the updated text node');
@@ -103,11 +111,11 @@ test('failed auto-submit rolls back its own payload so a retry cannot duplicate 
 	(md.querySelectorAll('li.agy-asklist-item')[0] as HTMLElement).click();
 	const submitBtn = md.querySelector<HTMLButtonElement>('[data-agy-asklist-submit]')!;
 	submitBtn.click();
-	await wait(200);
+	await waitFor(() => clicks === 1 && ta.value === '');
 	assert.equal(clicks, 1, 'first attempt clicks the send button');
 	assert.equal(ta.value, '', 'failed auto-submit must remove the payload it inserted');
 	submitBtn.click();
-	await wait(200);
+	await waitFor(() => clicks === 2 && ta.value === '');
 	assert.equal(clicks, 2, 'retry must attempt another auto-submit, not just append a second copy');
 	assert.equal(sentValues.length, 2);
 	assert.equal(sentValues[1], sentValues[0], 'retry sends the same single selection, not a duplicated draft');

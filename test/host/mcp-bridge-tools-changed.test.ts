@@ -321,10 +321,16 @@ test('a stale unbind cannot remove a replacement process alias', () => {
   assert.equal(aliases.resolve('process-a'), 'process-a')
 })
 
-test('issue #257: closing the bridge releases every parked waiter', async () => {
+test('issue #257: closing the bridge releases every parked waiter', async t => {
   const bridge = await startMcpBridge({ bridgeScript: '/unused', tools: () => TOOLS, allowlist: () => '' })
+  const waiterParked = gate()
+  const originalWait = ToolChangeHub.prototype.waitForChange
+  t.mock.method(ToolChangeHub.prototype, 'waitForChange', function (this: ToolChangeHub, ...args: Parameters<typeof originalWait>) {
+    waiterParked.open()
+    return originalWait.apply(this, args)
+  })
   const parked = fetch(bridge.url + '/tools/wait?epoch=0&timeoutMs=10000', { headers: headers(bridge) })
-  await new Promise((r) => setTimeout(r, 20))
+  await waiterParked.pending
   await bridge.close()
   const res = await parked
   assert.equal(res.status, 200)

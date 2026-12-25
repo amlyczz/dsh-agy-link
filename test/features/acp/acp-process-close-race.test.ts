@@ -17,7 +17,11 @@ test('a request racing close() fails instead of respawning a child the old close
   const proc = new AcpProcess({ bin: script, cwd: dir, permissionMode: 'auto', preemptAutoUpdate: false, logDir: dir })
   try {
     const first = proc.request('initialize', { protocolVersion: 1, clientCapabilities: {} }, 50).catch(() => undefined)
-    for (let i = 0; i < 100 && !(existsSync(spawnLog) && readFileSync(spawnLog, 'utf8').includes('x')); i++) await wait(5)
+    const startDeadline = Date.now() + 10_000
+    while (!(existsSync(spawnLog) && readFileSync(spawnLog, 'utf8').includes('x')) && Date.now() < startDeadline) {
+      await wait(10)
+    }
+    assert.equal(existsSync(spawnLog), true, 'initial child should record its spawn before close()')
     assert.equal(proc.pid !== null, true)
     const exit = once(proc, 'exit')
     proc.close()

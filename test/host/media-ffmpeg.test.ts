@@ -1,6 +1,7 @@
 // Focused tests for FFmpeg discovery, VideoToolbox detection/fallback,
 // line-anchored stream probing, and kill-escalating command timeouts.
 import assert from 'node:assert/strict'
+import { spawnSync } from 'node:child_process'
 import { chmodSync, existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, statSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { delimiter, join } from 'node:path'
@@ -54,29 +55,38 @@ test('media-ffmpeg: detectVideoToolboxSupport and findFfmpegBinariesAsync share 
   clearFfmpegDiscoveryCaches()
   const root = mkdtempSync(join(tmpdir(), 'agy-vt-detect-'))
   try {
+    const shQuote = (s: string): string => `'${s.replace(/'/g, `'\\''`)}'`
+    const warmupBin = (binPath: string): void => {
+      // Prime macOS syspolicyd/Endpoint Security first-exec scanning on freshly created scripts
+      // so the timed probe inside detectVideoToolboxSupport/findFfmpegBinariesAsync never times out under load.
+      spawnSync(binPath, ['--warmup'], { stdio: 'ignore' })
+    }
     const countFile = join(root, 'count.txt')
-    const withVtBin = join(root, 'fake-ffmpeg-vt.mjs')
-    const noVtBin = join(root, 'fake-ffmpeg-novt.mjs')
+    const withVtBin = join(root, 'fake-ffmpeg-vt.sh')
+    const noVtBin = join(root, 'fake-ffmpeg-novt.sh')
     writeFileSync(
       withVtBin,
       [
-        `#!${process.execPath}`,
-        'import { appendFileSync } from "node:fs"',
-        `appendFileSync(${JSON.stringify(countFile)}, "1\\n")`,
-        'process.stdout.write(" V..... h264_videotoolbox VideoToolbox H.264 Encoder\\n")',
-      ].join('\n'),
+        '#!/bin/sh',
+        'if [ "$1" = "--warmup" ]; then exit 0; fi',
+        `echo 1 >> ${shQuote(countFile)}`,
+        'printf " V..... h264_videotoolbox VideoToolbox H.264 Encoder\\n"',
+      ].join('\n') + '\n',
       'utf8',
     )
     writeFileSync(
       noVtBin,
       [
-        `#!${process.execPath}`,
-        'process.stdout.write(" V..... libx264 H.264 software encoder\\n")',
-      ].join('\n'),
+        '#!/bin/sh',
+        'if [ "$1" = "--warmup" ]; then exit 0; fi',
+        'printf " V..... libx264 H.264 software encoder\\n"',
+      ].join('\n') + '\n',
       'utf8',
     )
     chmodSync(withVtBin, 0o755)
     chmodSync(noVtBin, 0o755)
+    warmupBin(withVtBin)
+    warmupBin(noVtBin)
 
     // Concurrent detectVideoToolboxSupport calls share one cached promise and spawn only once
     const vtP1 = detectVideoToolboxSupport(withVtBin, { platform: 'darwin' })
@@ -102,14 +112,16 @@ test('media-ffmpeg: detectVideoToolboxSupport and findFfmpegBinariesAsync share 
       writeFileSync(
         binPath,
         [
-          `#!${process.execPath}`,
-          'import { appendFileSync } from "node:fs"',
-          `appendFileSync(${JSON.stringify(logPath)}, "1\\n")`,
-          'setTimeout(() => process.exit(0), 180)',
-        ].join('\n'),
+          '#!/bin/sh',
+          'if [ "$1" = "--warmup" ]; then exit 0; fi',
+          `echo 1 >> ${shQuote(logPath)}`,
+          'sleep 0.18 || sleep 1',
+          'exit 0',
+        ].join('\n') + '\n',
         'utf8',
       )
       chmodSync(binPath, 0o755)
+      warmupBin(binPath)
     }
     mkdirSync(fakeBinDir, { recursive: true })
     makeSlowBin('ffmpeg', ffmpegCalls)

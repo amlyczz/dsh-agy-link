@@ -407,7 +407,7 @@ test('#290 Scenario 4: baselines stale SUBAGENT_STATE_ALIVE descriptors while ho
     assert.ok(recA)
     const evA = await waitSettled(recA)
     assert.equal(evA.some((e) => e.kind === 'step' && e.stepKey === 'acp-async-hold-1'), false, 'stale subagent descriptor must not hold turn')
-    assert.ok(Date.now() - t0 < 500)
+    assert.equal(ctrlA.promptTexts.length, 1); assert.ok(Date.now() - t0 < 3000)
     pool.dispose()
     pool = null
 

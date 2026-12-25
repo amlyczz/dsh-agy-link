@@ -101,6 +101,14 @@ export function registerDomHooks(): void {
 
 export function track(dispose: () => void): void { disposers.push(dispose); }
 export const wait = (ms: number): Promise<void> => new Promise((resolve) => setTimeout(resolve, ms));
+export async function waitFor(predicate: () => unknown, timeoutMs = 1500, stepMs = 20): Promise<boolean> {
+  const deadline = Date.now() + timeoutMs;
+  while (Date.now() < deadline) {
+    if (predicate()) return true;
+    await wait(stepMs);
+  }
+  return Boolean(predicate());
+}
 export async function act(fn: () => void | Promise<void>): Promise<void> { await testUtils.act(async () => { await fn(); }); }
 export async function mount(element: unknown): Promise<{ container: HTMLElement; root: any }> {
   const container = document.createElement("div");

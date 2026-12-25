@@ -205,6 +205,23 @@ function isConversationMarkdownContainer(el: HTMLElement): boolean {
   return true;
 }
 
+const SELF_INJECTED_DECISION_SELECTOR = '.agy-decision-container, .agy-asklist-bar';
+
+function isSelfInjectedDecisionNode(node: Node): boolean {
+  return node.nodeType === 1 && Boolean((node as Element).matches?.(SELF_INJECTED_DECISION_SELECTOR));
+}
+
+function isSelfInjectedDecisionMutation(record: MutationRecord): boolean {
+  const targetEl = record.target?.nodeType === 1 ? (record.target as Element) : record.target?.parentElement;
+  if (targetEl?.closest?.(SELF_INJECTED_DECISION_SELECTOR)) return true;
+  if (record.type === 'childList') {
+    const added = Array.from(record.addedNodes ?? []);
+    const removed = Array.from(record.removedNodes ?? []);
+    if (added.length > 0 && removed.length === 0 && added.every(isSelfInjectedDecisionNode)) return true;
+  }
+  return false;
+}
+
 function collectConversationContainersFromMutations(mutations: readonly MutationRecord[]): HTMLElement[] {
   const found = new Set<HTMLElement>();
   const considerNode = (node: Node | null | undefined): void => {
@@ -228,6 +245,7 @@ function collectConversationContainersFromMutations(mutations: readonly Mutation
   };
 
   for (const record of mutations) {
+    if (isSelfInjectedDecisionMutation(record)) continue;
     considerNode(record.target);
     if (record.addedNodes) {
       for (const added of Array.from(record.addedNodes)) {
@@ -442,8 +460,8 @@ export function scanAndEnhanceDecisions(
       continue;
     }
 
-    container.dataset.agyDecisionsFp = fp;
-    container.dataset.agyDecisionsHash = contentHash;
+    if (container.dataset.agyDecisionsFp !== fp) container.dataset.agyDecisionsFp = fp;
+    if (container.dataset.agyDecisionsHash !== contentHash) container.dataset.agyDecisionsHash = contentHash;
 
     const askMutated = enhanceBracketedAskLists(container);
     const existingDecisionBox = container.querySelector('.agy-decision-container');
@@ -454,17 +472,21 @@ export function scanAndEnhanceDecisions(
     ) {
       container.dataset.agyDecisionsScanned = 'true';
       const afterText = container.textContent ?? '';
-      container.dataset.agyDecisionsFp = String(afterText.length);
-      container.dataset.agyDecisionsHash = hashTextFingerprint(afterText);
+      const afterFp = String(afterText.length);
+      const afterHash = hashTextFingerprint(afterText);
+      if (container.dataset.agyDecisionsFp !== afterFp) container.dataset.agyDecisionsFp = afterFp;
+      if (container.dataset.agyDecisionsHash !== afterHash) container.dataset.agyDecisionsHash = afterHash;
       continue;
     }
 
     const legacyMutated = enhanceLegacyDecisionHeadings(container);
-    container.dataset.agyDecisionsScanned = 'true';
+    if (container.dataset.agyDecisionsScanned !== 'true') container.dataset.agyDecisionsScanned = 'true';
     if (askMutated || legacyMutated) {
       const finalText = container.textContent ?? '';
-      container.dataset.agyDecisionsFp = String(finalText.length);
-      container.dataset.agyDecisionsHash = hashTextFingerprint(finalText);
+      const finalFp = String(finalText.length);
+      const finalHash = hashTextFingerprint(finalText);
+      if (container.dataset.agyDecisionsFp !== finalFp) container.dataset.agyDecisionsFp = finalFp;
+      if (container.dataset.agyDecisionsHash !== finalHash) container.dataset.agyDecisionsHash = finalHash;
     }
   }
 }

@@ -68,6 +68,9 @@ const trackedTimers = new Set<any>();
 const origSetTimeout = globalThis.setTimeout;
 const origClearTimeout = globalThis.clearTimeout;
 const wait = (ms: number): Promise<void> => new Promise((r) => origSetTimeout(r, ms));
+async function waitFor(predicate: () => unknown, timeoutMs = 1500): Promise<void> {
+	for (const deadline = Date.now() + timeoutMs; Date.now() < deadline && !predicate(); ) await wait(20);
+}
 
 function setGlobal(key: string, value: unknown): void {
 	saved.push([key, Object.getOwnPropertyDescriptor(globalThis, key)]);
@@ -186,7 +189,7 @@ test('perf P0-1: embed themeObserver does zero getComputedStyle reads on 0 frame
 	link.setAttribute('href', 'http://127.0.0.1:4100/plugins/agy-link/embed?path=%2Ftmp%2Fw.html');
 	link.textContent = 'Widget: w.html';
 	document.body.appendChild(link);
-	await wait(130);
+	await waitFor(() => document.querySelector('iframe.agy-embed-frame'));
 	assert.ok(document.querySelector('iframe.agy-embed-frame'), 'embed iframe mounted');
 	csCalls = 0;
 
@@ -198,7 +201,7 @@ test('perf P0-1: embed themeObserver does zero getComputedStyle reads on 0 frame
 
 	// Real theme changes DO sync via rAF.
 	document.documentElement.setAttribute('data-theme', 'light');
-	await wait(30);
+	await waitFor(() => csCalls >= 1);
 	assert.equal(csCalls, 1, 'real theme attribute change syncs theme once');
 });
 
