@@ -387,7 +387,7 @@ export class AgyAdapter extends LlmAdapter {
     if (!isAux && sessionKey !== '') {
       const owned = yield* acquireSessionOwnership({
         deps: this.deps, activeSessionPrompts: this.activeSessionPrompts, activeRuns: this.activeRuns,
-        noticeBlock, cfg, messages: options.messages, account, plan, prompt, binding, sessionKey, isAux,
+        noticeBlock, cfg, messages: options.messages, account, activeModel, plan, prompt, binding, sessionKey, isAux,
         mirrorTools: policy.mirrorTools, hasToolSupport, isCodeMode, goalContext, bridgeTools,
         signal: options.signal, lease, warnOnce: (k, m) => this.warnOnce(k, m),
       })

@@ -35,6 +35,8 @@ import type { SessionBinding } from '../common/session-binding.ts'
 import type { ActiveRunTracker } from './active-runs.ts'
 import type { GoalContext } from './dsh-goal.ts'
 import type { BridgeToolSupport } from './host-tools.ts'
+import { steerLiveRun } from './native-steer.ts'
+import type { RunRecording } from './recording.ts'
 
 export interface ActiveSessionPromptEntry {
   prompt: string
@@ -197,6 +199,7 @@ export async function* acquireSessionOwnership(opts: {
   cfg: PluginConfig
   messages: readonly Message[]
   account: ManagedAccount | undefined
+  activeModel: string
   plan: PromptPlan
   prompt: string
   binding: SessionBinding | undefined
@@ -225,6 +228,13 @@ export async function* acquireSessionOwnership(opts: {
   const identity = promptIdentity(prompt)
   const lifecycleHop = !hasNewHumanTask(opts.messages)
   const samePrompt = prevPrompt !== undefined && (prevPrompt.prompt === identity || lifecycleHop)
+  const redriveLiveRun = async function* (run: RunRecording, from: number): AsyncGenerator<StreamChunk, void, void> {
+    opts.activeSessionPrompts.set(opts.sessionKey, { prompt: identity, startedAt: now, inFlight: true })
+    opts.lease?.resume()
+    yield* opts.noticeBlock.close()
+    yield* driveSpanImpl(opts.deps, run, from, opts.mirrorTools && opts.hasToolSupport, opts.isCodeMode, opts.goalContext, opts.bridgeTools, opts.signal, undefined, false, opts.sessionKey, opts.noticeBlock.nextBlockIndex)
+    if (!run.isSettled && !run.isAbortRequested && !opts.signal?.aborted) opts.lease?.hold?.(run.whenSettled())
+  }
   if (runLive && samePrompt) {
     const rescueFrom = liveRun.lastCutIndex !== null ? liveRun.lastCutIndex + 1 : null
     if (rescueFrom !== null) {
@@ -232,11 +242,7 @@ export async function* acquireSessionOwnership(opts: {
         (lifecycleHop ? 'lifecycle-continuation rescue: no new human turn for live agy run ' : 'duplicate-debounce rescue: identical prompt for a live agy run ')
           + liveRun.runId + ' — re-driving from event ' + rescueFrom + ' instead of throwing BUSY',
       )
-      opts.activeSessionPrompts.set(opts.sessionKey, { prompt: identity, startedAt: now, inFlight: true })
-      opts.lease?.resume()
-      yield* opts.noticeBlock.close()
-      yield* driveSpanImpl(opts.deps, liveRun, rescueFrom, opts.mirrorTools && opts.hasToolSupport, opts.isCodeMode, opts.goalContext, opts.bridgeTools, opts.signal, undefined, false, opts.sessionKey, opts.noticeBlock.nextBlockIndex)
-      if (!liveRun.isSettled && !liveRun.isAbortRequested && !opts.signal?.aborted) opts.lease?.hold?.(liveRun.whenSettled())
+      yield* redriveLiveRun(liveRun, rescueFrom)
       return { handled: true }
     }
     throw new LlmError(
@@ -257,6 +263,13 @@ export async function* acquireSessionOwnership(opts: {
       'Duplicate request ignored: an identical request is already running for this session.',
       Err.BUSY,
     )
+  }
+  if (runLive && !samePrompt && await steerLiveRun({
+    liveRun, account: opts.account, activeModel: opts.activeModel, plan: opts.plan,
+    messages: opts.messages, binding, isAux: opts.isAux, log: opts.deps.log,
+  })) {
+    yield* redriveLiveRun(liveRun, (liveRun.lastCutIndex ?? -1) + 1)
+    return { handled: true }
   }
   if (runLive && !samePrompt) {
     const res = await preemptLiveRun({
