@@ -13,15 +13,27 @@ export function parsedArgsRaw(block: ToolBlock): string {
 	return '';
 }
 
+const parsedArgsCache = new WeakMap<ToolBlock, { raw: string; parsed: Record<string, unknown> | null }>();
+const mirrorInfoCache = new WeakMap<ToolBlock, { raw: string; info: { tool: string; input: Record<string, unknown>; server?: string } | null }>();
+
 export function parseArgs(block: ToolBlock): Record<string, unknown> | null {
 	const raw = parsedArgsRaw(block);
 	if (raw === '') return null;
+	if (typeof block === 'object' && block !== null) {
+		const cached = parsedArgsCache.get(block);
+		if (cached !== undefined && cached.raw === raw) return cached.parsed;
+	}
+	let parsed: Record<string, unknown> | null = null;
 	try {
 		const v = JSON.parse(raw) as unknown;
-		return typeof v === 'object' && v !== null && !Array.isArray(v) ? (v as Record<string, unknown>) : null;
+		parsed = typeof v === 'object' && v !== null && !Array.isArray(v) ? (v as Record<string, unknown>) : null;
 	} catch {
-		return null;
+		parsed = null;
 	}
+	if (typeof block === 'object' && block !== null) {
+		parsedArgsCache.set(block, { raw, parsed });
+	}
+	return parsed;
 }
 
 export function cleanString(val: unknown): string {
@@ -70,10 +82,21 @@ export function cleanResultText(text: string): string {
 }
 
 export function mirrorInfo(block: ToolBlock): { tool: string; input: Record<string, unknown>; server?: string } | null {
+	const rawKey = parsedArgsRaw(block);
+	if (typeof block === 'object' && block !== null) {
+		const cached = mirrorInfoCache.get(block);
+		if (cached !== undefined && cached.raw === rawKey) return cached.info;
+	}
 	const a = parseArgs(block);
-	if (a === null) return null;
+	if (a === null) {
+		if (typeof block === 'object' && block !== null) mirrorInfoCache.set(block, { raw: rawKey, info: null });
+		return null;
+	}
 	let tool = typeof a.tool === 'string' ? a.tool : '';
-	if (tool === '') return null;
+	if (tool === '') {
+		if (typeof block === 'object' && block !== null) mirrorInfoCache.set(block, { raw: rawKey, info: null });
+		return null;
+	}
 	let input: Record<string, unknown> = {};
 	const raw = a.input;
 	if (typeof raw === 'object' && raw !== null && !Array.isArray(raw)) input = raw as Record<string, unknown>;
@@ -118,7 +141,9 @@ export function mirrorInfo(block: ToolBlock): { tool: string; input: Record<stri
 		}
 	}
 
-	return { tool, input, ...(server ? { server } : {}) };
+	const result = { tool, input, ...(server ? { server } : {}) };
+	if (typeof block === 'object' && block !== null) mirrorInfoCache.set(block, { raw: rawKey, info: result });
+	return result;
 }
 
 export function pick(input: Record<string, unknown>, ...keys: string[]): string | undefined {

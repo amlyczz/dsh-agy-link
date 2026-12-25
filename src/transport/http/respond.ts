@@ -53,12 +53,18 @@ export const headerOf = (req: unknown, name: string): string => {
 
 const stripWeak = (tag: string): string => tag.trim().replace(/^W\//i, '')
 
-export const sendJsonWithEtag = (req: unknown, res: RawRes, status: number, body: unknown): void => {
+export const sendJsonWithEtag = (
+  req: unknown,
+  res: RawRes,
+  status: number,
+  body: unknown,
+  etagBody?: unknown,
+): void => {
   if (answered.has(res as object)) return
   answered.add(res as object)
   try {
-    const payload = JSON.stringify(body)
-    const etag = `W/"${createHash('sha1').update(payload).digest('base64url').slice(0, 16)}"`
+    const hashInput = etagBody !== undefined ? JSON.stringify(etagBody) : JSON.stringify(body)
+    const etag = `W/"${createHash('sha1').update(hashInput).digest('base64url').slice(0, 16)}"`
     const ifNoneMatch = headerOf(req, 'if-none-match')
     const matched = ifNoneMatch !== '' && ifNoneMatch.split(',').some((t) => stripWeak(t) === stripWeak(etag) || t.trim() === '*')
     if (matched && status === 200) {
@@ -66,6 +72,7 @@ export const sendJsonWithEtag = (req: unknown, res: RawRes, status: number, body
       res.end()
       return
     }
+    const payload = etagBody !== undefined ? JSON.stringify(body) : hashInput
     res.writeHead(status, {
       'Content-Type': 'application/json; charset=utf-8',
       ETag: etag,

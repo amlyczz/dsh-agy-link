@@ -223,19 +223,33 @@ function navIconCss(logoUrl: string): string {
 }
 
 const NAV_SYNC_DEBOUNCE_MS = 150;
+const NAV_CONTAINER_SELECTOR = '[role="dialog"], .dsh-settings-nav';
 
-function isOnlyConversationMutation(mutations: readonly MutationRecord[]): boolean {
+function hasRelevantNavMutation(mutations: readonly MutationRecord[]): boolean {
 	if (mutations.length === 0) return false;
 	for (let i = 0; i < mutations.length; i++) {
 		const m = mutations[i];
 		if (!m) continue;
+		if (m.type === 'attributes') return true;
 		const t = m.target as Node | null | undefined;
 		const el = t && t.nodeType === 1 ? (t as Element) : t?.parentElement ?? null;
-		if (!el || typeof el.closest !== 'function' || el.closest('[data-conversation-scroll]') === null) {
-			return false;
+		if (el && typeof el.closest === 'function') {
+			if (el.closest('[data-conversation-scroll]') !== null) continue;
+			if (el.closest(NAV_CONTAINER_SELECTOR) !== null) return true;
+		}
+		for (let j = 0; j < m.addedNodes.length; j++) {
+			const added = m.addedNodes[j];
+			if (!added || added.nodeType !== 1) continue;
+			const node = added as Element;
+			if (
+				node.matches?.(NAV_CONTAINER_SELECTOR) ||
+				node.querySelector?.(NAV_CONTAINER_SELECTOR) !== null
+			) {
+				return true;
+			}
 		}
 	}
-	return true;
+	return false;
 }
 
 export function installSettingsNavIcon(_ctx: unknown, resolveLabel: () => string): () => void {
@@ -267,7 +281,7 @@ export function installSettingsNavIcon(_ctx: unknown, resolveLabel: () => string
 	};
 	const schedule = (mutations?: readonly MutationRecord[]) => {
 		if (disposed) return;
-		if (mutations && isOnlyConversationMutation(mutations)) return;
+		if (mutations && !hasRelevantNavMutation(mutations)) return;
 		if (isScrollActive()) {
 			if (unbindScrollIdle === null) {
 				unbindScrollIdle = onScrollIdle(() => {

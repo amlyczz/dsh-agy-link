@@ -162,7 +162,7 @@ function handleStatus(services: HostServices, req: unknown, res: unknown): void 
         const activeKeySummary = geminiKeyPool.keys.find((k) => k.id === (geminiKeyPool.activeKeyId ?? geminiKeyPool.resolvedActiveKeyId)) ?? geminiKeyPool.keys[0]
         const keyConfigured = geminiKeyPool.keys.length > 0 || hasGeminiApiKey()
         const keyMasked = activeKeySummary?.masked || (keyConfigured ? maskGeminiApiKey(readGeminiApiKey()) : '')
-        sendJsonWithEtag(req, res as RawRes, 200, {
+        const uiStatus = {
           plugin: 'dsh-agy-link',
           bin: bin(),
           version: versionCache,
@@ -248,9 +248,15 @@ function handleStatus(services: HostServices, req: unknown, res: unknown): void 
           translateState: { pending: translation.pendingFor(), stats: translation.stats() },
           bindings: Object.keys(store.all()).length,
           effortUnsupported: adapter.effortUnsupportedModels(),
+        }
+        // Hash UI-relevant fields for ETag so volatile diagnostic counters
+        // (`cacheStats`, `lastRun`) do not bust 304 Not Modified on every turn,
+        // while fresh 200 responses still deliver the full diagnostic payload.
+        sendJsonWithEtag(req, res as RawRes, 200, {
+          ...uiStatus,
           cacheStats: cacheMetrics.snapshot(),
-              lastRun,
-        })
+          lastRun,
+        }, uiStatus)
       })
 }
 

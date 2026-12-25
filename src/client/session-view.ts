@@ -5,12 +5,12 @@
 // must describe THIS conversation's model family. A short local poll keeps the
 // badge in step with a model switch without touching the shared ETag cache.
 import type { SessionView } from '../common/session-view.ts'
-import { getJson, win } from './api.ts'
+import { base, STATUS_TIMEOUT_MS, timedSignal, win } from './api.ts'
 import { useEffect, useState } from './react.ts'
 import { isScrollActive, onScrollIdle } from './scroll-guard.ts'
 
-/** Fast enough that switching model/account re-labels the badge immediately. */
-const SESSION_VIEW_POLL_MS = 1500
+/** Fast enough that switching model/account re-labels the badge quickly while ETag 304 keeps idle polls zero-parse. */
+const SESSION_VIEW_POLL_MS = 2500
 
 export function isSessionViewEqual(a: SessionView | null, b: SessionView | null): boolean {
 	if (a === b) return true
@@ -41,6 +41,7 @@ export function useSessionView(sessionId: string): SessionView | null {
 		if (sessionId === '') return
 		let cancelled = false
 		let inFlight = false
+		let lastEtag: string | null = null
 		let pendingView: SessionView | null = null
 		let cancelScrollWait: (() => void) | null = null
 
@@ -61,10 +62,26 @@ export function useSessionView(sessionId: string): SessionView | null {
 			if ((win.document as { hidden?: boolean } | undefined)?.hidden === true) return
 			inFlight = true
 			try {
-				const next = await getJson<SessionView>(
-					`/plugins/agy-link/session-view?session=${encodeURIComponent(sessionId)}`,
-				)
-				if (cancelled || next === null || typeof next !== 'object') return
+				const init: Record<string, unknown> = {}
+				const signal = timedSignal(STATUS_TIMEOUT_MS)
+				if (signal !== undefined) init.signal = signal
+				if (lastEtag !== null) init.headers = { 'If-None-Match': lastEtag }
+				const res = await win.fetch?.(
+					`${base}/plugins/agy-link/session-view?session=${encodeURIComponent(sessionId)}`,
+					init,
+				) as {
+					ok?: boolean
+					status?: number
+					headers?: { get?: (name: string) => string | null }
+					json?: () => Promise<unknown>
+				} | undefined
+				if (cancelled || !res) return
+				if (res.status === 304) return
+				if (!res.ok) return
+				const etag = res.headers?.get?.('etag') ?? res.headers?.get?.('ETag') ?? null
+				if (typeof etag === 'string' && etag !== '') lastEtag = etag
+				const next = (await res.json?.()) as SessionView | null | undefined
+				if (cancelled || next === null || next === undefined || typeof next !== 'object') return
 				// Never re-render the header/overlay tree mid-scroll; flush once settled.
 				if (isScrollActive()) {
 					pendingView = next
@@ -82,6 +99,9 @@ export function useSessionView(sessionId: string): SessionView | null {
 				pendingView = null
 				clearScrollWait()
 				commitView(next)
+			} catch {
+				// Ignore transient network errors; next poll retries.
+				return
 			} finally {
 				inFlight = false
 			}

@@ -6,7 +6,7 @@ import { extractImagePathsFromText, mirrorInfo, num, parsedArgsRaw, pick, result
 import { unwrapToolPayload, type ToolPayload } from './payload.ts';
 import { classifyExtendedCard } from './extended-model.ts';
 import { relativize } from './format.ts';
-import type { CardKind, MirrorCardModel, ToolBlock } from './types.ts';
+import type { CardKind, MirrorCardModel, ToolBlock, ToolResultBlock } from './types.ts';
 
 const TERMINAL_TOOLS = new Set(['run_command', 'bash', 'execute_command', 'ops_bash', 'sh', 'shell', 'pwsh', 'powershell', 'shell_command']);
 const DIFF_TOOLS = new Set(['replace_file_content', 'edit_file', 'replace_in_file', 'edit', 'write_to_file', 'write_file', 'create_file', 'write', 'apply_patch']);
@@ -53,8 +53,7 @@ function parseCardQuestions(raw: unknown): Array<{ question?: string; options?: 
 }
 const IMAGE_TOOLS = new Set(['generate_image', 'create_image', 'render_image']);
 
-function buildCardModel(block: ToolBlock, payload: ToolPayload, cwd?: string, home?: string): MirrorCardModel {
-	const info = mirrorInfo(block);
+function buildCardModel(block: ToolBlock, info: ReturnType<typeof mirrorInfo>, payload: ToolPayload, cwd?: string, home?: string): MirrorCardModel {
 	if (info === null) {
 		return { kind: 'generic', title: 'agy_tool', output: payload.text, raw: parsedArgsRaw(block) };
 	}
@@ -199,16 +198,65 @@ function bridgeBadge(server: string | undefined): readonly { label: string; tone
 	return server !== undefined && /^dsh(-tools)?(-\d+)?$/.test(server) ? [{ label: 'DSH', tone: 'accent' }] : undefined;
 }
 
+interface CachedCardModel {
+	argsRaw: string;
+	contentRef: unknown;
+	contentLen: number;
+	lastText: unknown;
+	cwd: string | undefined;
+	home: string | undefined;
+	model: MirrorCardModel;
+}
+
+const cardModelCache = new WeakMap<ToolBlock, CachedCardModel>();
+
+function contentMeta(block: ToolBlock): { ref: unknown; len: number; lastText: unknown } {
+	const content = (block as ToolResultBlock).content;
+	if (!Array.isArray(content)) return { ref: content, len: -1, lastText: undefined };
+	const last = content.length > 0 ? (content[content.length - 1] as { text?: unknown } | undefined) : undefined;
+	return { ref: content, len: content.length, lastText: last?.text };
+}
+
 /**
  * One render, one decode: the payload is parsed here so the builders see the
- * tool's answer rather than the JSON envelope that carried it.
+ * tool's answer rather than the JSON envelope that carried it. Cached per
+ * ToolBlock reference so streaming parent re-renders never re-parse unchanged
+ * historical tool cards.
  */
 export function mirrorCardModel(block: ToolBlock, cwd?: string, home?: string): MirrorCardModel {
+	const argsRaw = parsedArgsRaw(block);
+	const meta = contentMeta(block);
+	if (typeof block === 'object' && block !== null) {
+		const cached = cardModelCache.get(block);
+		if (
+			cached !== undefined &&
+			cached.argsRaw === argsRaw &&
+			cached.contentRef === meta.ref &&
+			cached.contentLen === meta.len &&
+			cached.lastText === meta.lastText &&
+			cached.cwd === cwd &&
+			cached.home === home
+		) {
+			return cached.model;
+		}
+	}
 	const info = mirrorInfo(block);
 	const payload = unwrapToolPayload(cleanToolOutput(info?.tool ?? '', resultText(block)).body);
-	const model = buildCardModel(block, payload, cwd, home);
+	const model = buildCardModel(block, info, payload, cwd, home);
 	const badge = bridgeBadge(model.server);
 	const withBadge = badge === undefined || model.badges !== undefined ? model : { ...model, badges: badge };
-	return payload.images.length > 0 ? { ...withBadge, images: payload.images } : withBadge;
+	const finalModel = payload.images.length > 0 ? { ...withBadge, images: payload.images } : withBadge;
+	if (typeof block === 'object' && block !== null) {
+		cardModelCache.set(block, {
+			argsRaw,
+			contentRef: meta.ref,
+			contentLen: meta.len,
+			lastText: meta.lastText,
+			cwd,
+			home,
+			model: finalModel,
+		});
+	}
+	return finalModel;
 }
 

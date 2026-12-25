@@ -435,5 +435,13 @@ html:not(.agy-scrolling) .agy-card-hover:hover {
 select.agy-select { color-scheme: light; }
 body[data-ds-dark-theme] select.agy-select { color-scheme: dark; }
 
+@media (prefers-reduced-motion: reduce) {
+	.agy-spinner,
+	.agy-live-dot,
+	.agy-shimmer-track::after {
+		animation: none !important;
+	}
+}
+
 ${RESPONSIVE_CSS}
 `;

@@ -304,6 +304,13 @@ const IMAGE_CSS = `
   to { transform: rotate(360deg); }
 }
 
+@media (prefers-reduced-motion: reduce) {
+  .agy-lightbox-spinner-ring,
+  .agy-sidebar-media-spinner {
+    animation: none !important;
+  }
+}
+
 .agy-lightbox-error-card {
   display: flex;
   flex-direction: column;

@@ -163,7 +163,7 @@ body.dark .agy-tsl-card,
 }
 @keyframes agy-tsl-tip-in { 0% { opacity: 0; } 100% { opacity: 1; } }
 @media (prefers-reduced-motion: reduce) {
-  .agy-tsl-tip { animation: none; }
+  .agy-tsl-tip, .agy-tsl-spinner { animation: none !important; }
 }
 `
 

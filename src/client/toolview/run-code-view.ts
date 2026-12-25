@@ -8,19 +8,38 @@ import { IconChevronDownOutline14, IconCodeOutline16, IconInspectOutline12 } fro
 import { AgyMirrorToolView } from './mirror-view.ts';
 import { hx } from './runtime.ts';
 import { useToggle } from './toggle.ts';
-import type { AgyToolViewProps, ToolBlock } from './types.ts';
+import type { AgyToolViewProps, ToolBlock, ToolResultBlock } from './types.ts';
 
-/** Extract the agy mirror cursor (and tool name) from a run_code program. */
-function parseAgyMirrorFromCode(argsRaw: string): { run: string; step: number; tool?: string } | null {
+const runCodeModelCache = new WeakMap<ToolBlock, { raw: string; model: { code: string; title: string } }>();
+const syntheticMirrorCache = new WeakMap<
+	ToolBlock,
+	{
+		raw: string;
+		contentRef: unknown;
+		contentLen: number;
+		err: boolean;
+		errorRef: unknown;
+		synthetic: ToolBlock | null;
+	}
+>();
+
+/** Extract the agy mirror cursor (and optional description/tool name) in one JSON parse. */
+function parseAgyMirrorFromCode(argsRaw: string): { run: string; step: number; tool?: string; description?: string } | null {
 	try {
-		const parsed = JSON.parse(argsRaw) as { code?: unknown };
+		const parsed = JSON.parse(argsRaw) as { code?: unknown; description?: unknown };
 		const code = typeof parsed?.code === 'string' ? parsed.code : '';
 		const m = /tools\['agy_tool'\]\((\{.*?"step":\d+\})\)/.exec(code);
 		if (!m) return null;
 		const v = JSON.parse(m[1] as string) as { run?: unknown; step?: unknown };
 		if (typeof v.run !== 'string' || typeof v.step !== 'number') return null;
 		const tm = /replay recorded agy tool step \d+ \(([^)]+)\)/.exec(code);
-		return { run: v.run, step: v.step, tool: tm?.[1] };
+		const description = typeof parsed?.description === 'string' && parsed.description !== '' ? parsed.description : undefined;
+		return {
+			run: v.run,
+			step: v.step,
+			...(tm?.[1] !== undefined ? { tool: tm[1] } : {}),
+			...(description !== undefined ? { description } : {}),
+		};
 	} catch { /* not a mirror program */ }
 	return null;
 }
@@ -28,6 +47,10 @@ function parseAgyMirrorFromCode(argsRaw: string): { run: string; step: number; t
 /** Project a run_code program into the fields the code card renders. */
 export function runCodeModel(block?: ToolBlock): { code: string; title: string } {
 	const raw = block !== undefined ? parsedArgsRaw(block) : '{}';
+	if (block !== undefined && typeof block === 'object' && block !== null) {
+		const cached = runCodeModelCache.get(block);
+		if (cached !== undefined && cached.raw === raw) return cached.model;
+	}
 	let code = raw;
 	let description: string | undefined;
 	try {
@@ -38,7 +61,11 @@ export function runCodeModel(block?: ToolBlock): { code: string; title: string }
 	const firstLine = code.split('\n').find((line) => line.trim() !== '');
 	const title = description
 		?? (firstLine !== undefined && firstLine.trim() !== '' ? firstLine.trim().slice(0, 120) : 'run_code');
-	return { code, title };
+	const model = { code, title };
+	if (block !== undefined && typeof block === 'object' && block !== null) {
+		runCodeModelCache.set(block, { raw, model });
+	}
+	return model;
 }
 
 /**
@@ -122,6 +149,45 @@ export function AgyCodeToolView(props?: AgyToolViewProps): unknown {
 	);
 }
 
+function resolveSyntheticMirrorBlock(block: ToolBlock | undefined): ToolBlock | null {
+	if (block === undefined || block === null || typeof block !== 'object') return null;
+	const raw = parsedArgsRaw(block);
+	const settled = block as ToolResultBlock;
+	const contentRef = settled.content;
+	const contentLen = Array.isArray(contentRef) ? contentRef.length : -1;
+	const err = isError(block);
+	const errorRef = settled.error;
+	const cached = syntheticMirrorCache.get(block);
+	if (
+		cached !== undefined &&
+		cached.raw === raw &&
+		cached.contentRef === contentRef &&
+		cached.contentLen === contentLen &&
+		cached.err === err &&
+		cached.errorRef === errorRef
+	) {
+		return cached.synthetic;
+	}
+	const mirror = parseAgyMirrorFromCode(raw);
+	const synthetic = mirror === null
+		? null
+		: ({
+			...block,
+			call: {
+				...((block as { call?: { name?: string; argsRaw?: string } }).call ?? {}),
+				name: 'agy_tool',
+				argsRaw: JSON.stringify({
+					run: mirror.run,
+					step: mirror.step,
+					...(mirror.tool !== undefined ? { tool: mirror.tool } : {}),
+					...(mirror.description !== undefined ? { input: { description: mirror.description } } : {}),
+				}),
+			},
+		} as unknown as ToolBlock);
+	syntheticMirrorCache.set(block, { raw, contentRef, contentLen, err, errorRef, synthetic });
+	return synthetic;
+}
+
 /**
  * run_code toolview: when the program is an agy mirror wrapper, render the
  * native Antigravity card instead of a raw code row; every other run_code
@@ -129,28 +195,8 @@ export function AgyCodeToolView(props?: AgyToolViewProps): unknown {
  */
 export function AgyRunCodeToolView(props?: unknown): unknown {
 	const typed = props as AgyToolViewProps | undefined;
-	const block = typed?.block;
-	const raw = block !== undefined ? parsedArgsRaw(block) : '{}';
-	const mirror = parseAgyMirrorFromCode(raw);
-	if (mirror === null) return AgyCodeToolView(typed);
-	let description: string | undefined;
-	try {
-		const parsed = JSON.parse(raw) as { description?: unknown };
-		if (typeof parsed?.description === 'string' && parsed.description !== '') description = parsed.description;
-	} catch { /* ignore */ }
-	const synthetic = {
-		...block,
-		call: {
-			...((block as { call?: { name?: string; argsRaw?: string } } | undefined)?.call ?? {}),
-			name: 'agy_tool',
-			argsRaw: JSON.stringify({
-				run: mirror.run,
-				step: mirror.step,
-				...(mirror.tool !== undefined ? { tool: mirror.tool } : {}),
-				...(description !== undefined ? { input: { description } } : {}),
-			}),
-		},
-	} as unknown as ToolBlock;
+	const synthetic = resolveSyntheticMirrorBlock(typed?.block);
+	if (synthetic === null) return AgyCodeToolView(typed);
 	return AgyMirrorToolView({
 		...(typed?.callId !== undefined ? { callId: typed.callId } : {}),
 		...(typed?.cwd !== undefined ? { cwd: typed.cwd } : {}),
