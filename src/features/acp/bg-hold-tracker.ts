@@ -439,20 +439,14 @@ export class AcpAsyncHoldTracker {
             const classified = classifyTranscriptRunningTask(entry.content, this.sid, this.daemonTasks, this.daemonCommands, this.lastPlannerAllBgNonHold, this.openAsyncTools, this.transcriptSchedules, this.scheduleReleaseArmed, entry.createdAtMs)
             if (classified?.kind === 'daemon') this.markDaemonTask(classified.token)
             else if (classified?.kind === 'schedule') {
-              reconcileTranscriptSchedule(classified, {
-                pendingSchedules: this.pendingSchedules, resolvedSchedules: this.resolvedSchedules, resolvedScheduleTokens: this.resolvedScheduleTokens,
-                daemonTasks: this.daemonTasks, killedTasks: this.killedTasks, completedTasks: this.completedTasks, nowMs,
-              })
+              reconcileTranscriptSchedule(classified, { pendingSchedules: this.pendingSchedules, resolvedSchedules: this.resolvedSchedules, resolvedScheduleTokens: this.resolvedScheduleTokens, daemonTasks: this.daemonTasks, killedTasks: this.killedTasks, completedTasks: this.completedTasks, nowMs })
             } else if (classified?.kind === 'task' && !this.killedTasks.has(classified.token) && !this.completedTasks.has(classified.token) && !this.resolvedScheduleTokens.has(classified.token)) {
-              this.pendingTasks.add(classified.token)
-              lastCausalBoundaryIdx = idx
+              this.pendingTasks.add(classified.token); lastCausalBoundaryIdx = idx
             }
           } else if (entry.content.includes('Created the following subagent')) {
             const subId = extractSubagentIdFromText(entry.content)
             if (subId && !this.baselineSubagents.has(subId) && !this.killedSubagents.has(subId) && !this.completedSubagents.has(subId)) {
-              this.sawSubagentSpawnInTurn = true
-              this.pendingSubagents.add(subId)
-              lastCausalBoundaryIdx = idx
+              this.sawSubagentSpawnInTurn = true; this.pendingSubagents.add(subId); lastCausalBoundaryIdx = idx
             }
           }
         } else if (entry.type === 'SYSTEM_MESSAGE') {
