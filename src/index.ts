@@ -96,12 +96,10 @@ export function apply(ctx: Context, entryConfig: Record<string, unknown> = {}): 
 
   const quotaPoller = createQuotaPoller({
     getConfig,
-    getArgonSignature: () => pool.getAccounts().map((a) => Boolean(a.quotas?.argon)).join(','),
     refreshAllQuotas: (isBoot) => quota.refreshAllQuotas(
       false,
       isBoot ? { minStaleMs: Math.floor(Math.max(60_000, getConfig().quotaPollIntervalMs) * 0.8) } : undefined,
     ),
-    notifyPicker,
   })
 
   const bridgeScriptPath = fileURLToPath(new URL('./bridge.mjs', import.meta.url))

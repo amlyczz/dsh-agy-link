@@ -21,7 +21,7 @@ const CLOAK_RULES: readonly CloakRule[] = [
     replacement: 'The browser gives no implicit DOM, route, or screenshot context.',
   },
   {
-    // Prevents gemini-4-argon 3s shallow-answer fingerprint triggered by DSH's
+    // Prevents shallow-answer fingerprint triggered by DSH's
     // verbatim `@`-path paragraph while retaining the exact path-resolution rule.
     pattern: /Tokens prefixed with @ are paths[^\n]*(?:\n(?![#\n])[^\n]*)*/g,
     replacement:

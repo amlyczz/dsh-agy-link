@@ -226,7 +226,7 @@ export function buildAgyArgs(opts: {
   // base slug here — the catalog folds the tiers for exactly that reason.
   const effortModel = effectiveModel.toLowerCase()
   // Claude 5.5 only: 4.6 keeps its documented no-effort behaviour.
-  const isEffortCapable = effectiveModel === '' || effortModel.startsWith('gemini') || effortModel.startsWith('argon') || /^claude-(?:sonnet|opus)-5-5$/.test(effortModel)
+  const isEffortCapable = effectiveModel === '' || effortModel.startsWith('gemini') || /^claude-(?:sonnet|opus)-5-5$/.test(effortModel)
   if (isEffortCapable && opts.effort && opts.effort !== '') args.push('--effort', opts.effort)
   if (opts.conversationId) args.push('--conversation', opts.conversationId)
   for (const d of opts.addDirs ?? []) args.push('--add-dir', d)

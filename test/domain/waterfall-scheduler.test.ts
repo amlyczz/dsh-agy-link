@@ -158,14 +158,10 @@ test('key_then_credits picks L3 for Gemini models and skips L3 cleanly without s
     cooldowns: {
       google: { cooldownUntil: now + 600_000, reason: 'quota', consecutiveFailures: 1 },
       anthropic: { cooldownUntil: now + 600_000, reason: 'quota', consecutiveFailures: 1 },
-      openai: { cooldownUntil: now + 600_000, reason: 'quota', consecutiveFailures: 1 },
-      argon: { cooldownUntil: now + 600_000, reason: 'quota', consecutiveFailures: 1 },
     },
     quotas: {
       google: { remainingFraction: 0.0, resetTime: new Date(now + 600_000).toISOString(), updatedAt: now },
       anthropic: { remainingFraction: 0.0, weeklyFraction: 0.0, resetTime: new Date(now + 600_000).toISOString(), updatedAt: now },
-      openai: { remainingFraction: 0.0, resetTime: new Date(now + 600_000).toISOString(), updatedAt: now },
-      argon: { weeklyFraction: 0.0, weeklyResetTime: new Date(now + 600_000).toISOString(), updatedAt: now },
     },
     useG1Credits: true,
     aiCreditsBalance: 100,
@@ -187,8 +183,6 @@ test('key_then_credits picks L3 for Gemini models and skips L3 cleanly without s
   for (const [family, model] of [
     ['anthropic', 'claude-opus-4-6-thinking'],
     ['google', 'gemini-pro-orchestrator-neon'],
-    ['argon', 'gemini-4-argon-high'],
-    ['openai', 'gpt-oss-120b'],
   ] as const) {
     const decision = resolveWaterfallRoute({
       cfg: baseCfg({ poolFallbackOrder: 'key_then_credits' }),
@@ -375,8 +369,6 @@ test('pool_fallback + manual_order walks interleaved OAuth + Gemini Key credenti
   for (const [family, model] of [
     ['anthropic', 'claude-opus-4-6-thinking'],
     ['google', 'gemini-pro-orchestrator-neon'],
-    ['argon', 'gemini-4-argon-high'],
-    ['openai', 'gpt-oss-120b'],
   ] as const) {
     const nonGem = resolveWaterfallRoute({ cfg, poolData: data, keyPool: keys, family, model, now })
     assert.equal(nonGem.kind, 'selected')

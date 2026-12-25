@@ -37,23 +37,20 @@ function makeThreeAccountPool(dir: string, now: number) {
   const q98 = pool.createAccountSlot('q98')
   const god = pool.createAccountSlot('god')
 
-  // dao: GPT-OSS resets earliest, Google healthy later
+  // dao: Google & Claude healthy later
   pool.updateAccountQuotas(dao.id, {
     google: { remainingFraction: 0.9, weeklyFraction: 0.9, resetTime: isoFrom(now, 4), weeklyResetTime: isoFrom(now, 120), updatedAt: now },
     anthropic: { remainingFraction: 0.9, weeklyFraction: 0.9, resetTime: isoFrom(now, 4), weeklyResetTime: isoFrom(now, 120), updatedAt: now },
-    openai: { remainingFraction: 0.9, weeklyFraction: 0.9, resetTime: isoFrom(now, 0.5), weeklyResetTime: isoFrom(now, 24), updatedAt: now },
   })
   // q98: Claude resets earliest, Google is exhausted/cooling
   pool.updateAccountQuotas(q98.id, {
     google: { remainingFraction: 0, weeklyFraction: 0.5, resetTime: isoFrom(now, 2), weeklyResetTime: isoFrom(now, 96), updatedAt: now },
     anthropic: { remainingFraction: 0.9, weeklyFraction: 0.9, resetTime: isoFrom(now, 0.5), weeklyResetTime: isoFrom(now, 24), updatedAt: now },
-    openai: { remainingFraction: 0.9, weeklyFraction: 0.9, resetTime: isoFrom(now, 4), weeklyResetTime: isoFrom(now, 120), updatedAt: now },
   })
-  // god: Google & Claude & GPT-OSS all healthy, later reset than q98/dao
+  // god: Google & Claude both healthy, later reset than q98/dao
   pool.updateAccountQuotas(god.id, {
     google: { remainingFraction: 0.85, weeklyFraction: 0.85, resetTime: isoFrom(now, 3), weeklyResetTime: isoFrom(now, 144), updatedAt: now },
     anthropic: { remainingFraction: 0.85, weeklyFraction: 0.85, resetTime: isoFrom(now, 3), weeklyResetTime: isoFrom(now, 144), updatedAt: now },
-    openai: { remainingFraction: 0.85, weeklyFraction: 0.85, resetTime: isoFrom(now, 3), weeklyResetTime: isoFrom(now, 144), updatedAt: now },
   })
   return { pool, dao, q98, god }
 }
@@ -68,22 +65,20 @@ function baseWaterfallCfg(over: Partial<WaterfallConfigView> = {}): WaterfallCon
   }
 }
 
-test('Plan A (expiry_first): switching to Claude or GPT-OSS follows active google anchor instead of jumping across accounts', (t) => {
+test('Plan A (expiry_first): switching to Claude follows active google anchor instead of jumping across accounts', (t) => {
   const dir = mkdtempSync(join(tmpdir(), 'agy-plan-a-follow-'))
   t.after(() => rmSync(dir, { recursive: true, force: true }))
   const now = Date.now()
   const { pool, god } = makeThreeAccountPool(dir, now)
 
-  // Simulate only Google being pinned/active on god (no anthropic/openai pins yet)
+  // Simulate only Google being pinned/active on god (no anthropic pin yet)
   pool.markAccountActive(god.id, 'google')
   const data = pool.getPoolData()
   assert.equal(data.resolvedActiveAccountIds?.google, god.id)
   assert.equal(data.resolvedActiveAccountIds?.anthropic, god.id, 'unpinned anthropic must follow active google account')
-  assert.equal(data.resolvedActiveAccountIds?.openai, god.id, 'unpinned openai must follow active google account')
 
   // Runtime selection, pure waterfall, and header session view all stay on god
   assert.equal(pool.selectAccount('anthropic', 'claude-opus-4-6')?.id, god.id)
-  assert.equal(pool.selectAccount('openai', 'gpt-oss-120b')?.id, god.id)
 
   const wfClaude = resolveWaterfallRoute({
     cfg: baseWaterfallCfg(),
@@ -135,19 +130,17 @@ test('Plan A fresh/policy-reset pool: all eligible families converge onto top el
   t.after(() => rmSync(dir, { recursive: true, force: true }))
   const now = Date.now()
   const { pool, dao, god } = makeThreeAccountPool(dir, now)
-  // Make god expire earliest on google (dao expires earliest on openai, q98 earliest on anthropic)
+  // Make god expire earliest on google (q98 expires earliest on anthropic)
   pool.updateAccountQuotas(god.id, {
     google: { remainingFraction: 0.9, weeklyFraction: 0.9, resetTime: isoFrom(now, 0.5), weeklyResetTime: isoFrom(now, 12), updatedAt: now },
     anthropic: { remainingFraction: 0.9, weeklyFraction: 0.9, resetTime: isoFrom(now, 5), weeklyResetTime: isoFrom(now, 160), updatedAt: now },
-    openai: { remainingFraction: 0.9, weeklyFraction: 0.9, resetTime: isoFrom(now, 5), weeklyResetTime: isoFrom(now, 160), updatedAt: now },
   })
 
   pool.resetActivePointersForPolicyChange()
   const data = pool.getPoolData()
   assert.equal(data.resolvedActiveAccountIds?.google, god.id)
   assert.equal(data.resolvedActiveAccountIds?.anthropic, god.id)
-  assert.equal(data.resolvedActiveAccountIds?.openai, god.id)
-  assert.notEqual(data.resolvedActiveAccountIds?.openai, dao.id)
+  assert.notEqual(data.resolvedActiveAccountIds?.anthropic, dao.id)
 })
 
 test('Plan A all-Google-cooling: switching to Claude still follows active google/lastActiveAccountId when its Claude is healthy', (t) => {
@@ -172,33 +165,27 @@ test('Plan B account-level pin + per-family override + independent cooldown drif
   const now = Date.now()
   const { pool, dao, q98, god } = makeThreeAccountPool(dir, now)
 
-  // Give god eligible dedicated argon too, and put dao's openai into cooldown before pinning dao
-  pool.updateAccountQuotas(god.id, {
-    argon: { weeklyFraction: 0.9, weeklyResetTime: isoFrom(now, 144), updatedAt: now },
-  })
-  pool.recordFailure(god.id, 'openai', '429 Rate Limit', isoFrom(now, 1))
+  // Put god's anthropic into cooldown before pinning god
+  pool.recordFailure(god.id, 'anthropic', '429 Rate Limit', isoFrom(now, 1))
 
-  // Account-level pin on god pins eligible google, anthropic, argon while skipping cooling openai
+  // Account-level pin on god pins eligible google while skipping cooling anthropic
   assert.equal(pool.setActiveAccount(god.id, 'google'), true)
   let data = pool.getPoolData()
   assert.equal(data.activeAccountIds?.google, god.id)
-  assert.equal(data.activeAccountIds?.anthropic, god.id)
-  assert.equal(data.activeAccountIds?.argon, god.id)
-  assert.notEqual(data.activeAccountIds?.openai, god.id, 'cooling openai must not be pinned by account-level switch')
+  assert.notEqual(data.activeAccountIds?.anthropic, god.id, 'cooling anthropic must not be pinned by account-level switch')
   assert.ok((data.manualPinAtByFamily?.google ?? 0) > 0)
-  assert.ok((data.manualPinAtByFamily?.anthropic ?? 0) > 0)
 
-  // Clear god openai cooldown and re-pin god -> openai is now pinned too
-  pool.clearCooldown(god.id, 'openai')
+  // Clear god anthropic cooldown and re-pin god -> anthropic is now pinned too
+  pool.clearCooldown(god.id, 'anthropic')
   assert.equal(pool.setActiveAccount(god.id, 'google'), true)
-  assert.equal(pool.getPoolData().activeAccountIds?.openai, god.id)
+  assert.equal(pool.getPoolData().activeAccountIds?.anthropic, god.id)
+  assert.ok((pool.getPoolData().manualPinAtByFamily?.anthropic ?? 0) > 0)
 
   // Explicit per-family pin on dao for anthropic moves ONLY anthropic
   assert.equal(pool.setActiveAccount(dao.id, 'anthropic'), true)
   data = pool.getPoolData()
   assert.equal(data.activeAccountIds?.anthropic, dao.id)
   assert.equal(data.activeAccountIds?.google, god.id)
-  assert.equal(data.activeAccountIds?.openai, god.id)
 
   // advanceAccount convergence: cooling anthropic on dao converges to healthy google anchor god instead of q98
   pool.recordFailure(dao.id, 'anthropic', '429 Rate Limit', isoFrom(now, 1))
@@ -218,7 +205,6 @@ test('Unified manual waterfall (pool_fallback + manual_order) keeps unpinned ant
   const allQuotas = {
     google: { remainingFraction: 0.8, weeklyFraction: 0.9, resetTime: isoFrom(now, 2), weeklyResetTime: isoFrom(now, 72), updatedAt: now },
     anthropic: { remainingFraction: 0.8, weeklyFraction: 0.9, resetTime: isoFrom(now, 2), weeklyResetTime: isoFrom(now, 72), updatedAt: now },
-    openai: { remainingFraction: 0.8, weeklyFraction: 0.9, resetTime: isoFrom(now, 2), weeklyResetTime: isoFrom(now, 72), updatedAt: now },
   }
   const makeAcc = (id: string): ManagedAccount => ({
     id, alias: id, dir: '', enabled: true, createdAt: 1, cooldowns: {}, quotas: allQuotas,
@@ -276,24 +262,24 @@ test('AccountsPanel renders no header Active/Next pills or dashed borders and hi
   }
 
   // 1. Only google marked active on god -> zero header pills & zero dashed purple borders;
-  // only google is pinned (当前使用), while Claude/GPT-OSS follow without card-level candidate clutter
+  // only google is pinned (当前使用), while Claude follows without card-level candidate clutter
   pool.markAccountActive(god.id, 'google')
   const planAHtml = renderPanel({ [god.id]: true })
   assert.equal(planAHtml.includes('当前:'), false)
   assert.equal(planAHtml.includes('候选:'), false, `expected no stray candidate badges across cards: ${planAHtml}`)
   assert.equal(/1px dashed rgba\(139,\s*92,\s*246/.test(planAHtml), false)
-  assert.equal(planAHtml.match(/--agy-shadow-card-primary/g)?.length, 1)
+  assert.equal(planAHtml.match(/--agy-card-accent/g)?.length, 1)
   assert.equal(planAHtml.split('>当前使用<').length - 1, 1)
-  assert.equal(planAHtml.split('>预计使用<').length - 1, 2)
+  assert.equal(planAHtml.split('>预计使用<').length - 1, 1)
   assert.equal(dao.id !== god.id && q98.id !== god.id, true)
 
-  // 2. Plan B: setActiveAccount(god, 'google') -> solid active border only on god & 当前使用 inside Gemini/Claude/GPT-OSS rows
+  // 2. Plan B: setActiveAccount(god, 'google') -> solid active border only on god & 当前使用 inside Gemini/Claude rows
   pool.setActiveAccount(god.id, 'google')
   const planBHtml = renderPanel({ [god.id]: true })
   assert.equal(planBHtml.includes('当前:'), false)
   assert.equal(planBHtml.includes('候选:'), false)
   assert.equal(/1px dashed rgba\(139,\s*92,\s*246/.test(planBHtml), false)
-  // Only god's card has the active card border + primary shadow, while all 3 family rows inside god show 当前使用
-  assert.equal(planBHtml.match(/--agy-shadow-card-primary/g)?.length, 1)
-  assert.equal(planBHtml.split('>当前使用<').length - 1, 3)
+  // Only god's card has the active card border + primary shadow, while both family rows inside god show 当前使用
+  assert.equal(planBHtml.match(/--agy-card-accent/g)?.length, 1)
+  assert.equal(planBHtml.split('>当前使用<').length - 1, 2)
 })

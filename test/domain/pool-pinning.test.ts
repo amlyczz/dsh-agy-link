@@ -6,19 +6,6 @@ import { join } from 'node:path'
 import { modelFamilyOf, needsAuthReverify, shouldPollAccount } from '../../src/common/pool-types.ts'
 import { AccountPoolManager, defaultPoolDir } from '../../src/host/pool.ts'
 
-test('selectAccount for family=argon routes only to Argon-capable accounts', () => {
-  const dir = mkdtempSync(join(tmpdir(), 'agy-pool-argon-'))
-  const pool = new AccountPoolManager(dir)
-  const primary = pool.getAccounts()[0]!
-  pool.updateAccountQuotas(primary.id, { google: { remainingFraction: 1 } })
-
-  const secondary = pool.createAccountSlot('Pro Account')
-  pool.updateAccountQuotas(secondary.id, { argon: { remainingFraction: 1 } })
-
-  assert.equal(pool.selectAccount('argon')?.id, secondary.id, 'must select secondary account with Argon')
-  assert.equal(pool.selectAccount('google')?.id, primary.id, 'google requests can still use primary')
-})
-
 test('defaultPoolDir recovers when home directory is inside an isolated account path', () => {
   const savedStateDir = process.env.DSH_STATE_DIR
   try {
@@ -126,38 +113,6 @@ test('onAccountSwitch callback is invoked when active, primary, or advanced acco
   assert.ok(switches.length >= 2)
 })
 
-test('setActiveAccount clears activeAccountIds.argon when target account has no argon', () => {
-  const dir = mkdtempSync(join(tmpdir(), 'agy-pool-argon-'))
-  const pool = new AccountPoolManager(dir)
-  const accWithArgon = pool.createAccountSlot('Argon User')
-  const accWithoutArgon = pool.createAccountSlot('Standard User')
-
-  // accWithArgon has argon quota
-  pool.updateAccountQuotas(accWithArgon.id, {
-    google: { remainingFraction: 1 },
-    argon: { remainingFraction: 1 },
-  })
-  // accWithoutArgon only has google quota
-  pool.updateAccountQuotas(accWithoutArgon.id, {
-    google: { remainingFraction: 1 },
-    anthropic: { remainingFraction: 1 },
-  })
-
-  // Activating accWithArgon sets both google and argon
-  pool.setActiveAccount(accWithArgon.id)
-  assert.equal(pool.getActiveAccountId('argon'), accWithArgon.id)
-  assert.equal(pool.getActiveAccountId('google'), accWithArgon.id)
-
-  // Switching active account to accWithoutArgon removes argon pin
-  pool.setActiveAccount(accWithoutArgon.id)
-  assert.equal(pool.getActiveAccountId('google'), accWithoutArgon.id)
-  // Since accWithoutArgon lacks argon, argon pin was removed and selectAccount routes to accWithArgon for argon requests
-  assert.equal(pool.getActiveAccountId('argon'), accWithArgon.id)
-  // And pool data activeAccountIds does not falsely point argon to accWithoutArgon
-  const data = pool.getPoolData()
-  assert.notEqual(data.activeAccountIds?.argon, accWithoutArgon.id)
-})
-
 test('recordFailure (429 auto-failover) fires pool.onAccountSwitch so model picker updates immediately', () => {
   const dir = mkdtempSync(join(tmpdir(), 'agy-pool-429-switch-'))
   const pool = new AccountPoolManager(dir)
@@ -207,7 +162,7 @@ test('manual setActiveAccount overrides stale session stickyAccount and never fl
   assert.equal(pool.getActiveAccountId('google'), acc2.id, 'active account must remain acc2')
 })
 
-test('concurrent sessions isolate google (Neon) vs argon rotation, cooling, and manualPinAtByFamily', async () => {
+test('concurrent sessions isolate google (Neon) vs anthropic rotation, cooling, and manualPinAtByFamily', async () => {
   const { selectSessionAccount } = await import('../../src/provider/account-selection.ts')
   const { SessionStore } = await import('../../src/host/sessions.ts')
   const { defaultConfig } = await import('../../src/common/types.ts')
@@ -221,51 +176,48 @@ test('concurrent sessions isolate google (Neon) vs argon rotation, cooling, and 
   for (const id of [acc1.id, acc2.id]) {
     pool.updateAccountQuotas(id, {
       google: { remainingFraction: 1, weeklyFraction: 1, resetTime: future5h, weeklyResetTime: future7d, updatedAt: now },
-      argon: { weeklyFraction: 1, weeklyResetTime: future7d, updatedAt: now },
+      anthropic: { weeklyFraction: 1, weeklyResetTime: future7d, updatedAt: now },
     })
   }
   pool.setActiveAccount(acc1.id, 'google')
-  pool.setActiveAccount(acc1.id, 'argon')
+  pool.setActiveAccount(acc1.id, 'anthropic')
   const initialData = pool.getPoolData()
   const googlePinAt = initialData.manualPinAtByFamily?.google ?? 0
 
   await new Promise((r) => setTimeout(r, 10))
   const sessionBindTs = Date.now()
   const store = new SessionStore(join(dir, 'sessions.json'))
-  // Session A (Neon / google) has a sticky binding to acc2 newer than googlePinAt.
   store.set(`sessionA:${acc2.id}`, {
     conversationId: 'conv-a',
     lastMessageCount: 1,
     updatedAt: sessionBindTs,
     model: 'gemini-pro-orchestrator-neon',
   })
-  // Session B (Argon) has a sticky binding to acc1 at the same timestamp.
   store.set(`sessionB:${acc1.id}`, {
     conversationId: 'conv-b',
     lastMessageCount: 1,
     updatedAt: sessionBindTs,
-    model: 'gemini-4-argon',
+    model: 'claude-sonnet-5-5',
   })
 
   await new Promise((r) => setTimeout(r, 15))
-  // Pinning Argon to acc2 happens AFTER sessionBindTs, but must NOT disturb google's pointer or Session A's Neon stickiness.
-  assert.equal(pool.setActiveAccount(acc2.id, 'argon'), true)
-  const afterArgonPin = pool.getPoolData()
-  assert.equal(afterArgonPin.activeAccountIds?.google, acc1.id)
-  assert.equal(afterArgonPin.activeAccountIds?.argon, acc2.id)
-  assert.ok((afterArgonPin.manualPinAtByFamily?.argon ?? 0) > sessionBindTs)
-  assert.equal(afterArgonPin.manualPinAtByFamily?.google, googlePinAt)
+  assert.equal(pool.setActiveAccount(acc2.id, 'anthropic'), true)
+  const afterClaudePin = pool.getPoolData()
+  assert.equal(afterClaudePin.activeAccountIds?.google, acc1.id)
+  assert.equal(afterClaudePin.activeAccountIds?.anthropic, acc2.id)
+  assert.ok((afterClaudePin.manualPinAtByFamily?.anthropic ?? 0) > sessionBindTs)
+  assert.equal(afterClaudePin.manualPinAtByFamily?.google, googlePinAt)
 
   const cfg = { ...defaultConfig(), parallelSameAccount: false }
   const resB = await selectSessionAccount({
     deps: { pool, store },
     cfg,
-    model: 'gemini-4-argon',
+    model: 'claude-sonnet-5-5',
     isAux: false,
     sessionKey: 'sessionB',
   })
-  assert.equal(resB.family, 'argon')
-  assert.equal(resB.account?.id, acc2.id, 'Session B (Argon) follows manual argon pin')
+  assert.equal(resB.family, 'anthropic')
+  assert.equal(resB.account?.id, acc2.id, 'Session B (Claude) follows manual anthropic pin')
 
   const resA = await selectSessionAccount({
     deps: { pool, store },
@@ -275,36 +227,31 @@ test('concurrent sessions isolate google (Neon) vs argon rotation, cooling, and 
     sessionKey: 'sessionA',
   })
   assert.equal(resA.family, 'google')
-  assert.equal(resA.account?.id, acc1.id, 'Session A (Neon/google) follows activeAccountIds.google (acc1) even with stale acc2 binding and argon pinned to acc2')
+  assert.equal(resA.account?.id, acc1.id)
 
-  // Move argon active pointer back to acc1; Session A requesting Argon ignores its google binding on acc2.
-  assert.equal(pool.setActiveAccount(acc1.id, 'argon'), true)
+  assert.equal(pool.setActiveAccount(acc1.id, 'anthropic'), true)
   const resACross = await selectSessionAccount({
     deps: { pool, store },
     cfg,
-    model: 'gemini-4-argon',
+    model: 'claude-sonnet-5-5',
     isAux: false,
     sessionKey: 'sessionA',
   })
-  assert.equal(resACross.family, 'argon')
-  assert.equal(resACross.account?.id, acc1.id, 'google session binding must not leak into argon selection')
+  assert.equal(resACross.family, 'anthropic')
+  assert.equal(resACross.account?.id, acc1.id)
 
-  // Move argon pointer back to acc2 before testing google cooldown isolation.
-  assert.equal(pool.setActiveAccount(acc2.id, 'argon'), true)
-
-  // Cooling acc1 only on google advances google to acc2, while acc1 remains eligible and pinnable for argon.
+  assert.equal(pool.setActiveAccount(acc2.id, 'anthropic'), true)
   pool.recordFailure(acc1.id, 'google', '429 Rate Limit', new Date(now + 60_000).toISOString())
   assert.equal(pool.getActiveAccountId('google'), acc2.id)
-  assert.equal(pool.setActiveAccount(acc1.id, 'argon'), true, 'google cooldown must not block argon family pin')
-  assert.equal(pool.getActiveAccountId('argon'), acc1.id)
-  assert.equal(pool.getActiveAccountId('google'), acc2.id, 'pinning argon back to acc1 must not clobber google')
+  assert.equal(pool.setActiveAccount(acc1.id, 'anthropic'), true)
+  assert.equal(pool.getActiveAccountId('anthropic'), acc1.id)
+  assert.equal(pool.getActiveAccountId('google'), acc2.id)
 
-  // Quota exhaustion reported on google leaves argon active pointer intact.
   pool.updateAccountQuotas(acc1.id, {
     google: { remainingFraction: 0, resetTime: future5h, weeklyFraction: 0.5, weeklyResetTime: future7d, updatedAt: now + 50 },
-    argon: { weeklyFraction: 1, weeklyResetTime: future7d, updatedAt: now + 50 },
+    anthropic: { weeklyFraction: 1, weeklyResetTime: future7d, updatedAt: now + 50 },
   })
-  assert.equal(pool.getActiveAccountId('argon'), acc1.id)
+  assert.equal(pool.getActiveAccountId('anthropic'), acc1.id)
 })
 
 test('shouldPollAccount polls until ALL known quota families are in active cooldown', () => {
@@ -317,26 +264,24 @@ test('shouldPollAccount polls until ALL known quota families are in active coold
     createdAt: 1,
   }
 
-  // Only Google is cooling, while Argon is healthy -> keep polling so healthy families refresh.
   assert.equal(shouldPollAccount({
     ...base,
     cooldowns: { google: { cooldownUntil: now + 60_000, reason: '429', consecutiveFailures: 1 } },
     quotas: {
       google: { remainingFraction: 0, updatedAt: now },
-      argon: { weeklyFraction: 1, updatedAt: now },
+      anthropic: { weeklyFraction: 1, updatedAt: now },
     },
   }), true)
 
-  // Every known family is in active cooldown -> skip unattended poll.
   assert.equal(shouldPollAccount({
     ...base,
     cooldowns: {
       google: { cooldownUntil: now + 60_000, reason: '429', consecutiveFailures: 1 },
-      argon: { cooldownUntil: now + 60_000, reason: '429', consecutiveFailures: 1 },
+      anthropic: { cooldownUntil: now + 60_000, reason: '429', consecutiveFailures: 1 },
     },
     quotas: {
       google: { remainingFraction: 0, updatedAt: now },
-      argon: { weeklyFraction: 0, updatedAt: now },
+      anthropic: { weeklyFraction: 0, updatedAt: now },
     },
   }), false)
 

@@ -4,7 +4,6 @@ import { existsSync, readFileSync } from 'node:fs'
 import { writeFileAtomicSync } from '../common/atomic-write.ts'
 import type { FallbackModelDef } from '../common/types.ts'
 import type { ManagedAccount } from '../common/pool-types.ts'
-import { accountHasArgon, isArgonModel } from '../common/pool-types.ts'
 import { isAccountCriticalAuth } from '../common/quota-bench.ts'
 import { staggerJitterMs } from '../domain/quota/identity.ts'
 import type { AccountPoolManager } from './pool.ts'
@@ -26,7 +25,6 @@ import {
   type CatalogDisplaySources,
 } from '../domain/models/catalog-merge.ts'
 
-export { accountHasArgon, isArgonModel }
 export {
   buildFallbackCatalog,
   defaultEffortFor,
@@ -41,16 +39,6 @@ export {
   type CatalogEntry,
   type RawModel,
 } from '../domain/models/parse.ts'
-
-/** Check whether any enabled account in the pool has confirmed access to Argon. */
-export function poolHasArgon(
-  pool?: AccountPoolManager | null,
-  catalog?: ModelCatalog,
-): boolean {
-  if (!pool) return false
-  const accounts = pool.getAccounts().filter((a) => a.enabled)
-  return accounts.some((acc) => accountHasArgon(acc, pool, catalog?.getAccountCatalog(acc.id)))
-}
 
 export type DiscoverFn = (
   signal?: AbortSignal,
@@ -247,43 +235,20 @@ export class ModelCatalog {
     if (accounts.length === 0 && !pool) {
       return this.current.models
     }
-    const all = this.getAllKnownModels(accounts)
-    const hasAnyArgon = pool ? poolHasArgon(pool, this) : accounts.some((a) => accountHasArgon(a, pool, this.getAccountCatalog(a.id)))
-    return all.filter((entry) => !(isArgonModel(entry.id) && !hasAnyArgon))
+    return this.getAllKnownModels(accounts)
   }
 
-  getModelsForAccount(acc: ManagedAccount, pool?: AccountPoolManager | null): readonly CatalogEntry[] {
+  getModelsForAccount(acc: ManagedAccount, _pool?: AccountPoolManager | null): readonly CatalogEntry[] {
     const accountCat = this.accountCatalogs.get(acc.id)
     if (accountCat && accountCat.source === 'discovered' && accountCat.models.length > 0) {
       return accountCat.models
     }
 
-    // Never pass shared `this.current` to `accountHasArgon` here — a Free
-    // account must not inherit Pro/Ultra's shared catalog Argon access.
-    const hasArgon = accountHasArgon(acc, pool, this.getAccountCatalog(acc.id))
     if (this.current.source === 'discovered' && this.current.models.length > 0) {
-      const filtered = this.current.models.filter((m) => !(isArgonModel(m.id) && !hasArgon))
-      if (hasArgon && !filtered.some((m) => isArgonModel(m.id))) {
-        const argonCandidates = [
-          ...[...this.accountCatalogs.values()]
-            .filter((c) => c.source === 'discovered')
-            .flatMap((c) => c.models),
-          ...buildFallbackCatalog(this.fallbackDefs),
-        ].filter((m) => isArgonModel(m.id))
-        const seen = new Set(filtered.map((m) => m.id))
-        const extra: CatalogEntry[] = []
-        for (const m of argonCandidates) {
-          if (!seen.has(m.id)) {
-            seen.add(m.id)
-            extra.push(m)
-          }
-        }
-        if (extra.length > 0) return [...extra, ...filtered]
-      }
-      return filtered
+      return this.current.models
     }
 
-    return buildFallbackCatalog(this.fallbackDefs).filter((m) => !(isArgonModel(m.id) && !hasArgon))
+    return buildFallbackCatalog(this.fallbackDefs)
   }
 
   get(accountId?: string): Catalog {

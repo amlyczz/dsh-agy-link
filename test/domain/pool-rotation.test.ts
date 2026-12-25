@@ -100,8 +100,10 @@ test('explainIneligibility separates quota rotation from cooldown, and clear-coo
   pool.recordFailure(acc.id, 'anthropic', '429 Rate Limit', reset)
   assert.equal(pool.explainIneligibility(pool.getAccount(acc.id)!, 'anthropic'), 'cooldown')
 
-  // An account without Argon access reports 'unsupported', never 'quota' or 'cooldown'
-  assert.equal(pool.explainIneligibility(acc, 'argon'), 'unsupported')
+  // An account without Claude access reports 'unsupported', never 'quota' or 'cooldown'
+  const freeAcc = pool.createAccountSlot('FreeOnly')
+  pool.updateAccountQuotas(freeAcc.id, { google: { remainingFraction: 1, resetTime: reset, updatedAt: Date.now() } })
+  assert.equal(pool.explainIneligibility(pool.getAccount(freeAcc.id)!, 'anthropic'), 'unsupported')
 
   // The user-facing clear also lifts the low-quota bench for the cached snapshot.
   pool.clearCooldown(acc.id, 'google', true)

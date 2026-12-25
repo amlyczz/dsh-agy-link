@@ -1,6 +1,6 @@
 // Account pool card list: per-account header (priority, status dot, actions,
-// email/auth/dedicated-proxy badges) and per-family quota blocks (Gemini, Argon,
-// Claude, GPT-OSS) where active selection and cooldown controls live.
+// email/auth/dedicated-proxy badges) and per-family quota blocks (Gemini,
+// Claude) where active selection and cooldown controls live.
 //
 // Rendering lives here; async actions come in as handlers from useAccounts so
 // busy scoping and host-derived progress survive modal close/reopen.
@@ -8,7 +8,7 @@
 import { resolveAccountVerificationUrl } from '../../common/action-url.ts';
 import { accountHasFamilyAccess, buildAccountModelRows, type AccountModelDisplayItem } from '../../common/account-models.ts';
 import { resolveUnifiedCredentialOrder } from '../../common/credential-order.ts';
-import { accountHasArgon, argonSharesGoogleGroup, type AccountPoolData, type ManagedAccount } from '../../common/pool-types.ts';
+import { type AccountPoolData, type ManagedAccount } from '../../common/pool-types.ts';
 import type { AuthMode, GeminiKeySavePayload, GeminiKeySummary, PoolSelectionPolicy } from '../../common/routing-types.ts';
 import { renderPlanTierBadge } from './plan-tier-badge.ts';
 import { renderDuplicateBadge } from './duplicate-badge.ts';
@@ -27,7 +27,7 @@ import type { WarmupStatusSnapshot } from '../../common/warmup-types.ts';
 import type { CatalogModelView } from '../status.ts';
 import { h } from '../react.ts';
 import { S } from '../styles.ts';
-import { uiIcon } from '../icons.ts';
+import { activeCardAccentStyle, familyAccentColor, uiIcon } from '../icons.ts';
 import { Button } from '../ui/Button.ts';
 import type { ToastType } from '../ui/Toast.ts';
 import type { Translator } from '../hooks/useTranslation.ts';
@@ -166,15 +166,13 @@ function renderOAuthAccountCard(params: {
 	const isSyncing = loadingAction === `refresh:${acc.id}` || (loadingAction === 'refresh:all' && acc.enabled) || quotaRefreshing.includes(acc.id);
 	const { isWarming, isWarmupQueued, accWarmup, unactivated } = resolveCardWarmupState(warmupState, loadingAction, acc.id);
 	const hasClaude = accountHasFamilyAccess(acc, 'anthropic', accountModels?.[acc.id], now);
-	const hasOpenAi = accountHasFamilyAccess(acc, 'openai', accountModels?.[acc.id], now);
-	const hasArgon = accountHasArgon(acc, undefined, accountModels?.[acc.id] !== undefined ? { source: 'discovered', models: accountModels[acc.id] } : undefined);
 	const frameFamilies = QUOTA_FAMILIES.filter((fam) =>
-		(fam !== 'argon' || (!argonSharesGoogleGroup(acc) && acc.quotas.argon !== undefined && hasArgon)) &&
 		(fam !== 'anthropic' || hasClaude) &&
-		(fam !== 'openai' || hasOpenAi) &&
 		acc.enabled && !isAuthRequired && !isFamilyCooling(acc, fam, now, lowQuotaCooldown) && activeIds[fam] === acc.id,
 	);
-	const hasPinnedFamily = !inactiveInStrategy && frameFamilies.some((fam) => pinnedIds[fam] === acc.id);
+	const pinnedColors = !inactiveInStrategy
+		? frameFamilies.filter((fam) => pinnedIds[fam] === acc.id).map((fam) => familyAccentColor(fam))
+		: [];
 	const dotColor = accountDotColor(acc.enabled, authState, isAuthRequired, isFullyCooling);
 	const isEditingProxy = editingProxyId === acc.id;
 	const isEditingAlias = editingAliasId === acc.id;
@@ -185,15 +183,12 @@ function renderOAuthAccountCard(params: {
 		cursor: 'default',
 		padding: '10px 14px',
 		marginBottom: '8px',
-		...(hasPinnedFamily ? {
-			border: '1px solid var(--dsw-alias-state-business-primary, #3b82f6)',
-			boxShadow: 'var(--agy-shadow-card-primary)',
-		} : {}),
+		...activeCardAccentStyle(pinnedColors),
 		...((!acc.enabled || inactiveInStrategy) ? { opacity: 0.72 } : {}),
 	};
 	const displayAlias = accountDisplayAlias(acc, accIndex, t);
 	const childModels = buildAccountModelRows(acc, accountModels?.[acc.id]);
-	const canExpand = hasClaude || hasOpenAi || childModels.length > 0;
+	const canExpand = hasClaude || childModels.length > 0;
 	const renderQuotaBar = (label: string, familyKey: QuotaFamily): unknown =>
 		renderFamilyBar({ t, label, familyKey, acc, isSyncing, now, authRequired: isAuthRequired, activeIds, pinnedIds, loadingAction, unactivated, handlers, lowQuotaCooldown });
 
@@ -208,19 +203,17 @@ function renderOAuthAccountCard(params: {
 			renderCardWarmupNote(t, accWarmup, acc.id),
 			renderBankedResetsBar(t, acc, loadingAction, handlers),
 			renderQuotaBar('Gemini', 'google'),
-			(!argonSharesGoogleGroup(acc) && acc.quotas.argon !== undefined && hasArgon) ? renderQuotaBar('Argon', 'argon') : null,
 			canExpand ? h(Button, {
 				variant: 'dashed',
 				style: { color: isExpanded ? 'var(--dsw-alias-state-business-primary, #3b82f6)' : 'var(--agy-text-secondary)', padding: '3px 8px', fontSize: '11px', margin: '4px 0 2px 0', gap: '4px' },
 				onClick: () => toggleExpand(acc.id),
 			},
 				uiIcon(isExpanded ? 'chevronUp' : 'chevronDown', 10),
-				h('span', null, t((hasClaude || hasOpenAi) ? (isExpanded ? 'account.collapseOthers' : 'account.expandOthers') : (isExpanded ? 'account.collapseModels' : 'account.expandModels'))),
-				...renderCollapsedHints({ t, acc, hasClaude, hasOpenAi, isExpanded, now, lowQuotaCooldown: props.lowQuotaCooldown === true }),
+				h('span', null, t(hasClaude ? (isExpanded ? 'account.collapseOthers' : 'account.expandOthers') : (isExpanded ? 'account.collapseModels' : 'account.expandModels'))),
+				...renderCollapsedHints({ t, acc, hasClaude, isExpanded, now, lowQuotaCooldown: props.lowQuotaCooldown === true }),
 			) : null,
 			canExpand && isExpanded ? h('div', { key: 'expanded-details' },
 				hasClaude ? renderQuotaBar('Claude', 'anthropic') : null,
-				hasOpenAi ? renderQuotaBar('GPT-OSS', 'openai') : null,
 				childModels.length > 0 ? renderChildModels(t, childModels) : null,
 			) : null,
 		),
@@ -251,7 +244,7 @@ export function AccountsPanel(props: AccountsPanelProps): unknown {
 	const keyMap = new Map(geminiKeys.map((k) => [k.id, k]));
 	const appMap = new Map(geminiAppAccounts.map((a, appIndex) => [a.id, { acc: a, appIndex }]));
 	const isManualFallback = authMode === 'pool_fallback' && poolSelectionPolicy === 'manual_order';
-	const oauthGooglePinAt = Math.max(pool?.activeAccountIds?.google ? (pool.manualPinAt ?? 0) : 0, pool?.manualPinAtByFamily?.google ?? 0, pool?.manualPinAtByFamily?.argon ?? 0);
+	const oauthGooglePinAt = Math.max(pool?.activeAccountIds?.google ? (pool.manualPinAt ?? 0) : 0, pool?.manualPinAtByFamily?.google ?? 0);
 	const keyPinAt = pinnedGeminiKeyId ? (geminiKeyManualPinAt ?? 0) : 0;
 	const pinnedKey = pinnedGeminiKeyId ? keyMap.get(pinnedGeminiKeyId) : undefined;
 	const pinnedKeyReady = Boolean(pinnedKey && pinnedKey.enabled && !pinnedKey.authInvalid && !(typeof pinnedKey.cooldownUntil === 'number' && pinnedKey.cooldownUntil > now));

@@ -1,13 +1,7 @@
 // Session-scoped account + quota readout for the conversation header badge.
 //
-// WHY this exists: account selection is PER MODEL FAMILY. An `Gemini 4 Argon`
-// turn runs on the Argon-eligible account even when the `google` pointer still
-// names a different account, and Argon bills against its OWN weekly quota book.
-// The header badge used to resolve `google` unconditionally, so an Argon session
-// displayed another account's alias together with that account's *Gemini*
-// percentage — contradicting both the model shown in the composer and the
-// console's Argon row (reported 2026-11-23). Everything here derives from the
-// same pointers the scheduler uses, so all three surfaces tell one story:
+// Everything here derives from the same per-family pointers the scheduler uses,
+// so the composer model picker, the header badge, and the console tell one story:
 //
 //   session model -> family -> sticky session account -> per-family pin -> the
 //   side-effect-free `resolvedActiveAccountIds` prediction.
@@ -15,7 +9,6 @@
 // `source` keeps prediction distinct from reality: only a sticky session
 // binding or an actual per-family pin may be presented as "in use".
 import {
-  argonSharesGoogleGroup,
   modelFamilyOf,
   resolveFamilyPinnedId,
   type AccountPoolData,
@@ -88,13 +81,8 @@ function fraction(v: unknown): number | null {
 }
 
 /**
- * The reading a family's OWN quota book reports.
- *
- * Argon is weekly-only wherever the backend does not report a 5-hour window, so
- * its badge number must come from `weeklyFraction`; falling back to
- * `remainingFraction` there would print an empty or borrowed slot. Gemini,
- * Claude and GPT-OSS prefer their 5-hour window and degrade to weekly only when
- * that window is absent.
+ * The reading a family's OWN quota book reports: prefer the 5-hour window and
+ * degrade to weekly only when that window is absent.
  */
 function familyReading(acc: ManagedAccount | undefined, family: QuotaFamily, now: number): {
   percent: number | null
@@ -102,8 +90,7 @@ function familyReading(acc: ManagedAccount | undefined, family: QuotaFamily, now
   stale: boolean
   resetAt: string | undefined
 } {
-  const dedicatedArgon = family === 'argon' && acc?.quotas?.argon !== undefined
-  const info = acc?.quotas?.[family] ?? (family === 'argon' && argonSharesGoogleGroup(acc) ? acc?.quotas?.google : undefined)
+  const info = acc?.quotas?.[family]
   if (!info) return { percent: null, window: 'none', stale: false, resetAt: undefined }
   const five = fraction(info.remainingFraction)
   const weekly = fraction(info.weeklyFraction)
@@ -111,9 +98,6 @@ function familyReading(acc: ManagedAccount | undefined, family: QuotaFamily, now
     if (pct === null || pct >= 100 || resetAt === undefined) return false
     const at = Date.parse(resetAt)
     return Number.isFinite(at) && at <= now
-  }
-  if (dedicatedArgon) {
-    return { percent: weekly, window: weekly !== null ? 'weekly' : 'none', stale: staleOf(info.weeklyResetTime, weekly), resetAt: info.weeklyResetTime }
   }
   if (five !== null) {
     return { percent: five, window: 'five-hour', stale: staleOf(info.resetTime, five), resetAt: info.resetTime }

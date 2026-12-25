@@ -2,7 +2,7 @@
 // Reconciles each account's real discovered catalog (`agy models`) or raw REST
 // quota breakdown into a clean, deduplicated list without effort-tier duplicates
 // or internal `-sonar` / `-image` / bare `-tiered` noise.
-import { effectiveFamilyQuota, isArgonModel, modelFamilyOf, type ManagedAccount, type ModelFamily, type ModelQuotaInfo } from './pool-types.ts'
+import { effectiveFamilyQuota, modelFamilyOf, type ManagedAccount, type ModelFamily, type ModelQuotaInfo } from './pool-types.ts'
 import { normalizeEfforts, splitEffortSuffix } from './reasoning.ts'
 
 export interface AccountModelCatalogItem {
@@ -23,13 +23,11 @@ export interface AccountModelDisplayItem {
 
 const FAMILY_LABELS: Readonly<Record<ModelFamily, string>> = {
   google: 'Gemini',
-  argon: 'Argon',
   anthropic: 'Claude',
-  openai: 'OpenAI',
   unknown: 'Other',
 }
 
-const QUOTA_FAMILIES: readonly ModelFamily[] = ['google', 'argon', 'anthropic', 'openai']
+const QUOTA_FAMILIES: readonly ModelFamily[] = ['google', 'anthropic']
 
 function familyLabelOf(family: ModelFamily): string {
   return FAMILY_LABELS[family] ?? 'Other'
@@ -42,7 +40,7 @@ function isInternalNoiseSlug(id: string): boolean {
 
 function isEffortFoldableSlug(id: string): boolean {
   const lower = id.trim().toLowerCase()
-  return lower.startsWith('gemini') || lower.startsWith('argon') || lower.startsWith('claude')
+  return lower.startsWith('gemini') || lower.startsWith('claude')
 }
 
 function stripTieredSuffix(id: string): string {
@@ -113,12 +111,6 @@ function projectFromAuthoritativeCatalog(
   catalogModels: readonly AccountModelCatalogItem[],
 ): AccountModelDisplayItem[] {
   const quotaModels = collectAccountQuotaModels(acc)
-  const googleDesc = acc.quotas?.google?.description
-  const starterOrHydrogenOnly =
-    acc.planTier === 'free' ||
-    acc.planTier === 'plus' ||
-    (acc.quotas?.argon === undefined && typeof googleDesc === 'string' && /gemini\s*4|hydrogen|helium/i.test(googleDesc) && !isArgonModel(googleDesc))
-  const allowArgon = !starterOrHydrogenOnly
   const seenIds = new Set<string>()
   const rows: AccountModelDisplayItem[] = []
   for (const entry of catalogModels) {
@@ -126,7 +118,6 @@ function projectFromAuthoritativeCatalog(
     const id = entry.id.trim()
     const lowerId = id.toLowerCase()
     if (id === '' || seenIds.has(lowerId)) continue
-    if (!allowArgon && isArgonModel(id)) continue
     seenIds.add(lowerId)
     const name = typeof entry.name === 'string' && entry.name.trim() !== '' ? entry.name.trim() : id
     const family = modelFamilyOf(id)
@@ -234,16 +225,15 @@ export function buildAccountModelRows(
 }
 
 /**
- * Whether an account has access to a given secondary quota family
- * (`anthropic` / `openai`). When the account's own discovered `agy models`
- * catalog is available, it is authoritative — stale cached quota buckets
- * (`updateAccountQuotas` only merges), mirrored third-party buckets, or
- * leftover cooldowns must not override it. Otherwise falls back to cached
- * quota buckets and active cooldowns.
+ * Whether an account has access to the secondary quota family (`anthropic`).
+ * When the account's own discovered `agy models` catalog is available, it is
+ * authoritative — stale cached quota buckets (`updateAccountQuotas` only
+ * merges) or leftover cooldowns must not override it. Otherwise falls back to
+ * cached quota buckets and active cooldowns.
  */
 export function accountHasFamilyAccess(
   acc: ManagedAccount,
-  family: 'anthropic' | 'openai',
+  family: 'anthropic',
   catalogModels?: readonly Pick<AccountModelCatalogItem, 'id'>[],
   now = Date.now(),
 ): boolean {

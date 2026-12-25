@@ -132,11 +132,6 @@ async function refreshAccountQuotaViaRest(
         allowDowngrade: currentUnavailReason === 'no_summary_access' || (account.planTierSource !== 'acp' && summaryAuthoritative),
       })
     }
-    if ((restTier === 'free' || restTier === 'plus') && familyQuotas.argon === undefined) {
-      deps.pool.clearQuotaFamily(account.id, 'argon')
-      deps.pool.clearCooldown(account.id, 'argon')
-      deps.pool.forgetDedicatedGroup(account.id, 'argon')
-    }
     deps.pool.updateAccountQuotas(account.id, familyQuotas, email)
   })
   return familyQuotas

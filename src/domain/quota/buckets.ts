@@ -1,6 +1,6 @@
 // Pure quota-bucket decisions shared by the quota service: family merging,
-// dedicated-Argon-group detection, orphaned-cooldown release, window matching
-// and the unmetered-5h placeholder check. No I/O, no service state.
+// group presence checks, window matching, and the unmetered-5h placeholder
+// check. No I/O, no service state.
 import type { FamilyQuotaInfo, ModelFamily } from '../../common/pool-types.ts'
 export {
   computeQuotaPacing,
@@ -34,27 +34,6 @@ export interface QuotaGroupShape {
 }
 
 /**
- * True when any returned group is the dedicated Argon bucket.
- *
- * The backend stops emitting that group once the plan folds Argon into the
- * larger Gemini bucket (Ultra). From then on the family is governed by the
- * shared bucket, so a cooldown recorded against the retired pool — e.g. a 429
- * taken minutes before an upgrade — must not keep blocking the family for days.
- */
-export function summaryHasArgonGroup(groups: readonly QuotaGroupShape[]): boolean {
-  return groups.some((group) => {
-    // A dedicated pool is proven by the GROUP NAME or by its bucket ids. The
-    // description is NOT evidence: agy 1.5.12 makes the plain `Gemini Models`
-    // group describe itself as "Models within this group: Gemini 4 Neon, Gemini
-    // 4 Carbon, Gemini 4 Argon, …", so matching it classified the shared Gemini
-    // pool as a dedicated Argon pool (2026-11-19).
-    const fields: (string | undefined)[] = [group.displayName]
-    for (const bucket of group.buckets ?? []) fields.push(bucket.bucketId, bucket.displayName)
-    return fields.some((value) => typeof value === 'string' && value.toLowerCase().includes('argon'))
-  })
-}
-
-/**
  * True when any authoritative summary group covers the `anthropic` (Claude) family.
  *
  * Explicit group/member taxonomy (`thirdPartyFamiliesForGroup`) wins whenever it
@@ -67,10 +46,6 @@ export function summaryHasAnthropicGroup(groups: readonly QuotaGroupShape[]): bo
   return groups.some((group) => {
     const dName = (group.displayName ?? '').toLowerCase()
     const desc = (group.description ?? '').toLowerCase()
-    const hasArgonBucket = (group.buckets ?? []).some(
-      (b) => (b.bucketId ?? '').toLowerCase().includes('argon') || (b.displayName ?? '').toLowerCase().includes('argon'),
-    )
-    if (dName.includes('argon') || hasArgonBucket) return false
     if (dName.includes('gemini') || desc.includes('gemini')) return false
     const explicitFamilies = thirdPartyFamiliesForGroup(group.displayName, group.description)
     if (explicitFamilies.length > 0) return explicitFamilies.includes('anthropic')
@@ -84,15 +59,11 @@ export function summaryHasAnthropicGroup(groups: readonly QuotaGroupShape[]): bo
 function groupHasRecognizedTaxonomy(group: QuotaGroupShape): boolean {
   const dName = (group.displayName ?? '').toLowerCase()
   const desc = (group.description ?? '').toLowerCase()
-  const hasArgonBucket = (group.buckets ?? []).some(
-    (b) => (b.bucketId ?? '').toLowerCase().includes('argon') || (b.displayName ?? '').toLowerCase().includes('argon'),
-  )
-  if (dName.includes('argon') || hasArgonBucket) return true
   if (dName.includes('gemini') || desc.includes('gemini')) return true
   if (thirdPartyFamiliesForGroup(group.displayName, group.description).length > 0) return true
   return (group.buckets ?? []).some((b) => {
     const fields = `${b.bucketId ?? ''} ${b.displayName ?? ''}`.toLowerCase()
-    return fields.includes('claude') || fields.includes('anthropic') || fields.includes('gpt') || fields.includes('openai')
+    return fields.includes('claude') || fields.includes('anthropic')
   })
 }
 
@@ -115,72 +86,17 @@ export function summaryAuthoritativelyOmitsAnthropic(
   return !summaryHasAnthropicGroup(summaryGroups)
 }
 
-
-/** True when any authoritative summary group covers the `openai` (GPT) family. */
-export function summaryHasOpenaiGroup(groups: readonly QuotaGroupShape[]): boolean {
-  return groups.some((group) => {
-    const dName = (group.displayName ?? '').toLowerCase()
-    const desc = (group.description ?? '').toLowerCase()
-    const hasArgonBucket = (group.buckets ?? []).some(
-      (b) => (b.bucketId ?? '').toLowerCase().includes('argon') || (b.displayName ?? '').toLowerCase().includes('argon'),
-    )
-    if (dName.includes('argon') || hasArgonBucket) return false
-    if (dName.includes('gemini') || desc.includes('gemini')) return false
-    const explicitFamilies = thirdPartyFamiliesForGroup(group.displayName, group.description)
-    if (explicitFamilies.length > 0) return explicitFamilies.includes('openai')
-    return (group.buckets ?? []).some((b) => {
-      const fields = `${b.bucketId ?? ''} ${b.displayName ?? ''}`.toLowerCase()
-      return fields.includes('gpt') || fields.includes('openai')
-    })
-  })
-}
-
-/**
- * True when a REST summary carries explicit, complete (`buckets.length > 0`),
- * recognized `groups[]` and none of them cover `openai` (GPT). Mirrors the
- * Anthropic guard so a partial/ambiguous summary can never delete cached GPT
- * quota rows.
- */
-export function summaryAuthoritativelyOmitsOpenai(
-  summary: { groups?: readonly QuotaGroupShape[]; buckets?: readonly unknown[] } | null | undefined,
-  summaryGroups: readonly QuotaGroupShape[],
-): boolean {
-  if (!Array.isArray(summary?.groups) || summary.groups.length === 0) return false
-  if (summaryGroups.length === 0) return false
-  if (!summaryGroups.every((g) => Array.isArray(g.buckets) && g.buckets.length > 0 && groupHasRecognizedTaxonomy(g))) {
-    return false
-  }
-  return !summaryHasOpenaiGroup(summaryGroups)
-}
-
 /**
  * Decide whether a family's cooldown belongs to a quota bucket that no longer exists.
  *
- * A cooldown is recorded against the pool that produced the 429. A plan change can
- * retire that pool — a Pro → Ultra upgrade folds Argon into the larger Gemini bucket
- * and the backend stops emitting the `Gemini 4 Argon` group — leaving a cooldown that
- * blocks the family until a reset that no longer applies:
- *
- *   All Antigravity accounts are unavailable: no account can serve argon right now
- *   (1 in cooldown) (earliest reset in 345338s)
- *
- * `groupSeenBefore` is what keeps this from firing on accounts that never had the
- * group at all (free tier, or any plan without an Argon bucket): their argon
- * cooldowns come from genuine 429s and must survive.
+ * `groupSeenBefore` keeps this from firing on accounts that never had the
+ * group at all, whose cooldowns come from genuine 429s and must survive.
  */
 export function shouldReleaseOrphanedCooldown(state: {
   summaryAuthoritative: boolean
   groupPresent: boolean
   groupSeenBefore: boolean
   hasCooldown: boolean
-  /**
-   * The account provably cannot serve this family any more (e.g. Argon has no
-   * model/quota evidence at all on a Free-tier account). A cooldown for a
-   * family the account can never serve is dead state: eligibility already
-   * returns `unsupported` before it looks at the cooldown, so releasing it
-   * cannot change scheduling — it only stops the console rendering a phantom
-   * "Argon · — · 冷却中" row (reported 2026-12-04).
-   */
   familyImpossible?: boolean
 }): boolean {
   if (!state.summaryAuthoritative || state.groupPresent || !state.hasCooldown) return false
@@ -191,15 +107,9 @@ export function shouldReleaseOrphanedCooldown(state: {
  * Pick the family fraction when this poll's summary carried no group for it.
  *
  * An *authoritative* summary (at least one group returned) means the absence is
- * real: the family lost its own bucket — a Pro → Ultra upgrade folds the
- * separate Argon pool into the larger Gemini bucket, and the backend then stops
- * reporting a `Gemini 4 Argon` group entirely while `fetchAvailableModels`
- * keeps listing the argon models with fresh per-model fractions. Keeping the
- * last-known-good row there would freeze a dead window on screen (0%, a reset
- * time from the previous tier).
- *
- * A failed or empty summary is the case `mergeFallbackFamilyQuota` protects:
- * nothing authoritative arrived, so the previous complete value stays.
+ * real, so fresh data replaces the previous window. A failed or empty summary
+ * is the case `mergeFallbackFamilyQuota` protects: the previous complete value
+ * stays.
  */
 export function pickFamilyQuota(
   prev: FamilyQuotaInfo | undefined,
@@ -295,38 +205,26 @@ export function sameQuotaWindow(a?: string, b?: string, toleranceMs = QUOTA_WIND
 const GROUP_MODEL_LIST_RE = /models\s+within\s+this\s+group\s*:\s*(.+)/i
 
 /**
- * Resolve which third-party families (`anthropic` / `openai`) belong to a 3P
- * quota group.
+ * Resolve which third-party families belong to a 3P quota group.
  *
  * Upstream keeps the legacy group title ("Claude and GPT models") even after
  * retiring GPT-OSS, while its description enumerates the actual live members:
  *   "Models within this group: Claude Opus 5.5, Claude Sonnet 5.5"
  *
- * When the description explicitly enumerates group members, trust that list so
- * a Claude-only group does not synthesize a phantom `openai` bucket (which
- * would then make warmup probe the retired `gpt-oss-120b-medium`). When no
- * explicit member list is present, fall back to the group name/description.
+ * Only `anthropic` (Claude) remains a live third-party family; GPT-OSS was
+ * retired upstream.
  */
 export function thirdPartyFamiliesForGroup(
   name: string | undefined,
   description: string | undefined,
-): Array<'anthropic' | 'openai'> {
+): Array<'anthropic'> {
   const n = (name ?? '').toLowerCase()
   const d = (description ?? '').toLowerCase()
   const memberMatch = GROUP_MODEL_LIST_RE.exec(d)
   if (memberMatch?.[1]) {
-    const members = memberMatch[1]
-    const out: Array<'anthropic' | 'openai'> = []
-    if (members.includes('claude')) out.push('anthropic')
-    if (members.includes('gpt') || members.includes('openai')) out.push('openai')
-    if (out.length > 0) return out
+    return memberMatch[1].includes('claude') ? ['anthropic'] : []
   }
-  const hasClaude = n.includes('claude') || d.includes('claude')
-  const hasGpt = n.includes('gpt') || d.includes('gpt') || n.includes('openai') || d.includes('openai')
-  if (hasClaude && hasGpt) return ['anthropic', 'openai']
-  if (hasClaude) return ['anthropic']
-  if (hasGpt) return ['openai']
-  return []
+  return (n.includes('claude') || d.includes('claude')) ? ['anthropic'] : []
 }
 
 /**
@@ -337,13 +235,10 @@ export function quotaDescriptionOmitsFamily(
   family: ModelFamily,
   description: string | undefined,
 ): boolean {
-  if (family !== 'openai' && family !== 'anthropic') return false
+  if (family !== 'anthropic') return false
   if (typeof description !== 'string' || description.trim() === '') return false
   const memberMatch = GROUP_MODEL_LIST_RE.exec(description)
   if (!memberMatch?.[1]) return false
   const members = memberMatch[1].toLowerCase()
-  if (family === 'openai') {
-    return !members.includes('gpt') && !members.includes('openai')
-  }
   return !members.includes('claude')
 }

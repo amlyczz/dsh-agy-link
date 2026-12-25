@@ -42,7 +42,6 @@ test('issue #130 & plan tier: the shared Gemini description naming Argon stays i
   ]
   const fams = usageGroupsToFamilies(groups, 1000)
   assert.ok(fams.google)
-  assert.equal(fams.argon, undefined)
   assert.equal(fams.google!.weeklyFraction, 0.9)
   assert.equal(fams.google!.remainingFraction, 0.85)
   // agy 1.5.15 lists Argon inside the shared group for EVERY paid plan (six Pro
@@ -87,7 +86,6 @@ test('plan tier inference distinguishes Pro (dedicated Argon), Free (weekly-only
     createdAt: 1,
     cooldowns: {},
     quotas: { google: { weeklyFraction: 0.44 } },
-    dedicatedGroups: ['argon'],
     quotaUnavailable: { reason: 'no_summary_access', since: 1, retryAfter: Date.now() + 60_000 },
   }
   assert.equal(resolveAccountPlanTier(downgradedFree), 'free')
@@ -119,9 +117,7 @@ test('issue #143: free-account 3p-5h epoch-zero sentinel (1970-01-01) is strippe
   assert.equal(fam.google?.weeklyFraction, 0.989)
   assert.equal(fam.anthropic?.remainingFraction, undefined)
   assert.equal(fam.anthropic?.weeklyFraction, 1)
-  assert.equal(fam.openai?.remainingFraction, undefined)
-  assert.equal(fam.openai?.weeklyFraction, 1)
-  assert.equal(fam.argon, undefined)
+  assert.equal('openai' in fam, false)
   assert.equal(inferAccountPlanTier({ groups, quotas: fam }), 'free')
 })
 

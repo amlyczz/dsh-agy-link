@@ -93,7 +93,7 @@ export function settleRunFailure(
     const targetFam: ModelFamily =
       modelFam && modelFam !== 'unknown'
         ? modelFam
-        : isThirdPartyQuotaError(rawErr) && (family === 'google' || family === 'argon')
+        : isThirdPartyQuotaError(rawErr) && family === 'google'
           ? 'anthropic'
           : family
     const resetMs = parseResetDurationMs(rawErr)

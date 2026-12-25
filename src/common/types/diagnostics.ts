@@ -253,8 +253,8 @@ export function extractQuotaErrorModel(text?: string): string | undefined {
 
 /**
  * True when Antigravity explicitly states that the third-party model pool
- * (Claude / OpenAI) hit its quota and suggests switching to Gemini models.
- * Such errors omit a `"model"` field and must never cool down `google` / `argon`.
+ * (Claude) hit its quota and suggests switching to Gemini models.
+ * Such errors omit a `"model"` field and must never cool down `google`.
  */
 export function isThirdPartyQuotaError(text?: string): boolean {
   return Boolean(text && /\bthird[- ]party\s+quota\b|switch to gemini models/i.test(text))

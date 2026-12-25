@@ -21,7 +21,7 @@ export type OrchestratorRole = 'planner' | 'executor'
  *
  * Source of truth: live `antigravity.google/docs/models.md` + `agy 1.6.1`
  * embedded `orchestrator-model-roles` feature flag (verified 2026-12-19):
- *   planner:  gemini-4-neon (default), gemini-4-carbon, gemini-4-argon, claude-opus-5-5
+ *   planner:  gemini-4-neon (default), gemini-4-carbon, claude-opus-5-5
  *   executor: gemini-4-hydrogen (default), gemini-helium, gemini-4-neon, claude-sonnet-5-5
  *
  * Newly discovered non-legacy models are also allowed so future releases are
@@ -29,7 +29,7 @@ export type OrchestratorRole = 'planner' | 'executor'
  * legacy/non-chat models remain filtered out.
  */
 export const ORCHESTRATOR_ROLE_MODELS: Readonly<Record<OrchestratorRole, readonly string[]>> = {
-  planner: ['gemini-4-neon', 'gemini-4-carbon', 'gemini-4-argon', 'claude-opus-5-5'],
+  planner: ['gemini-4-neon', 'gemini-4-carbon', 'claude-opus-5-5'],
   executor: ['gemini-4-hydrogen', 'gemini-helium', 'gemini-4-neon', 'claude-sonnet-5-5'],
 }
 
@@ -105,8 +105,7 @@ export function resolveOrchestratorRoleSlug(
 
   if (cleanEffort === '') return trimmedModel
 
-  // Models with an explicit empty effort list (e.g. `gpt-oss-120b-medium`) do
-  // not accept an extra `-effort` suffix.
+  // Models with an explicit empty effort list do not accept an extra `-effort` suffix.
   if (supportedEfforts !== undefined) {
     if (!knownEfforts || knownEfforts.length === 0) return trimmedModel
     if (!knownEfforts.includes(cleanEffort)) return trimmedModel
@@ -118,9 +117,6 @@ export function resolveOrchestratorRoleSlug(
     return `${base}-${cleanEffort}`
   }
 
-  // Fallback when no catalog entry is available: preserve `gpt-oss-120b-medium`
-  // whose `-medium` belongs to the canonical id rather than a selectable tier.
-  if (trimmedModel.toLowerCase() === 'gpt-oss-120b-medium') return trimmedModel
   const split = splitEffortSuffix(trimmedModel)
   const base = split.effort !== undefined ? split.base : trimmedModel
   return `${base}-${cleanEffort}`

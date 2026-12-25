@@ -20,7 +20,7 @@ test('issue #120: model mismatch gets its own ineligibility reason', () => {
     'model-unsupported',
   )
   // Family-level access is still reported separately.
-  assert.equal(explainIneligibility(acc(), 'argon', Date.now(), undefined), 'unsupported')
+  assert.equal(explainIneligibility(acc({ quotas: { google: {} } }), 'anthropic', Date.now(), undefined), 'unsupported')
 })
 
 test('issue #122: a stale discovered catalog cannot veto the account quota groups', () => {

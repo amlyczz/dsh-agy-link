@@ -2,9 +2,7 @@
 // `quotaPollIntervalMs` changes at runtime via config updates.
 export interface QuotaPollerDeps {
   getConfig: () => { enabled: boolean; quotaPollIntervalMs: number }
-  getArgonSignature: () => string
   refreshAllQuotas: (isBoot?: boolean) => Promise<unknown>
-  notifyPicker: () => void
 }
 
 export interface QuotaPollerHandle {
@@ -37,9 +35,7 @@ export function createQuotaPoller(deps: QuotaPollerDeps): QuotaPollerHandle {
     running = true
     void (async () => {
       if (!activeEnabled || !deps.getConfig().enabled) return
-      const prevArgon = deps.getArgonSignature()
       await deps.refreshAllQuotas(isBoot)
-      if (activeEnabled && deps.getArgonSignature() !== prevArgon) deps.notifyPicker()
     })().catch(() => undefined).finally(() => { running = false })
   }
 

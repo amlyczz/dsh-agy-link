@@ -8,7 +8,7 @@ import { isFamilyCooling, isFamilyInCooldown } from '../../common/quota-bench.ts
 import { computeQuotaPacing } from '../../common/quota-pacing.ts';
 import type { AgyLocaleKey } from '../locales.ts';
 import { h } from '../react.ts';
-import { brandIcon, FAMILY_BRAND, uiIcon } from '../icons.ts';
+import { brandIcon, FAMILY_BRAND, familyAccentColor, familyBadgeTone, uiIcon } from '../icons.ts';
 import { S } from '../styles.ts';
 import { Button } from '../ui/Button.ts';
 import { Spinner } from '../ui/Spinner.ts';
@@ -222,7 +222,7 @@ const renderLine = (
 
 function formatCooldownCountdown(
 	t: (key: AgyLocaleKey, vars?: Record<string, string | number>) => string,
-	familyKey: 'google' | 'argon' | 'anthropic' | 'openai',
+	familyKey: 'google' | 'anthropic',
 	acc: ManagedAccount,
 	now: number,
 ): { badge: string; tip: string } {
@@ -238,6 +238,7 @@ function renderFamilyHeaderActions(
 	t: (key: AgyLocaleKey, vars?: Record<string, string | number>) => string,
 	cooling: boolean,
 	cooldownText: { badge: string; tip: string },
+	familyColor: string,
 	familyActions?: FamilyBarActions,
 ): unknown {
 	if (cooling) {
@@ -284,14 +285,15 @@ function renderFamilyHeaderActions(
 		// predicted case says so explicitly, and offers the pin so it can be made real.
 		const predicted = familyActions.predicted === true;
 		const label = predicted ? t('account.predictedInUse') : t('status.inUse');
+		const tone = predicted ? null : familyBadgeTone(familyColor);
 		const badge = h('span', {
 			key: 'fam-active',
 			title: label,
 			style: {
 				...S.badgeTag!,
-				background: familyActions.predicted ? 'rgba(148, 163, 184, 0.14)' : 'rgba(16, 185, 129, 0.12)',
-				color: familyActions.predicted ? 'var(--agy-text-secondary)' : '#10b981',
-				border: `1px solid ${familyActions.predicted ? 'var(--agy-border-box)' : 'rgba(16, 185, 129, 0.45)'}`,
+				background: tone ? tone.background : 'rgba(148, 163, 184, 0.14)',
+				color: tone ? tone.color : 'var(--agy-text-secondary)',
+				border: tone ? tone.border : '1px solid var(--agy-border-box)',
 				gap: '3px',
 				fontSize: '10px',
 				padding: '1px 5px',
@@ -299,7 +301,7 @@ function renderFamilyHeaderActions(
 				whiteSpace: 'nowrap',
 				flexShrink: 0,
 			},
-		}, uiIcon('zap', 10, predicted ? 'var(--agy-text-secondary)' : '#10b981'), label);
+		}, uiIcon('zap', 10, tone ? tone.iconColor : 'var(--agy-text-secondary)'), label);
 		if (!predicted) return badge;
 	return h('div', { key: 'fam-predicted', style: { display: 'inline-flex', alignItems: 'center', gap: '4px', flexShrink: 0 } },
 			badge,
@@ -339,7 +341,7 @@ function setActiveButton(
 export function renderFamilyQuotaBar(
 	t: (key: AgyLocaleKey, vars?: Record<string, string | number>) => string,
 	label: string,
-	familyKey: 'google' | 'argon' | 'anthropic' | 'openai',
+	familyKey: 'google' | 'anthropic',
 	acc: ManagedAccount,
 	isRefreshing = false,
 	familyActions?: FamilyBarActions,
@@ -368,8 +370,9 @@ export function renderFamilyQuotaBar(
 	const note5h = w5h.resetText ? w5h.resetText : staleResetNote(t, w5h.expired, has5h, pct5h, info?.updatedAt);
 	const noteWeekly = wWeekly.resetText ? wWeekly.resetText : staleResetNote(t, wWeekly.expired, hasWeekly, pctWeekly, info?.updatedAt);
 	const isActive = Boolean(!cooling && familyActions?.isActive);
+	const familyColor = familyAccentColor(familyKey);
 	const borderColor = isActive
-		? 'var(--dsw-alias-state-business-primary, #3b82f6)'
+		? (familyActions?.predicted ? `color-mix(in srgb, ${familyColor} 55%, var(--agy-border-box))` : familyColor)
 		: cooling
 			? 'rgba(245, 158, 11, 0.45)'
 			: 'var(--agy-border-box)';
@@ -406,11 +409,11 @@ export function renderFamilyQuotaBar(
 				brandIcon(FAMILY_BRAND[familyKey], 13),
 				h('span', null, label),
 			),
-			renderFamilyHeaderActions(t, cooling, cooldownText, familyActions),
+			renderFamilyHeaderActions(t, cooling, cooldownText, familyColor, familyActions),
 		),
-		// Hide the 5-hour row when a family is weekly-only (e.g. Free-tier Gemini or
-		// dedicated Argon weekly bucket) so the card reflects the real quota structure.
-		(has5h || (!hasWeekly && familyKey !== 'argon')) ? renderLine(t, t('quota.fiveHour'), pct5h, c5h, note5h, FIVE_H_MS, info?.remainingFraction, info?.resetTime, isRefreshing, unactivated5h) : null,
+		// Hide the 5-hour row when a family is weekly-only (e.g. Free-tier Gemini)
+		// so the card reflects the real quota structure.
+		(has5h || !hasWeekly) ? renderLine(t, t('quota.fiveHour'), pct5h, c5h, note5h, FIVE_H_MS, info?.remainingFraction, info?.resetTime, isRefreshing, unactivated5h) : null,
 		renderLine(t, t('quota.weekly'), pctWeekly, cWeekly, noteWeekly, SEVEN_D_MS, info?.weeklyFraction, info?.weeklyResetTime, isRefreshing, unactivatedWeekly),
 		renderModelPauses(t, acc, familyKey, now),
 	);
@@ -418,7 +421,7 @@ export function renderFamilyQuotaBar(
 
 /**
  * Model buckets that are paused while the family stays healthy — scoped strictly
- * to `familyKey` so Gemini image pauses do not bleed into Claude or GPT-OSS.
+ * to `familyKey` so Gemini image pauses do not bleed into Claude.
  */
 function renderModelPauses(
 	t: (key: AgyLocaleKey) => string,

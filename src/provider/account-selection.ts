@@ -7,7 +7,6 @@ import {
   isGeminiKeyAccountId,
   modelFamilyOf,
   resolveFamilyPinnedId,
-  sharedArgonPeerFamily,
   type ManagedAccount,
   type ModelFamily,
   type RouteTier,
@@ -23,7 +22,6 @@ import type { SessionStore } from '../host/sessions.ts'
 import {
   PREFERRED_CLAUDE,
   PREFERRED_GEMINI_MODELS,
-  PREFERRED_OPENAI,
 } from '../common/model-lineup.ts'
 import { buildKeyOnlyUnavailableError, buildPoolUnavailableError } from './waterfall-diagnostics.ts'
 
@@ -103,13 +101,11 @@ export function stickyAccount(
       deps.store.delete(k)
       continue
     }
-    const peerFam = sharedArgonPeerFamily(boundAcc, family)
     if (b.model && b.model.trim() !== '') {
       const bFam = modelFamilyOf(b.model)
-      if (bFam !== family && bFam !== peerFam) continue
+      if (bFam !== family) continue
     }
-    const effectivePinAt = Math.max(familyPinAt, peerFam ? (poolData.manualPinAtByFamily?.[peerFam] ?? 0) : 0)
-    if (effectivePinAt > 0 && b.updatedAt < effectivePinAt) continue
+    if (familyPinAt > 0 && b.updatedAt < familyPinAt) continue
     if (b.updatedAt > latestUpdated) {
       mostRecent = boundAcc
       latestUpdated = b.updatedAt
@@ -138,15 +134,12 @@ export function pickAuxFallbackCandidate(
   const seen = new Set<string>(reqSlug ? [reqSlug] : [])
   const sameFamilyMap: Partial<Record<ModelFamily, readonly string[]>> = {
     google: PREFERRED_GEMINI_MODELS,
-    argon: PREFERRED_GEMINI_MODELS,
     anthropic: [PREFERRED_CLAUDE],
-    openai: [PREFERRED_OPENAI],
   }
   const ordered = [
     ...(sameFamilyMap[preferredFamily] ?? []),
     ...PREFERRED_GEMINI_MODELS,
     PREFERRED_CLAUDE,
-    PREFERRED_OPENAI,
   ]
   for (const cand of ordered) {
     const slug = resolveModelSlug(cand)
@@ -168,9 +161,8 @@ function crossFamilyFallback(
   const familyModels: Partial<Record<ModelFamily, readonly string[]>> = {
     google: PREFERRED_GEMINI_MODELS,
     anthropic: [PREFERRED_CLAUDE],
-    openai: [PREFERRED_OPENAI],
   }
-  for (const fbFam of ['google', 'anthropic', 'openai'] as ModelFamily[]) {
+  for (const fbFam of ['google', 'anthropic'] as ModelFamily[]) {
     if (fbFam === family) continue
     const candidates = familyModels[fbFam] ?? []
     // A newer model needs an account that offers it; the last candidate is the

@@ -49,10 +49,10 @@ Google Cloud Code / Antigravity 风控网关会联合校验 TLS 指纹（Go `cry
 
 5. **REST 降级采用「按需补充，避免冗余三并发」**：
    - 先请求 `retrieveUserQuotaSummary` 与 `fetchAvailableModels`；仅当 `fetchAvailableModels` 未携带模型级 `quotaInfo` 时才回退请求 `retrieveUserQuota`（保留 issue #48 修正过期 5h 占位符能力的同时，消除稳态下每次轮询多余的第 3 个内部端点请求）。
-   - 后台自动轮询通过 `shouldPollAccount` 跳过已禁用、终态封禁以及**全族冷却（`isAccountFullyCooling`）**的账号；单模型族冷却（例如仅 Gemini 处于 429/本地冷却而 Argon/Claude/GPT 仍健康）绝不阻断其余模型族的轮询与调度；账号间保持 `2000~3500ms` 随机抖动间隔（`staggerJitterMs`）。
+   - 后台自动轮询通过 `shouldPollAccount` 跳过已禁用、终态封禁以及**全族冷却（`isAccountFullyCooling`）**的账号；单模型族冷却（例如仅 Gemini 处于 429/本地冷却而 Claude 仍健康）绝不阻断其余模型族的轮询与调度；账号间保持 `2000~3500ms` 随机抖动间隔（`staggerJitterMs`）。
    - 预热规划（`planWarmupTargets` / `WarmupService`）按**模型族粒度**判定冷却与激活资格（`isFamilyCooling`）：点击一键预热默认使用 `force: false, ignoreFailureBackoff: true`，只激活已过期且健康的配额窗口，不强探周期中（mid-cycle）窗口、不触碰冷却中的模型族，且整号跳过时不插入账号间休眠延迟。
-   - 预热按**模型族**逐个探测（`account.quotas` 里出现的每个族各一条模型）；`warmupModels` 只决定族内选哪条模型（空数组=全禁），不是白名单。因此「配了 2 条模型」仍可能探 4 个族（google/anthropic/openai/argon）。
-   - **`--effort` 由模型决定，不能按族硬塞**：只有 `gemini-*` 探针接受 `--effort`（Claude/GPT 的档位在模型 slug 里）。探针先查 `effort-unsupported` 学习列表跳过，若仍被 CLI 拒绝（`--effort is not supported for model …`）则**去掉 `--effort` 重试一次并回写学习列表**。教训：2026-11-23 实测 claude-sonnet-5-5 每次都因该参数被本地拒绝，anthropic 族周窗口从未被激活，lastRun 恒为 3 失败。
+   - 预热按**模型族**逐个探测（`account.quotas` 里出现的每个族各一条模型）；`warmupModels` 只决定族内选哪条模型（空数组=全禁），不是白名单。因此「配了 2 条模型」对应探测 `google` 与 `anthropic` 两个族。
+   - **`--effort` 由模型决定，不能按族硬塞**：只有 `gemini-*` 探针接受 `--effort`（Claude 的档位在模型 slug 里）。探针先查 `effort-unsupported` 学习列表跳过，若仍被 CLI 拒绝（`--effort is not supported for model …`）则**去掉 `--effort` 重试一次并回写学习列表**。教训：2026-11-23 实测 claude-sonnet-5-5 每次都因该参数被本地拒绝，anthropic 族周窗口从未被激活，lastRun 恒为 3 失败。
    - **账号之间 30–120s 随机间隔**（`warmupAccountGapMs()`），不是 1.5–3s：同出口多号在一分钟内连续点亮是最像号池 farm 的形态。族内探针之间仍是 1.5–3s（单号小爆发，贴近正常使用）。
    - **单轮探针硬上限** `warmupMaxProbesPerRun`（默认 12，`0` = 不限，env `DSH_AGY_WARMUP_MAX_PROBES`）：超限账号本轮以 `Run probe budget exhausted` 记为 skipped 并留到下次；预算用尽后不再插入无意义的账号间等待。
    - 设置页暴露 `warmupWindows` / `warmupModels` / `warmupMaxProbesPerRun`（此前窗口模式只能改配置文件），实际值与上限都从 `/status` 读回，避免面板和调度器各说一套。
@@ -71,7 +71,7 @@ Google Cloud Code / Antigravity 风控网关会联合校验 TLS 指纹（Go `cry
 - **摘要被拒时没有可匹配的桶**：免费账号的 `retrieveUserQuotaSummary` 恒 403 PERMISSION_DENIED，`familyQuotas` 为空，于是旧 fallback 把**周读数写进了 5 小时行** —— 屏幕上就是「5 小时额度 100% · 周额度（空白）· 重置 11/30 22:46」外加一个 Pro 徽章，四者描述的都是账号根本没有的桶（实测 2026-11-23/24，主账号）。
 - **规则**：`ingestModelCatalog` 在「该族没有摘要行」时，若读数按上述判据是周窗口，就只写 `weeklyFraction`/`weeklyResetTime`，5 小时槽位保持「未知」；有真 5 小时读数（<6h）才写 5 小时行。摘要权威时行为不变（按 `sameQuotaWindow` 匹配）。
 - **已落盘的错行必须能自愈**：`undoWeeklyInFiveHourSlot()` 把「5 小时行里装着周窗口、且周行缺失或与该窗口同一时刻」的行搬回周行。否则 `mergeFallbackFamilyQuota` 会用它当「last-known-good」把错误和旧时间戳一起永久冻住（面板上的「数据停留在 …」正是这么来的）。
-- **同一窗口的配额分数只降不升（issue #327）**：`agy /usage` 在后台刷新被 print 模式退出取消时可能返回缓存旧值，解析层却会重新盖上 `updatedAt`。CLI 配额持久化前必须经 `keepDrainedWindows()`：reset 边界不变时保留较低的 5h `remainingFraction` 与周 `weeklyFraction`；新 reset 边界、更低传入值或无旧行正常接受。窗口内真实恢复/升级与既有周窗口规则一样等到下次 reset 才体现。
+- **窗口内真实重置/充值与重置卡必须即时生效（2026-12-25 撤销 #327 单调下钳）**：Google 服务端会在**不改变 `resetTime`/`weeklyResetTime`** 的情况下执行窗口内配额重置/补额、核销重置卡（`claimBankedQuotaReset`）或套餐升级（实测 2026-12-25 全部 5 个付费账号周额度从 0%/6.5%/40%/75%/77% 回到 93%–100% 且 `weeklyResetTime` 不变）。因此 CLI `tryRefreshViaCli` 与 REST 回退 `fallbackFamilyRow` **禁止**按旧值单调下钳新读数，直接采信实时返回；`reconcileCooldownsFromQuota` 亦将权威快照内 ≥15% 的同窗大幅回升视为有效恢复并解除过时 429 冷却。REST 摘要与 `claimBankedQuotaReset` 在账号存在本地 `cache/default_project_id.txt` 时透传 `project`，与 `agy usage` 精确一致。
 - **低额度主动让路可配置**：`cfg.lowQuotaCooldown` 默认为 `false`（持续使用至真实 429 再切号）；开启时 5h ≤10%、周 ≤5% 及匹配模型的低额度桶会触发预冷却/主动切号，真实族级或模型级 429 冷却在任何取值下仍照常阻止请求。池策略由各自 `AccountPoolManager` 持有，并显式传递给纯选号、倒计时、刷新切号、图片 CLI、预热及 UI 路径；不得通过模块全局状态传递。
 - **套餐徽章必须与卡片一致**：`isStalePlanTier('pro', ev, quotaUnavailable)` —— 账号处于 `no_summary_access` 且**没有任何 5h 证据**时，持久化的 `pro` 与证据矛盾，按 Free 呈现。有 5h 读数的付费账号不受瞬时拒绝影响（`has5h` 仍成立）。
 
@@ -127,7 +127,7 @@ Google Cloud Code PA 使用 Proto3 JSON 序列化：当配额耗尽（`remaining
 3. **同模型族严格单一活跃账号锁死（防同出口多号并发与乒乓切号）**：
    - 账号池仅保留顺序耗尽模式（`mode: 'sequential'`），永久移除违反防封原则的 `round-robin` 调度模式；`PoolStore.load()` 与 `/pool/mode` 将历史残留值统一折叠为 `sequential`。
    - 同一个配额族（含 `argonSharesGoogleGroup(acc)` 共享组下的 `google` ↔ `argon`）在同一时刻全池严格只使用一个活跃账号（`activeAccountIds[family]`）；只有不可用或明确不支持当前请求模型时才按顺序轮换；`effectiveFamilyQuota()` 为所有配额门控、排序与展示的唯一真相源，`orderByExpiry()` 使用离散 5 分钟桶键与 `authStrikes` 惩罚确保严格弱序（传递性）。
-   - **未单独钉选的次级模型族优先跟随当前 `google` 锚点账号（`resolveGoogleAnchorAccountId`）**：当用户切换模型（如 Gemini → Claude / GPT-OSS）且对应次级族尚未钉选或刚失效时，优先沿用当前活跃的 `google` 账号（`activeAccountIds.google` / `lastActiveAccountId` / `google` 候选），仅在该账号对该族不可用或不支持（`accountHasFamilyAccess` 为假）时才回退 `orderCandidates` 跨号轮换，避免切模型无故跳号。
+   - **未单独钉选的次级模型族优先跟随当前 `google` 锚点账号（`resolveGoogleAnchorAccountId`）**：当用户切换模型（如 Gemini → Claude）且对应次级族尚未钉选或刚失效时，优先沿用当前活跃的 `google` 账号（`activeAccountIds.google` / `lastActiveAccountId` / `google` 候选），仅在该账号对该族不可用或不支持（`accountHasFamilyAccess` 为假）时才回退 `orderCandidates` 跨号轮换，避免切模型无故跳号。
    - **账号级「设为当前」与按族独立漂移共存**：`setActiveAccount(id, 'google')`（Gemini 行「设为当前」或 `/agy use <acc>` 不带族参数）同步钉选该账号上所有当前可用且有权限的模型族（冷却或不支持的族跳过不覆盖）；显式指定非 `google` 族的 `setActiveAccount(id, family)` 仍严格局部生效，任一模型族触发冷却/耗尽仍可单独漂移至其他账号而不强行拖走健康族。
    - 禁止 `stickyAccount()` 越过当前族活跃账号复活已轮换走的旧账号（旧账号 5h 配额恢复后必须留在待命池，直到新活跃号耗尽才轮换），禁止 `isInNarrowestTier` 在同族内按模型能力拆号；除跨模型族与生图单请求局部轮换（`quotaModel` + `findAccount`）外，严禁同代理出口下同族多号同时运行；单模型 429（`modelScoped`）仅写 `recordModelFailure`，不移动族粘性指针。
 4. **上游 Prompt WAF 瞬时裸 429 与 `VALIDATION_REQUIRED` 防护**：
@@ -140,7 +140,7 @@ Google Cloud Code PA 使用 Proto3 JSON 序列化：当配额耗尽（`remaining
 
 - `test/features/quota/quota-*.test.ts` / `test/domain/domain-quota.test.ts`：CLI `/usage` 主账号放行、REST 按需降级、Proto3 零值省略解析为 `0%`、消费级单一端点。
 - `test/features/warmup/warmup.test.ts`：CLI 探针执行（零 `undici` 推理请求、零 `anthropic-beta` 伪造头）、`TOS_VIOLATION` 终态隔离与 `appeal_url` 保留、非终态错误不误标 `authRequired`。
-- `test/features/warmup/warmup-effort-throttle.test.ts`：claude/gpt 探针不带 `--effort`、学习列表前置生效、被拒后去 effort 重试一次并回写、账号间隔 30–120s、单轮探针上限与 `0` 关闭语义。
+- `test/features/warmup/warmup-effort-throttle.test.ts`：claude 探针不带 `--effort`、学习列表前置生效、被拒后去 effort 重试一次并回写、账号间隔 30–120s、单轮探针上限与 `0` 关闭语义。
 - `test/features/warmup/warmup-auto-schedule.test.ts`：调度 tick 不与运行中的预热叠加、日锚点抖动 0–20 分钟且同日稳定、上游下架模型停车 24 小时（force 可越权）、锚点跨重载持久化、间隔下限 3h。
 - `test/provider/failure-classifier.test.ts` / `test/common/rate-limit-classify.test.ts`：CLI 文本 `TOS_VIOLATION` 识别与停止跨号连坐重试。
 - `test/features/quota/quota-availability.test.ts`：端点健康 TTL 与置后不丢弃、403 license 分类为 `no_license`、`quotaUnavailable` 写入/清除、`no_license` 后台摘要短路与手动强制探测、同出口有界并发 + 起点抖动、`refreshingAccounts()` 进度暴露。
@@ -333,7 +333,7 @@ agy 1.5.x 的 `session/update`（`usage_update`）**只带 `{ used, size }`**—
 
 - **CLI 优先路径升级**：`agy >= 1.5.22` 优先调用非交互 `agy usage --output-format stream-json`（旧版回退 `agy -p /usage --output-format stream-json`），并经共享 `src/host/cli-slot-gate.ts` 持有凭据槽门控。
 - **AI Credits（`useG1Credits` + `/credits` + 3 级瀑布流隔离）**：`L1 pool_free` 阶段无论全局与账号级 `useG1Credits` 如何设置均强制向 `--settings` 与 ACP `settings.json` 注入 `useG1Credits: false`，确保零免费额度账号误烧积分；仅当 L1 不可用并经 `resolveWaterfallRoute()` 进入 `L2 pool_credits` 时注入 `useG1Credits: true`，且 L2 使用隔离字段 `creditsCooldown` / `activeCreditsAccountId`，L2 失败与耗尽（`AI credits balance is too low` → 1h..6h 退避与 `aiCreditsBalance=0`）均不污染 L1，L2 成功不清除 L1 冷却。余额经 `agy -p /credits --output-format json`（`parseAgyCreditsOutput` / `refreshAccountCredits`）查询。
-- **L3 多密钥 Gemini Developer API 密钥池与零降级约束**：`GeminiKeyPoolManager`（`0o600` 持久化于 `gemini-api-keys.json`，兼容迁移旧 `.secret`）维护 1..N 个按密钥独立 HOME 目录的 Gemini Key（支持专属 `baseUrl` / `proxyUrl` / 退避冷却 / 失效熔断 / `gkey:<hash8>` 非涉密 ACP `settingsTag`）；`buildAgyEnv` 对所有 OAuth 账号显式剔除 `GEMINI_API_KEY` / `GOOGLE_GEMINI_BASE_URL` 防止串味；Claude / Orchestrator / Argon / GPT-OSS 在 L3 严格快速失败（绝不静默降级模型）。
+- **L3 多密钥 Gemini Developer API 密钥池与零降级约束**：`GeminiKeyPoolManager`（`0o600` 持久化于 `gemini-api-keys.json`，兼容迁移旧 `.secret`）维护 1..N 个按密钥独立 HOME 目录的 Gemini Key（支持专属 `baseUrl` / `proxyUrl` / 退避冷却 / 失效熔断 / `gkey:<hash8>` 非涉密 ACP `settingsTag`）；`buildAgyEnv` 对所有 OAuth 账号显式剔除 `GEMINI_API_KEY` / `GOOGLE_GEMINI_BASE_URL` 防止串味；Claude / Orchestrator 在 L3 严格快速失败（绝不静默降级模型）。
 - **调度顺序策略、统一混排与实时闭环热切（`poolSelectionPolicy` + `credentialOrder` + `RoutingChangeBus`）**：号池支持 `expiry_first`（默认快过期窗口优先）与 `manual_order`（严格按列表顺序），禁止 `round-robin`；在 `pool_fallback` + `manual_order` 下通过 `credentialOrder`（`common/credential-order.ts`）与 `resolveUnifiedManualRoute()` 将 Google OAuth 账号与 Gemini API Key 平行编入同一顺次队列（非 Gemini 模型自动跳过 Key 槽位）；切换 `poolSelectionPolicy` 或写入 `credentialOrder` 时同步两边相对顺序、清空过期 OAuth/Key 置顶指针（`resetActivePointersForPolicyChange` + `geminiKeys.clearActivePin`）并触发 `RoutingChangeBus`，`waitForPoolReset()` 在任何模式/策略/顺序/密钥池/冷却变更或重置卡兑换时毫秒级唤醒并按最新 `getConfig()` 重算。在 `pool_fallback + manual_order` 下若次级族（如 `anthropic`）未单独钉选但 `google` 已被手动钉选至某个 OAuth 账号，非 Gemini 模型亦跟随该 `google` 锚点账号而不越过回头部顺位。控制台彻底解耦「凭证管理」与「路由策略选择」，移除顶部类 Tab 分段模式按钮，OAuth 与 `GeminiKeyCard` 常驻同屏展示，`authMode` 移入 `section.poolSchedule` 下拉选择并禁止在 0 Key 时直接切入 `gemini_api_key`。
 - **Banked Quota Resets（`claimBankedQuotaReset`）**：`parseBankedQuotaResets` 兼容 `banked_resets` / `bankedResets`；不可用提示自动汇总可兑换重置卡数量（`collectBankedResetHints`）；`POST /plugins/agy-link/pool/claim-reset` 经 `claimBankedQuotaReset` 携带唯一幂等 `requestId` 兑换重置卡并直接消费响应里的 `quotaSummary` 刷新快照（绝不调用 `loadCodeAssist`）。
 - **验证锚点**：`test/host/agy-usage.test.ts`、`test/features/quota/banked-resets-and-credits.test.ts`、`test/domain/waterfall-scheduler.test.ts`、`test/domain/cross-family-follow-and-account-pin.test.ts`、`test/host/gemini-key-pool.test.ts`、`test/provider/waterfall-runtime-closed-loop.test.ts`。

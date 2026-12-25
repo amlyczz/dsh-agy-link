@@ -38,6 +38,7 @@ import {
   type UserQuotaResponse,
 } from '../domain/quota/parse.ts'
 import { refreshAccountQuotaPipeline, type QuotaRefreshDeps } from '../features/quota/refresh.ts'
+import { readAccountProjectId } from '../features/quota/refresh-steps.ts'
 import {
   detectEmailFromAgyLogs,
   reverifyFlaggedAccounts,
@@ -76,7 +77,6 @@ export {
   QUOTA_WINDOW_MATCH_TOLERANCE_MS,
   sameQuotaWindow,
   shouldReleaseOrphanedCooldown,
-  summaryHasArgonGroup,
 } from '../domain/quota/buckets.ts'
 export type { QuotaGroupShape } from '../domain/quota/buckets.ts'
 export { agyUserAgent, AGY_UA_MIN_VERSION, normalizeStoredToken, sameCredentialGrant, staggerJitterMs } from '../domain/quota/identity.ts'
@@ -152,10 +152,11 @@ export class QuotaService {
   ) {}
 
   /** Endpoint preference + protected endpoint fetchers as injected seams. */
-  private httpDeps(accountScope?: string): QuotaHttpDeps {
+  private httpDeps(accountScope?: string, project?: string): QuotaHttpDeps {
     return {
       agyVersion: () => this.agyVersion(),
       endpointHealth: this.endpointHealth,
+      ...(project ? { project } : {}),
       ...(accountScope
         ? {
             accountScope,
@@ -166,7 +167,7 @@ export class QuotaService {
         : {}),
       getPreferredEndpointIndex: () => this.preferredEndpointIndex,
       setPreferredEndpointIndex: (index) => { this.preferredEndpointIndex = index },
-      fetchSummaryEndpoint: (endpoint, accessToken, proxyUrl, scope) => this.fetchSummaryEndpoint(endpoint, accessToken, proxyUrl, scope),
+      fetchSummaryEndpoint: (endpoint, accessToken, proxyUrl, scope, proj) => this.fetchSummaryEndpoint(endpoint, accessToken, proxyUrl, scope, proj),
       fetchUserQuotaEndpoint: (endpoint, accessToken, proxyUrl, scope) => this.fetchUserQuotaEndpoint(endpoint, accessToken, proxyUrl, scope),
     }
   }
@@ -202,8 +203,7 @@ export class QuotaService {
    *
    * That single-owner rule keeps the CLI usage check strictly attributed to the
    * slot owner: isolated accounts fall back to the REST path, which signs with
-   * each account's own token and reports authentic quotas (including the dedicated
-   * Gemini 4 Argon group for Pro/Ultra plans via the agy User-Agent).
+   * each account's own token and reports authentic quotas.
    */
   private async readCliUsageFamilies(account: ManagedAccount): Promise<Partial<Record<ModelFamily, FamilyQuotaInfo>> | null> {
     return (await this.readCliUsageDetail(account))?.families ?? null
@@ -239,7 +239,7 @@ export class QuotaService {
     if (!id) return { ok: false, error: 'resetId is required' }
     const token = await this.getValidAccessToken(account)
     if (!token) return { ok: false, error: 'missing valid access token — re-login required' }
-    const res = await claimBankedQuotaReset(this.httpDeps(account.id), token, id, this.proxyFor(account))
+    const res = await claimBankedQuotaReset(this.httpDeps(account.id, readAccountProjectId(account)), token, id, this.proxyFor(account))
     if (!res.ok) return { ok: false, error: res.error ?? 'claim failed' }
     if (res.summary) this.pool.setAccountBankedResets(account.id, parseBankedQuotaResets(res.summary.bankedResets ?? res.summary.banked_resets))
     await this.refreshAccountQuota(account, true).catch(() => null)
@@ -420,16 +420,16 @@ export class QuotaService {
     return fetchUserInfoImpl(accessToken, proxyUrl, accountScope)
   }
 
-  protected async fetchSummaryEndpoint(endpoint: string, accessToken: string, proxyUrl?: string, accountScope?: string): Promise<Response> {
-    return requestQuotaSummaryEndpoint(endpoint, accessToken, proxyUrl, this.agyVersion(), accountScope)
+  protected async fetchSummaryEndpoint(endpoint: string, accessToken: string, proxyUrl?: string, accountScope?: string, project?: string): Promise<Response> {
+    return requestQuotaSummaryEndpoint(endpoint, accessToken, proxyUrl, this.agyVersion(), accountScope, project)
   }
 
   /**
    * Fetch official multi-bucket quota summary (both weekly and 5h limit windows)
    * via v1internal:retrieveUserQuotaSummary.
    */
-  async fetchQuotaSummary(accessToken: string, proxyUrl?: string, accountScope?: string): Promise<QuotaSummaryResponse | null> {
-    return fetchQuotaSummaryImpl(this.httpDeps(accountScope), accessToken, proxyUrl)
+  async fetchQuotaSummary(accessToken: string, proxyUrl?: string, accountScope?: string, project?: string): Promise<QuotaSummaryResponse | null> {
+    return fetchQuotaSummaryImpl(this.httpDeps(accountScope, project), accessToken, proxyUrl)
   }
 
   protected async fetchUserQuotaEndpoint(endpoint: string, accessToken: string, proxyUrl?: string, accountScope?: string): Promise<Response> {
@@ -527,7 +527,7 @@ export class QuotaService {
       getValidAccessToken: (a) => this.getValidAccessToken(a),
       proxyFor: (a) => this.proxyFor(a),
       fetchUserInfo: (token, proxyUrl) => this.fetchUserInfo(token, proxyUrl, account.id),
-      fetchQuotaSummary: (token, proxyUrl) => this.fetchQuotaSummary(token, proxyUrl, account.id),
+      fetchQuotaSummary: (token, proxyUrl) => this.fetchQuotaSummary(token, proxyUrl, account.id, readAccountProjectId(account)),
       fetchAvailableModels: (token, proxyUrl) => this.fetchAvailableModels(token, proxyUrl, account.id),
       fetchUserQuota: (token, proxyUrl) => this.fetchUserQuota(token, proxyUrl, account.id),
       getTokenFilePath: (a) => this.getTokenFilePath(a),

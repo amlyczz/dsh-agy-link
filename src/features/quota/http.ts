@@ -57,9 +57,11 @@ export interface QuotaSummaryFailure {
 export interface QuotaHttpDeps {
   agyVersion(): string | null
   accountScope?: string
+  /** Cached Cloud Code project id (`cache/default_project_id.txt`), matching `agy`. */
+  project?: string
   getPreferredEndpointIndex(): number
   setPreferredEndpointIndex(index: number): void
-  fetchSummaryEndpoint(endpoint: string, accessToken: string, proxyUrl?: string, accountScope?: string): Promise<Response>
+  fetchSummaryEndpoint(endpoint: string, accessToken: string, proxyUrl?: string, accountScope?: string, project?: string): Promise<Response>
   fetchUserQuotaEndpoint(endpoint: string, accessToken: string, proxyUrl?: string, accountScope?: string): Promise<Response>
   /** Recent-failure memory: failed endpoints are tried last, never skipped. */
   endpointHealth?: EndpointHealthLike
@@ -144,6 +146,7 @@ export function requestQuotaSummaryEndpoint(
   proxyUrl: string | undefined,
   agyVersion: string | null,
   accountScope?: string,
+  project?: string,
 ): Promise<Response> {
   return agyFetch(`${endpoint}/v1internal:retrieveUserQuotaSummary`, {
     method: 'POST',
@@ -152,7 +155,7 @@ export function requestQuotaSummaryEndpoint(
       'Content-Type': 'application/json',
       'User-Agent': agyUserAgent(agyVersion),
     },
-    body: JSON.stringify({}),
+    body: JSON.stringify(project ? { project } : {}),
   }, proxyUrl, accountScope)
 }
 
@@ -176,7 +179,7 @@ export async function fetchQuotaSummary(
     const endpoint = endpoints[i]!
     const healthKey = endpointHealthKey('summary', endpoint)
     try {
-      const res = await deps.fetchSummaryEndpoint(endpoint, accessToken, proxyUrl, deps.accountScope)
+      const res = await deps.fetchSummaryEndpoint(endpoint, accessToken, proxyUrl, deps.accountScope, deps.project)
       if (res.ok) {
         deps.endpointHealth?.noteSuccess(healthKey)
         const summary = (await res.json()) as QuotaSummaryResponse
@@ -344,7 +347,7 @@ export async function fetchAvailableModels(
  * Generates a unique idempotency `requestId`; never calls `loadCodeAssist`.
  */
 export async function claimBankedQuotaReset(
-  deps: Pick<QuotaHttpDeps, 'agyVersion' | 'accountScope' | 'getPreferredEndpointIndex' | 'endpointHealth'>,
+  deps: Pick<QuotaHttpDeps, 'agyVersion' | 'accountScope' | 'project' | 'getPreferredEndpointIndex' | 'endpointHealth'>,
   accessToken: string,
   resetId: string,
   proxyUrl?: string,
@@ -368,7 +371,7 @@ export async function claimBankedQuotaReset(
           'Content-Type': 'application/json',
           'User-Agent': agyUserAgent(deps.agyVersion()),
         },
-        body: JSON.stringify({ resetId, requestId }),
+        body: JSON.stringify({ ...(deps.project ? { project: deps.project } : {}), resetId, requestId }),
       }, proxyUrl, deps.accountScope)
       if (res.ok) {
         deps.endpointHealth?.noteSuccess(healthKey)

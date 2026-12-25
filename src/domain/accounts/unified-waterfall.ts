@@ -183,12 +183,10 @@ function resolvePinnedUnifiedSlot(
   isAppOk: (a: GeminiAppAccount) => boolean,
   includeGeminiApp: boolean,
 ): UnifiedChannelRouteDecision | null {
-  const peerFam = input.family === 'argon' ? 'google' : input.family === 'google' ? 'argon' : undefined
   const unpinnedSecondary = input.family !== 'google' && !input.poolData?.activeAccountIds?.[input.family]
   const oauthPinAt = Math.max(
     input.poolData?.activeAccountIds?.[input.family] ? (input.poolData.manualPinAt ?? 0) : 0,
     input.poolData?.manualPinAtByFamily?.[input.family] ?? 0,
-    peerFam ? (input.poolData?.manualPinAtByFamily?.[peerFam] ?? 0) : 0,
     unpinnedSecondary ? (input.poolData?.manualPinAtByFamily?.google ?? 0) : 0,
   )
   const keyPinAt = input.keyPool?.activeKeyId ? (input.keyPool.manualPinAt ?? 0) : 0

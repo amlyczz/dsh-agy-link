@@ -4,7 +4,7 @@ import type { UpstreamRefusalKind } from './upstream-refusal.ts'
 import { EFFORT_SUFFIX_RE } from './reasoning.ts'
 export { GEMINI_KEY_ACCOUNT_ID, GEMINI_KEY_ACCOUNT_PREFIX, extractGeminiKeyId, geminiKeyAccountId, isGeminiKeyAccountId, type RouteTier } from './routing-types.ts'
 
-export type ModelFamily = 'google' | 'argon' | 'anthropic' | 'openai' | 'unknown'
+export type ModelFamily = 'google' | 'anthropic' | 'unknown'
 
 /** Subscription plan tier inferred from quota/model evidence or ACP metadata. */
 export type AccountPlanTier = 'ultra' | 'pro' | 'pro-trial' | 'plus' | 'free' | 'enterprise' | 'unknown'
@@ -12,108 +12,40 @@ export type AccountPlanTier = 'ultra' | 'pro' | 'pro-trial' | 'plus' | 'free' | 
 /** Provenance of `ManagedAccount.planTier`. Only `'acp'` proves Ultra without a user pin. */
 export type AccountPlanTierSource = 'inferred' | 'acp'
 
-/** Check if a model identifier belongs to the Gemini 4 Argon family. */
-export function isArgonModel(modelId?: string): boolean {
-  if (!modelId) return false
-  const lower = modelId.trim().toLowerCase()
-  return lower.includes('argon') || lower === 'gemini-pro-orchestrator-g1-pro'
-}
-
 /**
  * Map a model slug to its backend quota counter family.
- *
- * Gemini 4 Argon (Pro/Ultra-only) bills against Argon's pool (or the shared
- * Gemini pool when folded by agy 1.5.15+). Its ids look like `gemini-4-argon-*`
- * or `gemini-pro-orchestrator-argon` / `-g1-pro` and MUST be detected before
- * the generic `gemini-` prefix below.
  */
 export function modelFamilyOf(modelId?: string): ModelFamily {
   if (!modelId) return 'unknown'
   const id = modelId.toLowerCase()
-  if (isArgonModel(id)) return 'argon'
   if (id.startsWith('claude-') || id.includes('claude')) return 'anthropic'
   if (id.startsWith('gemini-') || id.startsWith('gemma-') || id.includes('gemini')) return 'google'
-  if (id.startsWith('gpt-') || id.startsWith('openai/') || id.includes('gpt-oss')) return 'openai'
   return 'unknown'
 }
 
-/**
- * True when the backend's shared `Gemini Models` (`quotas.google`) group
- * description explicitly names Argon as a member (observed on all paid plans
- * since agy 1.5.12/1.5.15) — i.e. Argon is not a separate plan bucket but one
- * model family inside the Gemini pool.
- *
- * The group's own membership list is authoritative. An accompanying
- * `quotas.argon` row does NOT prove an independent ledger: since agy 1.5.15 the
- * backend reports the merged group under both keys, with the argon copy carrying
- * the same weekly window and no 5h row of its own (2026-11-25: the account card
- * grew a second, phantom "Argon 0%" bucket from exactly that shape). Accounts
- * whose Gemini group does not list Argon keep independent ledgers.
- */
-export function argonSharesGoogleGroup(acc?: ManagedAccount | null): boolean {
-  return Boolean(acc && isArgonModel(acc.quotas?.google?.description))
-}
-
-/**
- * Peer quota family when Argon shares the Gemini Models bucket (`google` <-> `argon`).
- */
-export function sharedArgonPeerFamily(
-  acc?: ManagedAccount | null,
-  family?: ModelFamily,
-): ModelFamily | undefined {
-  if (!argonSharesGoogleGroup(acc)) return undefined
-  if (family === 'argon') return 'google'
-  if (family === 'google') return 'argon'
-  return undefined
-}
-
-/**
- * Effective cooldown state for `family`, mirroring the peer bucket's cooldown
- * when Argon shares the Gemini Models group (`argonSharesGoogleGroup`).
- */
+/** Effective cooldown state for `family`. */
 export function effectiveFamilyCooldown(
   acc: ManagedAccount | null | undefined,
   family: ModelFamily,
 ): FamilyCooldownState | undefined {
-  const direct = acc?.cooldowns?.[family]
-  const peerFam = sharedArgonPeerFamily(acc, family)
-  const peer = peerFam ? acc?.cooldowns?.[peerFam] : undefined
-  if (!direct) return peer
-  if (!peer) return direct
-  return peer.cooldownUntil > direct.cooldownUntil ? peer : direct
+  return acc?.cooldowns?.[family]
 }
 
-/**
- * Effective quota snapshot for `family`, prioritizing `quotas.google` when
- * Argon is folded into the shared Gemini group (`argonSharesGoogleGroup`).
- */
+/** Effective quota snapshot for `family`. */
 export function effectiveFamilyQuota(
   acc: ManagedAccount | null | undefined,
   family: ModelFamily,
 ): FamilyQuotaInfo | undefined {
-  if (!acc) return undefined
-  if (family === 'argon' && argonSharesGoogleGroup(acc)) {
-    return acc.quotas?.google ?? acc.quotas?.argon
-  }
-  return acc.quotas?.[family]
+  return acc?.quotas?.[family]
 }
 
-/**
- * Resolve the pinned account ID for `family`, falling back to the shared-group
- * peer (`google` <-> `argon`) when that peer names a merged Gemini account.
- */
+/** Resolve the pinned account ID for `family`. */
 export function resolveFamilyPinnedId(
-  accounts: readonly ManagedAccount[],
+  _accounts: readonly ManagedAccount[],
   activeAccountIds: Partial<Record<ModelFamily, string>> | undefined,
   family: ModelFamily,
 ): string | undefined {
-  const direct = activeAccountIds?.[family]
-  if (direct) return direct
-  const peerFam = family === 'argon' ? 'google' : family === 'google' ? 'argon' : undefined
-  const peerId = peerFam ? activeAccountIds?.[peerFam] : undefined
-  if (!peerId) return undefined
-  const peer = accounts.find((a) => a.id === peerId)
-  return peer && argonSharesGoogleGroup(peer) ? peer.id : undefined
+  return activeAccountIds?.[family]
 }
 
 export interface ModelQuotaInfo {
@@ -220,10 +152,7 @@ export interface ManagedAccount {
   /**
    * Families this account has itself reported a dedicated quota group for.
    *
-   * Only used to tell "the bucket went away" (Pro -> Ultra folds Argon into the
-   * Gemini bucket) apart from "this account never had one" (free tier, or a
-   * plan that never exposes Argon) — the latter must never have its cooldown
-   * cleared, because its argon cooldowns come from real 429s.
+   * Used to tell "the bucket went away" apart from "this account never had one".
    */
   dedicatedGroups?: ModelFamily[]
   /** Subscription tier (`ultra` | `pro` | `pro-trial` | `plus` | `free` | `enterprise`), inferred or read from `agy acp`. */
@@ -334,52 +263,6 @@ export function accountPollSuppressed(account: ManagedAccount, now = Date.now())
 }
 
 /**
- * Determine whether a managed account has confirmed access to the Gemini 4 Argon family.
- *
- * An account qualifies for Argon when:
- * 1. It carries an authoritative Argon quota bucket.
- * 2. It has a dedicated Argon group recorded by the pool.
- * 3. Its Google per-model quota breakdown includes an Argon model.
- * 4. Or its discovered catalog includes Argon (when no negative quota breakdown is present).
- */
-export function accountHasArgon(
-  acc?: ManagedAccount | null,
-  pool?: { hasDedicatedGroup?: (id: string, family: ModelFamily) => boolean } | null,
-  catalog?: { source?: string; models?: readonly { id: string }[] } | null,
-): boolean {
-  if (!acc) return false
-  if (acc.planTier === 'free' || acc.planTier === 'plus') return false
-
-  // 1. Authoritative quota bucket explicitly exists
-  if (acc.quotas?.argon !== undefined) return true
-
-  // 2. Pool recorded dedicated Argon quota group (PR #54)
-  if (pool && typeof pool.hasDedicatedGroup === 'function' && pool.hasDedicatedGroup(acc.id, 'argon')) return true
-
-  // 3. Per-model quotas or shared Gemini group description explicitly naming Argon
-  //    (agy 1.5.12/1.5.15 paid plans enumerate Gemini 4 Argon / Orchestrator (Argon) here).
-  if (acc.quotas?.google?.models?.some((m) => isArgonModel(m.modelId))) return true
-  if (isArgonModel(acc.quotas?.google?.description)) return true
-
-  // 4. Authoritative negative when Google reported a per-model breakdown OR
-  //    explicitly enumerated Gemini 4 / Hydrogen members without Argon.
-  if (Array.isArray(acc.quotas?.google?.models)) {
-    return false
-  }
-  const googleDesc = acc.quotas?.google?.description
-  if (typeof googleDesc === 'string' && /gemini\s*4|hydrogen|helium/i.test(googleDesc)) {
-    return false
-  }
-
-  // 5. Account's discovered catalog contains argon (only when quota has not been polled yet)
-  if (catalog && catalog.source === 'discovered') {
-    return catalog.models?.some((m) => isArgonModel(m.id)) ?? false
-  }
-
-  return false
-}
-
-/**
  * Return the un-tiered base model slug (e.g. claude-opus-4-6-thinking -> claude-opus-4-6,
  * claude-opus-5-5-high -> claude-opus-5-5, claude-opus-5-5-max -> claude-opus-5-5).
  */
@@ -402,32 +285,24 @@ export function modelMatches(requestedModel: string, candidateModelId: string): 
   return baseModelSlug(r) === baseModelSlug(c)
 }
 
-function quotaSupportsModel(
-  acc: ManagedAccount,
-  clean: string,
-  pool?: { hasDedicatedGroup?: (id: string, family: ModelFamily) => boolean } | null,
-  catalog?: { source?: string; models?: readonly { id: string }[] } | null,
-): boolean {
+function quotaSupportsModel(acc: ManagedAccount, clean: string): boolean {
   const familyQuotaModels = acc.quotas?.[modelFamilyOf(clean)]?.models
   if (Array.isArray(familyQuotaModels) && familyQuotaModels.some((m) => modelMatches(clean, m.modelId))) {
     return true
   }
   // CLI-synthesized orchestrator slugs (`gemini-pro-orchestrator-neon`,
-  // `gemini-pro-orchestrator`, `gemini-pro-orchestrator-argon` / `-g1-pro`)
-  // never appear in Google's REST quota breakdown (`fetchAvailableModels`),
-  // which only returns their backing models (`gemini-4-neon-*`,
-  // `gemini-4-carbon-*`, Argon). Infer support from that backing evidence so
-  // Pro/Ultra accounts are never falsely rejected before per-account
-  // `agy models` discovery finishes or when a cached catalog predates a rollout.
+  // `gemini-pro-orchestrator`) never appear in Google's REST quota breakdown
+  // (`fetchAvailableModels`), which only returns their backing models
+  // (`gemini-4-neon-*`, `gemini-4-carbon-*`). Infer support from that backing
+  // evidence so Pro/Ultra accounts are never falsely rejected before
+  // per-account `agy models` discovery finishes or when a cached catalog
+  // predates a rollout.
   const lower = clean.toLowerCase()
   if (lower === 'gemini-pro-orchestrator-neon') {
     return Array.isArray(familyQuotaModels) && familyQuotaModels.some((m) => modelMatches('gemini-4-neon', m.modelId))
   }
   if (lower === 'gemini-pro-orchestrator' || lower === 'gemini-pro-orchestrator-carbon') {
     return Array.isArray(familyQuotaModels) && familyQuotaModels.some((m) => modelMatches('gemini-4-carbon', m.modelId))
-  }
-  if (lower === 'gemini-pro-orchestrator-g1-pro' || lower === 'gemini-pro-orchestrator-argon') {
-    return accountHasArgon(acc, pool, catalog)
   }
   return false
 }
@@ -440,16 +315,12 @@ function quotaSupportsModel(
 export function accountSupportsModel(
   acc?: ManagedAccount | null,
   model?: string,
-  pool?: { hasDedicatedGroup?: (id: string, family: ModelFamily) => boolean } | null,
+  _pool?: { hasDedicatedGroup?: (id: string, family: ModelFamily) => boolean } | null,
   catalog?: { source?: string; models?: readonly { id: string }[] } | null,
 ): boolean {
   if (!acc) return false
   if (!model || model.trim() === '') return true
   const clean = model.trim()
-
-  if (isArgonModel(clean)) {
-    return accountHasArgon(acc, pool, catalog)
-  }
 
   // A discovered catalog is authoritative when it AFFIRMS the model. A
   // NEGATIVE answer is weaker: `agy models` silently prints a stale/fallback
@@ -458,7 +329,7 @@ export function accountSupportsModel(
   // evidence win over a negative catalog entry.
   if (catalog && catalog.source === 'discovered' && Array.isArray(catalog.models) && catalog.models.length > 0) {
     if (catalog.models.some((m) => modelMatches(clean, m.id))) return true
-    if (quotaSupportsModel(acc, clean, pool, catalog)) return true
+    if (quotaSupportsModel(acc, clean)) return true
     return false
   }
 
@@ -466,7 +337,7 @@ export function accountSupportsModel(
   const familyQuota = acc.quotas?.[family]
   if (familyQuota) {
     if (Array.isArray(familyQuota.models) && familyQuota.models.length > 0) {
-      return quotaSupportsModel(acc, clean, pool, catalog)
+      return quotaSupportsModel(acc, clean)
     }
     return true
   }
@@ -507,7 +378,7 @@ export function shouldPollAccount(account: ManagedAccount): boolean {
     .map(([fam]) => fam as ModelFamily)
   if (quotaFamilies.length > 0) {
     // Only skip polling when EVERY known quota family has an active 429 cooldown:
-    // cooling Gemini must not stop healthy Argon/Claude/GPT families from refreshing.
+    // cooling Gemini must not stop healthy Claude from refreshing.
     const allCooling = quotaFamilies.every((fam) => {
       const cd = effectiveFamilyCooldown(account, fam)
       return Boolean(cd && cd.cooldownUntil > now)

@@ -83,7 +83,7 @@ function normalizeSlugForMatch(id: string): string {
  * True when a requested model is compatible with the Gemini Developer API
  * (`GEMINI_API_KEY` + `modelProvider: "gemini"`).
  *
- * Non-Gemini models (Claude, GPT-OSS, Orchestrator role models, and Argon)
+ * Non-Gemini models (Claude and Orchestrator role models)
  * are NEVER silently downgraded onto a Gemini key.
  */
 export function isGeminiApiKeyCompatibleModel(
@@ -92,16 +92,10 @@ export function isGeminiApiKeyCompatibleModel(
 ): boolean {
   const clean = typeof modelId === 'string' ? modelId.trim().toLowerCase().replace(/^agy\//, '') : ''
   if (clean === '') return true
-  if (isOrchestratorModel(clean) || clean.includes('argon') || clean === 'gemini-pro-orchestrator-g1-pro') {
+  if (isOrchestratorModel(clean)) {
     return false
   }
-  if (
-    clean.startsWith('claude-') ||
-    clean.includes('claude') ||
-    clean.startsWith('gpt-') ||
-    clean.startsWith('openai/') ||
-    clean.includes('gpt-oss')
-  ) {
+  if (clean.startsWith('claude-') || clean.includes('claude')) {
     return false
   }
   if (discoveredCatalog && discoveredCatalog.length > 0) {

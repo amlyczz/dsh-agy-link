@@ -98,12 +98,10 @@ test('resolveConsoleHealth keeps pool and gemini_api_key health states consisten
       primaryAccountId: 'a1',
       accounts: [sampleAccount({
         id: 'a1',
-        quotas: { google: {}, argon: {}, anthropic: {}, openai: {} },
+        quotas: { google: {}, anthropic: {} },
         cooldowns: {
           google: { cooldownUntil: future, reason: 'rate_limit', consecutiveFailures: 1 },
-          argon: { cooldownUntil: future, reason: 'rate_limit', consecutiveFailures: 1 },
           anthropic: { cooldownUntil: future, reason: 'rate_limit', consecutiveFailures: 1 },
-          openai: { cooldownUntil: future, reason: 'rate_limit', consecutiveFailures: 1 },
         },
       })],
     },
@@ -296,12 +294,10 @@ test('resolveConsoleHealth, GeminiKeyCard, AddGeminiKeyForm, and AccountsPanel p
   const basePool = defaultPoolData()
   const cooledAccount = sampleAccount({
     id: 'a1',
-    quotas: { google: {}, argon: {}, anthropic: {}, openai: {} },
+    quotas: { google: {}, anthropic: {} },
     cooldowns: {
       google: { cooldownUntil: future, reason: 'quota', consecutiveFailures: 1 },
-      argon: { cooldownUntil: future, reason: 'quota', consecutiveFailures: 1 },
       anthropic: { cooldownUntil: future, reason: 'quota', consecutiveFailures: 1 },
-      openai: { cooldownUntil: future, reason: 'quota', consecutiveFailures: 1 },
     },
   })
 
@@ -566,6 +562,7 @@ test('AccountsPanel keeps cards decluttered while preserving active borders, coo
     pool: { ...defaultPoolData(), accounts: [a1, a2], activeAccountIds: { google: 'a2', anthropic: 'a1' }, manualPinAtByFamily: { google: 100, anthropic: 200 } },
   }))
   assert.match(pinnedHtml, /#3b82f6/)
+  assert.match(pinnedHtml, /#D97757/)
   assert.equal(pinnedHtml.includes('Active:'), false)
   assert.equal(pinnedHtml.includes('Next:'), false)
   assert.equal(pinnedHtml.includes('(Claude active)'), false)

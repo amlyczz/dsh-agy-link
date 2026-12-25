@@ -19,7 +19,7 @@
 
 | 概念 | 定义 | 代码锚点 |
 | --- | --- | --- |
-| **Model Family（配额族）** | 账号级配额组：`google` / `argon` / `anthropic` / `openai`。**`quotas.google.description` 是否显式列名 Argon 是唯一判据**：列名 ⇒ `argonSharesGoogleGroup(acc)` 为真（`agy 1.5.15+` 付费共享组），`google` ↔ `argon` 共享同一物理配额桶、冷却、倒计时与同账号指针，UI 只渲染**一个**配额桶；未列名 ⇒ 二者账本独立。`quotas.argon` 行单独存在**不构成**独立证据——上游会把合并组同时写在两个 key 下（argon 那份通常只带同一个 weekly 窗口、没有自己的 5h 行），据此判独立会让账号卡片长出第二个幽灵「Argon 0%」桶（2026-11-25）。 | `ModelFamily`、`effectiveFamilyQuota()`、`argonSharesGoogleGroup()` |
+| **Model Family（配额族）** | 账号级配额组：`google` / `anthropic`（历史 `argon` 与 `openai` / GPT-OSS 族已在 `agy` 全量下线并从代码库移除；读取旧 `pool.json` 时由 `PoolStore` 静默剥离残余 `argon`/`openai` 字段）。 | `ModelFamily`、`effectiveFamilyQuota()` |
 | **Model Bucket（模型桶）** | 族内的 per-model 配额桶，例如图片模型 `gemini-3.1-flash-image`。Google 本来就按 model 计量，family 只是聚合。 | `FamilyQuotaInfo.models[]` |
 | **Quota Snapshot（配额快照）** | 某族某时刻的 `remainingFraction` / `weeklyFraction` / reset / `models[]` / `updatedAt`。 | `FamilyQuotaInfo` |
 | **Family Cooldown（族级冷却）** | 账号级硬拒绝（如 `Individual quota reached`）导致**整个族**暂不可用。 | `cooldowns[family]` |
@@ -46,14 +46,14 @@
 
 1. **族冷却 ⇒ 全族不可用；模型冷却 ⇒ 仅该模型不可用。** 模型级 429 禁止写族冷却。
 2. **生图不得移动粘性指针**：图片桶耗尽只影响图片，不能打断并行的聊天回合。
-3. **Argon 与 Gemini 账本规则**：`google.description` 未列名 Argon 时，二者账本/冷却/指针完全独立（缺行是「未知」，绝不借用）；当且仅当 `argonSharesGoogleGroup(acc)` 为真（`agy 1.5.15+` 折叠共享组，判据只看 `description`，`quotas.argon` 行的存在不改变结论）时，`google` ↔ `argon` 双向共享配额门控、冷却（`effectiveFamilyCooldown`）、倒计时、活跃指针与会话粘性（`sharedArgonPeerFamily`），且 `resolveFamilyPinnedId` / `findPinnedCandidate` 在仅单侧有指针时仍将共享组 `google` 与 `argon` 锁在同一账号上，确保 Orchestrator (Argon) 规划、执行与内部子代理同账号运行并在任一侧 429/切号时同步切换。
+3. **已退役 `argon` 残余剥离**：Argon 系列模型与配额组已在 `agy` 上游全量下线；`PoolStore` 读取旧 `pool.json` 时静默剔除 `activeAccountIds.argon`、`manualPinAtByFamily.argon`、`resolvedActiveAccountIds.argon`、`quotas.argon`、`cooldowns.argon`、`quotaGateClearedAt.argon` 与 `dedicatedGroups` 中的 `argon`。
 4. **`TOS_VIOLATION` 永不跨账号重试**，避免连坐封号。
 5. **无可用账号时必须显式报错**，严禁 `account = undefined` 回落系统主账号。
 6. **启动迁移**清掉历史遗留的「模型级 429 写出的族冷却」。
 7. **用户「清除冷却」** = 清该族冷却 + 该账号全部模型桶（`quotaGateClearedAt` 仅用于主动让路）。
 8. **低额度主动让路按实例配置**：`lowQuotaCooldown` 默认 `false`；关闭时不因 5h ≤10%、周 ≤5% 或匹配请求模型的低模型桶额度预先冷却/切号，但任何真实族级或模型级 429 冷却仍按原规则阻止选号。该策略必须由各自 `AccountPoolManager` 的配置 getter 显式传入纯选择/倒计时函数；不同 HostServices、图片 CLI 与客户端状态不得共享可变模块级策略。环境变量 `DSH_AGY_LOW_QUOTA_COOLDOWN` 覆盖运行时配置。
 9. **同模型族严格单一活跃账号（防封号最高优先级）**：支持 `poolSelectionPolicy`（`expiry_first` 快过期优先 vs `manual_order` 列表顺序，切换策略重置过期指针，显式手动置顶优先）；`sessions.json` 历史绑定绝不压过当前活跃指针；禁止同族内按窄能力拆号；除跨模型族与生图单请求局部轮换外，同族严格锁定单一活跃账号。
-10. **3 级瀑布流与统一混排顺次调度不变量**：`pool_fallback` 与开启 `useG1Credits` 的 `google_pool` 按 `resolveWaterfallRoute()` 调度。其中 `pool_fallback` + `manual_order` 走 `resolveUnifiedManualRoute()`（`domain/accounts/unified-waterfall.ts`），支持 Google OAuth 账号与 Gemini API Key 按 `credentialOrder`（`accId` / `gemini_key:<id>` / `gemini_api_key`）跨类型混排从上往下顺次切换，显式手动置顶时间戳（`manualPinAtByFamily` vs `keyPool.manualPinAt`，不与自动 `markAccountActive`/`markActive` 混淆）按族竞争优先；`expiry_first` 走 L1 `pool_free` →（按 `poolFallbackOrder`）L2 `pool_credits` ↔ L3 `gemini_api_key`。L1 强制抑制 `useG1Credits: false`；L2 豁免 L1 冷却与让路并独立记录 `creditsCooldown`，成功不清除 L1 冷却；L3/API Key 槽位仅服务纯 Gemini 模型，Claude / Orchestrator / Argon / GPT-OSS 绝不静默降级；高顺位槽位或 L1 重置后自动切回；`RoutingChangeBus` 在策略/模式/顺序/密钥池/冷却变更时毫秒级唤醒 `waitForPoolReset()`。 |
+10. **3 级瀑布流与统一混排顺次调度不变量**：`pool_fallback` 与开启 `useG1Credits` 的 `google_pool` 按 `resolveWaterfallRoute()` 调度。其中 `pool_fallback` + `manual_order` 走 `resolveUnifiedManualRoute()`（`domain/accounts/unified-waterfall.ts`），支持 Google OAuth 账号与 Gemini API Key 按 `credentialOrder`（`accId` / `gemini_key:<id>` / `gemini_api_key`）跨类型混排从上往下顺次切换，显式手动置顶时间戳（`manualPinAtByFamily` vs `keyPool.manualPinAt`，不与自动 `markAccountActive`/`markActive` 混淆）按族竞争优先；`expiry_first` 走 L1 `pool_free` →（按 `poolFallbackOrder`）L2 `pool_credits` ↔ L3 `gemini_api_key`。L1 强制抑制 `useG1Credits: false`；L2 豁免 L1 冷却与让路并独立记录 `creditsCooldown`，成功不清除 L1 冷却；L3/API Key 槽位仅服务纯 Gemini 模型，Claude / Orchestrator 绝不静默降级；高顺位槽位或 L1 重置后自动切回；`RoutingChangeBus` 在策略/模式/顺序/密钥池/冷却变更时毫秒级唤醒 `waitForPoolReset()`。 |
 
 ## 3. 传输与上下文
 

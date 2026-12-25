@@ -10,7 +10,6 @@ import {
   pickFamilyQuota,
   sameQuotaWindow,
   staggerJitterMs,
-  summaryHasArgonGroup,
 } from '../../../src/host/quota.ts'
 import { makeTempPool } from './quota-fixtures.ts'
 
@@ -40,10 +39,6 @@ test('Quota aggregation extracts bottleneck model fraction and earliest reset', 
           { modelId: 'claude-sonnet-4-6', displayName: 'Claude Sonnet 4.6', remainingFraction: 0.4, resetTime: '2026-08-20T18:30:00Z' },
         ],
       },
-      openai: {
-        remainingFraction: 1.0,
-        weeklyFraction: 1.0,
-      },
     },
     'test@gmail.com',
   )
@@ -57,8 +52,6 @@ test('Quota aggregation extracts bottleneck model fraction and earliest reset', 
   assert.equal(updated.quotas.anthropic?.remainingFraction, 0.4)
   assert.equal(updated.quotas.anthropic?.weeklyFraction, 0.8)
   assert.equal(updated.quotas.anthropic?.models?.length, 1)
-  assert.equal(updated.quotas.openai?.remainingFraction, 1.0)
-  assert.equal(updated.quotas.openai?.weeklyFraction, 1.0)
 })
 
 test('mergeFallbackFamilyQuota keeps last-known-good data over partial fallback', () => {
@@ -190,29 +183,6 @@ test('pickFamilyQuota drops a dead last-known-good row when the summary is autho
   // First-ever refresh has no previous value either way.
   assert.equal(pickFamilyQuota(undefined, freshArgon, true), freshArgon)
   assert.equal(pickFamilyQuota(undefined, freshArgon, false), freshArgon)
-})
-
-test('summaryHasArgonGroup detects the dedicated Argon bucket across group shapes', () => {
-  // Pro: the backend emits a dedicated group whose name carries "Argon".
-  assert.equal(summaryHasArgonGroup([
-    { displayName: 'Gemini Models', description: 'Gemini Flash, Gemini Pro' },
-    { displayName: 'Gemini 4 Argon', description: 'For paid Pro plans, Argon quota is separate.' },
-  ]), true)
-
-  // Freshly upgraded Ultra account: only the two shared groups come back, so the
-  // family is now governed by the Gemini bucket (the #54 scenario).
-  assert.equal(summaryHasArgonGroup([
-    { displayName: 'Gemini Models', description: 'Gemini Flash, Gemini Pro' },
-    { displayName: 'Claude and GPT models', description: 'Claude Opus, Claude Sonnet, GPT-OSS' },
-  ]), false)
-
-  // A neutrally named group that only announces Argon through its bucketId still counts.
-  assert.equal(summaryHasArgonGroup([{
-    displayName: 'Quota',
-    buckets: [{ bucketId: 'gemini-argon-wtu-weekly', displayName: 'Weekly Limit Remaining' }],
-  }]), true)
-
-  assert.equal(summaryHasArgonGroup([]), false)
 })
 
 test('staggerJitterMs generates organic values within requested bounds', () => {

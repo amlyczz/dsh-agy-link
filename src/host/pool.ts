@@ -9,11 +9,8 @@ import { homedir } from 'node:os'
 import { join } from 'node:path'
 import { macFileAuthOnly, stateDir } from '../common/config.ts'
 import {
-  accountHasArgon,
-  argonSharesGoogleGroup,
   baseModelSlug,
   resolveFamilyPinnedId,
-  sharedArgonPeerFamily,
   type AccountPlanTier,
   type AccountPlanTierSource,
   type AccountPoolData,
@@ -26,7 +23,6 @@ import {
 import { accountCanServeModel } from './model-support.ts'
 import { defaultPoolDir } from '../domain/accounts/paths.ts'
 import { PoolAdmin } from '../domain/accounts/admin.ts'
-import { prunePoolStarterResidue, pruneStarterArgonResidue } from '../domain/accounts/pool-extra-ops.ts'
 import { earliestAvailableCountdown, earliestResetCountdown, sweepOldAgyLogs, sweepOldAgyLogsAsync } from '../domain/accounts/countdown.ts'
 import type { SweepRun } from '../common/dir-sweep.ts'
 import { PoolStore } from '../domain/accounts/store.ts'
@@ -239,11 +235,9 @@ export class AccountPoolManager {
     }
     return ok
   }
-  /** Purge stale Argon residue on Free/Plus accounts or orphaned `activeAccountIds.argon` pointers. */
+  /** Legacy hook kept as a no-op now that Argon is fully retired and stripped on load. */
   pruneStarterResidue(): boolean {
-    const changed = prunePoolStarterResidue(this.data, (a) => this.accountHasArgon(a))
-    if (changed) this.persist()
-    return changed
+    return false
   }
   setPlanTierOverride(id: string, tier: AccountPlanTier | undefined): boolean { return this.admin.setPlanTierOverride(id, tier) }
   setAccountUseG1Credits(id: string, enabled: boolean | undefined): boolean { return this.admin.setAccountUseG1Credits(id, enabled) }
@@ -306,11 +300,6 @@ export class AccountPoolManager {
 
   setMode(_mode: 'sequential' = 'sequential'): void {
     this.admin.setMode('sequential')
-  }
-
-  /** Determine whether a managed account has confirmed access to Gemini 4 Argon. */
-  accountHasArgon(acc: ManagedAccount): boolean {
-    return accountHasArgon(acc, this, this.catalogForAccount(acc.id))
   }
 
   /**
@@ -379,7 +368,6 @@ export class AccountPoolManager {
       acc.planTier = healed
       if (acc.planTierSource !== 'acp') delete acc.planTierSource
     }
-    pruneStarterArgonResidue(acc, this.data)
 
     // Reconcile superseded cooldowns and proactively advance exhausted families
     // (a snapshot the user already overrode never rotates the pool).
@@ -387,14 +375,8 @@ export class AccountPoolManager {
     reconcileCooldownsFromQuota(acc, prevQuotas, quotas, now)
     for (const famKey of freshlyExhaustedFamilies(acc, quotas, now, this.lowQuotaCooldownGetter())) {
       const famPinned = this.data.activeAccountIds?.[famKey]
-      const usesGoogleFallback = famKey === 'google' || (famKey === 'argon' && argonSharesGoogleGroup(acc))
-      if (famPinned === id || (famPinned === undefined && usesGoogleFallback && this.data.lastActiveAccountId === id)) {
+      if (famPinned === id || (famPinned === undefined && famKey === 'google' && this.data.lastActiveAccountId === id)) {
         this.advanceAccount(id, famKey)
-      }
-      // Folded/shared Argon pool rides the Gemini bucket when no dedicated argon row exists.
-      const argonPinned = this.data.activeAccountIds?.argon
-      if (famKey === 'google' && argonSharesGoogleGroup(acc) && (argonPinned === id || (argonPinned === undefined && this.data.lastActiveAccountId === id))) {
-        this.advanceAccount(id, 'argon')
       }
     }
 
@@ -463,31 +445,10 @@ export class AccountPoolManager {
     this.admin.clearCooldown(id, family, includeQuotaBench)
   }
 
-  private syncSharedSelect(acc: ManagedAccount, family: ModelFamily): boolean {
-    const peer = sharedArgonPeerFamily(acc, family)
-    if (!peer) return false
-    const curPeer = this.data.activeAccountIds?.[peer]
-    const curPeerAcc = curPeer ? this.getAccount(curPeer) : undefined
-    if (peer === 'argon' && curPeerAcc && curPeerAcc.quotas?.argon !== undefined && !argonSharesGoogleGroup(curPeerAcc)) {
-      return false
-    }
-    let changed = false
-    if (curPeer !== acc.id && this.isAccountEligible(acc, peer)) {
-      this.data.activeAccountIds![peer] = acc.id
-      changed = true
-    }
-    if (peer === 'google' && this.data.activeAccountIds?.google === acc.id && this.data.lastActiveAccountId !== acc.id) {
-      this.data.lastActiveAccountId = acc.id
-      changed = true
-    }
-    return changed
-  }
-
   private commitSelectedAccount(picked: ManagedAccount, family: ModelFamily, prevId?: string): void {
     if (!this.data.activeAccountIds) this.data.activeAccountIds = {}
     this.data.activeAccountIds[family] = picked.id
     if (family === 'google' || !this.data.lastActiveAccountId) this.data.lastActiveAccountId = picked.id
-    this.syncSharedSelect(picked, family)
     this.persist()
     if (prevId && prevId !== picked.id) this.onAccountSwitch?.(picked.id, family)
   }
@@ -515,9 +476,8 @@ export class AccountPoolManager {
       if (!this.data.activeAccountIds) this.data.activeAccountIds = {}
       const famChanged = this.data.activeAccountIds[family] !== activeCandidate.id
       if (famChanged) this.data.activeAccountIds[family] = activeCandidate.id
-      const peerMoved = this.syncSharedSelect(activeCandidate, family)
       const needLast = (family === 'google' || !this.data.lastActiveAccountId) && this.data.lastActiveAccountId !== activeCandidate.id
-      if (famChanged || needLast || peerMoved) {
+      if (famChanged || needLast) {
         if (needLast) this.data.lastActiveAccountId = activeCandidate.id
         this.persist()
       }

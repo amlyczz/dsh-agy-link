@@ -159,10 +159,15 @@ test('Phase 1: warmup fixes — max/xhigh slugs, +15s post-reset guard, 429 bann
       quotas: {
         google: { remainingFraction: 1, weeklyFraction: 1, weeklyResetTime: new Date(now - 30_000).toISOString(), updatedAt: now },
         anthropic: { remainingFraction: 1, weeklyFraction: 1, weeklyResetTime: new Date(now - 30_000).toISOString(), updatedAt: now },
-        openai: { remainingFraction: 1, weeklyFraction: 1, weeklyResetTime: new Date(now - 30_000).toISOString(), updatedAt: now },
       },
     })
-    const pool = { getAccounts: () => [multiFamAcc], markAuthRequired: () => {}, recordSuccess: () => {}, recordModelSuccess: () => {} }
+    const extraAcc = mkAcc({
+      id: 'acc_mf_2',
+      quotas: {
+        google: { remainingFraction: 1, weeklyFraction: 1, weeklyResetTime: new Date(now - 30_000).toISOString(), updatedAt: now },
+      },
+    })
+    const pool = { getAccounts: () => [multiFamAcc, extraAcc], markAuthRequired: () => {}, recordSuccess: () => {}, recordModelSuccess: () => {} }
     let probes = 0
     let busy = true
     const svc = new WarmupService(
@@ -170,7 +175,7 @@ test('Phase 1: warmup fixes — max/xhigh slugs, +15s post-reset guard, 429 bann
       undefined,
       () => '',
       () => '1.5.20',
-      () => ({ ...defaultConfig(), autoWarmup: true, warmupMaxProbesPerRun: 2, warmupModels: ['gemini-4-hydrogen', 'claude-sonnet-5-5', 'gpt-oss-120b-medium'] }),
+      () => ({ ...defaultConfig(), autoWarmup: true, warmupMaxProbesPerRun: 2, warmupModels: ['gemini-4-hydrogen', 'claude-sonnet-5-5'] }),
       () => {},
       new WarmupHistoryStore(join(dir, 'h.json')),
       {
@@ -225,14 +230,6 @@ test('Phase 1: catalog fixes — (Extra) label stripping, noise filtering, virtu
   const rows = quotaModelsForAccount(proAcc)
   assert.deepEqual(rows.map((r) => r.slug), ['gemini-4-neon-high'])
   assert.deepEqual(accountsOfferingModel([proAcc], 'gemini-pro-orchestrator-neon'), ['acc_pro'])
-  assert.deepEqual(accountsOfferingModel([proAcc], 'gemini-pro-orchestrator-argon'), ['acc_pro'])
-  assert.equal(effectiveFamilyQuota(proAcc, 'argon')?.description, 'Gemini Models (Gemini 4 Argon)')
-
-  const catalog = new ModelCatalog(async () => ({ stdout: '', stderr: '' }), [], 60_000)
-  catalog.ingestAcpModels(['gemini-4-argon-high', 'gemini-4-argon-low', 'gemini-4-hydrogen-high', 'gemini-4-hydrogen-xhigh'])
-  const freeAcc = mkAcc({ id: 'acc_free', quotas: {} })
-  const freeModels = catalog.getModelsForAccount(freeAcc)
-  assert.equal(freeModels.some((m) => m.id.includes('argon')), false, 'Free account must not inherit Argon from shared this.current')
 })
 
 test('Phase 1: siblingAliases with identical aliases, sweepStaleStaging minAgeMs, and non-mutating PoolStore 3-way merge', () => {

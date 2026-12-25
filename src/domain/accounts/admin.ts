@@ -5,11 +5,9 @@ import { isAbsolute, join, relative } from 'node:path'
 import type { Stats } from 'node:fs'
 import { sweepDirAsync, type SweepRun } from '../../common/dir-sweep.ts'
 import {
-  argonSharesGoogleGroup,
   effectiveFamilyCooldown,
   isTerminalAuthError,
   isValidationRequiredAuthError,
-  sharedArgonPeerFamily,
   type AccountPlanTier,
   type AccountPlanTierSource,
   type AccountPoolData,
@@ -30,7 +28,6 @@ import {
   clearAccountCooldownOne,
   markCreditsAccountActiveInData,
   peekActiveAccountIdInData,
-  pruneStarterArgonResidue,
   recordCreditsFailureInData,
   recordCreditsSuccessInData,
   reorderAccountsInData,
@@ -56,7 +53,7 @@ export interface PoolAdminDeps {
   markKnown(id: string): void
   /** Host keychain hook (macOS isolated accounts), injected to stay host-free. */
   ensureIsolatedKeychain(dir: string): void
-  /** Pool surface used by the Argon eligibility check. */
+  /** Pool eligibility hooks. */
   pool: DedicatedGroupSource
   /** The class scheduler (sticky sequential drain) that stays in the manager. */
   selectAccount(family: ModelFamily, model?: string): ManagedAccount | null
@@ -74,13 +71,6 @@ export class PoolAdmin {
 
   private account(id: string): ManagedAccount | undefined {
     return this.deps.getData().accounts.find((a) => a.id === id)
-  }
-
-  private canSyncSharedPeer(data: AccountPoolData, acc: ManagedAccount | undefined, fam: ModelFamily): ModelFamily | undefined {
-    const peer = sharedArgonPeerFamily(acc, fam)
-    if (!peer) return undefined
-    const cur = peer === 'argon' && data.activeAccountIds?.argon ? this.account(data.activeAccountIds.argon) : undefined
-    return cur && cur.quotas?.argon !== undefined && !argonSharesGoogleGroup(cur) ? undefined : peer
   }
 
   /**
@@ -261,15 +251,13 @@ export class PoolAdmin {
     const next = resolvePlanTierMutation(acc, tier, source, opts)
     if (source === 'acp') acc.planTierVerifiedAt = Date.now()
     if (!next.changed) {
-      const pruned = pruneStarterArgonResidue(acc, this.deps.getData())
-      if (source === 'acp' || pruned) this.deps.persist()
+      if (source === 'acp') this.deps.persist()
       return true
     }
     if (next.planTier === undefined) delete acc.planTier
     else acc.planTier = next.planTier
     if (next.planTierSource === undefined) delete acc.planTierSource
     else acc.planTierSource = next.planTierSource
-    pruneStarterArgonResidue(acc, this.deps.getData())
     this.deps.persist()
     return true
   }
@@ -299,33 +287,26 @@ export class PoolAdmin {
   /**
    * Record the account a run ACTUALLY used, scoped to its model family.
    *
-   * Family-scoped on purpose: the console's per-family "当前使用" badge must
-   * describe reality, and an Argon turn on account X must not rewrite the
-   * Gemini pointer (or the global `lastActiveAccountId`). Before this, an
-   * unpinned family showed a *predicted* account as "in use" while the live
-   * session ran somewhere else (reported 2026-11-23: Argon row claimed the
-   * primary while the header showed the account really serving the turn).
-   * Deliberately does NOT stamp `manualPinAtByFamily` — runtime use is not a
-   * user pin, so an explicit pin still wins the tie-break in stickyAccount().
+   * Family-scoped on purpose so the console's per-family "当前使用" badge
+   * describes reality. Deliberately does NOT stamp `manualPinAtByFamily` —
+   * runtime use is not a user pin, so an explicit pin still wins the tie-break
+   * in stickyAccount().
    */
   markAccountActive(id: string, family: ModelFamily = 'google'): void {
     const data = this.deps.getData()
     if (!data.activeAccountIds) data.activeAccountIds = {}
-    const peer = this.canSyncSharedPeer(data, this.account(id), family)
-    const updatesGoogle = family === 'google' || peer === 'google'
+    const updatesGoogle = family === 'google'
     const familySame = data.activeAccountIds[family] === id
-    const peerSame = !peer || data.activeAccountIds[peer] === id
     const lastSame = !updatesGoogle || data.lastActiveAccountId === id
-    if (familySame && peerSame && lastSame) return
+    if (familySame && lastSame) return
     data.activeAccountIds[family] = id
-    if (peer) data.activeAccountIds[peer] = id
     if (updatesGoogle || !data.lastActiveAccountId) data.lastActiveAccountId = id
     this.deps.persist()
   }
 
   /**
    * Manually pin the active slot (account-level when `family === 'google'`,
-   * family-scoped otherwise except shared-group `google <-> argon`).
+   * family-scoped otherwise).
    */
   setActiveAccount(id: string, family: ModelFamily = 'google'): boolean {
     if (!setActiveAccountInData(this.deps.getData(), this.deps.pool, id, family)) return false
@@ -493,29 +474,19 @@ export class PoolAdmin {
     acc.cooldowns ??= {}
     const now = Date.now()
     const thirdPartyErr = isThirdPartyQuotaError(reason)
-    const thirdPartyRedirect = (family === 'google' || family === 'argon') && thirdPartyErr
+    const thirdPartyRedirect = family === 'google' && thirdPartyErr
     const effectiveFamily: ModelFamily = thirdPartyRedirect ? 'anthropic' : family
-    const thirdPartyPeer: ModelFamily | undefined =
-      thirdPartyErr && (effectiveFamily === 'anthropic' || effectiveFamily === 'openai')
-        ? (effectiveFamily === 'anthropic' ? 'openai' : 'anthropic')
-        : undefined
     const prev = effectiveFamilyCooldown(acc, effectiveFamily)
     const failures = (prev?.consecutiveFailures ?? 0) + 1
     const entry = { cooldownUntil: cooldownUntilFor(data, failures, reason, serverResetTime, now), reason, consecutiveFailures: failures, recordedAt: now }
     acc.cooldowns[effectiveFamily] = entry
-    if (thirdPartyPeer) acc.cooldowns[thirdPartyPeer] = { ...entry }
-    const peer = thirdPartyRedirect ? undefined : sharedArgonPeerFamily(acc, effectiveFamily)
-    if (peer) acc.cooldowns[peer] = { ...entry }
-    // Only fall back to `lastActiveAccountId` for google (or folded argon).
+    // Only fall back to `lastActiveAccountId` for google.
     const owns = (fam: ModelFamily): boolean => {
       const p = data.activeAccountIds?.[fam]
       if (p !== undefined) return p === id
-      const usesGoogleFallback = fam === 'google' || (fam === 'argon' && argonSharesGoogleGroup(acc))
-      return usesGoogleFallback && (data.lastActiveAccountId === id || data.lastActiveAccountId === undefined)
+      return fam === 'google' && (data.lastActiveAccountId === id || data.lastActiveAccountId === undefined)
     }
     if (owns(effectiveFamily)) this.advanceAccount(id, effectiveFamily)
-    if (thirdPartyPeer && owns(thirdPartyPeer)) this.advanceAccount(id, thirdPartyPeer)
-    if (peer && owns(peer)) this.advanceAccount(id, peer)
     this.deps.persist()
   }
 
@@ -534,8 +505,6 @@ export class PoolAdmin {
       delete acc.authReverifyAttempts
     }
     if (acc.cooldowns?.[family]) delete acc.cooldowns[family]
-    const peer = sharedArgonPeerFamily(acc, family)
-    if (peer && acc.cooldowns?.[peer]) delete acc.cooldowns[peer]
     this.deps.authStrikes.delete(id)
     this.deps.persist()
   }
@@ -560,12 +529,7 @@ export class PoolAdmin {
       ?? orderCandidates(data.accounts, candidates, family, fromId, now, this.deps.authStrikes, effPolicy)[0]!
     if (!data.activeAccountIds) data.activeAccountIds = {}
     data.activeAccountIds[family] = next.id
-    const peer = this.canSyncSharedPeer(data, next, family)
-    const peerCur = peer ? data.activeAccountIds[peer] : undefined
-    const peerAcc = peerCur ? this.account(peerCur) : undefined
-    const canSyncPeer = peerCur === fromId || peerCur === undefined || !peerAcc || argonSharesGoogleGroup(peerAcc) || peer === 'argon'
-    if (peer && canSyncPeer && isAccountEligible(next, peer, now, this.deps.pool)) data.activeAccountIds[peer] = next.id
-    if (family === 'google' || (peer === 'google' && data.activeAccountIds.google === next.id) || !data.lastActiveAccountId) data.lastActiveAccountId = next.id
+    if (family === 'google' || !data.lastActiveAccountId) data.lastActiveAccountId = next.id
     this.deps.persist()
     return next.id
   }
@@ -581,9 +545,9 @@ export class PoolAdmin {
         return pinned.id
       }
     }
-    if (pinnedId === undefined && data.lastActiveAccountId && (family === 'google' || family === 'argon')) {
+    if (pinnedId === undefined && data.lastActiveAccountId && family === 'google') {
       const active = data.accounts.find((a) => a.id === data.lastActiveAccountId)
-      if (active && (family === 'google' || argonSharesGoogleGroup(active)) && isAccountEligible(active, family, now, this.deps.pool, model)) {
+      if (active && isAccountEligible(active, family, now, this.deps.pool, model)) {
         return active.id
       }
     }

@@ -1,7 +1,6 @@
 // Pure 3-tier waterfall routing engine (`L1 pool_free` -> `L2 pool_credits` <->
 // `L3 gemini_api_key`), AI Credits eligibility, and banked-reset hints.
 import {
-  accountHasArgon,
   resolveFamilyPinnedId,
   type AccountPoolData,
   type ManagedAccount,
@@ -76,7 +75,6 @@ export function explainCreditsIneligibility(
   if (!effectiveAccountCreditsAllowed(cfg, acc)) return 'credits-disabled'
   if (typeof acc.aiCreditsBalance === 'number' && acc.aiCreditsBalance <= 0) return 'credits-empty'
   if (acc.creditsCooldown && acc.creditsCooldown.cooldownUntil > now) return 'credits-cooldown'
-  if (family === 'argon' && !accountHasArgon(acc, pool, pool?.catalogForAccount?.(acc.id))) return 'unsupported'
   if (model && pool?.isModelSupported && !pool.isModelSupported(acc, model)) return 'model-unsupported'
   return null
 }

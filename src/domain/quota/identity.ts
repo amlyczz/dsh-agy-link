@@ -96,9 +96,9 @@ export function staggerJitterMs(baseMs = 2000, maxJitterMs = 1500): number {
 
 /**
  * The backend classifies the caller by its `User-Agent` and only returns the
- * separate `Gemini 4 Argon` quota group for the CLI product (`antigravity/cli/`)
+ * CLI product identity (`antigravity/cli/`).
  * at or above this version. Older/other product strings get the legacy two
- * groups, which is why Pro-plan users saw no Argon quota at all.
+ * groups.
  */
 export const AGY_UA_MIN_VERSION = '1.3.0'
 /** Used when the installed agy version is unknown or older than AGY_UA_MIN_VERSION. */

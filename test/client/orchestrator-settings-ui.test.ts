@@ -24,7 +24,6 @@ test('issue #204: the Planner/Executor dropdown reflects agy 1.6.1 roles and fut
   const catalog = [
     { id: 'gemini-4-neon', name: 'Gemini Neon', efforts: ['low', 'medium', 'high', 'xhigh'] },
     { id: 'gemini-4-carbon', name: 'Gemini Carbon', efforts: ['low', 'medium', 'high'] },
-    { id: 'gemini-4-argon', name: 'Gemini Argon', efforts: ['low', 'medium', 'high'] },
     { id: 'gemini-helium', name: 'Gemini Helium', efforts: ['low', 'medium', 'high', 'xhigh'] },
     { id: 'gemini-4-hydrogen', name: 'Gemini Hydrogen', efforts: ['low', 'medium', 'high', 'xhigh'] },
     { id: 'claude-opus-5-5', name: 'Claude Opus 5.5', efforts: ['low', 'medium', 'high'] },
@@ -34,7 +33,7 @@ test('issue #204: the Planner/Executor dropdown reflects agy 1.6.1 roles and fut
   ]
   assert.deepEqual(
     orchestratorRoleModelsFor('planner', catalog).map((m) => m.id),
-    ['gemini-4-neon', 'gemini-4-carbon', 'gemini-4-argon', 'claude-opus-5-5'],
+    ['gemini-4-neon', 'gemini-4-carbon', 'claude-opus-5-5'],
   )
   assert.deepEqual(
     orchestratorRoleModelsFor('executor', catalog).map((m) => m.id),
@@ -56,7 +55,7 @@ test('issue #204: the Planner/Executor dropdown reflects agy 1.6.1 roles and fut
   assert.equal(isOrchestratorRoleModel('planner', 'claude-sonnet-4-6'), false)
   assert.equal(isOrchestratorRoleModel('executor', 'gemini-3.1-flash-image'), false)
   // The Btw dropdown is NOT role-scoped and keeps every worker model.
-  assert.equal(orchestratorRoleModels(catalog).includes(catalog[7]!), true)
+  assert.equal(orchestratorRoleModels(catalog).includes(catalog[6]!), true)
 })
 
 test('resolveDefaultOrchestratorRoleModel and resolveDefaultOrchestratorEffort mirror agy 1.6.1 defaults', () => {

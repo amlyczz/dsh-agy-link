@@ -54,15 +54,15 @@ test('/session-view answers for the family of the model this session selected', 
     enabled: true,
     createdAt: 1,
     cooldowns: {},
-    quotas: { argon: { weeklyFraction: 0.58, weeklyResetTime: new Date(Date.now() + 86_400_000).toISOString(), updatedAt: Date.now() } },
+    quotas: { anthropic: { weeklyFraction: 0.58, weeklyResetTime: new Date(Date.now() + 86_400_000).toISOString(), updatedAt: Date.now() } },
   }
   const poolData = {
     version: 1,
     mode: 'sequential',
     defaultCooldownMs: 900_000,
     maxCooldownMs: 3_600_000,
-    activeAccountIds: { argon: 'acc_ele' },
-    resolvedActiveAccountIds: { argon: 'acc_ele' },
+    activeAccountIds: { anthropic: 'acc_ele' },
+    resolvedActiveAccountIds: { anthropic: 'acc_ele' },
     accounts: [ele],
   }
   const pool = {
@@ -72,7 +72,7 @@ test('/session-view answers for the family of the model this session selected', 
   }
   // The session's own selection outranks the configured default model.
   const sessionsSvc = () => ({
-    get: () => ({ log: [{ type: 'model/selection', data: { provider: 'antigravity', model: 'gemini-4-argon-high' } }] }),
+    get: () => ({ log: [{ type: 'model/selection', data: { provider: 'antigravity', model: 'claude-sonnet-5-5' } }] }),
   })
   const setup = () => {
     const webServer = fakeWebServer()
@@ -83,12 +83,12 @@ test('/session-view answers for the family of the model this session selected', 
   const captured = await setup().call('/plugins/agy-link/session-view', fakeReq('GET', '/?session=session-1'))
   assert.equal(captured.status(), 200)
   const body = captured.json() as Record<string, unknown>
-  assert.equal(body.family, 'argon')
+  assert.equal(body.family, 'anthropic')
   assert.equal(body.accountId, 'acc_ele')
   assert.equal(body.alias, 'ele')
   assert.equal(body.percent, 58)
   assert.equal(body.window, 'weekly')
-  assert.equal(body.model, 'gemini-4-argon-high')
+  assert.equal(body.model, 'claude-sonnet-5-5')
 
   // No session id: the configured default decides, and no account is invented
   // for a family that has no pointer.

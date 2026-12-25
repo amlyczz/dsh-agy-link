@@ -98,18 +98,13 @@ test('usageGroupsToFamilies correctly routes Argon before Gemini', () => {
   ]
 
   const families = usageGroupsToFamilies(groups)
-  assert.ok(families.argon)
-  assert.equal(families.argon.weeklyFraction, 0.944)
-  assert.equal(families.argon.remainingFraction, 0.8)
-
   assert.ok(families.google)
   assert.equal(families.google.remainingFraction, 0.75)
 
-  // 3P maps to both anthropic and openai
+  // 3P maps strictly to anthropic (GPT-OSS is retired)
   assert.ok(families.anthropic)
   assert.equal(families.anthropic.remainingFraction, 0.4)
-  assert.ok(families.openai)
-  assert.equal(families.openai.remainingFraction, 0.4)
+  assert.equal('openai' in families, false)
 })
 
 test('mergeUsageFamilies overlays CLI quota on base without losing model breakdown', () => {
@@ -129,9 +124,6 @@ test('mergeUsageFamilies overlays CLI quota on base without losing model breakdo
       resetTime: 'new_reset',
       weeklyFraction: 0.99,
     },
-    argon: {
-      weeklyFraction: 1.0,
-    },
   }
 
   const merged = mergeUsageFamilies(base, cli)
@@ -139,7 +131,6 @@ test('mergeUsageFamilies overlays CLI quota on base without losing model breakdo
   assert.equal(merged.google?.resetTime, 'new_reset')
   assert.equal(merged.google?.weeklyFraction, 0.99)
   assert.equal(merged.google?.models?.length, 1, 'models list preserved')
-  assert.equal(merged.argon?.weeklyFraction, 1.0)
 })
 
 test('readAgyUsage never throws and returns null when binary is missing or fails', async () => {
@@ -151,13 +142,10 @@ test('readAgyUsage never throws and returns null when binary is missing or fails
   assert.equal(result, null)
 })
 
-// issue #169: the CLI /usage path must use the SAME Argon rule as the REST
-// summary path fixed in #130/#131 — a shared "Gemini Models" group whose
-// DESCRIPTION merely enumerates "Gemini 4 Argon" is not a dedicated pool.
-test('issue #169: a shared Gemini group is not argon just because its description lists Argon', () => {
+test('a shared Gemini group lands in the google family even if a legacy description names Argon', () => {
   const shared: AgyUsageGroup[] = [{
     name: 'Gemini Models',
-    description: 'Models within this group: Gemini 4 Neon, Gemini 4 Carbon, Gemini 4 Argon, Gemini 4 Hydrogen, Orchestrator (Neon), Orchestrator (Argon), Gemini 3.8 Flash',
+    description: 'Models within this group: Gemini 4 Neon, Gemini 4 Carbon, Gemini 4 Argon, Gemini 4 Hydrogen',
     buckets: [
       { id: 'gemini-weekly', window: 'weekly', remainingFraction: 0.9963 },
       { id: 'gemini-5h', window: '5h', remainingFraction: 0.9853 },
@@ -165,21 +153,6 @@ test('issue #169: a shared Gemini group is not argon just because its descriptio
   } as never]
   const families = usageGroupsToFamilies(shared as never)
   assert.ok(families.google, 'the shared group must land in the google family')
-  assert.equal(families.argon, undefined, 'it must NOT be written into the argon family')
-})
-
-test('issue #169: a real dedicated Argon group is still recognised', () => {
-  const dedicated: AgyUsageGroup[] = [{
-    name: 'Gemini 4 Argon',
-    description: 'Models within this group: Gemini 4 Argon',
-    buckets: [{ id: 'argon-weekly', window: 'weekly', remainingFraction: 0.5 }],
-  } as never]
-  assert.ok(usageGroupsToFamilies(dedicated as never).argon, 'by group name')
-  const byBucket: AgyUsageGroup[] = [{
-    name: 'Some pool',
-    buckets: [{ id: 'argon-5h', window: '5h', remainingFraction: 0.5 }],
-  } as never]
-  assert.ok(usageGroupsToFamilies(byBucket as never).argon, 'by bucket id')
 })
 
 test('a Claude-only 3P group does not synthesize a phantom openai bucket after GPT-OSS retirement', () => {
@@ -194,5 +167,5 @@ test('a Claude-only 3P group does not synthesize a phantom openai bucket after G
   const families = usageGroupsToFamilies(claudeOnly)
   assert.ok(families.anthropic, 'Claude group must populate anthropic')
   assert.equal(families.anthropic?.weeklyFraction, 0.99)
-  assert.equal(families.openai, undefined, 'Claude-only member list must not synthesize openai')
+  assert.equal('openai' in families, false, 'retired openai family must never be synthesized')
 })

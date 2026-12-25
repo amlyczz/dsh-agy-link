@@ -67,13 +67,15 @@ test('claimBankedQuotaReset hits only claimBankedQuotaReset with unique requestI
   }
 
   const r1 = await claimBankedQuotaReset(deps, 'tok-1', 'reset-pass-1', undefined, fakeFetch)
-  const r2 = await claimBankedQuotaReset(deps, 'tok-1', 'reset-pass-1', undefined, fakeFetch)
+  const r2 = await claimBankedQuotaReset({ ...deps, project: 'proj-123' }, 'tok-1', 'reset-pass-1', undefined, fakeFetch)
   assert.equal(r1.ok, true)
   assert.equal(r1.summary?.groups?.length, 1)
   assert.equal(requests.length, 2)
   assert.ok(requests.every((r) => r.url.endsWith('/v1internal:claimBankedQuotaReset')))
   assert.equal(requests[0]?.url.includes('loadCodeAssist'), false)
   assert.equal(requests[0]?.body.resetId, 'reset-pass-1')
+  assert.equal(requests[0]?.body.project, undefined)
+  assert.equal(requests[1]?.body.project, 'proj-123')
   assert.notEqual(requests[0]?.body.requestId, requests[1]?.body.requestId)
 
   // 4xx short-circuits without hitting secondary endpoints

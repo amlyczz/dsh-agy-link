@@ -134,7 +134,7 @@ export const HELP = [
   '- `/agy goal [status|set <obj>|edit <obj>|pause|resume|complete|clear]` — inspect or control the current DSH goal',
   '- `/agy session [info|clear]` — view or drop the current session agy binding',
   '- `/agy add-account [alias]` — create an isolated account slot (then run `/agy auth <id>`)',
-  '- `/agy use <id|alias> [family]` / `/agy set-active` — switch active account (`gemini|argon|claude|gpt`)',
+  '- `/agy use <id|alias> [family]` / `/agy set-active` — switch active account (`gemini|claude`)',
   '- `/agy enable-account <id|alias>` — enable an account slot',
   '- `/agy disable-account <id|alias>` — disable an account slot (skips in rotation)',
   '- `/agy refresh-quota` — query Google backend for fresh quota %',

@@ -11,7 +11,7 @@ import type {
 } from '../../common/gemini-app-types.ts';
 import { getJson, postJson, WRITE_TIMEOUT_MS } from '../api.ts';
 import type { Translator } from '../hooks/useTranslation.ts';
-import { uiIcon } from '../icons.ts';
+import { activeCardAccentStyle, familyAccentColor, familyBadgeTone, uiIcon } from '../icons.ts';
 import { h, useEffect, useRef, useState } from '../react.ts';
 import { S } from '../styles.ts';
 import { Button } from '../ui/Button.ts';
@@ -408,7 +408,7 @@ function renderGeminiAppMeta(
 		}, uiIcon('globe', 10, 'var(--agy-badge-proxy-text)'), t('status.proxy')) : null,
 		acc.workerEndpoint ? h('span', { style: S.badgeTag, title: acc.workerEndpoint }, acc.workerEndpoint) : null,
 		h('span', { style: { fontSize: '10.5px', fontWeight: 600, color: meta.color }, title: acc.cooldownReason }, meta.label),
-		(isActiveCard && !hasGeminiAppUsageLimits(capabilities)) ? h('span', { style: S.badgeReady }, t('status.inUse')) : null,
+		(isActiveCard && !hasGeminiAppUsageLimits(capabilities)) ? h('span', { style: (() => { const tone = familyBadgeTone(familyAccentColor('google')); return { ...S.badgeReady!, background: tone.background, color: tone.color, border: tone.border }; })() }, t('status.inUse')) : null,
 		!channelEnabled ? h('span', { style: { ...S.badgeTag!, fontSize: '10px', padding: '1px 5px' } }, t('geminiApp.channelDisabled')) : null,
 		(channelEnabled && inactiveInStrategy) ? h('span', { style: { ...S.badgeTag!, fontSize: '10px', padding: '1px 5px' } }, t('credential.inactiveInStrategy')) : null,
 	);
@@ -449,10 +449,7 @@ export function GeminiAppCard(props: GeminiAppCardProps): unknown {
 		cursor: 'default',
 		padding: '10px 14px',
 		marginBottom: '8px',
-		...(isActiveCard ? {
-			border: '1px solid var(--dsw-alias-state-business-primary, #3b82f6)',
-			boxShadow: 'var(--agy-shadow-card-primary)',
-		} : {}),
+		...(isActiveCard ? activeCardAccentStyle([familyAccentColor('google')]) : {}),
 		...((!acc.enabled || !channelEnabled || props.inactiveInStrategy) ? { opacity: 0.72 } : {}),
 	};
 

@@ -65,9 +65,7 @@ export function runBootHygiene(services: HostServices): void {
     // best-effort hygiene
   }
   // Heal a stale plan-tier badge: an account whose quota shows a 5-hour window
-  // is not Free, and one with no Argon evidence at all is not Ultra. Cheap and
-  // pure (no spawn), so it belongs on the load path — the badge must be right on
-  // the very first render, not after a quota refresh.
+  // is not Free. Cheap and pure (no spawn), so it belongs on the load path.
   try {
     let healed = 0
     let invalidatedCats = 0

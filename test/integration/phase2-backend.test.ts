@@ -87,28 +87,28 @@ test('orderByExpiry ignores second-level resetTime jitter in same cohort and pre
   const ordered = orderByExpiry(pool, pool, 'google', undefined, now)
   assert.equal(ordered[0]?.id, 'acc_surplus')
 
-  // Argon keeps its OWN book: an account with no `argon` row has an UNKNOWN
-  // argon reset (NaN), and that Gemini surplus must never stand in for it.
+  // Anthropic keeps its OWN book: an account with no `anthropic` row has an UNKNOWN
+  // anthropic reset (NaN), and that Gemini surplus must never stand in for it.
   assert.equal(
-    Number.isNaN(nextQuotaResetAt(accSurplus, 'argon')),
+    Number.isNaN(nextQuotaResetAt(accSurplus, 'anthropic')),
     true,
-    'no argon row -> unknown argon reset, never the Gemini one',
+    'no anthropic row -> unknown anthropic reset, never the Gemini one',
   )
-  const orderedArgon = orderByExpiry(pool, pool, 'argon', undefined, now)
-  assert.equal(orderedArgon.length, 2, 'unknown-reset accounts stay orderable, just deprioritised')
+  const orderedAnthropic = orderByExpiry(pool, pool, 'anthropic', undefined, now)
+  assert.equal(orderedAnthropic.length, 2, 'unknown-reset accounts stay orderable, just deprioritised')
 
-  // A real argon row must outrank an unknown one.
-  const accWithArgon = makeAcc({
-    id: 'acc_with_argon',
+  // A real anthropic row must outrank an unknown one.
+  const accWithClaude = makeAcc({
+    id: 'acc_with_claude',
     quotas: {
-      argon: { weeklyFraction: 0.9, weeklyResetTime: new Date(now + 3 * 24 * 3_600_000).toISOString() },
+      anthropic: { weeklyFraction: 0.9, weeklyResetTime: new Date(now + 3 * 24 * 3_600_000).toISOString() },
     },
   })
-  const withArgon = [...pool, accWithArgon]
+  const withClaude = [...pool, accWithClaude]
   assert.equal(
-    orderByExpiry(withArgon, withArgon, 'argon', undefined, now)[0]?.id,
-    'acc_with_argon',
-    'a known argon reset beats accounts with no argon row',
+    orderByExpiry(withClaude, withClaude, 'anthropic', undefined, now)[0]?.id,
+    'acc_with_claude',
+    'a known anthropic reset beats accounts with no anthropic row',
   )
 })
 

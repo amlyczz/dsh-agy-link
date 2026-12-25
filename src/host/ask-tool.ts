@@ -1,7 +1,7 @@
 // agy_ask — the AskAntigravity equivalent (spec P1 / M7): a one-shot
 // delegation tool so any DSH model can consult an Antigravity model. Alias
-// resolution mirrors the pi bridge (flash / pro / gemini / sonnet / opus /
-// gpt-oss plus exact slugs, newest version wins, effort nearest-match).
+// resolution mirrors the pi bridge (flash / pro / gemini / sonnet / opus
+// plus exact slugs, newest version wins, effort nearest-match).
 import { defineTool } from '@deepseek-ai/dsh-tools'
 import type { Catalog } from './models.ts'
 import { defaultEffortFor, findEntry } from './models.ts'
@@ -17,8 +17,6 @@ const ALIASES: Readonly<Record<string, string>> = {
   sonnet: 'claude',
   opus: 'claude',
   claude: 'claude',
-  'gpt-oss': 'gpt-oss',
-  oss: 'gpt-oss',
 }
 
 /**

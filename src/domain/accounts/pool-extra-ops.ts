@@ -1,10 +1,7 @@
 // Pure account-pool state mutations & read-only resolution helpers extracted
 // from PoolAdmin to keep admin.ts well below the 600-line module budget.
 import {
-  argonSharesGoogleGroup,
-  isArgonModel,
   modelFamilyOf,
-  sharedArgonPeerFamily,
   type AccountPoolData,
   type BankedQuotaReset,
   type ManagedAccount,
@@ -38,9 +35,9 @@ export function peekActiveAccountIdInData(
       return pinned.id
     }
   }
-  if (pinnedId === undefined && data.lastActiveAccountId && (family === 'google' || family === 'argon')) {
+  if (pinnedId === undefined && data.lastActiveAccountId && family === 'google') {
     const active = data.accounts.find((a) => a.id === data.lastActiveAccountId)
-    if (active && (family === 'google' || argonSharesGoogleGroup(active)) && isAccountEligible(active, family, now, pool, model)) {
+    if (active && isAccountEligible(active, family, now, pool, model)) {
       return active.id
     }
   }
@@ -54,8 +51,7 @@ export function peekActiveAccountIdInData(
  * Pin the active account in `data`.
  * When `family === 'google'` (account-level switch), pins every eligible quota
  * family on `id` simultaneously while skipping cooling/unsupported ones;
- * explicit non-`google` family pins remain family-scoped (plus shared-group
- * `google <-> argon` linkage).
+ * explicit non-`google` family pins remain family-scoped.
  */
 export function setActiveAccountInData(
   data: AccountPoolData,
@@ -79,21 +75,8 @@ export function setActiveAccountInData(
       }
     }
     data.lastActiveAccountId = id
-  } else {
-    const peer = sharedArgonPeerFamily(acc, family)
-    const curPeer = peer === 'argon' && data.activeAccountIds.argon
-      ? data.accounts.find((a) => a.id === data.activeAccountIds?.argon)
-      : undefined
-    const syncPeer = peer && !(curPeer && curPeer.quotas?.argon !== undefined && !argonSharesGoogleGroup(curPeer))
-      ? peer
-      : undefined
-    if (syncPeer && isAccountEligible(acc, syncPeer, now, pool)) {
-      data.activeAccountIds[syncPeer] = id
-      data.manualPinAtByFamily[syncPeer] = now
-    }
-    if (syncPeer === 'google' || !data.lastActiveAccountId) {
-      data.lastActiveAccountId = id
-    }
+  } else if (!data.lastActiveAccountId) {
+    data.lastActiveAccountId = id
   }
   if (acc.useG1Credits !== false) data.activeCreditsAccountId = id
   return true
@@ -179,11 +162,8 @@ export function clearAccountCooldownOne(
   now = Date.now(),
 ): void {
   acc.cooldowns ??= {}
-  const sharedArgon = argonSharesGoogleGroup(acc)
   if (targetFamily) {
     delete acc.cooldowns[targetFamily]
-    if (targetFamily === 'google' && (sharedArgon || !acc.quotas?.argon)) delete acc.cooldowns.argon
-    if (targetFamily === 'argon' && includeQuotaBench && sharedArgon) delete acc.cooldowns.google
   } else {
     acc.cooldowns = {}
   }
@@ -196,12 +176,7 @@ export function clearAccountCooldownOne(
       acc.modelCooldowns = {}
     } else {
       for (const slug of Object.keys(acc.modelCooldowns)) {
-        const mFam = modelFamilyOf(slug)
-        const matchesPeer = sharedArgon && (
-          (targetFamily === 'google' && mFam === 'argon') ||
-          (targetFamily === 'argon' && mFam === 'google')
-        )
-        if (mFam === targetFamily || matchesPeer) {
+        if (modelFamilyOf(slug) === targetFamily) {
           delete acc.modelCooldowns[slug]
         }
       }
@@ -209,12 +184,12 @@ export function clearAccountCooldownOne(
   }
   if (!includeQuotaBench) return
   const families: ModelFamily[] = targetFamily
-    ? ((targetFamily === 'google' && (sharedArgon || !acc.quotas?.argon)) || (targetFamily === 'argon' && sharedArgon) ? ['google', 'argon'] : [targetFamily])
-    : [...new Set([...(Object.keys(acc.quotas ?? {}) as ModelFamily[]), ...(sharedArgon ? (['argon'] as ModelFamily[]) : [])])]
+    ? [targetFamily]
+    : (Object.keys(acc.quotas ?? {}) as ModelFamily[])
   if (families.length === 0) return
   acc.quotaGateClearedAt ??= {}
   for (const fam of families) {
-    const updatedAt = acc.quotas?.[fam]?.updatedAt ?? (fam === 'argon' ? acc.quotas?.google?.updatedAt : undefined)
+    const updatedAt = acc.quotas?.[fam]?.updatedAt
     acc.quotaGateClearedAt[fam] = Math.max(now, updatedAt ?? 0)
   }
 }
@@ -351,55 +326,4 @@ export function setAccountBankedResetsInData(data: AccountPoolData, id: string, 
   if (next === undefined) delete acc.bankedResets
   else acc.bankedResets = next
   return true
-}
-
-/** Purge stale Argon quota/group/cooldown/pointer residue from Free/Plus accounts (e.g. post-downgrade). */
-export function pruneStarterArgonResidue(acc: ManagedAccount, data?: AccountPoolData): boolean {
-  if (acc.planTier !== 'free' && acc.planTier !== 'plus') return false
-  let changed = false
-  if (acc.quotas?.argon !== undefined) {
-    delete acc.quotas.argon
-    changed = true
-  }
-  if (acc.dedicatedGroups?.includes('argon')) {
-    acc.dedicatedGroups = acc.dedicatedGroups.filter((f) => f !== 'argon')
-    changed = true
-  }
-  if (acc.cooldowns?.argon !== undefined) {
-    delete acc.cooldowns.argon
-    changed = true
-  }
-  if (acc.modelCooldowns) {
-    for (const slug of Object.keys(acc.modelCooldowns)) {
-      if (isArgonModel(slug)) {
-        delete acc.modelCooldowns[slug]
-        changed = true
-      }
-    }
-  }
-  if (data?.activeAccountIds?.argon === acc.id) {
-    delete data.activeAccountIds.argon
-    changed = true
-  }
-  return changed
-}
-
-/** Purge stale Argon residue across starter accounts and clear orphaned `activeAccountIds.argon`. */
-export function prunePoolStarterResidue(
-  data: AccountPoolData,
-  hasArgon: (acc: ManagedAccount) => boolean,
-): boolean {
-  let changed = false
-  for (const acc of data.accounts) {
-    if (pruneStarterArgonResidue(acc, data)) changed = true
-  }
-  const argonId = data.activeAccountIds?.argon
-  if (argonId) {
-    const argonAcc = data.accounts.find((a) => a.id === argonId)
-    if (!argonAcc || !hasArgon(argonAcc)) {
-      delete data.activeAccountIds!.argon
-      changed = true
-    }
-  }
-  return changed
 }

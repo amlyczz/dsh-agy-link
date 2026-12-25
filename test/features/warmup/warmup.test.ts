@@ -137,10 +137,8 @@ test('autoWarmup is opt-in: the default config never probes on upgrade', () => {
 test('pickWarmupModelForFamily selects appropriate CLI models honoring monitored preferences', () => {
   assert.equal(pickWarmupModelForFamily('google'), 'gemini-helium')
   assert.equal(pickWarmupModelForFamily('google', ['gemini-3.7-flash']), 'gemini-3.7-flash')
-  assert.equal(pickWarmupModelForFamily('argon'), 'gemini-4-argon')
   assert.equal(pickWarmupModelForFamily('anthropic'), 'claude-sonnet-5-5')
   assert.equal(pickWarmupModelForFamily('anthropic', ['claude-opus-4-6-thinking']), 'claude-opus-4-6-thinking')
-  assert.equal(pickWarmupModelForFamily('openai'), 'gpt-oss-120b-medium')
   // A warmup list persisted before 2026-11-30 still names the retired Flash (and
   // its quota bucket): both probes must go to the model that replaced it.
   assert.equal(pickWarmupModelForFamily('google', ['gemini-3.8-flash']), 'gemini-4-hydrogen')
@@ -423,17 +421,10 @@ test('pickWarmupModelForFamily dynamically resolves per-account available Claude
           { modelId: 'claude-sonnet-5-5-medium', displayName: 'Claude Sonnet 5.5 (Medium)' },
         ],
       },
-      argon: {
-        models: [
-          { modelId: 'gemini-4-argon-medium', displayName: 'Gemini 4 Argon (Medium)' },
-          { modelId: 'gemini-4-argon-low', displayName: 'Gemini 4 Argon (Low)' },
-        ],
-      },
     },
   } as unknown as ManagedAccount
 
   assert.equal(pickWarmupModelForFamily('anthropic', [], accWithClaude55), 'claude-sonnet-5-5')
-  assert.equal(pickWarmupModelForFamily('argon', [], accWithClaude55), 'gemini-4-argon')
 
   const accWithClaude46 = {
     id: 'acc-3',
@@ -457,7 +448,7 @@ test('WarmupService.status() tracks live progress + lastRun, retries backoff wit
     const dueReset = new Date(now + 7 * 86400 * 1000).toISOString()
     const midCycleReset = new Date(now + 3 * 86400 * 1000).toISOString()
 
-    // Account 1: google is in 429 cooldown, argon is due; recent argon failure exists in history.
+    // Account 1: google is in 429 cooldown, anthropic is due; recent anthropic failure exists in history.
     const partialCoolingAcc: ManagedAccount = {
       id: 'acc-partial',
       alias: 'Partial',
@@ -469,7 +460,7 @@ test('WarmupService.status() tracks live progress + lastRun, retries backoff wit
       },
       quotas: {
         google: { remainingFraction: 1, weeklyFraction: 1, weeklyResetTime: dueReset, updatedAt: now },
-        argon: { weeklyFraction: 1, weeklyResetTime: dueReset, updatedAt: now },
+        anthropic: { weeklyFraction: 1, weeklyResetTime: dueReset, updatedAt: now },
       },
     }
     // Account 2: mid-cycle everywhere -> completely skipped (must add 0 inter-account sleep).
@@ -500,7 +491,7 @@ test('WarmupService.status() tracks live progress + lastRun, retries backoff wit
       {} as unknown as QuotaService,
       () => '',
       () => null,
-      () => ({ autoWarmup: true, warmupModels: ['gemini-4-hydrogen', 'gemini-4-argon'] } as unknown as PluginConfig),
+      () => ({ autoWarmup: true, warmupModels: ['gemini-4-hydrogen', 'claude-sonnet-5-5'] } as unknown as PluginConfig),
       () => undefined,
       history,
       {
@@ -538,10 +529,10 @@ test('WarmupService.status() tracks live progress + lastRun, retries backoff wit
 
     // Must not sleep warmupDelayMs (~15s+) after skippedAcc.
     assert.ok(elapsedMs < 3000, `skipped account must not trigger inter-account sleep (elapsed=${elapsedMs}ms)`)
-    // Only healthy due argon was probed; cooling google & mid-cycle skippedAcc were skipped.
-    assert.deepEqual(probed, ['gemini-4-argon'])
+    // Only healthy due anthropic was probed; cooling google & mid-cycle skippedAcc were skipped.
+    assert.deepEqual(probed, ['claude-sonnet-5-5'])
     assert.equal(results.some((r) => r.accountId === skippedAcc.id && r.skipped === true), true)
-    assert.equal(results.some((r) => r.accountId === partialCoolingAcc.id && r.model === 'gemini-4-argon' && r.success === true), true)
+    assert.equal(results.some((r) => r.accountId === partialCoolingAcc.id && r.model === 'claude-sonnet-5-5' && r.success === true), true)
 
     const finalStatus = service.status()
     assert.equal(service.isRunning(), false)

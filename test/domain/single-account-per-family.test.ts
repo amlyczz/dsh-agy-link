@@ -156,39 +156,7 @@ test('REGRESSION: rotated-away account whose 5h quota recovers must never be res
   }
 })
 
-test('shared google <-> argon group converges onto active google account even when quotas.argon mirrors the weekly row', async () => {
-  const dir = mkdtempSync(join(tmpdir(), 'agy-shared-converge-'))
-  try {
-    const pool = new AccountPoolManager(dir)
-    pool.setAccountEnabled('acc_primary', false)
-    const god = pool.createAccountSlot('god')
-    const other = pool.createAccountSlot('other')
-    const now = Date.now()
-    const reset5h = new Date(now + 4 * 3600_000).toISOString()
-    // other expires earlier -> orderByExpiry would pick other if argon didn't honor google's active shared-group pointer
-    pool.updateAccountQuotas(god.id, {
-      google: { remainingFraction: 0.9, weeklyFraction: 0.8, resetTime: reset5h, weeklyResetTime: new Date(now + 6 * 86400_000).toISOString(), description: SHARED_GEMINI_DESC, updatedAt: now },
-      argon: { weeklyFraction: 0.8, weeklyResetTime: new Date(now + 6 * 86400_000).toISOString(), description: SHARED_GEMINI_DESC, updatedAt: now },
-    })
-    pool.updateAccountQuotas(other.id, {
-      google: { remainingFraction: 0.9, weeklyFraction: 0.8, resetTime: reset5h, weeklyResetTime: new Date(now + 1 * 86400_000).toISOString(), description: SHARED_GEMINI_DESC, updatedAt: now },
-      argon: { weeklyFraction: 0.8, weeklyResetTime: new Date(now + 1 * 86400_000).toISOString(), description: SHARED_GEMINI_DESC, updatedAt: now },
-    })
-
-    pool.markAccountActive(god.id, 'google')
-    // Clear argon pointer to simulate only google being set
-    delete (pool.getPoolData() as { activeAccountIds?: Record<string, string> }).activeAccountIds?.argon
-
-    const picked = pool.selectAccount('argon', 'gemini-pro-orchestrator-argon')
-    assert.equal(picked?.id, god.id)
-    assert.equal(pool.getPoolData().activeAccountIds?.argon, god.id)
-    assert.equal(pool.getPoolData().activeAccountIds?.google, god.id)
-  } finally {
-    rmSync(dir, { recursive: true, force: true })
-  }
-})
-
-test('different model families (google vs anthropic vs dedicated argon) stay independent while image quotaModel rotates without moving google pointer', async () => {
+test('different model families (google vs anthropic) stay independent while image quotaModel rotates without moving google pointer', async () => {
   const dir = mkdtempSync(join(tmpdir(), 'agy-fam-and-img-'))
   try {
     const pool = new AccountPoolManager(dir)
@@ -202,21 +170,17 @@ test('different model families (google vs anthropic vs dedicated argon) stay ind
       pool.updateAccountQuotas(id, {
         google: { remainingFraction: 0.9, weeklyFraction: 0.9, resetTime: reset5h, weeklyResetTime: reset7d, updatedAt: now },
         anthropic: { weeklyFraction: 0.9, weeklyResetTime: reset7d, updatedAt: now },
-        argon: { weeklyFraction: 0.9, weeklyResetTime: reset7d, updatedAt: now },
       })
     }
     pool.setActiveAccount(acc1.id, 'google')
     pool.setActiveAccount(acc2.id, 'anthropic')
-    pool.setActiveAccount(acc2.id, 'argon')
 
     const store = new SessionStore(join(dir, 'sessions.json'))
     const cfg = { ...defaultConfig(), parallelSameAccount: false }
     const gRes = await selectSessionAccount({ deps: { pool, store }, cfg, model: 'gemini-4-neon', isAux: false, sessionKey: 's1' })
     const cRes = await selectSessionAccount({ deps: { pool, store }, cfg, model: 'claude-opus-5-5', isAux: false, sessionKey: 's2' })
-    const aRes = await selectSessionAccount({ deps: { pool, store }, cfg, model: 'gemini-4-argon', isAux: false, sessionKey: 's3' })
     assert.equal(gRes.account?.id, acc1.id)
     assert.equal(cRes.account?.id, acc2.id)
-    assert.equal(aRes.account?.id, acc2.id)
 
     // Image local rotation avoids acc1 without moving activeAccountIds.google
     pool.recordModelFailure(acc1.id, 'gemini-3.1-flash-image', 'image 429', reset5h)

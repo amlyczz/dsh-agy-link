@@ -49,7 +49,7 @@ test('per-family cooling isolates card dot color, renders unified cooldown actio
         weeklyResetTime: new Date(now + 6 * 86_400_000).toISOString(),
         updatedAt: now,
       },
-      argon: {
+      anthropic: {
         weeklyFraction: 1,
         weeklyResetTime: new Date(now + 7 * 86_400_000).toISOString(),
         updatedAt: now,
@@ -71,19 +71,19 @@ test('per-family cooling isolates card dot color, renders unified cooldown actio
     setAliasInputs: () => {},
     editingAliasId: null,
     setEditingAliasId: () => {},
-    expandedModels: {},
+    expandedModels: { [benchedAcc.id]: true },
     toggleExpand: () => {},
     optimisticActiveByFamily: {},
     warmupState: null,
     handlers: noopHandlers,
   })
 
-  // Google is cooling, but Argon is 100% healthy -> card remains available (green), not amber.
-  assert.ok(tree.includes('#10b981'), 'account with healthy Argon stays green even when Gemini is cooling')
+  // Google is cooling, but Claude is 100% healthy -> card remains available (green), not amber.
+  assert.ok(tree.includes('#10b981'), 'account with healthy Claude stays green even when Gemini is cooling')
   assert.equal(tree.includes('#f59e0b') && !tree.includes('rgba(245, 158, 11'), false)
   assert.ok(tree.includes('status.cooldown'), 'cooling family renders unified cooldown badge')
   assert.ok(tree.includes('account.clearCooldown'), 'cooling family exposes clear-cooldown action')
-  assert.ok(tree.includes('account.setActive'), 'healthy Argon family still exposes per-family setActive')
+  assert.ok(tree.includes('account.setActive'), 'healthy Claude family still exposes per-family setActive')
   assert.equal(tree.includes('status.quotaLimited'), false, 'redundant account-level quotaLimited badge removed')
   assert.equal(tree.includes('account.cooldown'), false, 'redundant account-level cooldown banner removed')
   assert.equal(tree.includes('"AGY"'), false, 'redundant static [AGY] badge removed')
@@ -464,7 +464,6 @@ test('downgraded Free account with stale Pro catalog never renders phantom Argon
     accountModels: {
       [downgradedJack.id]: [
         { id: 'gemini-4-hydrogen', name: 'Gemini 4 Hydrogen' },
-        { id: 'gemini-pro-orchestrator-argon', name: 'Orchestrator (Argon)' },
       ] as never,
     },
     loadingAction: null,

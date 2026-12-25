@@ -1,6 +1,6 @@
 import { test } from 'node:test'
 import assert from 'node:assert/strict'
-import { accountHasArgon, buildFallbackCatalog, defaultEffortFor, findEntry, foldEfforts, isArgonModel, ModelCatalog, parseModelsOutput, resolveModelSlug } from '../../src/host/models.ts'
+import { buildFallbackCatalog, defaultEffortFor, findEntry, foldEfforts, ModelCatalog, parseModelsOutput, resolveModelSlug } from '../../src/host/models.ts'
 import { DEFAULT_FALLBACK_MODELS, defaultConfig, type PluginConfig } from '../../src/common/types.ts'
 import { listAvailableModels, resolveModelInfo, type ModelResolutionDeps } from '../../src/provider/model-resolution.ts'
 
@@ -70,7 +70,6 @@ const AGY_LINEUP_MODELS = [
   ...['High', 'XHigh', 'Medium', 'Low'].map((e) => `gemini-4-hydrogen-${e.toLowerCase()}\tGemini 4 Hydrogen (${e})`),
   'gemini-pro-orchestrator-neon\tOrchestrator (Neon)',
   'gemini-pro-orchestrator\tOrchestrator (Carbon)',
-  'gemini-pro-orchestrator-argon\tOrchestrator (Argon)',
   'claude-opus-5-5-low\tClaude Opus 5.5 (Low)',
   'claude-opus-5-5-medium\tClaude Opus 5.5 (Medium)',
   'claude-opus-5-5-high\tClaude Opus 5.5 (High)',
@@ -90,7 +89,6 @@ test('REGRESSION: the DSH catalog is the agy lineup folded — no effort leaks i
       ['gemini-4-hydrogen', ['low', 'medium', 'high', 'xhigh']],
       ['gemini-pro-orchestrator-neon', null],
       ['gemini-pro-orchestrator', null],
-      ['gemini-pro-orchestrator-argon', null],
       ['claude-opus-5-5', ['low', 'medium', 'high']],
       ['claude-sonnet-5-5', ['low', 'medium', 'high']],
     ],
@@ -129,12 +127,12 @@ test('fallback catalog mirrors the agy lineup exactly — nothing retired linger
     'gemini-4-hydrogen',
     'gemini-pro-orchestrator-neon',
     'gemini-pro-orchestrator',
-    'gemini-pro-orchestrator-argon',
     'claude-opus-5-5',
     'claude-sonnet-5-5',
   ])
   // Retired upstream: offering them here is exactly how DSH ends
   // up listing models agy's own picker does not have.
+  assert.equal(ids.includes('gemini-pro-orchestrator-argon'), false, 'Orchestrator (Argon) is retired')
   assert.equal(ids.includes('claude-opus-4-6-thinking'), false, 'Claude 4.6 line is retired')
   assert.equal(ids.includes('claude-sonnet-4-6'), false, 'Claude 4.6 line is retired')
   assert.equal(ids.includes('gpt-oss-120b-medium'), false, 'GPT-OSS retired in 1.5.18')
@@ -282,10 +280,6 @@ test('findEntry resolves aliases via resolveModelSlug', () => {
   // Bare aliases point at the current generation (agy 1.5.7 serves 5.5 only).
   assert.equal(findEntry(cat, 'claude-opus')?.id, 'claude-opus-5-5')
   assert.equal(findEntry(cat, 'claude-sonnet')?.id, 'claude-sonnet-5-5')
-  // The alias rule is independent of what the lineup currently lists: prove it
-  // on a catalog that does carry the (1.5.18-retired) fixed-thinking GPT-OSS id.
-  const withGpt = { source: 'fallback' as const, models: buildFallbackCatalog([{ id: 'gpt-oss-120b-medium', name: 'GPT-OSS 120B (Medium)' }]), discoveredAt: 0 }
-  assert.equal(findEntry(withGpt, 'gpt-oss-120b')?.id, 'gpt-oss-120b-medium')
   // A retired 4.6 id still RESOLVES (legacy sessions), it just is not listed:
   // resolveModelSlug is pure, so the catalog lookup correctly finds nothing.
   assert.equal(resolveModelSlug('claude-opus-4-6'), 'claude-opus-4-6-thinking')
@@ -306,128 +300,6 @@ test('a persisted 3.8 Flash id resolves to Hydrogen once Antigravity retired it'
     discoveredAt: 0,
   }
   assert.equal(findEntry(legacy, 'gemini-3.8-flash')?.id, 'gemini-3.8-flash')
-})
-
-test('isArgonModel identifies Argon variants case-insensitively', () => {
-  assert.equal(isArgonModel('gemini-4-argon'), true)
-  assert.equal(isArgonModel('gemini-4-argon-high'), true)
-  assert.equal(isArgonModel('GEMINI-4-ARGON'), true)
-  assert.equal(isArgonModel('gemini-3.8-flash'), false)
-  assert.equal(isArgonModel('claude-sonnet-4-6'), false)
-})
-
-test('accountHasArgon detects Argon access across quota, pool, and discovered catalog', () => {
-  // 1. Account with live argon quota
-  const accWithArgonQuota = {
-    id: 'acc_pro',
-    alias: 'Pro',
-    dir: '/tmp/pro',
-    enabled: true,
-    createdAt: Date.now(),
-    cooldowns: {},
-    quotas: {
-      argon: { remainingFraction: 1 },
-      google: { remainingFraction: 0.8 },
-    },
-  }
-  assert.equal(accountHasArgon(accWithArgonQuota), true)
-
-  // 2. Account with dedicated group noted in pool (PR #54)
-  const fakePool = {
-    hasDedicatedGroup: (id: string, fam: string) => id === 'acc_pro_pool' && fam === 'argon',
-  }
-  const accWithPoolNote = {
-    id: 'acc_pro_pool',
-    alias: 'Pro Pool',
-    dir: '/tmp/pro2',
-    enabled: true,
-    createdAt: Date.now(),
-    cooldowns: {},
-    quotas: {},
-  }
-  assert.equal(accountHasArgon(accWithPoolNote, fakePool as never), true)
-
-  // 3. Account with per-model quota mentioning argon
-  const accWithModelQuota = {
-    id: 'acc_model',
-    alias: 'Model',
-    dir: '/tmp/model',
-    enabled: true,
-    createdAt: Date.now(),
-    cooldowns: {},
-    quotas: {
-      google: {
-        remainingFraction: 1,
-        models: [{ modelId: 'gemini-4-argon-high', remainingFraction: 1 }],
-      },
-    },
-  }
-  assert.equal(accountHasArgon(accWithModelQuota), true)
-
-  // 4. Free account: Google quota present, but NO Argon bucket
-  const freeAcc = {
-    id: 'acc_free',
-    alias: 'Free',
-    dir: '/tmp/free',
-    enabled: true,
-    createdAt: Date.now(),
-    cooldowns: {},
-    quotas: {
-      // Free tier reports an explicit per-model breakdown; that omission of
-      // Argon is what makes "no Argon" authoritative.
-      google: { remainingFraction: 1, models: [{ modelId: 'gemini-3.8-flash', remainingFraction: 1 }] },
-    },
-  }
-  assert.equal(accountHasArgon(freeAcc), false)
-
-  // 4b. REGRESSION: Free account with Google quota but NO Argon bucket
-  // must return false EVEN IF passed a discovered catalog that contains Argon!
-  const discoveredCatalogWithArgon = {
-    source: 'discovered' as const,
-    models: [
-      { id: 'gemini-3.8-flash', name: 'Gemini 3.8 Flash', efforts: null },
-      { id: 'gemini-4-argon', name: 'Gemini 4 Argon', efforts: null },
-    ],
-    discoveredAt: Date.now(),
-  }
-  assert.equal(
-    accountHasArgon(freeAcc, null, discoveredCatalogWithArgon),
-    false,
-    'free account must NEVER claim argon even if a discovered catalog contains argon',
-  )
-
-  // 4c. REGRESSION (issue #68): a Google AI Ultra account has a google quota
-  // group but NO per-model breakdown — the backend folds Argon into the shared
-  // Gemini bucket. Missing detail is UNKNOWN, not negative, so the discovered
-  // per-account catalog must decide instead of early-returning false.
-  const ultraAcc = {
-    id: 'acc_ultra',
-    alias: 'Ultra',
-    dir: '/tmp/ultra',
-    enabled: true,
-    createdAt: Date.now(),
-    cooldowns: {},
-    quotas: {
-      google: { remainingFraction: 0.96, weeklyFraction: 0.68, description: 'Models within this group: Gemini Flash, Gemini Pro' },
-    },
-  }
-  assert.equal(
-    accountHasArgon(ultraAcc, null, discoveredCatalogWithArgon),
-    true,
-    'Ultra must see Argon via its discovered catalog even without a per-model breakdown',
-  )
-
-  // 5. Blank/un-polled account: defaults to false
-  const blankAcc = {
-    id: 'acc_blank',
-    alias: 'Blank',
-    dir: '/tmp/blank',
-    enabled: true,
-    createdAt: Date.now(),
-    cooldowns: {},
-    quotas: {},
-  }
-  assert.equal(accountHasArgon(blankAcc), false)
 })
 
 test('ModelCatalog caches per-account catalogs when accountId is provided', async () => {
@@ -852,30 +724,6 @@ test('ModelCatalog.refresh rejects unauthenticated fallback stdout when stderr r
   assert.equal(updates, 0)
 })
 
-test('getModelsForAccount surfaces Argon at t=0ms when switching from Free current catalog to Pro account', async () => {
-  const catalog = new ModelCatalog(
-    async () => ({ stdout: 'gemini-3.8-flash\tGemini 3.8 Flash\nclaude-sonnet-5-5\tClaude Sonnet 5.5', stderr: '' }),
-    DEFAULT_FALLBACK_MODELS,
-    300_000,
-  )
-  // Boot discovered from Free primary account (no Argon in this.current)
-  await catalog.forceRefresh()
-  assert.equal(catalog.get().models.some((m) => isArgonModel(m.id)), false)
 
-  // User switches to Pro secondary account whose quota already proves Argon access,
-  // BEFORE `agy models` finishes for acc_pro:
-  const proAcc = {
-    id: 'acc_pro_unprobed',
-    alias: 'Pro',
-    dir: '/tmp/pro',
-    enabled: true,
-    createdAt: Date.now(),
-    cooldowns: {},
-    quotas: { argon: { weeklyFraction: 0.9 } },
-  } as any
-
-  const modelsAtT0 = catalog.getModelsForAccount(proAcc, null)
-  assert.ok(modelsAtT0.some((m) => isArgonModel(m.id)), 'Argon must appear immediately at t=0ms on switch to Pro account')
-})
 
 

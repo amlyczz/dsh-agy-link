@@ -34,17 +34,7 @@ function groupDesc(g: PlanTierGroupLike): string {
   return (g.description ?? '').toLowerCase()
 }
 
-function isDedicatedArgonGroup(g: PlanTierGroupLike): boolean {
-  if (groupName(g).includes('argon')) return true
-  return (g.buckets ?? []).some((b) => {
-    const id = (b.id ?? b.bucketId ?? '').toLowerCase()
-    const dn = (b.name ?? b.displayName ?? '').toLowerCase()
-    return id.includes('argon') || dn.includes('argon')
-  })
-}
-
 function isGeminiGroup(g: PlanTierGroupLike): boolean {
-  if (isDedicatedArgonGroup(g)) return false
   return groupName(g).includes('gemini') || groupDesc(g).includes('gemini')
 }
 
@@ -93,8 +83,6 @@ function hasWeeklyBucket(g: PlanTierGroupLike): boolean {
 }
 
 export interface PlanTierEvidence {
-  /** Argon has its OWN group/bucket (Pro splits Argon into a separate weekly bucket). */
-  argonDedicated: boolean
   /** A 5-hour rolling window exists. Free accounts are weekly-ONLY. */
   has5h: boolean
   hasWeekly: boolean
@@ -103,16 +91,9 @@ export interface PlanTierEvidence {
 /**
  * Collect the tier-defining evidence from groups + quotas. Exported for reconciliation.
  *
- * WHY THERE IS NO "Argon is folded into the Gemini pool" EVIDENCE ANY MORE
- * (2026-11-24): that fold used to be proven by the shared Gemini group's
- * description listing Argon as a member, or by Argon models appearing in the
- * catalog. Since agy 1.5.12 the plain `Gemini Models` group enumerates its
- * members for EVERY paid plan ("… Gemini 4 Argon …", see #130), and every paid
- * account's model catalog lists the Argon models — so that signal is true for
- * Pro and Ultra alike. It badged six Pro accounts "Ultra" on the reporting
- * machine (all of them carried the identical description). A description can
- * never distinguish the two, so neither can this function: Ultra now requires a
- * real licence read (see `inferAccountPlanTier`).
+ * Ultra cannot be inferred from quota summary descriptions (which do not
+ * distinguish Pro from Ultra) and requires a real licence read (see
+ * `inferAccountPlanTier`).
  */
 function quotaUpdatedAt(q: FamilyQuotaInfo | undefined): number {
   return typeof q?.updatedAt === 'number' && Number.isFinite(q.updatedAt) && q.updatedAt > 0 ? q.updatedAt : 0
@@ -165,15 +146,6 @@ export function collectPlanTierEvidence(input: {
   const now = input.now ?? Date.now()
   const quotas = input.quotas ?? {}
 
-  const googleTs = quotaUpdatedAt(quotas.google)
-  const googleDesc = (quotas.google?.description ?? '').toLowerCase()
-  const googleVetoArgon = /gemini\s*4|hydrogen|helium/i.test(googleDesc) && !googleDesc.includes('argon')
-  const liveArgonQuota = quotas.argon !== undefined && quotaUpdatedAt(quotas.argon) >= googleTs
-  const argonDedicated =
-    groups.some(isDedicatedArgonGroup) ||
-    liveArgonQuota ||
-    (!googleVetoArgon && input.dedicatedGroups?.includes('argon') === true)
-
   const geminiGroup = groups.find(isGeminiGroup)
   const hasGoogleQuota =
     typeof quotas.google?.remainingFraction === 'number' ||
@@ -194,7 +166,7 @@ export function collectPlanTierEvidence(input: {
         ? typeof quotas.google?.weeklyFraction === 'number' || hasLiveSiblingWeekly(quotas)
         : Object.values(quotas).some((q) => typeof q?.weeklyFraction === 'number')
 
-  return { argonDedicated, has5h, hasWeekly }
+  return { has5h, hasWeekly }
 }
 
 /** True when groups or persisted quotas contain genuine paid 5-hour quota evidence. */
@@ -228,21 +200,10 @@ export function inferAccountPlanTier(input: {
   // A 5-hour window is the paid marker: no free account has one.
   if (input.quotaUnavailable?.reason === 'no_summary_access' && !ev.has5h) return 'free'
 
-  // A dedicated Argon bucket is Pro's defining marker (Pro splits Argon into its
-  // own weekly pool). There is deliberately NO `ultra` inference here: on agy
-  // 1.5.15 the quota summary carries no separate Argon group for ANY paid
-  // account, `/usage` reports no tier field at all, and the shared Gemini group
-  // enumerates "Gemini 4 Argon" for Pro and Ultra alike — so every price signal
-  // the plugin can read is identical for the two plans. Guessing "Ultra" from it
-  // badged six Pro accounts as Ultra (2026-11-24). The real tier only exists in
-  // the Antigravity licence service (`:fetchLicenses` / `currentTier`), which
-  // this plugin does not probe; a paid account is therefore reported as Pro,
-  // which is both the common plan and the conservative answer.
-  if (ev.argonDedicated) return 'pro'
-
-  // Any paid 5-hour window without Argon evidence is a Pro subscription. Do NOT
+  // Any paid 5-hour window is a Pro subscription (real Ultra requires an ACP
+  // licence read; quota summaries do not distinguish Pro from Ultra). Do NOT
   // call a Flash-only Gemini group free: Flash models ship on paid plans too,
-  // and the account in front of us carries a 5h window, which Free never has.
+  // and the account carries a 5h window, which Free never has.
   if (ev.has5h) return 'pro'
   if (ev.hasWeekly) return 'free'
 

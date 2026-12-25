@@ -12,9 +12,7 @@ import { err, ok, type CommandContext, type CommandDeps } from './shared.ts'
 
 const FAMILY_LABELS: Record<string, string> = {
   google: 'Gemini',
-  argon: 'Argon',
   anthropic: 'Claude',
-  openai: 'GPT-OSS',
 }
 
 const fmtQuota = (q?: { remainingFraction?: number; weeklyFraction?: number }): string => {
@@ -74,13 +72,7 @@ function renderPool(deps: CommandDeps): CommandResult {
     const isPrimary = a.id === data.primaryAccountId
     const qG = fmtQuota(a.quotas.google)
     const qC = fmtQuota(a.quotas.anthropic)
-    const qO = fmtQuota(a.quotas.openai)
-    // Gemini 4 Argon (Pro/Ultra only): a weekly-only counter. Append the
-    // column ONLY when the backend reported one — accounts without the
-    // argon permission keep the classic three-family line.
-    const qA = a.quotas.argon?.weeklyFraction ?? a.quotas.argon?.remainingFraction
-    const quotaLine = `   - Quota: Gemini ${qG} | Claude ${qC} | GPT-OSS ${qO}` +
-      (qA !== undefined ? ` | Argon ${Math.round(qA * 100)}%` : '')
+    const quotaLine = `   - Quota: Gemini ${qG} | Claude ${qC}`
     const now = Date.now()
     const coolingFamilies = accountCoolingFamilies(a, now, deps.cfg().lowQuotaCooldown)
     const activeFamilies = QUOTA_FAMILIES
@@ -129,7 +121,7 @@ export async function handlePool(deps: CommandDeps, ctx: CommandContext): Promis
     if (!pool) return err('Account pool not available')
     const split = splitSelectorAndFamily(pool, tailParts)
     if (split.invalidFamily) {
-      return err(`Unknown model family "${split.invalidFamily}". Expected: gemini, argon, claude, gpt.`)
+      return err(`Unknown model family "${split.invalidFamily}". Expected: gemini, claude.`)
     }
     const resolved = resolveAccountId(pool, split.selector)
     if ('error' in resolved) return err(resolved.error)
@@ -209,7 +201,7 @@ export async function handlePool(deps: CommandDeps, ctx: CommandContext): Promis
       } else {
         const split = splitSelectorAndFamily(pool, tailParts)
         if (split.invalidFamily) {
-          return err(`Unknown model family "${split.invalidFamily}". Expected: gemini, argon, claude, gpt.`)
+          return err(`Unknown model family "${split.invalidFamily}". Expected: gemini, claude.`)
         }
         const resolved = resolveAccountId(pool, split.selector)
         if ('error' in resolved) return err(resolved.error)

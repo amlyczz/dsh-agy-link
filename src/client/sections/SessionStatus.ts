@@ -2,12 +2,7 @@
 // family, opens the console modal, and (on exactly one mounted header) hosts
 // the modal portal. The header is a READOUT, not a picker.
 //
-// The readout is FAMILY-scoped. Account selection routes per family (an Argon
-// turn runs on the Argon-eligible account even when the `google` pointer names
-// another one, and Argon bills its own weekly book), so resolving `google`
-// unconditionally here made an Argon session announce a different account's
-// Gemini percentage — contradicting both the composer's model and the console's
-// Argon row (reported 2026-11-23). `/session-view` supplies the resolved model
+// The readout is FAMILY-scoped. `/session-view` supplies the resolved model
 // of this conversation; the console and the badge now agree by construction.
 import {
 	isAccountCriticalAuth,
@@ -54,9 +49,7 @@ export interface BadgeReadout {
 /** Brand names used by the console's per-family rows, so both agree verbatim. */
 const FAMILY_LABEL: Record<string, string> = {
   google: 'Gemini',
-  argon: 'Argon',
   anthropic: 'Claude',
-  openai: 'GPT-OSS',
 };
 
 /**

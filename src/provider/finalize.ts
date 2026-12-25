@@ -278,7 +278,7 @@ function rotateCreditsOnFailure(input: FinalizeInput, failure: AttemptFailure): 
   const qf = input.quotaFailover
   const thirdPartyErr = isThirdPartyQuotaError(input.rawErrText) || isThirdPartyQuotaError(failure.message)
   const targetFamily: ModelFamily =
-    qf?.family ?? (thirdPartyErr && (family === 'google' || family === 'argon') ? 'anthropic' : family)
+    qf?.family ?? (thirdPartyErr && family === 'google' ? 'anthropic' : family)
   const resetMs = parseResetDurationMs(input.rawErrText) ?? parseResetDurationMs(failure.message)
   const serverResetTime = qf?.resetTime ?? (resetMs && resetMs > 0 ? new Date(Date.now() + resetMs).toISOString() : undefined)
   const transientBurst = !qf && isTransientBurstRateLimit(input.rawErrText)
@@ -338,7 +338,7 @@ function rotateOnFailure(input: FinalizeInput, failure: AttemptFailure): void {
   const qf = input.quotaFailover
   const thirdPartyErr = isThirdPartyQuotaError(input.rawErrText) || isThirdPartyQuotaError(failure.message)
   const targetFamily: ModelFamily =
-    qf?.family ?? (thirdPartyErr && (family === 'google' || family === 'argon') ? 'anthropic' : family)
+    qf?.family ?? (thirdPartyErr && family === 'google' ? 'anthropic' : family)
   const resetMs = parseResetDurationMs(input.rawErrText) ?? parseResetDurationMs(failure.message)
   const serverResetTime = qf?.resetTime ?? (resetMs && resetMs > 0 ? new Date(Date.now() + resetMs).toISOString() : undefined)
   const modelScoped =

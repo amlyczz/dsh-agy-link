@@ -50,7 +50,8 @@ test('Phase 0-B: DEFAULT_FALLBACK_MODELS includes gemini-4-hydrogen xhigh and or
   const hydrogen = DEFAULT_FALLBACK_MODELS.find((m) => m.id === 'gemini-4-hydrogen')
   assert.ok(hydrogen?.efforts?.includes('xhigh'), 'gemini-4-hydrogen must include xhigh')
   assert.ok(DEFAULT_FALLBACK_MODELS.some((m) => m.id === 'gemini-pro-orchestrator-neon'))
-  assert.ok(DEFAULT_FALLBACK_MODELS.some((m) => m.id === 'gemini-pro-orchestrator-argon'))
+  assert.ok(DEFAULT_FALLBACK_MODELS.some((m) => m.id === 'gemini-pro-orchestrator'))
+  assert.equal(DEFAULT_FALLBACK_MODELS.some((m) => m.id === 'gemini-pro-orchestrator-argon'), false)
 })
 
 test('Phase 0-B: scanAndEnhanceDecisions detects streaming updates and p > strong decision headings', () => {
@@ -77,7 +78,7 @@ test('Phase 0-B: scanAndEnhanceDecisions detects streaming updates and p > stron
   }
 })
 
-test('Phase 0-B: resolveAttemptEffort honours reasoningEffort for Claude 5.5 and Argon (not Gemini-only)', () => {
+test('Phase 0-B: resolveAttemptEffort honours reasoningEffort for Claude 5.5 and Gemini', () => {
   const cfg = defaultConfig()
   const claudeEntry = { id: 'claude-opus-5-5', name: 'Claude Opus 5.5', efforts: ['low', 'medium', 'high', 'max'] }
   assert.equal(
@@ -94,7 +95,7 @@ test('Phase 0-B: resolveAttemptEffort honours reasoningEffort for Claude 5.5 and
   )
   assert.equal(
     resolveAttemptEffort({
-      model: 'argon-4-pro',
+      model: 'gemini-4-neon',
       cfg,
       entry: undefined,
       requestedEffort: 'high',

@@ -65,15 +65,6 @@ test('buildAccountModelRows uses authoritative catalog without duplicates or int
   assert.equal(h.resetTime, '2026-11-20T11:00:00Z')
   assert.deepEqual(h.efforts, ['low', 'medium', 'high', 'xhigh'])
 
-  const argon = rows.find((r) => r.id === 'gemini-4-argon')!
-  assert.equal(argon.family, 'argon')
-  assert.equal(argon.familyLabel, 'Argon')
-  assert.equal(
-    argon.remainingFraction,
-    undefined,
-    'Argon must NOT inherit the Gemini bucket when acc.quotas.argon is absent (separate quota books)',
-  )
-
   const orchestrator = rows.find((r) => r.id === 'gemini-pro-orchestrator-neon')!
   assert.equal(orchestrator.name, 'Orchestrator (Neon)')
 })
@@ -96,7 +87,11 @@ test('buildAccountModelRows fallback collapses raw 33-row REST duplicates and st
           { modelId: 'gemini-4-hydrogen-sonar', displayName: 'gemini-4-hydrogen-sonar', remainingFraction: 1 },
           { modelId: 'gemini-3.8-flash-low', displayName: 'Gemini 3.8 Flash (Low)', remainingFraction: 1 },
           { modelId: 'gemini-3.8-flash-tiered', displayName: 'Gemini 3.8 Flash (Tiered)', remainingFraction: 0.95 },
-          { modelId: 'gpt-oss-120b-medium', displayName: 'GPT-OSS 120B (Medium)', remainingFraction: 0.5 },
+        ],
+      },
+      anthropic: {
+        models: [
+          { modelId: 'claude-sonnet-5-5-medium', displayName: 'Claude Sonnet 5.5 (Medium)', remainingFraction: 0.5 },
         ],
       },
     },
@@ -107,13 +102,13 @@ test('buildAccountModelRows fallback collapses raw 33-row REST duplicates and st
     'Gemini 3.5 Flash Lite',
     'Gemini 4 Hydrogen',
     'Gemini 3.8 Flash',
-    'GPT-OSS 120B (Medium)',
+    'Claude Sonnet 5.5',
   ])
   assert.equal(rows[0]!.remainingFraction, 0.85, 'collapsed alias keeps min remainingFraction')
   assert.deepEqual(rows[1]!.efforts, ['low', 'medium', 'high', 'xhigh'])
   assert.equal(rows[1]!.remainingFraction, 0.7)
-  assert.equal(rows[3]!.id, 'gpt-oss-120b-medium', 'OpenAI medium model keeps -medium verbatim')
-  assert.equal(rows[3]!.familyLabel, 'OpenAI')
+  assert.equal(rows[3]!.id, 'claude-sonnet-5-5')
+  assert.equal(rows[3]!.familyLabel, 'Claude')
 })
 
 test('buildAccountModelRows leaves remainingFraction undefined when neither model nor family bucket has data', () => {
@@ -130,7 +125,6 @@ test('accountSupportsModel recognizes CLI orchestrator models and -xhigh/-tiered
 
   const proAcc = baseAccount({
     id: 'pro',
-    dedicatedGroups: ['argon'],
     quotas: {
       google: {
         models: [
@@ -139,10 +133,6 @@ test('accountSupportsModel recognizes CLI orchestrator models and -xhigh/-tiered
           { modelId: 'gemini-4-hydrogen-tiered-xhigh', remainingFraction: 1 },
           { modelId: 'gemini-3.8-flash-low', remainingFraction: 1 },
         ],
-      },
-      argon: {
-        weeklyFraction: 1,
-        models: [{ modelId: 'gemini-4-argon-high', remainingFraction: 1 }],
       },
     },
   })
@@ -161,14 +151,11 @@ test('accountSupportsModel recognizes CLI orchestrator models and -xhigh/-tiered
   // Without per-account catalog (e.g. newly added account or pre-warm boot):
   assert.equal(accountSupportsModel(proAcc, 'gemini-pro-orchestrator-neon', null, undefined), true)
   assert.equal(accountSupportsModel(proAcc, 'gemini-pro-orchestrator', null, undefined), true)
-  assert.equal(accountSupportsModel(proAcc, 'gemini-pro-orchestrator-argon', null, undefined), true)
-  assert.equal(accountSupportsModel(proAcc, 'gemini-pro-orchestrator-g1-pro', null, undefined), true)
   assert.equal(accountSupportsModel(proAcc, 'gemini-4-carbon', null, undefined), true)
   assert.equal(accountSupportsModel(proAcc, 'gemini-4-hydrogen', null, undefined), true)
   assert.equal(accountSupportsModel(proAcc, 'gemini-4-neon', null, undefined), true)
   assert.equal(accountSupportsModel(freeAcc, 'gemini-pro-orchestrator-neon', null, undefined), false)
   assert.equal(accountSupportsModel(freeAcc, 'gemini-pro-orchestrator', null, undefined), false)
-  assert.equal(accountSupportsModel(freeAcc, 'gemini-pro-orchestrator-g1-pro', null, undefined), false)
   assert.equal(accountSupportsModel(freeAcc, 'gemini-4-carbon', null, undefined), false)
   assert.equal(accountSupportsModel(freeAcc, 'gemini-4-hydrogen', null, undefined), false)
 
@@ -176,7 +163,6 @@ test('accountSupportsModel recognizes CLI orchestrator models and -xhigh/-tiered
   const staleCat = { source: 'discovered', models: [{ id: 'gemini-3.8-flash' }] }
   assert.equal(accountSupportsModel(proAcc, 'gemini-pro-orchestrator-neon', null, staleCat), true)
   assert.equal(accountSupportsModel(proAcc, 'gemini-pro-orchestrator', null, staleCat), true)
-  assert.equal(accountSupportsModel(proAcc, 'gemini-pro-orchestrator-g1-pro', null, staleCat), true)
   assert.equal(accountSupportsModel(freeAcc, 'gemini-pro-orchestrator-neon', null, staleCat), false)
   assert.equal(accountSupportsModel(freeAcc, 'gemini-pro-orchestrator', null, staleCat), false)
 })
@@ -189,15 +175,12 @@ test('accountHasFamilyAccess stays open for an account nobody has asked about ye
   const now = 1_700_000_000_000
   const fresh = baseAccount()
   assert.equal(accountHasFamilyAccess(fresh, 'anthropic', undefined, now), true, 'no evidence yet: keep the entry')
-  assert.equal(accountHasFamilyAccess(fresh, 'openai', undefined, now), true)
   // A refresh that stored buckets is a real answer: an account with only a
-  // Google bucket does not get the Claude / GPT-OSS section.
+  // Google bucket does not get the Claude section.
   const geminiOnly = baseAccount({ quotas: { google: { remainingFraction: 0.9 } } })
   assert.equal(accountHasFamilyAccess(geminiOnly, 'anthropic', undefined, now), false)
-  assert.equal(accountHasFamilyAccess(geminiOnly, 'openai', undefined, now), false)
   // An empty discovery result is a real answer too, even with no quota yet.
   assert.equal(accountHasFamilyAccess(fresh, 'anthropic', [], now), false)
-  assert.equal(accountHasFamilyAccess(fresh, 'openai', [], now), false)
 })
 
 test('accountHasFamilyAccess checks quota bucket, active cooldown, and per-account catalog', () => {
@@ -206,7 +189,6 @@ test('accountHasFamilyAccess checks quota bucket, active cooldown, and per-accou
     quotas: { google: { remainingFraction: 0.9 } },
   })
   assert.equal(accountHasFamilyAccess(geminiOnly, 'anthropic', undefined, now), false)
-  assert.equal(accountHasFamilyAccess(geminiOnly, 'openai', undefined, now), false)
   assert.equal(
     accountHasFamilyAccess(geminiOnly, 'anthropic', [{ id: 'gemini-4-neon' }], now),
     false,
@@ -217,39 +199,33 @@ test('accountHasFamilyAccess checks quota bucket, active cooldown, and per-accou
     quotas: { google: { remainingFraction: 0.9 }, anthropic: { remainingFraction: 0.5 } },
   })
   assert.equal(accountHasFamilyAccess(withClaudeQuota, 'anthropic', undefined, now), true)
-  assert.equal(accountHasFamilyAccess(withClaudeQuota, 'openai', undefined, now), false)
 
   // Active vs expired cooldown
   const withActiveCd = baseAccount({
-    cooldowns: { openai: { cooldownUntil: now + 60_000, reason: '429', consecutiveFailures: 1 } },
+    cooldowns: { anthropic: { cooldownUntil: now + 60_000, reason: '429', consecutiveFailures: 1 } },
   })
-  assert.equal(accountHasFamilyAccess(withActiveCd, 'openai', undefined, now), true)
+  assert.equal(accountHasFamilyAccess(withActiveCd, 'anthropic', undefined, now), true)
   const withExpiredCd = baseAccount({
-    cooldowns: { openai: { cooldownUntil: now - 1, reason: '429', consecutiveFailures: 1 } },
+    cooldowns: { anthropic: { cooldownUntil: now - 1, reason: '429', consecutiveFailures: 1 } },
   })
-  assert.equal(accountHasFamilyAccess(withExpiredCd, 'openai', undefined, now), false)
+  assert.equal(accountHasFamilyAccess(withExpiredCd, 'anthropic', undefined, now), false)
 
   // Discovered catalog model
   assert.equal(
     accountHasFamilyAccess(geminiOnly, 'anthropic', [{ id: 'claude-sonnet-4-6' }], now),
     true,
   )
-  assert.equal(
-    accountHasFamilyAccess(geminiOnly, 'openai', [{ id: 'gpt-oss-120b-medium' }], now),
-    true,
-  )
 })
 
 test('accountHasFamilyAccess trusts authoritative discovered catalog over stale quotas and cooldowns', () => {
   const now = 1_700_000_000_000
-  // Account whose quota pool still holds stale anthropic/openai buckets and an
-  // active anthropic cooldown from before it lost third-party access, while its
+  // Account whose quota pool still holds stale anthropic bucket and an active
+  // anthropic cooldown from before it lost third-party access, while its
   // discovered `agy models` catalog only exposes Gemini.
   const staleThirdParty = baseAccount({
     quotas: {
       google: { remainingFraction: 1, updatedAt: now },
       anthropic: { remainingFraction: 1, updatedAt: now - 86_400_000 },
-      openai: { remainingFraction: 1, updatedAt: now - 86_400_000 },
     },
     cooldowns: {
       anthropic: { cooldownUntil: now + 3_600_000, reason: '429', consecutiveFailures: 2 },
@@ -259,18 +235,11 @@ test('accountHasFamilyAccess trusts authoritative discovered catalog over stale 
     accountHasFamilyAccess(staleThirdParty, 'anthropic', [{ id: 'gemini-4-hydrogen' }], now),
     false,
   )
-  assert.equal(
-    accountHasFamilyAccess(staleThirdParty, 'openai', [{ id: 'gemini-4-hydrogen' }], now),
-    false,
-  )
 
-  // Account with Claude models in catalog and mirrored third-party openai quota
-  // bucket, but no GPT-OSS model in its catalog.
   const claudeCatalog = [
     { id: 'gemini-4-neon' },
     { id: 'claude-opus-5-5' },
     { id: 'claude-sonnet-5-5' },
   ]
   assert.equal(accountHasFamilyAccess(staleThirdParty, 'anthropic', claudeCatalog, now), true)
-  assert.equal(accountHasFamilyAccess(staleThirdParty, 'openai', claudeCatalog, now), false)
 })

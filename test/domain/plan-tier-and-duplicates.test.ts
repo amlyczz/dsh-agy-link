@@ -66,14 +66,9 @@ test('weekly-only (no 5h window) stays Free', () => {
   assert.equal(resolveAccountPlanTier(acc({ quotas: weeklyOnly, planTier: 'free' })), 'free')
 })
 
-test('a dedicated Argon bucket is Pro; a member list naming Argon proves nothing', () => {
-  // 2026-11-24: agy 1.5.15 enumerates "… Gemini 4 Argon …" in the shared Gemini
-  // group's description for EVERY paid plan and no longer emits a separate Argon
-  // group, so the description shape below is all a Pro account looks like too.
-  // Six Pro accounts were badged Ultra purely because of this string.
+test('a paid 5h window is Pro (no quota signal can prove Ultra)', () => {
   assert.equal(inferAccountPlanTier({ quotas: sharedArgon }), 'pro')
   assert.equal(inferAccountPlanTier({ quotas: dedicatedArgon }), 'pro')
-  assert.equal(inferAccountPlanTier({ quotas: dedicatedArgon, dedicatedGroups: ['argon'] }), 'pro')
 })
 
 test('a stale Ultra badge with no Argon evidence at all is corrected to Pro', () => {
@@ -534,34 +529,4 @@ test('collectPlanTierEvidence freshness: fresh google suppresses stale anthropic
     ),
     'free',
   )
-})
-
-test('collectPlanTierEvidence preserves live dedicated argon bucket even when google description omits argon', () => {
-  const liveSplit: Partial<Record<ModelFamily, FamilyQuotaInfo>> = {
-    google: {
-      weeklyFraction: 0.9,
-      description: 'Models within this group: Gemini 4 Neon, Gemini 4 Carbon, Gemini 4 Hydrogen',
-      updatedAt: 2_000_000,
-    },
-    argon: {
-      weeklyFraction: 0.8,
-      updatedAt: 2_000_000,
-    },
-  }
-  assert.equal(collectPlanTierEvidence({ quotas: liveSplit }).argonDedicated, true)
-  assert.equal(inferAccountPlanTier({ quotas: liveSplit }), 'pro')
-
-  const staleAfterDowngrade: Partial<Record<ModelFamily, FamilyQuotaInfo>> = {
-    google: {
-      weeklyFraction: 0.99,
-      description: 'Models within this group: Gemini 4 Hydrogen',
-      updatedAt: 2_000_000,
-    },
-    argon: {
-      weeklyFraction: 0.8,
-      updatedAt: 1_000_000,
-    },
-  }
-  assert.equal(collectPlanTierEvidence({ quotas: staleAfterDowngrade, dedicatedGroups: ['argon'] }).argonDedicated, false)
-  assert.equal(inferAccountPlanTier({ quotas: staleAfterDowngrade, dedicatedGroups: ['argon'] }), 'free')
 })

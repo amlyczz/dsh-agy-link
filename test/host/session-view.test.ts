@@ -13,7 +13,7 @@ import type { HostServices } from '../../src/host/services.ts'
 
 const RESET_FUTURE = new Date(Date.now() + 6 * 86_400_000).toISOString()
 
-function makeAccount(id: string, alias: string, googleFrac: number, argonFrac = 0.9): ManagedAccount {
+function makeAccount(id: string, alias: string, googleFrac: number, claudeFrac = 0.9): ManagedAccount {
   return {
     id,
     alias,
@@ -29,8 +29,8 @@ function makeAccount(id: string, alias: string, googleFrac: number, argonFrac = 
         weeklyResetTime: RESET_FUTURE,
         updatedAt: Date.now(),
       },
-      argon: {
-        weeklyFraction: argonFrac,
+      anthropic: {
+        weeklyFraction: claudeFrac,
         weeklyResetTime: RESET_FUTURE,
         updatedAt: Date.now(),
       },
@@ -41,7 +41,7 @@ function makeAccount(id: string, alias: string, googleFrac: number, argonFrac = 
 function makeServices(opts: {
   accounts: ManagedAccount[]
   activeGoogle: string
-  activeArgon?: string
+  activeAnthropic?: string
   sessionModel: string
   store: SessionStore
   adapter?: Partial<HostServices['adapter']>
@@ -51,8 +51,8 @@ function makeServices(opts: {
     mode: 'sequential',
     defaultCooldownMs: 900_000,
     maxCooldownMs: 3_600_000,
-    activeAccountIds: { google: opts.activeGoogle, ...(opts.activeArgon ? { argon: opts.activeArgon } : {}) },
-    resolvedActiveAccountIds: { google: opts.activeGoogle, ...(opts.activeArgon ? { argon: opts.activeArgon } : {}) },
+    activeAccountIds: { google: opts.activeGoogle, ...(opts.activeAnthropic ? { anthropic: opts.activeAnthropic } : {}) },
+    resolvedActiveAccountIds: { google: opts.activeGoogle, ...(opts.activeAnthropic ? { anthropic: opts.activeAnthropic } : {}) },
     lastActiveAccountId: opts.activeGoogle,
     accounts: opts.accounts,
   }
@@ -122,10 +122,10 @@ test('resolveSessionView ignores live run when the session switched to a differe
     const god = makeAccount('acc_god', 'god', 0.63, 0.88)
     const store = new SessionStore(join(dir, 'sessions.json'))
     store.set('sess-2:acc_dao', {
-      conversationId: 'conv-dao-argon',
+      conversationId: 'conv-dao-claude',
       lastMessageCount: 10,
       updatedAt: Date.now() - 10_000,
-      model: 'gemini-4-argon',
+      model: 'claude-sonnet-5-5',
     })
 
     const rec = new RunRecording('run-god-google') as RunRecording & { accountId?: string; family?: string }
@@ -135,8 +135,8 @@ test('resolveSessionView ignores live run when the session switched to a differe
     const services = makeServices({
       accounts: [dao, god],
       activeGoogle: 'acc_god',
-      activeArgon: 'acc_dao',
-      sessionModel: 'gemini-4-argon-high',
+      activeAnthropic: 'acc_dao',
+      sessionModel: 'claude-sonnet-5-5',
       store,
       adapter: {
         getActiveRun: (id: string) => (id === 'sess-2' ? rec : undefined),
@@ -145,8 +145,8 @@ test('resolveSessionView ignores live run when the session switched to a differe
     })
 
     const view = resolveSessionView(services, 'sess-2')
-    assert.equal(view.family, 'argon')
-    assert.equal(view.accountId, 'acc_dao', 'dedicated argon family must not be overridden by a settling google run')
+    assert.equal(view.family, 'anthropic')
+    assert.equal(view.accountId, 'acc_dao', 'dedicated anthropic family must not be overridden by a settling google run')
     assert.equal(view.percent, 42)
   } finally {
     rmSync(dir, { recursive: true, force: true })
@@ -169,57 +169,4 @@ test('ActiveRunTracker covers pending pre-spawn window, live run, and settle cle
   assert.equal(tracker.activeAccountFor('sess-3'), undefined)
   tracker.unregister('sess-3', rec)
   assert.equal(tracker.activeAccountFor('sess-3'), undefined)
-})
-
-test('resolveSessionView honors live run across shared google/argon peer group', () => {
-  const dir = mkdtempSync(join(tmpdir(), 'agy-session-view-shared-'))
-  try {
-    const sharedGod: ManagedAccount = {
-      id: 'acc_god',
-      alias: 'god',
-      dir: '',
-      enabled: true,
-      createdAt: 1,
-      cooldowns: {},
-      quotas: {
-        google: {
-          remainingFraction: 0.72,
-          weeklyFraction: 0.88,
-          resetTime: RESET_FUTURE,
-          weeklyResetTime: RESET_FUTURE,
-          description: 'Models within this group: Gemini 4 Neon, Gemini 4 Argon',
-          updatedAt: Date.now(),
-        },
-      },
-    } as ManagedAccount
-    const dao = makeAccount('acc_dao', 'dao', 0.99, 0.42)
-    const store = new SessionStore(join(dir, 'sessions.json'))
-    store.set('sess-4:acc_dao', {
-      conversationId: 'conv-dao',
-      lastMessageCount: 10,
-      updatedAt: Date.now() - 10_000,
-      model: 'gemini-4-argon',
-    })
-    const rec = new RunRecording('run-shared')
-    rec.accountId = 'acc_god'
-    rec.family = 'google'
-    const services = makeServices({
-      accounts: [dao, sharedGod],
-      activeGoogle: 'acc_dao',
-      sessionModel: 'gemini-4-argon-high',
-      store,
-      adapter: {
-        getActiveRun: (id: string) => (id === 'sess-4' ? rec : undefined),
-        activeAccountForSession: (id: string) => (id === 'sess-4' ? { accountId: 'acc_god', family: 'google' } : undefined),
-      } as never,
-    })
-
-    const view = resolveSessionView(services, 'sess-4')
-    assert.equal(view.family, 'argon')
-    assert.equal(view.accountId, 'acc_god')
-    assert.equal(view.percent, 72)
-    assert.equal(view.window, 'five-hour')
-  } finally {
-    rmSync(dir, { recursive: true, force: true })
-  }
 })

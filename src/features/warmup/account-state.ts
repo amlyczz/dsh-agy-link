@@ -15,7 +15,7 @@ import {
 
 const TWENTY_FOUR_HOURS_MS = 24 * 3_600_000
 
-const FAMILIES: readonly ModelFamily[] = ['google', 'argon', 'anthropic', 'openai']
+const FAMILIES: readonly ModelFamily[] = ['google', 'anthropic']
 
 export interface AccountWarmupOutcome {
   status: 'ok' | 'skipped' | 'failed'
@@ -130,7 +130,7 @@ function historyDerivedOutcome(
     const isFailKey = suffix.endsWith(':parked') || suffix.includes(':parked:') || suffix.endsWith(':failed')
     if (isFailKey) {
       const famPrefix = suffix.split(':')[0] as ModelFamily
-      if (FAMILIES.includes(famPrefix) && !isWarmupFamilyActive(account, famPrefix, catalogModels)) {
+      if (!FAMILIES.includes(famPrefix) || !isWarmupFamilyActive(account, famPrefix, catalogModels)) {
         continue
       }
       if (now - ts < TWENTY_FOUR_HOURS_MS && (latestFailAt === undefined || ts > latestFailAt)) {

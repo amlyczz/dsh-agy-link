@@ -39,7 +39,7 @@ GET  /plugins/agy-link/translate/state?session=<id>&message=<id>  # 该条回复
   - 请求串行排队执行；遇到 `429` 冷却切号、`--effort` 拒绝时自动记住并无感重放、发生超时/中断/致命异常立即销毁进程组，插件卸载时 `dispose()` 清理。
   - 非生图辅助调用（`isAux && !isImage`）在回退路径上跳过 `SubagentTracker` 与 SQLite 思考/工具参数重试轮询，消除无意义睡眠延迟。
 - 解析顺序（`resolveTranslateTarget`）：显式入参 → `cfg.translateModel` → `gemini-helium` → `gemini-4-hydrogen` → `cfg.defaultModel` → 目录中最新的 `gemini-*-flash` → 目录首个模型。显式覆盖允许未在目录中的 id（目录只是 advisory）。
-- 档位：模型支持 `efforts` 时用请求值/默认值（high 优先），固定思考模型（Claude/GPT-OSS）不带 `--effort`。
+- 档位：模型支持 `efforts` 时用请求值/默认值（high 优先），固定思考模型（Claude 等）不带 `--effort`。
 
 ## 3.5 每个 DSH 会话一条 agy 翻译会话（1:1）
 
@@ -130,7 +130,7 @@ GET  /plugins/agy-link/translate/state?session=<id>&message=<id>  # 该条回复
 | `translateBindConversation` | `true` | — |
 
 - 控制台入口：`translateModel` / `translateEffort` 在设置页**「自动翻译」这一行**右侧用两个原生下拉框改写（`src/client/config-options.ts` 生成选项，写入走既有 `POST /plugins/agy-link/config`）。空值 = 交给宿主：模型走 `resolveTranslateTarget` 的回退链，思考档跟随下面的「默认思考强度」；目录里查不到但已配置的模型/档位仍作为额外选项显示，避免下拉框把真实状态谎报成「默认」。
-- 模型下拉框**只列 Gemini 家族**（`geminiCatalogModels`）：卡片标着「Gemini 译文」，允许选 Claude/GPT 会让标签变成谎话；手工配置的非 Gemini 模型仍通过「未列出的当前值」显示。
+- 模型下拉框**只列 Gemini 家族**（`geminiCatalogModels`）：卡片标着「Gemini 译文」，允许选 Claude 会让标签变成谎话；手工配置的非 Gemini 模型仍通过「未列出的当前值」显示。
 
 ## 9. 测试锚点
 

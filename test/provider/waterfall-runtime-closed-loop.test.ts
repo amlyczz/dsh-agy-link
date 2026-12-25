@@ -469,12 +469,12 @@ test('waterfall-diagnostics formats actionable L1/L2/L3 unavailability reasons w
 
   const unsupportedMsg = buildPoolUnavailableError(
     makePool([mkAcc('a1')]),
-    'argon',
-    'gemini-4-argon',
+    'anthropic',
+    'claude-sonnet-5-5',
     cfg,
     { ...baseUnavailable, l1Reasons: ['unsupported'], l3SkippedIncompatibleModel: true },
   ).message
-  assert.match(unsupportedMsg, /requires a plan with argon/)
+  assert.match(unsupportedMsg, /requires a plan with anthropic/)
   assert.match(unsupportedMsg, /no silent downgrade/)
 
   const richMsg = buildPoolUnavailableError(

@@ -9,8 +9,6 @@
 // unchanged.
 import { accountHasFamilyAccess } from '../../common/account-models.ts'
 import {
-  accountHasArgon,
-  argonSharesGoogleGroup,
   baseModelSlug,
   effectiveFamilyCooldown,
   effectiveFamilyQuota,
@@ -34,9 +32,7 @@ export { isQuotaBenched, LOW_QUOTA_5H, LOW_QUOTA_WEEKLY, resolveFamilyPinnedId }
 export type AccountIneligibilityReason = 'disabled' | 'auth' | 'cooldown' | 'quota' | 'unsupported' | 'model-unsupported' | 'model-cooldown'
 
 /**
- * The slice of the pool the Argon check needs: whether an account has itself
- * reported a dedicated quota group for a family. Passed explicitly instead of
- * reaching for `this`.
+ * Optional pool hooks passed explicitly instead of reaching for `this`.
  */
 export interface DedicatedGroupSource {
   hasDedicatedGroup?: (id: string, family: ModelFamily) => boolean
@@ -67,13 +63,12 @@ export function explainIneligibility(
 ): AccountIneligibilityReason | null {
   if (!acc.enabled) return 'disabled'
   if (isAccountCriticalAuth(acc)) return 'auth'
-  if (family === 'argon' && !accountHasArgon(acc, pool, pool?.catalogForAccount?.(acc.id))) return 'unsupported'
   // "This model is not in the account's catalog" is NOT the same diagnosis as
   // "the account has no access to this family / plan" (issues #120, #122).
   if (model && pool?.isModelSupported && !pool.isModelSupported(acc, model)) {
     return 'model-unsupported'
   }
-  if ((!model || !pool?.isModelSupported) && (family === 'anthropic' || family === 'openai')) {
+  if ((!model || !pool?.isModelSupported) && family === 'anthropic') {
     const cat = pool?.catalogForAccount?.(acc.id)
     const discovered = cat?.source === 'discovered' && Array.isArray(cat.models) && cat.models.length > 0 ? cat.models : undefined
     if ((discovered !== undefined || acc.quotas?.google !== undefined) && !accountHasFamilyAccess(acc, family, discovered, now)) {
@@ -93,9 +88,8 @@ export function explainIneligibility(
 }
 
 /**
- * Find the pinned candidate in `candidates` for `family`, honouring the
- * shared-group `google` <-> `argon` peer pointer when `family`'s own pointer
- * is absent or points elsewhere.
+ * Find the pinned candidate in `candidates` for `family`, falling back to
+ * `followAnchorId` for unpinned secondary families.
  */
 export function findPinnedCandidate(
   candidates: readonly ManagedAccount[],
@@ -107,12 +101,6 @@ export function findPinnedCandidate(
   if (directId) {
     const direct = candidates.find((a) => a.id === directId)
     if (direct) return direct
-  }
-  const peerFam = family === 'argon' ? 'google' : family === 'google' ? 'argon' : undefined
-  const peerId = peerFam ? activeAccountIds?.[peerFam] : undefined
-  if (peerId) {
-    const peer = candidates.find((a) => a.id === peerId)
-    if (peer && argonSharesGoogleGroup(peer)) return peer
   }
   if (followAnchorId && family !== 'google') {
     const anchor = candidates.find((a) => a.id === followAnchorId)
@@ -323,7 +311,7 @@ export function orderCandidates(
 
 /**
  * Resolve the pool's current Google anchor account ID so unpinned secondary
- * families (e.g. Claude / GPT-OSS) stay on the account the user is already
+ * families (e.g. Claude) stay on the account the user is already
  * using whenever it is eligible, instead of jumping to another account.
  */
 export function resolveGoogleAnchorAccountId(
@@ -347,9 +335,9 @@ export function resolveGoogleAnchorAccountId(
 
 /**
  * Pure, side-effect-free lookup of the active eligible account ID for a given
- * family. Honors a still-eligible family pin (or shared google<->argon peer)
- * first, then follows the active Google anchor for unpinned secondary families
- * before falling back to the first eligible candidate in rotation order.
+ * family. Honors a still-eligible family pin first, then follows the active
+ * Google anchor for unpinned secondary families before falling back to the
+ * first eligible candidate in rotation order.
  */
 export function resolveEligibleActiveAccountId(
   accounts: readonly ManagedAccount[],

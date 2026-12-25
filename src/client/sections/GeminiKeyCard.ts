@@ -3,7 +3,7 @@
 import { credentialTokenForKey } from '../../common/credential-order.ts';
 import type { GeminiKeySavePayload, GeminiKeySummary } from '../../common/routing-types.ts';
 import type { Translator } from '../hooks/useTranslation.ts';
-import { uiIcon } from '../icons.ts';
+import { activeCardAccentStyle, familyAccentColor, familyBadgeTone, uiIcon } from '../icons.ts';
 import { h, useState } from '../react.ts';
 import { S } from '../styles.ts';
 import { Button } from '../ui/Button.ts';
@@ -224,15 +224,14 @@ export function GeminiKeyCard(props: GeminiKeyCardProps): unknown {
 	};
 
 	const btnStyle = { fontSize: '11px', padding: '1px 6px', height: '22px', gap: '4px', display: 'inline-flex', alignItems: 'center' };
+	const geminiAccent = familyAccentColor('google');
+	const geminiTone = familyBadgeTone(geminiAccent);
 	const cardStyle = {
 		...S.card!,
 		cursor: 'default',
 		padding: '10px 14px',
 		marginBottom: '8px',
-		...(isActiveCard ? {
-			border: '1px solid var(--dsw-alias-state-business-primary, #3b82f6)',
-			boxShadow: 'var(--agy-shadow-card-primary)',
-		} : {}),
+		...(isActiveCard ? activeCardAccentStyle([geminiAccent]) : {}),
 		...((!entry.enabled || inactiveInStrategy) ? { opacity: 0.72 } : {}),
 	};
 
@@ -267,7 +266,7 @@ export function GeminiKeyCard(props: GeminiKeyCardProps): unknown {
 				}, t('credential.typeApiKey')),
 				h('code', { style: { fontSize: '11px', color: 'var(--agy-text-secondary)' } }, entry.masked),
 				h('span', { style: { fontSize: '10.5px', fontWeight: 600, color: meta.color }, title: entry.authError || entry.cooldownReason }, meta.label),
-				(isActive && !inactiveInStrategy) ? h('span', { style: S.badgeReady }, t('geminiKey.activeBadge')) : null,
+				(isActive && !inactiveInStrategy) ? h('span', { style: { ...S.badgeReady!, background: geminiTone.background, color: geminiTone.color, border: geminiTone.border } }, t('geminiKey.activeBadge')) : null,
 				inactiveInStrategy ? h('span', { style: { ...S.badgeTag!, fontSize: '10px', padding: '1px 5px' } }, t('credential.inactiveInStrategy')) : null,
 				entry.baseUrl ? h('span', { style: S.badgeTag, title: entry.baseUrl }, 'URL') : null,
 				entry.proxyUrl ? h('span', { style: S.badgeTag, title: entry.proxyUrl }, t('status.proxy')) : null,

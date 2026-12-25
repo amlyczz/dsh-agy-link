@@ -15,7 +15,7 @@ import {
   type AgyEvent,
 } from '../common/types.ts'
 import { PREFERRED_IMAGE_QUOTA_MODEL } from '../common/model-lineup.ts'
-import { isGeminiKeyAccountId, modelFamilyOf, sharedArgonPeerFamily, type ManagedAccount, type ModelFamily, type RouteTier } from '../common/pool-types.ts'
+import { isGeminiKeyAccountId, modelFamilyOf, type ManagedAccount, type ModelFamily, type RouteTier } from '../common/pool-types.ts'
 import { isGeminiApiKeyCompatibleModel, type AuthMode } from '../common/routing-types.ts'
 import type { AccountPoolManager } from '../host/pool.ts'
 import type { GeminiKeyPoolManager } from '../host/gemini-key-pool.ts'
@@ -147,7 +147,7 @@ export function createLiveQuotaController(ctx: LiveQuotaContext): LiveQuotaContr
     const targetFamily: ModelFamily =
       modelFam && modelFam !== 'unknown'
         ? modelFam
-        : isThirdPartyQuotaError(raw) && (ctx.inputFamily === 'google' || ctx.inputFamily === 'argon')
+        : isThirdPartyQuotaError(raw) && ctx.inputFamily === 'google'
           ? 'anthropic'
           : ctx.inputFamily
     const resetMs = info.resetMs ?? parseResetDurationMs(raw)
@@ -194,8 +194,6 @@ export function createLiveQuotaController(ctx: LiveQuotaContext): LiveQuotaContr
         }
       } else if (ctx.pool && !cooled.has(targetFamily)) {
         cooled.add(targetFamily)
-        const peer = sharedArgonPeerFamily(ctx.account, targetFamily)
-        if (peer) cooled.add(peer)
         ctx.pool.recordFailure(ctx.account.id, targetFamily, raw, resetTime)
         cooledNow = true
       }
@@ -292,7 +290,7 @@ export function createPoolQuotaHooks(pool: AccountPoolManager) {
       const targetFam: ModelFamily =
         errFam !== 'unknown'
           ? errFam
-          : isThirdPartyQuotaError(errorText) && (mainFam === 'google' || mainFam === 'argon')
+          : isThirdPartyQuotaError(errorText) && mainFam === 'google'
             ? 'anthropic'
             : mainFam
       const resetMs = parseResetDurationMs(errorText)

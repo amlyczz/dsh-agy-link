@@ -20,25 +20,21 @@ test('isThirdPartyQuotaError matches explicit third-party / Gemini redirect mess
   assert.equal(isThirdPartyQuotaError(undefined), false)
 })
 
-test('AccountPoolManager.recordFailure redirects third-party quota on google/argon to anthropic+openai without cooling google', () => {
+test('AccountPoolManager.recordFailure redirects third-party quota on google to anthropic without cooling google', () => {
   const dir = mkdtempSync(join(tmpdir(), 'agy-3p-quota-'))
   const pool = new AccountPoolManager(dir)
   const acc1 = pool.getAccounts()[0]!
   const acc2 = pool.commitStagingAccount('acc_second', join(dir, 'acc_second'), 'second')
   pool.setActiveAccount(acc1.id, 'google')
   pool.setActiveAccount(acc1.id, 'anthropic')
-  pool.setActiveAccount(acc1.id, 'openai')
 
   pool.recordFailure(acc1.id, 'google', THIRD_PARTY_ERR)
 
   const updated = pool.getAccounts().find((a) => a.id === acc1.id)!
   assert.equal(updated.cooldowns?.google, undefined, 'google must never be cooled by a third-party quota error')
-  assert.equal(updated.cooldowns?.argon, undefined, 'argon must never be cooled by a third-party quota error')
   assert.ok(updated.cooldowns?.anthropic, 'anthropic pool should be cooled')
-  assert.ok(updated.cooldowns?.openai, 'openai pool should be cooled')
   assert.equal(pool.getPoolData().activeAccountIds?.google, acc1.id, 'google active account pointer stays untouched')
   assert.equal(pool.getPoolData().activeAccountIds?.anthropic, acc2.id, 'anthropic pointer advances to next account')
-  assert.equal(pool.getPoolData().activeAccountIds?.openai, acc2.id, 'openai pointer advances to next account')
 })
 
 test('settleRunFailure routes model-less third-party quota errors on google to anthropic', () => {
@@ -90,7 +86,6 @@ test('createLiveQuotaController and createPoolQuotaHooks never cool google on th
   const afterLive = pool.getAccounts().find((a) => a.id === acc1.id)!
   assert.equal(afterLive.cooldowns?.google, undefined)
   assert.ok(afterLive.cooldowns?.anthropic)
-  assert.ok(afterLive.cooldowns?.openai)
 
   // Also verify createPoolQuotaHooks.onQuotaExhausted
   const dir2 = mkdtempSync(join(tmpdir(), 'agy-3p-hooks-'))
@@ -101,5 +96,4 @@ test('createLiveQuotaController and createPoolQuotaHooks never cool google on th
   const afterHook = pool2.getAccounts().find((a) => a.id === a1.id)!
   assert.equal(afterHook.cooldowns?.google, undefined)
   assert.ok(afterHook.cooldowns?.anthropic)
-  assert.ok(afterHook.cooldowns?.openai)
 })

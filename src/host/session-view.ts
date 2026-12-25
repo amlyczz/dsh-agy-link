@@ -8,7 +8,7 @@
 import type { HostServices } from './services.ts'
 import { latestAgyModelOf } from './dsh-session-bridge.ts'
 import { buildSessionView, type SessionView } from '../common/session-view.ts'
-import { modelFamilyOf, sharedArgonPeerFamily, type ManagedAccount, type ModelFamily } from '../common/pool-types.ts'
+import { modelFamilyOf, type ManagedAccount, type ModelFamily } from '../common/pool-types.ts'
 import {
   extractGeminiKeyId,
   geminiKeyAccountId,
@@ -75,7 +75,7 @@ function liveSessionInfo(
   }
   const acc = accounts.find((a) => a.id === raw.accountId)
   if (acc === undefined) return undefined
-  if (raw.family === family || sharedArgonPeerFamily(acc, family) === raw.family) {
+  if (raw.family === family) {
     return { accountId: acc.id, family: raw.family, ...(raw.routeTier ? { routeTier: raw.routeTier } : {}) }
   }
   return undefined

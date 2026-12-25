@@ -21,24 +21,20 @@ export type { AccountsPanelHandlers };
 
 export const FAMILY_DISPLAY_NAME: Record<QuotaFamily, string> = {
 	google: 'Gemini',
-	argon: 'Argon',
 	anthropic: 'Claude',
-	openai: 'GPT-OSS',
 };
 
 export function renderCollapsedHints(opts: {
 	t: Translator;
 	acc: ManagedAccount;
 	hasClaude: boolean;
-	hasOpenAi: boolean;
 	isExpanded: boolean;
 	now: number;
 	lowQuotaCooldown?: boolean;
 }): unknown[] {
-	const { t, acc, hasClaude, hasOpenAi, isExpanded, now, lowQuotaCooldown = false } = opts;
-	if (isExpanded) return [];
-	const collapsed = (['anthropic', 'openai'] as const).filter((f) => (f === 'anthropic' ? hasClaude : hasOpenAi));
-	const cooling = collapsed.filter((f) => isFamilyCooling(acc, f, now, lowQuotaCooldown)).map((f) => FAMILY_DISPLAY_NAME[f]);
+	const { t, acc, hasClaude, isExpanded, now, lowQuotaCooldown = false } = opts;
+	if (isExpanded || !hasClaude) return [];
+	const cooling = isFamilyCooling(acc, 'anthropic', now, lowQuotaCooldown) ? [FAMILY_DISPLAY_NAME.anthropic] : [];
 	return cooling.length > 0
 		? [h('span', { key: 'c-cool', style: { color: 'var(--agy-status-warn, #f59e0b)', fontWeight: 700 } }, t('account.collapsedCoolingHint', { families: cooling.join(', ') }))]
 		: [];

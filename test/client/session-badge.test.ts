@@ -32,7 +32,7 @@ const ele = account({
   id: 'acc_ele',
   alias: 'ele',
   email: 'ele@example.com',
-  quotas: { argon: { weeklyFraction: 0.58, weeklyResetTime: RESET, updatedAt: Date.now() } },
+  quotas: { anthropic: { weeklyFraction: 0.58, weeklyResetTime: RESET, updatedAt: Date.now() } },
 })
 
 const pool: AccountPoolData = {
@@ -40,19 +40,19 @@ const pool: AccountPoolData = {
   mode: 'sequential',
   defaultCooldownMs: 900_000,
   maxCooldownMs: 3_600_000,
-  activeAccountIds: { google: 'acc_dao', argon: 'acc_ele' },
-  resolvedActiveAccountIds: { google: 'acc_dao', argon: 'acc_ele' },
+  activeAccountIds: { google: 'acc_dao', anthropic: 'acc_ele' },
+  resolvedActiveAccountIds: { google: 'acc_dao', anthropic: 'acc_ele' },
   lastActiveAccountId: 'acc_dao',
   accounts: [dao, ele],
 }
 
-const argonView = buildSessionView({ poolData: pool, accounts: [dao, ele], model: 'gemini-4-argon-high' })
+const claudeView = buildSessionView({ poolData: pool, accounts: [dao, ele], model: 'claude-sonnet-5-5' })
 
-test('a session view wins: the badge shows the Argon account and number', () => {
+test('a session view wins: the badge shows the Claude account and number', () => {
   const readout = resolveBadgeReadout({
     pool,
     accounts: pool.accounts,
-    view: argonView,
+    view: claudeView,
     sessionScoped: true,
     now: Date.now(),
   })

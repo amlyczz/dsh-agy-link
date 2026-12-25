@@ -166,10 +166,6 @@ type QuotaFamily = Exclude<ModelFamily, 'unknown'>
 
 /**
  * Map CLI groups onto pool families.
- *
- * Order matters: the Argon group's description mentions "Gemini quota bucket",
- * so the Argon gate must run before the generic Gemini one or the two groups
- * collapse into `google` and overwrite each other.
  */
 export function usageGroupsToFamilies(
   groups: readonly AgyUsageGroup[] | null,
@@ -181,23 +177,11 @@ export function usageGroupsToFamilies(
   for (const group of groups) {
     const name = group.name.toLowerCase()
     const desc = (group.description ?? '').toLowerCase()
-    const hasArgonBucket = group.buckets.some(
-      (b) => b.id.toLowerCase().includes('argon') || (b.name ?? '').toLowerCase().includes('argon'),
-    )
-    // A dedicated Argon POOL is proven only by the group NAME or a bucket id —
-    // a shared "Gemini Models" group's description merely ENUMERATES its members
-    // ("… Gemini 4 Argon …"), which is evidence of family membership, not of a
-    // separate pool. Using it here misfiled the whole Gemini pool as argon on the
-    // CLI path, freezing `google` at an old snapshot and cooling the wrong family
-    // (issue #169 — the CLI twin of #130/#131).
-    const isArgon = name.includes('argon') || hasArgonBucket
-    const isGoogle = !isArgon && (name.includes('gemini') || desc.includes('gemini'))
+    const isGoogle = name.includes('gemini') || desc.includes('gemini')
 
-    const families: QuotaFamily[] = isArgon
-      ? ['argon']
-      : isGoogle
-        ? ['google']
-        : thirdPartyFamiliesForGroup(group.name, group.description)
+    const families: QuotaFamily[] = isGoogle
+      ? ['google']
+      : thirdPartyFamiliesForGroup(group.name, group.description)
     if (families.length === 0) continue
 
     let fiveHourFrac: number | undefined
@@ -238,7 +222,7 @@ export function usageGroupsToFamilies(
  * Overlay CLI families onto the base ones.
  *
  * The CLI is authoritative for the bucket numbers (it is what the Antigravity
- * UI itself renders) and adds families REST never reports (Argon).
+ * UI itself renders).
  */
 export function mergeUsageFamilies(
   base: Partial<Record<ModelFamily, FamilyQuotaInfo>>,

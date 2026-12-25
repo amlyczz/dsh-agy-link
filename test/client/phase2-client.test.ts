@@ -261,7 +261,7 @@ test('UI primitives & AccountsPanel never pass unkeyed array literals as childre
         clearCooldown: async () => {},
       },
     })
-    JSON.stringify(renderFamilyQuotaBar(t, 'Argon', 'argon', lowAcc as never, true))
+    JSON.stringify(renderFamilyQuotaBar(t, 'Gemini', 'google', lowAcc as never, true))
     const testLocale = { subscribe: () => () => {}, bind: () => (k: string) => k }
     createSessionStatus(testLocale as never, () => null)
   } finally {
@@ -448,7 +448,6 @@ test('Semaphore enforces bounded concurrency/abort and resolveSessionGoal + read
     agyIcon(18)
     brandIcon('gemini', 12)
     brandIcon('claude', 12)
-    brandIcon('openai', 12)
     brandIcon('chrome', 12)
     brandIcon('edge', 12)
     uiIcon('check', 12)
@@ -1020,49 +1019,34 @@ test('AccountsPanel hides Claude/GPT-OSS expand button and bars when account has
   assert.ok(render(claudeOnly, false).includes('account.expandOthers'), 'must show expand button when Claude is available')
   const claudeExpanded = render(claudeOnly, true)
   assert.ok(claudeExpanded.includes('data-family="anthropic"'), 'must render Claude quota bar')
-  assert.equal(claudeExpanded.includes('data-family="openai"'), false, 'must not render GPT-OSS bar when only Claude is available')
+  assert.equal(claudeExpanded.includes('data-family="openai"'), false, 'retired GPT-OSS bar must never render')
 
-  // Both Claude and GPT-OSS available: renders both bars when expanded.
-  const both = {
-    ...geminiOnly,
-    id: 'acc_both',
-    quotas: {
-      google: { remainingFraction: 0.9, updatedAt: now },
-      anthropic: { remainingFraction: 0.75, updatedAt: now },
-      openai: { remainingFraction: 0.5, updatedAt: now },
-    },
-  }
-  const bothExpanded = render(both, true)
-  assert.ok(bothExpanded.includes('data-family="anthropic"'), 'must render Claude quota bar')
-  assert.ok(bothExpanded.includes('data-family="openai"'), 'must render GPT-OSS quota bar')
-
-  // Stale third-party quotas & cooldowns must not show Claude/GPT-OSS bars when
+  // Stale third-party quotas & cooldowns must not show Claude bar when
   // authoritative accountModels only contains Gemini, while still allowing
   // expansion to inspect Gemini model details.
   const staleRevoked = {
-    ...both,
+    ...claudeOnly,
     id: 'acc_stale_revoked',
     cooldowns: {
       anthropic: { cooldownUntil: now + 3_600_000, reason: '429', consecutiveFailures: 1 },
     },
   }
   const revokedCollapsed = render(staleRevoked, false, [{ id: 'gemini-4-hydrogen', name: 'Gemini 4 Hydrogen' }])
-  assert.equal(revokedCollapsed.includes('account.expandOthers'), false, 'must not show Claude/GPT-OSS expand label when catalog only has Gemini')
+  assert.equal(revokedCollapsed.includes('account.expandOthers'), false, 'must not show Claude expand label when catalog only has Gemini')
   assert.ok(revokedCollapsed.includes('account.expandModels'), 'must still offer model-details expand button')
   assert.equal(revokedCollapsed.includes('account.collapsedCoolingHint'), false, 'must not show stale Claude cooling hint')
   const revokedExpanded = render(staleRevoked, true, [{ id: 'gemini-4-hydrogen', name: 'Gemini 4 Hydrogen' }])
   assert.ok(revokedExpanded.includes('account.collapseModels'), 'must show collapse model details label')
   assert.ok(revokedExpanded.includes('Gemini 4 Hydrogen'), 'must render Gemini model details')
-  assert.equal(revokedExpanded.includes('"data-family":"anthropic"'), false, 'must not render stale Claude quota bar')
-  assert.equal(revokedExpanded.includes('"data-family":"openai"'), false, 'must not render stale GPT-OSS quota bar')
+  assert.equal(revokedExpanded.includes('data-family="anthropic"'), false, 'must not render stale Claude quota bar')
 
-  // Claude-only catalog with mirrored openai quota: renders Claude only.
-  const claudeOnlyCatalogExpanded = render(both, true, [
+  // Claude catalog renders Claude bar only.
+  const claudeOnlyCatalogExpanded = render(claudeOnly, true, [
     { id: 'gemini-4-neon', name: 'Gemini 4 Neon' },
     { id: 'claude-opus-5-5', name: 'Claude Opus 5.5' },
   ])
   assert.ok(claudeOnlyCatalogExpanded.includes('data-family="anthropic"'), 'must render Claude bar from catalog')
-  assert.equal(claudeOnlyCatalogExpanded.includes('data-family="openai"'), false, 'must hide GPT-OSS bar when absent from catalog')
+  assert.equal(claudeOnlyCatalogExpanded.includes('data-family="openai"'), false, 'retired GPT-OSS bar must never render')
 })
 
 test('AccountsPanel hides the Argon row when a retired cooldown is the only Argon evidence', () => {
@@ -1122,18 +1106,6 @@ test('AccountsPanel hides the Argon row when a retired cooldown is the only Argo
     },
   }
   const phantomTree = render(phantom, [{ id: 'gemini-4-hydrogen', name: 'Gemini 4 Hydrogen' }])
-  assert.equal(phantomTree.includes('data-family="argon"'), false, 'a stale cooldown alone must not render the Argon row')
+  assert.equal(phantomTree.includes('data-family="argon"'), false, 'retired Argon must never render')
   assert.equal(phantomTree.includes('Argon'), false, 'no Argon label anywhere on the card')
-
-  // Real evidence keeps the row: an actual Argon quota bucket.
-  const realArgon = {
-    ...phantom,
-    id: 'acc_real_argon',
-    cooldowns: {},
-    quotas: {
-      ...phantom.quotas,
-      argon: { weeklyFraction: 0.5, weeklyResetTime: new Date(now + 48 * 3_600_000).toISOString(), updatedAt: now },
-    },
-  }
-  assert.ok(render(realArgon).includes('data-family="argon"'), 'an actual Argon quota book must still render its row')
 })

@@ -3,7 +3,7 @@
 // stays pure, side-effect-free, and well within the file budget.
 import type { FallbackModelDef, PluginConfig } from '../../common/types.ts'
 import { EFFORT_LABEL_SUFFIX_RE, EFFORT_SUFFIXES, normalizeEfforts, splitEffortSuffix } from '../../common/reasoning.ts'
-import { PREFERRED_CLAUDE, PREFERRED_CLAUDE_OPUS, PREFERRED_GEMINI_HYDROGEN, PREFERRED_OPENAI } from '../../common/model-lineup.ts'
+import { PREFERRED_CLAUDE, PREFERRED_CLAUDE_OPUS, PREFERRED_GEMINI_HYDROGEN } from '../../common/model-lineup.ts'
 
 export interface RawModel { slug: string; label: string }
 
@@ -117,13 +117,13 @@ export function isPlaceholderModelName(id: string, name: string | undefined | nu
   return split.effort !== undefined && split.base === cleanId
 }
 
-/** Fold Gemini/Argon/Claude effort variants into base + effort set (spec ADR-10). */
+/** Fold Gemini/Claude effort variants into base + effort set (spec ADR-10). */
 export function foldEfforts(raw: readonly RawModel[]): CatalogEntry[] {
   const bases = new Map<string, { label: string; efforts: Set<string> }>()
   const verbatim: CatalogEntry[] = []
   const slugSet = new Set(raw.map((r) => r.slug))
   for (const r of raw) {
-    if (!r.slug.startsWith('gemini') && !r.slug.startsWith('argon') && !r.slug.startsWith('claude')) {
+    if (!r.slug.startsWith('gemini') && !r.slug.startsWith('claude')) {
       verbatim.push({ id: r.slug, name: r.label, efforts: null })
       continue
     }
@@ -227,9 +227,6 @@ export function resolveModelSlug(id: string): string {
   }
   if (s === 'claude-sonnet-4.6' || s === 'claude-sonnet-4-5') {
     return 'claude-sonnet-4-6'
-  }
-  if (s === 'gpt-oss-120b' || s === 'gpt-oss-20b' || s === 'gpt-oss') {
-    return PREFERRED_OPENAI
   }
   if (s === 'gemini-3.8-flash' || s === 'gemini-3.8-flash-tiered') {
     return PREFERRED_GEMINI_HYDROGEN

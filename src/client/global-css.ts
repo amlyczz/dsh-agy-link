@@ -303,7 +303,7 @@ body.dark,
 	transition: border-color 0.22s ease, box-shadow 0.26s ease, background 0.26s ease, opacity 0.26s ease, transform 0.42s cubic-bezier(0.22, 1.24, 0.36, 1);
 }
 html:not(.agy-scrolling) .agy-card-hover:hover {
-	border-color: var(--agy-border-card-primary, #3b82f6) !important;
+	border-color: var(--agy-card-accent, var(--agy-border-card-primary, #3b82f6)) !important;
 }
 .agy-drag-item {
 	min-width: 0;

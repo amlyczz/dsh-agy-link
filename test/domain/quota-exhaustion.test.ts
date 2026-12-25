@@ -23,10 +23,10 @@ test('a gate clear at least as fresh as the snapshot overrides the verdict; an o
   const snapshot = { google: info({ remainingFraction: 0.04, updatedAt: now - 5_000 }) }
   assert.deepEqual(freshlyExhaustedFamilies({ quotaGateClearedAt: { google: now - 1_000 } }, snapshot, now), [], 'cleared after the snapshot: bridged')
   assert.deepEqual(freshlyExhaustedFamilies({ quotaGateClearedAt: { google: now - 60_000 } }, snapshot, now), ['google'], 'cleared before the snapshot: stale')
-  assert.deepEqual(freshlyExhaustedFamilies({ quotaGateClearedAt: { argon: now } }, snapshot, now), ['google'], "another family's clear is irrelevant")
+  assert.deepEqual(freshlyExhaustedFamilies({ quotaGateClearedAt: { anthropic: now } }, snapshot, now), ['google'], "another family's clear is irrelevant")
 })
 
 test('several families are reported in the snapshot order, without empties', () => {
-  const quotas = { argon: info({ remainingFraction: 0.02 }), claude: undefined, google: info({ remainingFraction: 0.01 }) } as Partial<Record<ModelFamily, FamilyQuotaInfo>>
-  assert.deepEqual(freshlyExhaustedFamilies({}, quotas, now), ['argon', 'google'])
+  const quotas = { anthropic: info({ remainingFraction: 0.02 }), claude: undefined, google: info({ remainingFraction: 0.01 }) } as Partial<Record<ModelFamily, FamilyQuotaInfo>>
+  assert.deepEqual(freshlyExhaustedFamilies({}, quotas, now), ['anthropic', 'google'])
 })

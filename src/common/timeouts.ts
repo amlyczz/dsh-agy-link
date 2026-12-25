@@ -88,7 +88,7 @@ export const QUOTA_FREE_TIER_RETRY_MS = 7 * 24 * 3600_000
  * `no_summary_access` is the *shape* of a free-tier refusal (no 5h bucket), not
  * proof of a free plan. A paid account can still get 403 PERMISSION_DENIED
  * transiently, and freezing it for a week left its Gemini/Claude rows stuck on
- * a multi-day-old snapshot while Argon kept advancing — the mixed-age card
+ * a multi-day-old snapshot — the mixed-age card
  * reported 2026-11-23. Re-probe hourly instead; one extra request per hour per
  * refused account is far below the anti-ban budget this module protects.
  */

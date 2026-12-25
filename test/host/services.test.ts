@@ -356,16 +356,14 @@ test('createHostServices wires per-account catalog into pool.isModelSupported an
   const acc1 = services.pool.getAccounts()[0]!
   const acc2 = services.pool.createAccountSlot('Secondary')
 
-  // Populate discovered catalog ONLY for acc1 (with Argon), leave acc2 un-probed
-  ;(services.catalog as any).accountCatalogs.set(acc1.id, {
-    source: 'discovered',
-    models: [{ id: 'gemini-4-argon', name: 'Gemini 4 Argon', efforts: ['high'] }],
-    discoveredAt: Date.now(),
-  })
-  ;(services.catalog as any).current = (services.catalog as any).accountCatalogs.get(acc1.id)
+  // Populate per-account discovered catalogs: acc1 has Claude Opus, acc2 only has Flash
+  const cats = (services.catalog as any).accountCatalogs
+  cats.set(acc1.id, { source: 'discovered', models: [{ id: 'claude-opus-4-6', name: 'Claude Opus 4.6', efforts: ['high'] }], discoveredAt: Date.now() })
+  cats.set(acc2.id, { source: 'discovered', models: [{ id: 'gemini-3.8-flash', name: 'Gemini 3.8 Flash', efforts: ['low'] }], discoveredAt: Date.now() })
+  ;(services.catalog as any).current = cats.get(acc1.id)
 
-  assert.equal(services.pool.isModelSupported(acc1, 'gemini-4-argon'), true, 'pool must see acc1 discovered catalog')
-  assert.equal(services.pool.isModelSupported(acc2, 'gemini-4-argon'), false, 'un-probed acc2 must not inherit acc1 Argon')
+  assert.equal(services.pool.isModelSupported(acc1, 'claude-opus-4-6'), true, 'pool must see acc1 discovered catalog')
+  assert.equal(services.pool.isModelSupported(acc2, 'claude-opus-4-6'), false, 'acc2 must not inherit acc1 Claude access')
 
   // Verify syncSessionModel reaches dsh-agent's resolve(id).model.select(...)
   ;(services.adapter as any).deps.syncSessionModel('sess-1', 'gemini-3.8-flash', 'high')

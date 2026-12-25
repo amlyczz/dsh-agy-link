@@ -6,7 +6,6 @@
 // mid-cycle partial-quota cooldowns.
 import {
   baseModelSlug,
-  sharedArgonPeerFamily,
   type FamilyCooldownState,
   type FamilyQuotaInfo,
   type ManagedAccount,
@@ -18,6 +17,9 @@ import { QUOTA_WINDOW_MATCH_TOLERANCE_MS } from '../quota/buckets.ts'
 
 /** Minimum fraction treated as a fully recovered (100%) quota bucket. */
 export const FULL_QUOTA_THRESHOLD = 0.999
+
+/** Minimum upward jump within an active window treated as a mid-window refill/reset-card recovery. */
+export const MID_WINDOW_REFILL_DELTA = 0.15
 
 /**
  * Grace period after recording a 429 during which an unchanged 100% reading
@@ -130,6 +132,21 @@ function isCooldownSuperseded(
 
   if (!summaryTrusted) return false
 
+  // Mid-window server refill, banked reset card, or plan upgrade can raise a
+  // bucket significantly without changing its reset boundary (and a turn may
+  // already have consumed a few percent below 100%).
+  const refilled5h =
+    typeof prevQuota?.remainingFraction === 'number' &&
+    has5h &&
+    newQuota.remainingFraction! - prevQuota.remainingFraction >= MID_WINDOW_REFILL_DELTA
+  const refilledWeekly =
+    typeof prevQuota?.weeklyFraction === 'number' &&
+    hasWeekly &&
+    newQuota.weeklyFraction! - prevQuota.weeklyFraction >= MID_WINDOW_REFILL_DELTA
+  if (refilled5h || refilledWeekly) {
+    return true
+  }
+
   const isFull5h = !has5h || newQuota.remainingFraction! >= FULL_QUOTA_THRESHOLD
   const isFullWeekly = !hasWeekly || newQuota.weeklyFraction! >= FULL_QUOTA_THRESHOLD
   if (!isFull5h || !isFullWeekly) return false
@@ -213,18 +230,10 @@ export function reconcileCooldownsFromQuota(
   for (const [famKey, info] of Object.entries(incomingQuotas) as [ModelFamily, FamilyQuotaInfo | undefined][]) {
     if (!info) continue
     const prev = prevQuotas[famKey]
-    const peer = sharedArgonPeerFamily(acc, famKey)
     const directCd = acc.cooldowns?.[famKey]
-    const peerCd = peer ? acc.cooldowns?.[peer] : undefined
 
     if (directCd && isCooldownSuperseded(directCd, prev, info, summaryTrusted, now)) {
       delete acc.cooldowns[famKey]
-      changed = true
-      if (peer && acc.cooldowns?.[peer]) {
-        delete acc.cooldowns[peer]
-      }
-    } else if (peer && peerCd && isCooldownSuperseded(peerCd, prev, info, summaryTrusted, now)) {
-      delete acc.cooldowns[peer]
       changed = true
     }
 

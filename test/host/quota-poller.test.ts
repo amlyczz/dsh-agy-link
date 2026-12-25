@@ -9,9 +9,7 @@ test('quota refresh does not wait for the startup version probe', async t => {
   const bootFlags: Array<boolean | undefined> = []
   const poller = createQuotaPoller({
     getConfig: () => ({ enabled: true, quotaPollIntervalMs: 60_000 }),
-    getArgonSignature: () => '',
     refreshAllQuotas: async (isBoot) => { bootFlags.push(isBoot) },
-    notifyPicker: () => {},
   })
   try {
     poller.sync()

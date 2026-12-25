@@ -120,8 +120,8 @@ export class EffortPolicy {
 }
 
 /**
- * Resolve the effective reasoning effort for one adapter turn across Gemini,
- * Argon, and Claude 5.5+ models (never gated on `startsWith('gemini')`).
+ * Resolve the effective reasoning effort for one adapter turn across Gemini
+ * and Claude 5.5+ models (never gated on `startsWith('gemini')`).
  */
 export function resolveAttemptEffort(opts: {
   model: string
@@ -138,7 +138,6 @@ export function resolveAttemptEffort(opts: {
   const canEvaluate =
     entry !== undefined ||
     effectiveId.startsWith('gemini') ||
-    effectiveId.startsWith('argon') ||
     /^claude-(?:sonnet|opus)-5-5/.test(effectiveId)
   if (!canEvaluate || isEffortUnsupported(model)) return undefined
   if (pinLowEffort) return 'low'

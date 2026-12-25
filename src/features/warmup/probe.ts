@@ -71,8 +71,8 @@ export interface WarmupProbeContext {
 }
 
 /**
- * Families whose CLI accepts `--effort`. Claude/GPT expose effort through the
- * model slug (`claude-sonnet-5-5-low`), not the flag, so they must be probed
+ * Families whose CLI accepts `--effort`. Claude exposes effort through the
+ * model slug (`claude-sonnet-5-5-low`), not the flag, so it must be probed
  * without it; the learned refusal list covers any future surprise.
  */
 export function supportsProbeEffort(cliModel: string): boolean {

@@ -159,7 +159,6 @@ export function resolveActiveCredentialKind(
     const rawOAuthPinAt = Math.max(
       poolData?.activeAccountIds?.google ? (poolData.manualPinAt ?? 0) : 0,
       poolData?.manualPinAtByFamily?.google ?? 0,
-      poolData?.manualPinAtByFamily?.argon ?? 0,
     )
     const oauthPinAt = isOAuthReadyForGoogle(opts.activeAcc, now, lq) ? rawOAuthPinAt : 0
     const pinnedKey = keyView?.activeKeyId ? keyView.keys.find((k) => k.id === keyView.activeKeyId) : undefined

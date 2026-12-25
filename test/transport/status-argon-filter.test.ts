@@ -62,14 +62,13 @@ test('status route filters catalogModels based on the active account capabilitie
   registerPool(registrar, services)
 
   const pool = services.pool
-  const accWithArgon = pool.createAccountSlot('dao')
-  const accWithoutArgon = pool.createAccountSlot('ele')
+  const accA = pool.createAccountSlot('dao')
+  const accB = pool.createAccountSlot('ele')
 
-  pool.updateAccountQuotas(accWithArgon.id, {
+  pool.updateAccountQuotas(accA.id, {
     google: { remainingFraction: 1 },
-    argon: { remainingFraction: 1, models: [{ modelId: 'gemini-4-argon', displayName: 'Gemini 4 Argon' }] },
   })
-  pool.updateAccountQuotas(accWithoutArgon.id, {
+  pool.updateAccountQuotas(accB.id, {
     google: { remainingFraction: 1, models: [{ modelId: 'gemini-3.8-pro', displayName: 'Gemini 3.8 Pro' }] },
     anthropic: { remainingFraction: 1 },
   })
@@ -77,32 +76,13 @@ test('status route filters catalogModels based on the active account capabilitie
   const statusHandler = routes.get('/plugins/agy-link/status')!
   assert.ok(statusHandler)
 
-  // 1. When accWithArgon is active:
-  pool.setActiveAccount(accWithArgon.id)
-  const res1 = mockRes()
-  statusHandler({ method: 'GET' }, res1)
-  await new Promise((r) => setTimeout(r, 10))
-  const data1 = res1.json()
-  const models1 = data1.catalogModels as Array<{ id: string }>
-  assert.ok(models1.some((m) => m.id.includes('argon')), 'dao should see argon in catalogModels')
-
-  // 2. When accWithoutArgon (ele) is active:
-  pool.setActiveAccount(accWithoutArgon.id)
-  const res2 = mockRes()
-  statusHandler({ method: 'GET' }, res2)
-  await new Promise((r) => setTimeout(r, 10))
-  const data2 = res2.json()
-  const models2 = data2.catalogModels as Array<{ id: string }>
-  assert.equal(models2.some((m) => m.id.includes('argon')), false, 'ele should NOT see argon in catalogModels')
-  assert.equal((data2.catalog as { count: number }).count, models2.length, 'catalog.count tracks active supported models count')
-
-  // 3. Per-account discovered catalogs stay isolated in status.accountModels (no cross-account bleed)
+  // Per-account discovered catalogs stay isolated in status.accountModels (no cross-account bleed)
   const accCatMap = (services.catalog as unknown as { accountCatalogs: Map<string, unknown> }).accountCatalogs
-  accCatMap.set(accWithArgon.id, {
+  accCatMap.set(accA.id, {
     source: 'discovered',
     models: [
-      { id: 'gemini-4-argon', name: 'Gemini 4 Argon', efforts: ['low', 'high'] },
-      { id: 'gemini-3.8-flash', name: 'Gemini 3.8 Flash', efforts: ['low'] },
+      { id: 'gemini-4-neon', name: 'Gemini 4 Neon', efforts: ['low', 'high'] },
+      { id: 'gemini-4-hydrogen', name: 'Gemini 4 Hydrogen', efforts: ['low'] },
     ],
     discoveredAt: Date.now(),
   })
@@ -110,8 +90,8 @@ test('status route filters catalogModels based on the active account capabilitie
   statusHandler({ method: 'GET' }, res3)
   await new Promise((r) => setTimeout(r, 10))
   const data3 = res3.json() as { accountModels: Record<string, Array<{ id: string }>> }
-  assert.deepEqual(data3.accountModels[accWithArgon.id]?.map((m) => m.id), ['gemini-4-argon', 'gemini-3.8-flash'])
-  assert.equal(data3.accountModels[accWithoutArgon.id], undefined, 'undiscovered sibling must not borrow another catalog')
+  assert.deepEqual(data3.accountModels[accA.id]?.map((m) => m.id), ['gemini-4-neon', 'gemini-4-hydrogen'])
+  assert.equal(data3.accountModels[accB.id], undefined, 'undiscovered sibling must not borrow another catalog')
 })
 
 test('issue #131: status offers quota-derived models and echoes the selectedModels whitelist', async (t) => {

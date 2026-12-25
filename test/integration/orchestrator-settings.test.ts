@@ -53,9 +53,8 @@ test('resolveOrchestratorRoleSlug builds tiered slugs and guards fixed-effort mo
     resolveOrchestratorRoleSlug('gemini-3.8-flash', 'xhigh', ['low', 'medium', 'high']),
     'gemini-3.8-flash',
   )
-  // gpt-oss-120b-medium carries `-medium` inside its canonical id and has no selectable effort tiers.
-  assert.equal(resolveOrchestratorRoleSlug('gpt-oss-120b-medium', 'high', []), 'gpt-oss-120b-medium')
-  assert.equal(resolveOrchestratorRoleSlug('gpt-oss-120b-medium', 'high'), 'gpt-oss-120b-medium')
+  // Models with an explicit empty effort list do not get an extra effort suffix appended.
+  assert.equal(resolveOrchestratorRoleSlug('custom-fixed-model', 'high', []), 'custom-fixed-model')
 })
 
 test('buildOrchestratorSettingsObject and mergeOrchestratorIntoAgySettings preserve unrelated keys', () => {

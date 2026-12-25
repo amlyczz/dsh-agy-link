@@ -203,9 +203,9 @@ export function mergeDiscoveredCatalog(opts: {
   return { newCatalog, changed }
 }
 
-const PRO_ONLY_CATALOG_MODEL_RE = /(?:^|[-/])(?:gemini-4-(?:neon|carbon|argon)|gemini-pro-orchestrator(?:-neon|-argon)?$)|^claude-/i
+const PRO_ONLY_CATALOG_MODEL_RE = /(?:^|[-/])(?:gemini-4-(?:neon|carbon)|gemini-pro-orchestrator(?:-neon)?$)|^claude-/i
 
-/** True when a cached per-account catalog still lists Pro-only/retired Argon models on a starter/Hydrogen-only account. */
+/** True when a cached per-account catalog still lists Pro-only models on a starter/Hydrogen-only account. */
 export function isStaleAccountCatalog(
   acc: Pick<ManagedAccount, 'planTier' | 'quotas'>,
   catalog?: { source?: string; models?: readonly { id: string }[] } | null,
@@ -219,7 +219,7 @@ export function isStaleAccountCatalog(
   return (
     typeof desc === 'string' &&
     /gemini\s*4|hydrogen|helium/i.test(desc) &&
-    !/(?:neon|carbon|argon|orchestrator)/i.test(desc) &&
+    !/(?:neon|carbon|orchestrator)/i.test(desc) &&
     acc.quotas?.anthropic === undefined
   )
 }

@@ -2,13 +2,10 @@
 // domain scheduling, host commands, and client UI so every surface derives
 // account availability from a single source of truth.
 import {
-  accountHasArgon,
-  argonSharesGoogleGroup,
   effectiveFamilyCooldown,
   effectiveFamilyQuota,
   isTerminalAuthError,
   modelMatches,
-  sharedArgonPeerFamily,
   type FamilyQuotaInfo,
   type ManagedAccount,
   type ModelFamily,
@@ -19,14 +16,12 @@ import { isAuthoritativeAuthError, looksLikeValidationRequired } from './types.t
 export const LOW_QUOTA_5H = 0.10
 export const LOW_QUOTA_WEEKLY = 0.05
 
-export type QuotaFamily = 'google' | 'argon' | 'anthropic' | 'openai'
+export type QuotaFamily = 'google' | 'anthropic'
 
 /** Ordered quota families tracked on an account card. */
 export const QUOTA_FAMILIES: readonly QuotaFamily[] = [
   'google',
-  'argon',
   'anthropic',
-  'openai',
 ]
 
 /** Normalize user/CLI/HTTP model-family aliases onto canonical `ModelFamily` keys. */
@@ -34,9 +29,7 @@ export function normalizeModelFamily(raw?: string): ModelFamily | undefined {
   if (!raw) return undefined
   const clean = raw.trim().toLowerCase()
   if (clean === 'google' || clean === 'gemini') return 'google'
-  if (clean === 'argon') return 'argon'
   if (clean === 'anthropic' || clean === 'claude') return 'anthropic'
-  if (clean === 'openai' || clean === 'gpt' || clean === 'gpt-oss') return 'openai'
   if (clean === 'unknown') return 'unknown'
   return undefined
 }
@@ -72,14 +65,9 @@ export function isWeeklyQuotaBenched(
   return isWindowBenched(quota.weeklyFraction, quota.weeklyResetTime, LOW_QUOTA_WEEKLY, now)
 }
 
-/** Effective quota-bench override timestamp, shared across google <-> argon when folded. */
+/** Effective quota-bench override timestamp for `family`. */
 export function effectiveQuotaGateClearedAt(acc: ManagedAccount, family: ModelFamily): number | undefined {
-  const direct = acc.quotaGateClearedAt?.[family]
-  const peerFam = sharedArgonPeerFamily(acc, family)
-  const peer = peerFam ? acc.quotaGateClearedAt?.[peerFam] : undefined
-  if (direct === undefined) return peer
-  if (peer === undefined) return direct
-  return Math.max(direct, peer)
+  return acc.quotaGateClearedAt?.[family]
 }
 
 /**
@@ -116,9 +104,7 @@ export function accountHasActiveCooldown(acc: ManagedAccount, now: number): bool
 /**
  * True when any family reported on the account is benched by its quota snapshot.
  *
- * Each family is judged on its OWN row only. An account with no `argon` row is
- * not Argon-benched (unknown ≠ drained) — a drained Gemini pool must never
- * bench Argon, because the two are separate quota books.
+ * Each family is judged on its OWN row only (unknown ≠ drained).
  */
 export function accountHasQuotaBench(acc: ManagedAccount, now: number, lowQuotaCooldown = true): boolean {
   return QUOTA_FAMILIES.some((fam) => isQuotaBenched(acc, fam, now, undefined, lowQuotaCooldown))
@@ -141,18 +127,7 @@ export function isFamilyCooling(acc: ManagedAccount, family: ModelFamily, now: n
 
 /** Known quota families explicitly tracked on this account. */
 export function accountKnownFamilies(acc: ManagedAccount): QuotaFamily[] {
-  return QUOTA_FAMILIES.filter((fam) => {
-    if (fam === 'argon') {
-      // A bare `cooldowns.argon` entry is NOT evidence that the account has an
-      // Argon book: Argon is gone from the current lineup, so the only way such
-      // an entry can appear now is a retired model/role model that the account
-      // can never serve again (reported 2026-12-04: a Free-tier card rendered a
-      // phantom "Argon · — · 冷却中" row). Treat a family the account cannot
-      // serve as unknown instead of cooling.
-      return !argonSharesGoogleGroup(acc) && acc.quotas?.argon !== undefined && accountHasArgon(acc)
-    }
-    return acc.quotas?.[fam] !== undefined || acc.cooldowns?.[fam] !== undefined
-  })
+  return QUOTA_FAMILIES.filter((fam) => acc.quotas?.[fam] !== undefined || acc.cooldowns?.[fam] !== undefined)
 }
 
 /** Families on this account that are currently cooling. */

@@ -13,7 +13,7 @@ export type SeatRole = 'planner' | 'executor' | 'unknown'
 
 /**
  * True for the Orchestrator role slugs — `gemini-pro-orchestrator`,
- * `gemini-pro-orchestrator-neon`, `-carbon`, `-argon`, `-g1-pro`. Antigravity
+ * `gemini-pro-orchestrator-neon`, `-carbon`. Antigravity
  * decides who plays the planner; any other model in the same conversation is
  * the executor it dispatched to.
  */

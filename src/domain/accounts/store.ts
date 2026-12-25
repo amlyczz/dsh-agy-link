@@ -204,6 +204,38 @@ function mergeAccountFromDisk(
   return { acc: clone, changed: true }
 }
 
+const RETIRED_FAMILIES = new Set<string>(['argon', 'openai'])
+
+function stripLegacyFamilyKeys(obj: Record<string, unknown> | undefined): void {
+  if (!obj || typeof obj !== 'object') return
+  for (const key of RETIRED_FAMILIES) {
+    if (key in obj) delete obj[key]
+  }
+}
+
+function stripLegacyFamilyState(parsed: AccountPoolData): void {
+  // Migration: Argon and GPT-OSS (`openai`) were retired upstream — silently
+  // strip legacy keys from persisted pool.json files so old snapshots load
+  // cleanly with no phantom rows or dangling pointers.
+  stripLegacyFamilyKeys(parsed.activeAccountIds as Record<string, unknown> | undefined)
+  stripLegacyFamilyKeys(parsed.manualPinAtByFamily as Record<string, unknown> | undefined)
+  stripLegacyFamilyKeys(parsed.resolvedActiveAccountIds as Record<string, unknown> | undefined)
+  for (const acc of parsed.accounts) {
+    if (!acc || typeof acc !== 'object') continue
+    stripLegacyFamilyKeys(acc.quotas as Record<string, unknown> | undefined)
+    stripLegacyFamilyKeys(acc.cooldowns as Record<string, unknown> | undefined)
+    stripLegacyFamilyKeys(acc.quotaGateClearedAt as Record<string, unknown> | undefined)
+    if (acc.quotaGateClearedAt && Object.keys(acc.quotaGateClearedAt).length === 0) {
+      delete acc.quotaGateClearedAt
+    }
+    if (Array.isArray(acc.dedicatedGroups)) {
+      const filtered = acc.dedicatedGroups.filter((f) => !RETIRED_FAMILIES.has(f as string))
+      if (filtered.length === 0) delete acc.dedicatedGroups
+      else acc.dedicatedGroups = filtered
+    }
+  }
+}
+
 export class PoolStore {
   private readonly baseDir: string
   private readonly file: string
@@ -267,6 +299,7 @@ export class PoolStore {
           if (parsed.lastActiveAccountId && !liveIds.has(parsed.lastActiveAccountId)) parsed.lastActiveAccountId = undefined
           if (parsed.primaryAccountId && !liveIds.has(parsed.primaryAccountId)) parsed.primaryAccountId = undefined
           if (parsed.activeCreditsAccountId && !liveIds.has(parsed.activeCreditsAccountId)) parsed.activeCreditsAccountId = undefined
+          stripLegacyFamilyState(parsed)
           if (parsed.activeAccountIds) {
             for (const [fam, id] of Object.entries(parsed.activeAccountIds)) {
               if (!id || !liveIds.has(id)) delete parsed.activeAccountIds[fam as ModelFamily]
@@ -329,6 +362,7 @@ export class PoolStore {
           : null
         const baseMap = new Map((base?.accounts ?? []).map((a) => [a.id, a]))
         if (onDisk && Array.isArray(onDisk.accounts)) {
+          stripLegacyFamilyState(onDisk)
           const onDiskMap = new Map(
             onDisk.accounts
               .filter((a): a is ManagedAccount => Boolean(a && typeof a === 'object' && a.id !== undefined))

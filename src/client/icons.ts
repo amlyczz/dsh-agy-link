@@ -1,4 +1,4 @@
-// Icons for the Antigravity UI: brand marks (Gemini / Claude / OpenAI), the
+// Icons for the Antigravity UI: brand marks (Gemini / Claude), the
 // clean Lucide-style outline set, and the Antigravity orbit logo. Also owns
 // the settings-nav icon injection that swaps the generic gear for the brand
 // mark in the DSH settings dialog.
@@ -10,7 +10,7 @@ import { isScrollActive, onScrollIdle } from './scroll-guard.ts';
 export type BrandKey = keyof typeof BRAND_PATHS;
 export type UiIconKey = keyof typeof UI_PATHS;
 
-/** Inline brand logo (Gemini / Claude / OpenAI) as a crisp SVG mark. */
+/** Inline brand logo (Gemini / Claude) as a crisp SVG mark. */
 export function brandIcon(key: BrandKey, size = 13): unknown {
 	return h('svg', {
 		viewBox: '0 0 24 24',
@@ -41,13 +41,53 @@ export function uiIcon(key: UiIconKey, size = 12, color = 'currentColor'): unkno
 	}));
 }
 
-export const FAMILY_BRAND: Record<'google' | 'argon' | 'anthropic' | 'openai', BrandKey> = {
+export const FAMILY_BRAND: Record<'google' | 'anthropic', BrandKey> = {
 	google: 'gemini',
-	// Gemini 4 Argon is a Google model — it keeps the Gemini mark.
-	argon: 'gemini',
 	anthropic: 'claude',
-	openai: 'openai',
 };
+
+/** Hex brand accent per quota family, shared by icons, borders, and in-use badges. */
+export function familyAccentColor(familyKey: 'google' | 'anthropic'): string {
+	return BRAND_COLORS[FAMILY_BRAND[familyKey]];
+}
+
+/** Theme-adaptive badge tint derived from a family brand color. */
+export function familyBadgeTone(color: string): { background: string; color: string; border: string; iconColor: string } {
+	const text = `color-mix(in srgb, ${color} 82%, var(--agy-text-primary))`;
+	return {
+		background: `color-mix(in srgb, ${color} 13%, transparent)`,
+		color: text,
+		border: `1px solid color-mix(in srgb, ${color} 45%, transparent)`,
+		iconColor: text,
+	};
+}
+
+/**
+ * Outer border/glow style for an active account card tinted to its pinned
+ * family brand color(s). One distinct color uses a crisp solid ring; multiple
+ * colors render a subtle diagonal gradient border across all pinned families.
+ */
+export function activeCardAccentStyle(colors: readonly string[]): Record<string, string> {
+	const unique = [...new Set(colors)];
+	if (unique.length === 0) return {};
+	const primary = unique[0]!;
+	if (unique.length === 1) {
+		return {
+			'--agy-card-accent': primary,
+			border: `1px solid ${primary}`,
+			boxShadow: `inset 0 0 0 1px ${primary}, 0 4px 12px color-mix(in srgb, ${primary} 16%, transparent)`,
+		};
+	}
+	const last = unique[unique.length - 1]!;
+	return {
+		'--agy-card-accent': primary,
+		border: '1.5px solid transparent',
+		backgroundImage: `linear-gradient(var(--agy-bg-card), var(--agy-bg-card)), linear-gradient(135deg, ${unique.join(', ')})`,
+		backgroundOrigin: 'border-box',
+		backgroundClip: 'padding-box, border-box',
+		boxShadow: `0 4px 12px color-mix(in srgb, ${primary} 12%, color-mix(in srgb, ${last} 12%, transparent))`,
+	};
+}
 
 /**
  * Antigravity logo mark: 3D orbit sphere with specular highlight, luminous front/back rings

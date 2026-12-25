@@ -3,7 +3,6 @@
 // all network I/O, caching and pool mutation stays in features/quota/refresh.ts.
 import { isEpochZeroReset } from '../../common/plan-tier.ts'
 import {
-  isArgonModel,
   modelFamilyOf,
   type BankedQuotaReset,
   type FamilyQuotaInfo,
@@ -191,23 +190,9 @@ function ingestSummaryGroups(
   for (const group of summaryGroups) {
     const dName = (group.displayName || '').toLowerCase()
     const desc = (group.description || '').toLowerCase()
-    // Gemini 4 Argon (Pro/Ultra-only) ships as its OWN quota group with a
-    // separate weekly bucket, but its display name still contains "gemini"
-    // ("Gemini 4 Argon"). Detect argon BEFORE the generic gemini gate or
-    // the group folds into — and overwrites — the plain Gemini family.
-    //
-    // Only the GROUP NAME and the BUCKET ids may prove a dedicated pool. The
-    // description must not: since agy 1.5.12 the plain `Gemini Models` group
-    // enumerates its members ("Models within this group: Gemini 4 Neon, Gemini 4
-    // Carbon, Gemini 4 Argon, …"), so a description match filed the SHARED pool
-    // under `argon` and left `google` without its weekly numbers (2026-11-19).
-    const hasArgonBucket = Array.isArray(group.buckets) && group.buckets.some((b) => (b.bucketId || '').toLowerCase().includes('argon') || (b.displayName || '').toLowerCase().includes('argon'))
-    const isArgon = dName.includes('argon') || hasArgonBucket
-    const isGoogle = !isArgon && (dName.includes('gemini') || desc.includes('gemini'))
+    const isGoogle = dName.includes('gemini') || desc.includes('gemini')
 
-    const targetFamilies: ModelFamily[] = isArgon
-      ? ['argon']
-      : isGoogle
+    const targetFamilies: ModelFamily[] = isGoogle
       ? ['google']
       : thirdPartyFamiliesForGroup(group.displayName, group.description)
 
@@ -255,13 +240,6 @@ function ingestSummaryGroups(
 /**
  * The row to use when this poll's summary carried NO group for `fam`.
  *
- * Three shapes, decided by the only evidence a label-less reading offers — its
- * reset instant:
- *
- *   • `argon` without a dedicated group: WEEKLY-ONLY by construction (a Pro →
- *     Ultra fold still reports argon models, but the pool is the shared Gemini
- *     one and the reading carries the weekly window). Filing it as the 5-hour
- *     fraction would bench a healthy account on the 10% 5h floor.
  *   • any family whose reading resets more than 6 hours out: the WEEKLY window.
  *     Filing it as the 5-hour fraction painted "5h 100% · weekly (empty) · reset
  *     6 days out" plus a Pro badge on a FREE account (2026-11-23/24) — four
@@ -278,30 +256,11 @@ function fallbackFamilyRow(params: {
   now: number
   summaryAuthoritative: boolean
 }): FamilyQuotaInfo {
-  const { fam, prevFamily, remaining, resetTime, now, summaryAuthoritative } = params
-  if (fam === 'argon') {
-    return {
-      ...(prevFamily ?? {}),
-      remainingFraction: undefined,
-      resetTime: undefined,
-      weeklyFraction: remaining,
-      weeklyResetTime: resetTime,
-      updatedAt: now,
-    }
-  }
+  const { prevFamily, remaining, resetTime, now, summaryAuthoritative } = params
   if (looksLikeWeeklyWindow(resetTime, now)) {
-    // A weekly reading never claims the 5-hour slot. Keep the prior lower weekly
-    // value ONLY while its own reset boundary is still in the future and matches
-    // the current window; once expired or rolled over, fresh data wins cleanly.
-    const prevResetMs = prevFamily?.weeklyResetTime ? Date.parse(prevFamily.weeklyResetTime) : Number.NaN
-    const prevWeeklyActive =
-      Number.isFinite(prevResetMs) &&
-      prevResetMs > now &&
-      (!resetTime || sameQuotaWindow(prevFamily?.weeklyResetTime, resetTime))
-    const keptWeekly =
-      prevWeeklyActive &&
-      typeof prevFamily?.weeklyFraction === 'number' &&
-      prevFamily.weeklyFraction <= remaining
+    // A weekly reading never claims the 5-hour slot. Always accept the fresh
+    // server reading so mid-window refills, reset cards, and tier upgrades
+    // that keep the same weeklyResetTime are reflected immediately.
     const prev5hExpired = Boolean(prevFamily?.resetTime && Date.parse(prevFamily.resetTime) <= now)
     const base = prevFamily ? { ...prevFamily } : {}
     if (prev5hExpired) {
@@ -310,8 +269,8 @@ function fallbackFamilyRow(params: {
     }
     return {
       ...base,
-      weeklyFraction: keptWeekly ? prevFamily?.weeklyFraction : remaining,
-      weeklyResetTime: keptWeekly ? prevFamily?.weeklyResetTime ?? resetTime : resetTime,
+      weeklyFraction: remaining,
+      weeklyResetTime: resetTime,
       updatedAt: now,
     }
   }
@@ -320,50 +279,6 @@ function fallbackFamilyRow(params: {
     { remainingFraction: remaining, resetTime, updatedAt: now },
     summaryAuthoritative,
   )
-}
-
-/**
- * Keep a lower 5h/weekly fraction while the window boundary is unchanged.
- *
- * A cached `agy /usage` print arrives re-stamped with a fresh updatedAt but
- * older numbers: the CLI's background `retrieveUserQuotaSummary` refresh is
- * cancelled when the print-mode process exits. A window can only drain until
- * its reset time changes, so a higher value for the same boundary is stale by
- * construction (same rule as `keptWeekly` above, applied at the pool merge).
- */
-export function keepDrainedWindows(
-  prev: Partial<Record<ModelFamily, FamilyQuotaInfo>> | undefined,
-  incoming: Partial<Record<ModelFamily, FamilyQuotaInfo>>,
-): Partial<Record<ModelFamily, FamilyQuotaInfo>> {
-  const out: Partial<Record<ModelFamily, FamilyQuotaInfo>> = {}
-  for (const [family, next] of Object.entries(incoming) as [ModelFamily, FamilyQuotaInfo | undefined][]) {
-    if (!next) {
-      out[family] = next
-      continue
-    }
-    const before = prev?.[family]
-    if (!before) {
-      out[family] = next
-      continue
-    }
-    const merged = { ...next }
-    if (
-      sameQuotaWindow(before.weeklyResetTime, merged.weeklyResetTime) &&
-      typeof before.weeklyFraction === 'number' &&
-      (merged.weeklyFraction ?? 1) > before.weeklyFraction
-    ) {
-      merged.weeklyFraction = before.weeklyFraction
-    }
-    if (
-      sameQuotaWindow(before.resetTime, merged.resetTime) &&
-      typeof before.remainingFraction === 'number' &&
-      (merged.remainingFraction ?? 1) > before.remainingFraction
-    ) {
-      merged.remainingFraction = before.remainingFraction
-    }
-    out[family] = merged
-  }
-  return out
 }
 
 function ingestModelCatalog(params: {
@@ -377,20 +292,9 @@ function ingestModelCatalog(params: {
   const { modelsCatalog, prevQuotas, now, summaryAuthoritative, familyQuotas, stale5hFamilies } = params
   const familyModels: Partial<Record<ModelFamily, ModelQuotaInfo[]>> = {}
   for (const [modelId, entry] of Object.entries(modelsCatalog)) {
-    const quotaFamily = modelFamilyOf(modelId)
-    if (quotaFamily === 'unknown') continue
+    const fam = modelFamilyOf(modelId)
+    if (fam === 'unknown') continue
     const resetTime = entry.quotaInfo?.resetTime
-    // On agy 1.5.15+, Google folded Gemini 4 Argon into `Gemini Models` (the summary
-    // has NO separate Argon group, `google.description` lists Argon, and per-model
-    // quotaInfo carries a 5-hour reset matching Gemini). Do NOT synthesize a bogus
-    // `argon` weekly row out of a 5-hour timestamp; attach the model under `google`.
-    const foldedArgon5h =
-      quotaFamily === 'argon' &&
-      summaryAuthoritative &&
-      !familyQuotas.argon &&
-      isArgonModel(familyQuotas.google?.description) &&
-      !looksLikeWeeklyWindow(resetTime, now)
-    const fam: ModelFamily = foldedArgon5h ? 'google' : quotaFamily
     const remaining = parseBucketFraction(entry.quotaInfo?.remainingFraction, resetTime)
 
     if (remaining === undefined) continue
@@ -421,17 +325,11 @@ function ingestModelCatalog(params: {
       //   • neither / no summary resets → unmatchable: keep the old
       //     conservative "lowest binding constraint" tighten on the 5h row.
       const familyQuota = familyQuotas[fam]!
-      // Argon never carries a 5-hour window unless the backend reported one
-      // explicitly; when `resetTime` is absent the model-level reading is
-      // the WEEKLY window and must not tighten the 5-hour row.
-      const weeklyOnlyArgon = fam === 'argon' && familyQuota.resetTime === undefined
-      // Same rule for EVERY family, decided by the reset distance instead of by
-      // the family name: a reading that resets more than 6 hours out cannot be
-      // the rolling 5-hour bucket, so it belongs to the weekly row even when the
-      // summary never named that window (free tier).
+      // A reading that resets more than 6 hours out cannot be the rolling
+      // 5-hour bucket, so it belongs to the weekly row even when the summary
+      // never named that window (free tier).
       const weeklyOnlyRow = familyQuota.resetTime === undefined && looksLikeWeeklyWindow(resetTime, now)
       const modelIsWeekly =
-        weeklyOnlyArgon ||
         weeklyOnlyRow ||
         (sameQuotaWindow(resetTime, familyQuota.weeklyResetTime) &&
           !sameQuotaWindow(resetTime, familyQuota.resetTime))
@@ -454,10 +352,6 @@ function ingestModelCatalog(params: {
         familyQuota.resetTime = resetTime
         stale5hFamilies.delete(fam)
       }
-      if (fam === 'argon' && familyQuota.weeklyFraction === undefined) {
-        familyQuota.weeklyFraction = remaining
-        familyQuota.weeklyResetTime = resetTime
-      }
     }
   }
   return familyModels
@@ -466,8 +360,7 @@ function ingestModelCatalog(params: {
 /**
  * Turn a raw quota summary + model catalog into the family quota rows served to
  * the UI/pool. `prevQuotas` is the account's last-known-good snapshot, used by
- * `pickFamilyQuota`/the Argon weekly fallback. `now` is the single timestamp
- * stamped on every produced row.
+ * `pickFamilyQuota`. `now` is the single timestamp stamped on every produced row.
  */
 export function buildFamilyQuotas(params: {
   summary: QuotaSummaryResponse | null

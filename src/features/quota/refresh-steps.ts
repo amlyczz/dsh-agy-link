@@ -3,11 +3,10 @@
 // summary/family-group reconciliation. Extracted to keep every function <= 120 lines.
 import { existsSync, readFileSync } from 'node:fs'
 import { homedir } from 'node:os'
+import { join } from 'node:path'
 import { extractHttpsActionUrlFromText } from '../../common/action-url.ts'
 import { hasPaidFiveHourEvidence } from '../../common/plan-tier.ts'
 import {
-  accountHasArgon,
-  isArgonModel,
   isTerminalAuthError,
   isValidationRequiredAuthError,
   type AccountPlanTier,
@@ -20,9 +19,8 @@ import {
   type QuotaUnavailableState,
 } from '../../common/pool-types.ts'
 import { QUOTA_FREE_TIER_RETRY_MS, QUOTA_LICENSE_RETRY_MS, QUOTA_SUMMARY_REFUSED_RETRY_MS } from '../../common/timeouts.ts'
-import { shouldReleaseOrphanedCooldown, summaryAuthoritativelyOmitsAnthropic, summaryAuthoritativelyOmitsOpenai, summaryHasArgonGroup } from '../../domain/quota/buckets.ts'
+import { summaryAuthoritativelyOmitsAnthropic } from '../../domain/quota/buckets.ts'
 import {
-  keepDrainedWindows,
   parseBankedQuotaResets,
   type DiscoveredModelsResponse,
   type QuotaSummaryResponse,
@@ -171,7 +169,7 @@ function looksLikeLegacyProTrial(
     ?? cliGroups?.find((g) => `${g.name ?? g.displayName ?? ''} ${g.description ?? ''}`.toLowerCase().includes('gemini'))?.description
     ?? ''
   ).toLowerCase()
-  return /hydrogen|helium/.test(geminiDesc) && !/\b(?:neon|carbon|argon|orchestrator)\b/.test(geminiDesc)
+  return /hydrogen|helium/.test(geminiDesc) && !/\b(?:neon|carbon|orchestrator)\b/.test(geminiDesc)
 }
 
 function isCompleteCliUsageSnapshot(
@@ -195,6 +193,19 @@ function unavailableReason(failure: QuotaSummaryFailure | null, hasModelData: bo
   if (failure.kind === 'auth') return 'auth'
   if (failure.kind === 'network') return 'unreachable'
   return hasModelData ? 'partial' : 'unreachable'
+}
+
+/** Read the cached Cloud Code project id `agy` stores per account, if present. */
+export function readAccountProjectId(account: Pick<ManagedAccount, 'dir' | 'systemHome'>): string | undefined {
+  const home = account.systemHome || !account.dir ? homedir() : account.dir
+  const file = join(home, '.gemini', 'antigravity-cli', 'cache', 'default_project_id.txt')
+  try {
+    if (!existsSync(file)) return undefined
+    const id = readFileSync(file, 'utf8').trim()
+    return id !== '' ? id : undefined
+  } catch {
+    return undefined
+  }
 }
 
 /** Validate Windows primary slot isolation and resolve initial account email from primary/logs. */
@@ -319,32 +330,13 @@ export async function tryRefreshViaCli(
     if (account.authRequired) {
       deps.pool.clearAuthRequired(account.id, cliAuthOk && isValidationRequiredAuthError(account.authError))
     }
-    if (cliFamilies.argon) {
-      deps.pool.noteDedicatedGroup(account.id, 'argon')
-    } else {
-      const groupSeenBefore = typeof deps.pool.hasDedicatedGroup === 'function' && deps.pool.hasDedicatedGroup(account.id, 'argon')
-      deps.pool.clearQuotaFamily(account.id, 'argon')
-      if (shouldReleaseOrphanedCooldown({
-        summaryAuthoritative: true,
-        groupPresent: false,
-        groupSeenBefore,
-        hasCooldown: account.cooldowns?.argon !== undefined,
-        familyImpossible: !accountHasArgon(account, deps.pool),
-      })) {
-        deps.pool.clearCooldown(account.id, 'argon')
-      }
-      deps.pool.forgetDedicatedGroup(account.id, 'argon')
-    }
     if (cliComplete && !cliFamilies.anthropic && account.quotas?.anthropic !== undefined) {
       deps.pool.clearQuotaFamily(account.id, 'anthropic')
-    }
-    if (cliComplete && !cliFamilies.openai && account.quotas?.openai !== undefined) {
-      deps.pool.clearQuotaFamily(account.id, 'openai')
     }
     deps.pool.clearQuotaUnavailable(account.id)
   })
   await reconcileCliPlanTier(deps, account, cliFamilies, cliGroups, cliComplete, force)
-  deps.pool.updateAccountQuotas(account.id, keepDrainedWindows(account.quotas, cliFamilies), email)
+  deps.pool.updateAccountQuotas(account.id, cliFamilies, email)
   return { handled: true, quotas: cliFamilies }
 }
 
@@ -400,46 +392,21 @@ export function applyRestSummaryStatus(
   return { currentUnavailReason, summaryAuthoritative }
 }
 
-/** Reconcile Argon/Anthropic/OpenAI dedicated groups and orphaned cooldowns after REST quota build. */
+/** Reconcile Anthropic dedicated group after REST quota build. */
 export function reconcileRestFamilyGroups(
   deps: QuotaRefreshDeps,
   account: ManagedAccount,
   summary: QuotaSummaryResponse | null,
   summaryGroups: readonly PlanTierGroupLike[],
   familyQuotas: Partial<Record<ModelFamily, FamilyQuotaInfo>>,
-  modelsCatalog: Record<string, unknown>,
+  _modelsCatalog: Record<string, unknown>,
   summaryAuthoritative: boolean,
 ): void {
   if (summaryGroups.length === 0) return
-  if (summaryHasArgonGroup(summaryGroups)) {
-    deps.pool.noteDedicatedGroup(account.id, 'argon')
-  } else {
-    const groupSeenBefore = deps.pool.hasDedicatedGroup(account.id, 'argon')
-    if (familyQuotas.argon === undefined || isArgonModel(familyQuotas.google?.description)) {
-      delete familyQuotas.argon
-      deps.pool.clearQuotaFamily(account.id, 'argon')
-    }
-    if (shouldReleaseOrphanedCooldown({
-      summaryAuthoritative: true,
-      groupPresent: false,
-      groupSeenBefore,
-      hasCooldown: account.cooldowns?.argon !== undefined,
-      familyImpossible: !accountHasArgon(account, deps.pool, {
-        source: 'discovered',
-        models: Object.keys(modelsCatalog).map((id) => ({ id })),
-      }),
-    })) {
-      deps.pool.clearCooldown(account.id, 'argon')
-    }
-    deps.pool.forgetDedicatedGroup(account.id, 'argon')
-  }
   if (summaryAuthoritative && summaryAuthoritativelyOmitsAnthropic(summary, summaryGroups)) {
     delete familyQuotas.anthropic
     if (account.quotas?.anthropic !== undefined) {
       deps.pool.clearQuotaFamily(account.id, 'anthropic')
     }
-  }
-  if (summaryAuthoritative && summaryAuthoritativelyOmitsOpenai(summary, summaryGroups) && account.quotas?.openai !== undefined) {
-    deps.pool.clearQuotaFamily(account.id, 'openai')
   }
 }

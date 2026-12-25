@@ -139,6 +139,31 @@ test('reconcileCooldownsFromQuota preserves fresh 429s, partial-weekly-exhausted
   assert.equal(changedAfterGrace, true)
   assert.equal(freshAcc.cooldowns.google, undefined)
 
+  // Mid-window refill (e.g. 6.5% -> 93% with unchanged weeklyResetTime) clears cooldown immediately
+  const refilledAcc: ManagedAccount = {
+    id: 'a-refill',
+    alias: 'Refill',
+    dir: '',
+    enabled: true,
+    createdAt: now,
+    cooldowns: {
+      google: { cooldownUntil: now + 3_600_000, reason: '429', consecutiveFailures: 1, recordedAt: now - 30_000 },
+    },
+    quotas: {
+      google: { remainingFraction: 0.72, resetTime: reset5h, weeklyFraction: 0.93, weeklyResetTime: reset7d, updatedAt: now + 100 },
+    },
+  }
+  assert.equal(
+    reconcileCooldownsFromQuota(
+      refilledAcc,
+      { google: { remainingFraction: 0.76, resetTime: reset5h, weeklyFraction: 0.065, weeklyResetTime: reset7d, updatedAt: now - 60_000 } },
+      refilledAcc.quotas,
+      now + 100,
+    ),
+    true,
+  )
+  assert.equal(refilledAcc.cooldowns.google, undefined)
+
   // 2. 5h=100% while weekly=2% keeps cooldown (not all windows recovered)
   const weeklyLowAcc: ManagedAccount = {
     id: 'a2',
@@ -173,39 +198,6 @@ test('reconcileCooldownsFromQuota preserves fresh 429s, partial-weekly-exhausted
   }
   assert.equal(reconcileCooldownsFromQuota(partialAcc, {}, partialAcc.quotas, now), false)
   assert.ok(partialAcc.cooldowns.google)
-})
-
-test('shared Argon peer cooldown is cleared by both 100% google quota refresh and clearCooldown("google") even when quotas.argon exists', () => {
-  const dir = mkdtempSync(join(tmpdir(), 'agy-shared-cd-clear-'))
-  try {
-    const pool = new AccountPoolManager(dir)
-    const acc = pool.createAccountSlot('SharedArgon')
-    const now = Date.now()
-    const reset5h = new Date(now + 4 * 3_600_000).toISOString()
-    const reset7d = new Date(now + 6 * 86_400_000).toISOString()
-
-    pool.updateAccountQuotas(acc.id, {
-      google: { remainingFraction: 0.5, resetTime: reset5h, weeklyFraction: 0.5, weeklyResetTime: reset7d, description: SHARED_GEMINI_DESC, updatedAt: now },
-      argon: { weeklyFraction: 0.5, weeklyResetTime: reset7d, description: SHARED_GEMINI_DESC, updatedAt: now },
-    })
-    // Even if only argon has a cooldown, clearCooldown(id, 'google', true) must drop both
-    pool.getAccount(acc.id)!.cooldowns.argon = { cooldownUntil: now + 600_000, reason: '429', consecutiveFailures: 1 }
-    assert.equal(isFamilyCooling(pool.getAccount(acc.id)!, 'google', now), true)
-
-    pool.clearCooldown(acc.id, 'google', true)
-    assert.equal(pool.getAccount(acc.id)!.cooldowns.argon, undefined)
-    assert.equal(isFamilyCooling(pool.getAccount(acc.id)!, 'google', now), false)
-
-    // And fresh 100% google quota clears shared argon peer cooldown as well
-    pool.getAccount(acc.id)!.cooldowns.argon = { cooldownUntil: now + 600_000, reason: '429', consecutiveFailures: 1 }
-    pool.updateAccountQuotas(acc.id, {
-      google: { remainingFraction: 1, resetTime: reset5h, weeklyFraction: 1, weeklyResetTime: reset7d, description: SHARED_GEMINI_DESC, updatedAt: now + 1000 },
-    })
-    assert.equal(pool.getAccount(acc.id)!.cooldowns.argon, undefined)
-    assert.equal(isFamilyCooling(pool.getAccount(acc.id)!, 'google', now + 1000), false)
-  } finally {
-    rmSync(dir, { recursive: true, force: true })
-  }
 })
 
 test('modelCooldowns are reconciled when fresh model-level quota recovers to 100%', () => {
