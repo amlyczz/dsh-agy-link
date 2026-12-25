@@ -6,7 +6,7 @@ type Tool = { name: string }
 // Exact names only. A plugin's read_ticket or terminal_report remains a host tool.
 const BASIC_TOOLS = new Set([
   'read', 'read_image', 'write', 'edit', 'apply_patch', 'glob', 'grep', 'ls',
-  'bash', 'pwsh', 'sh', 'shell', 'job_list', 'job_output', 'job_kill',
+  'bash', 'win_bash', 'pwsh', 'sh', 'shell', 'job_list', 'job_output', 'job_kill',
   'terminal_open', 'terminal_close', 'terminal_list', 'terminal_read', 'terminal_send', 'terminal_signal',
   'read_file', 'view_file', 'open_file', 'write_file', 'write_to_file', 'create_file', 'delete_file',
   'edit_file', 'replace_file_content', 'multi_replace_file_content', 'list_dir', 'list_directory',
