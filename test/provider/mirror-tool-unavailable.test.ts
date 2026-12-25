@@ -299,6 +299,23 @@ test('host plugin checks tools.get(agy_tool, agent) so restricted agent scopes a
       ],
     },
   }
+  const ptcMalformedAgent = {
+    id: 'sess-ptc-malformed',
+    session: {
+      deriveMessages: () => [
+        { role: 'system', source: { sections: [{ name: 'tools:sdk' }] }, content: [{ type: 'text', text: 'tools.agy_tool: () => void' }] },
+        { role: 'system', source: { sections: [{ name: 'other', contentIndex: 0 }] }, content: [{ type: 'text', text: 'x' }] },
+        { role: 'user', content: [{ type: 'text', text: 'hi' }] },
+        undefined,
+      ],
+    },
+  }
+  const ptcNoSessionAgent = { id: 'sess-ptc-no-session' }
+  const ptcThrowDeriveAgent = {
+    id: 'sess-ptc-throw-derive',
+    session: { deriveMessages: () => { throw new Error('derive boom') } },
+  }
+  const mirrorThrowAgent = { id: 'sess-mirror-throw' }
   const registeredTools = new Map<string, unknown>()
 
   ctx.plugin({
@@ -319,6 +336,10 @@ test('host plugin checks tools.get(agy_tool, agent) so restricted agent scopes a
           if (id === 'sess-ptc-mirror') return ptcWithMirrorAgent
           if (id === 'sess-ptc-no-mirror') return ptcWithoutMirrorAgent
           if (id === 'sess-ptc-reset') return ptcResetAgent
+          if (id === 'sess-ptc-malformed') return ptcMalformedAgent
+          if (id === 'sess-ptc-no-session') return ptcNoSessionAgent
+          if (id === 'sess-ptc-throw-derive') return ptcThrowDeriveAgent
+          if (id === 'sess-mirror-throw') return mirrorThrowAgent
           return undefined
         },
       })
@@ -341,7 +362,15 @@ test('host plugin checks tools.get(agy_tool, agent) so restricted agent scopes a
         },
         get(name: string, scope?: unknown) {
           if (scope === restrictedAgent && name === 'agy_tool') return undefined
-          if (scope === ptcWithMirrorAgent || scope === ptcWithoutMirrorAgent || scope === ptcResetAgent) {
+          if (scope === mirrorThrowAgent && name === 'agy_tool') throw new Error('tools.get boom')
+          if (
+            scope === ptcWithMirrorAgent
+            || scope === ptcWithoutMirrorAgent
+            || scope === ptcResetAgent
+            || scope === ptcMalformedAgent
+            || scope === ptcNoSessionAgent
+            || scope === ptcThrowDeriveAgent
+          ) {
             if (name === 'agy_tool') return undefined
             if (name === 'run_code') return { name: 'run_code' }
           }
@@ -357,6 +386,10 @@ test('host plugin checks tools.get(agy_tool, agent) so restricted agent scopes a
   assert.equal(check('sess-ptc-mirror'), true, 'true when agy_tool is hidden under PTC run_code but declared in tools:sdk')
   assert.equal(check('sess-ptc-no-mirror'), false, 'false when PTC tools:sdk does not declare agy_tool')
   assert.equal(check('sess-ptc-reset'), false, 'false when a newer system reset hides an older tools:sdk declaration')
+  assert.equal(check('sess-ptc-malformed'), false, 'false when tools:sdk section has no contentIndex after skipping non-system entries')
+  assert.equal(check('sess-ptc-no-session'), false, 'false when PTC agent has no session.deriveMessages')
+  assert.equal(check('sess-ptc-throw-derive'), false, 'false when PTC deriveMessages throws')
+  assert.equal(check('sess-mirror-throw'), true, 'true fail-open when direct tools.get(agy_tool) throws')
   assert.equal(check(undefined), true, 'true globally when registered')
 
   await ctx.fiber.dispose()
