@@ -43,9 +43,10 @@ test('disposing a ready plugin clears background timers, closes MCP and restores
     const servers = listeners.mock.calls.map(call => call.result).filter(server => server?.listening) as Server[]
     assert.equal(servers.length, 1)
     const sweeps = intervals.mock.calls.filter(c => Number(c.arguments[1]) >= 60000)
-    // Boot timers: the deferred agy version probe (1.5s), the macOS async
-    // keychain hygiene check (1.5s, darwin only), and the 5s quota refresh.
-    const boots = timeouts.mock.calls.filter(c => [1500, 5000].includes(Number(c.arguments[1])))
+    // Boot timers: the macOS async keychain hygiene check (50ms, darwin only,
+    // scheduled ahead of boot probes), the deferred agy version probe (1.5s),
+    // and the 5s quota refresh.
+    const boots = timeouts.mock.calls.filter(c => [50, 1500, 5000].includes(Number(c.arguments[1])))
     // media TTL, quota refresh, warmup, catalog TTL, the deferred boot-maintenance
     // interval (30 min), and the 2-minute fast self-heal for accounts flagged as
     // 需重新登录 (AUTH_FAST_REVERIFY_MS).
