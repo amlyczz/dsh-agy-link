@@ -344,7 +344,7 @@ export async function tryRefreshViaCli(
     deps.pool.clearQuotaUnavailable(account.id)
   })
   await reconcileCliPlanTier(deps, account, cliFamilies, cliGroups, cliComplete, force)
-  deps.pool.updateAccountQuotas(account.id, keepDrainedWindows(account.quotas, cliFamilies), email)
+  deps.pool.updateAccountQuotas(account.id, keepDrainedWindows(account.quotas, cliFamilies, { force }), email)
   return { handled: true, quotas: cliFamilies }
 }
 

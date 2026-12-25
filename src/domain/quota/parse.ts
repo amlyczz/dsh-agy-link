@@ -188,6 +188,12 @@ function ingestSummaryGroups(
   familyQuotas: Partial<Record<ModelFamily, FamilyQuotaInfo>>,
   stale5hFamilies: Set<ModelFamily>,
 ): void {
+  const hasReal5hBucket = summaryGroups.some((g) =>
+    (g.buckets || []).some((b) => {
+      const w = (b.window || b.bucketId || '').toLowerCase()
+      return (w.includes('5h') || w.includes('five_hour') || w.includes('5-hour')) && !isEpochZeroReset(b.resetTime)
+    }),
+  )
   for (const group of summaryGroups) {
     const dName = (group.displayName || '').toLowerCase()
     const desc = (group.description || '').toLowerCase()
@@ -223,6 +229,9 @@ function ingestSummaryGroups(
         if (!isEpochZeroReset(b.resetTime)) {
           fiveHourFrac = frac
           fiveHourReset = b.resetTime
+        } else if (hasReal5hBucket && !isGoogle && !isArgon && frac === 1) {
+          fiveHourFrac = 1
+          fiveHourReset = undefined
         }
       } else if (w.includes('weekly') || w.includes('week')) {
         weeklyFrac = frac
@@ -301,7 +310,8 @@ function fallbackFamilyRow(params: {
     const keptWeekly =
       prevWeeklyActive &&
       typeof prevFamily?.weeklyFraction === 'number' &&
-      prevFamily.weeklyFraction <= remaining
+      prevFamily.weeklyFraction <= remaining &&
+      remaining - prevFamily.weeklyFraction < MID_WINDOW_REFILL_JUMP
     const prev5hExpired = Boolean(prevFamily?.resetTime && Date.parse(prevFamily.resetTime) <= now)
     const base = prevFamily ? { ...prevFamily } : {}
     if (prev5hExpired) {
@@ -323,18 +333,28 @@ function fallbackFamilyRow(params: {
 }
 
 /**
+ * Minimum upward jump within an unchanged reset boundary treated as an
+ * authoritative mid-window server refill / cap restore rather than a stale
+ * cached CLI print (issue #327).
+ */
+const MID_WINDOW_REFILL_JUMP = 0.5
+
+/**
  * Keep a lower 5h/weekly fraction while the window boundary is unchanged.
  *
- * A cached `agy /usage` print arrives re-stamped with a fresh updatedAt but
- * older numbers: the CLI's background `retrieveUserQuotaSummary` refresh is
- * cancelled when the print-mode process exits. A window can only drain until
- * its reset time changes, so a higher value for the same boundary is stale by
- * construction (same rule as `keptWeekly` above, applied at the pool merge).
+ * A cached `agy /usage` print can arrive re-stamped with a fresh updatedAt but
+ * slightly older numbers when the CLI's background refresh is cancelled on
+ * print-mode exit (issue #327). However, an explicit forced refresh (`force`)
+ * — including manual Refresh Quota and `claimBankedReset` — or a large
+ * mid-window server refill (>= `MID_WINDOW_REFILL_JUMP`) must not be pinned
+ * to the drained value until the next reset boundary.
  */
 export function keepDrainedWindows(
   prev: Partial<Record<ModelFamily, FamilyQuotaInfo>> | undefined,
   incoming: Partial<Record<ModelFamily, FamilyQuotaInfo>>,
+  opts?: { force?: boolean },
 ): Partial<Record<ModelFamily, FamilyQuotaInfo>> {
+  if (opts?.force) return incoming
   const out: Partial<Record<ModelFamily, FamilyQuotaInfo>> = {}
   for (const [family, next] of Object.entries(incoming) as [ModelFamily, FamilyQuotaInfo | undefined][]) {
     if (!next) {
@@ -350,14 +370,16 @@ export function keepDrainedWindows(
     if (
       sameQuotaWindow(before.weeklyResetTime, merged.weeklyResetTime) &&
       typeof before.weeklyFraction === 'number' &&
-      (merged.weeklyFraction ?? 1) > before.weeklyFraction
+      (merged.weeklyFraction ?? 1) > before.weeklyFraction &&
+      (merged.weeklyFraction ?? 1) - before.weeklyFraction < MID_WINDOW_REFILL_JUMP
     ) {
       merged.weeklyFraction = before.weeklyFraction
     }
     if (
       sameQuotaWindow(before.resetTime, merged.resetTime) &&
       typeof before.remainingFraction === 'number' &&
-      (merged.remainingFraction ?? 1) > before.remainingFraction
+      (merged.remainingFraction ?? 1) > before.remainingFraction &&
+      (merged.remainingFraction ?? 1) - before.remainingFraction < MID_WINDOW_REFILL_JUMP
     ) {
       merged.remainingFraction = before.remainingFraction
     }
