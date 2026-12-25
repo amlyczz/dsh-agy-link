@@ -6,10 +6,15 @@ import { join } from 'node:path'
 
 import {
   buildOrchestratorSettingsObject,
+  foldOrchestratorModels,
   isOrchestratorModel,
   mergeOrchestratorIntoAgySettings,
+  ORCHESTRATOR_DISPLAY_NAME,
+  pickAccountOrchestratorSlug,
+  PREFERRED_ORCHESTRATOR_MODEL,
   resolveOrchestratorRoleSlug,
 } from '../../src/common/orchestrator.ts'
+import { resolveModelSlug } from '../../src/domain/models/parse.ts'
 import { agySettingsFilePath, syncOrchestratorSettingsFileAt } from '../../src/runtime/agy/settings-sync.ts'
 import { prepareOrchestratorSettingsForAcp } from '../../src/features/acp/orchestrator-prep.ts'
 import { resolveConfig } from '../../src/common/config.ts'
@@ -464,6 +469,11 @@ test('HTTP /config validation, /status exposure, and /agy status output cover or
       routes.set(r.path, r.handler)
     },
   }
+  const rawCatalogModels = [
+    { id: 'gemini-4-neon', name: 'Gemini 4 Neon', efforts: ['high'] },
+    { id: 'gemini-pro-orchestrator-neon', name: 'Orchestrator (Neon)', efforts: null },
+    { id: 'gemini-pro-orchestrator', name: 'Orchestrator (Carbon)', efforts: null },
+  ]
   const services = {
     getConfig: () => cfg,
     log: () => undefined,
@@ -475,7 +485,11 @@ test('HTTP /config validation, /status exposure, and /agy status output cover or
     pool: { getPoolData: () => ({ accounts: [], resolvedActiveAccountIds: {} }), getAccounts: () => [], getAccount: () => undefined, setAccountEnabled: () => false },
     quota: {},
     warmup: {},
-    catalog: { get: () => ({ source: 'fallback', models: [], lastError: null }), getAllKnownModels: () => [] },
+    catalog: {
+      get: () => ({ source: 'discovered', models: rawCatalogModels, discoveredAt: 1, lastError: null }),
+      getAllKnownModels: () => rawCatalogModels,
+      getUnion: () => rawCatalogModels,
+    },
     auth: { status: () => ({ phase: 'idle' }) },
     poolAuth: { status: () => ({ phase: 'idle' }) },
     adapter: { effortUnsupportedModels: () => [] },
@@ -537,7 +551,7 @@ test('HTTP /config validation, /status exposure, and /agy status output cover or
   const badEffort = await invoke('/plugins/agy-link/config', 'POST', { key: 'orchestratorPlannerEffort', value: 'turbo' })
   assert.equal(badEffort.status, 400)
 
-  // /status exposes all 4 keys
+  // /status exposes all 4 keys and folds orchestrator entries into one Orchestrator row
   const statusRes = await invoke('/plugins/agy-link/status', 'GET')
   assert.equal(statusRes.status, 200)
   const sj = statusRes.json()
@@ -545,6 +559,13 @@ test('HTTP /config validation, /status exposure, and /agy status output cover or
   assert.equal(sj.orchestratorPlannerEffort, 'xhigh')
   assert.equal(sj.orchestratorExecutorModel, 'gemini-4-hydrogen')
   assert.equal(sj.orchestratorExecutorEffort, 'high')
+  assert.deepEqual(
+    (sj.catalogModels as Array<{ id: string; name: string }>).map((m) => [m.id, m.name]),
+    [
+      ['gemini-4-neon', 'Gemini 4 Neon'],
+      ['gemini-pro-orchestrator-neon', 'Orchestrator'],
+    ],
+  )
 
   // /agy status includes orchestrator summary line
   const md = await renderStatus({
@@ -596,4 +617,32 @@ test('issue #207: prepareOrchestratorSettingsForAcp clears removed seats on disk
     else process.env.HOME = prevHome
     rmSync(dir, { recursive: true, force: true })
   }
+})
+
+test('foldOrchestratorModels, pickAccountOrchestratorSlug, and resolveModelSlug align single Orchestrator behavior', () => {
+  const folded = foldOrchestratorModels([
+    { id: 'gemini-4-hydrogen', name: 'Gemini 4 Hydrogen', efforts: ['low', 'high'] },
+    { id: 'gemini-pro-orchestrator', name: 'Orchestrator (Carbon)', efforts: null },
+    { id: 'gemini-pro-orchestrator-neon', name: 'Orchestrator (Neon)', efforts: null },
+    { id: 'claude-opus-5-5', name: 'Claude Opus 5.5', efforts: ['high'] },
+  ])
+  assert.deepEqual(folded, [
+    { id: 'gemini-4-hydrogen', name: 'Gemini 4 Hydrogen', efforts: ['low', 'high'] },
+    { id: PREFERRED_ORCHESTRATOR_MODEL, name: ORCHESTRATOR_DISPLAY_NAME, efforts: null },
+    { id: 'claude-opus-5-5', name: 'Claude Opus 5.5', efforts: ['high'] },
+  ])
+  assert.equal(pickAccountOrchestratorSlug('gemini-4-neon', ['gemini-pro-orchestrator']), 'gemini-4-neon')
+  assert.equal(
+    pickAccountOrchestratorSlug('gemini-pro-orchestrator-neon', ['gemini-4-neon', 'gemini-pro-orchestrator-neon', 'gemini-pro-orchestrator']),
+    'gemini-pro-orchestrator-neon',
+  )
+  assert.equal(
+    pickAccountOrchestratorSlug('gemini-pro-orchestrator-neon', ['gemini-4-carbon', 'gemini-pro-orchestrator']),
+    'gemini-pro-orchestrator',
+  )
+  assert.equal(pickAccountOrchestratorSlug('gemini-pro-orchestrator-neon', undefined, ['gemini-4-carbon-high']), 'gemini-pro-orchestrator')
+  assert.equal(pickAccountOrchestratorSlug('gemini-pro-orchestrator', undefined, ['gemini-4-neon-xhigh']), 'gemini-pro-orchestrator-neon')
+  assert.equal(resolveModelSlug('orchestrator'), PREFERRED_ORCHESTRATOR_MODEL)
+  assert.equal(resolveModelSlug('gemini-pro-orchestrator'), 'gemini-pro-orchestrator')
+  assert.equal(resolveModelSlug('gemini-pro-orchestrator-neon'), 'gemini-pro-orchestrator-neon')
 })

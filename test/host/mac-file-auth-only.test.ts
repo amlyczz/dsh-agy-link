@@ -13,6 +13,7 @@ import {
   writeSystemKeyringRaw,
 } from '../../src/runtime/agy/keychain.ts'
 import { restoreTokenFromMacKeychain, runBootHygiene } from '../../src/host/boot-hygiene.ts'
+import { handleRoutingConfigChange } from '../../src/host/routing-sync.ts'
 import { readMacKeychainToken } from '../../src/features/quota/token.ts'
 import { AccountPoolManager } from '../../src/host/pool.ts'
 import { defaultConfig } from '../../src/common/types.ts'
@@ -176,6 +177,55 @@ describe('macFileAuthOnly option', () => {
       assert.equal(retained.length, 2)
       assert.ok(retained.includes('login.keychain-db.quarantine-2000'))
       assert.ok(retained.includes('login.keychain-db.quarantine-3000'))
+    } finally {
+      if (prevEnv === undefined) delete process.env.DSH_AGY_MAC_FILE_AUTH_ONLY
+      else process.env.DSH_AGY_MAC_FILE_AUTH_ONLY = prevEnv
+      restoreEnv()
+      rmSync(dir, { recursive: true, force: true })
+    }
+  })
+
+  it('live-toggling macFileAuthOnly to true quarantines isolated keychains and disables systemHome immediately', () => {
+    if (process.platform !== 'darwin') return
+    const dir = mkdtempSync(join(tmpdir(), 'agy-live-mac-file-auth-'))
+    const sysHome = join(dir, 'sys-home')
+    const isolatedDir = join(dir, 'acc-iso')
+    const restoreEnv = sandboxEnv(sysHome)
+    const prevEnv = process.env.DSH_AGY_MAC_FILE_AUTH_ONLY
+    try {
+      mkdirSync(join(sysHome, 'Library', 'Keychains'), { recursive: true })
+      const sysKc = join(sysHome, 'Library', 'Keychains', 'login.keychain-db')
+      writeFileSync(sysKc, 'sys')
+
+      mkdirSync(join(isolatedDir, 'Library', 'Keychains'), { recursive: true })
+      const isoKc = join(isolatedDir, 'Library', 'Keychains', 'login.keychain-db')
+      writeFileSync(isoKc, 'iso')
+
+      process.env.DSH_AGY_MAC_FILE_AUTH_ONLY = '1'
+      const disabledIds: string[] = []
+      let notified = 0
+      const logs: string[] = []
+      const fakeServices = {
+        pool: {
+          getAccounts: () => [
+            { id: 'acc_primary', alias: 'sys', dir: sysHome, systemHome: true, enabled: true },
+            { id: 'acc_iso', alias: 'iso', dir: isolatedDir, systemHome: false, enabled: true },
+          ],
+          setAccountEnabled: (id: string, enabled: boolean) => {
+            if (!enabled) disabledIds.push(id)
+            return true
+          },
+        },
+        notifyPicker: () => { notified++ },
+        log: (m: string) => logs.push(m),
+      } as unknown as HostServices
+
+      handleRoutingConfigChange(fakeServices, 'macFileAuthOnly', true)
+      assert.equal(existsSync(isoKc), false, 'isolated login.keychain-db quarantined immediately on live toggle')
+      assert.equal(existsSync(sysKc), true, 'systemHome login.keychain-db never touched')
+      assert.deepEqual(disabledIds, ['acc_primary'])
+      assert.equal(notified, 1)
+      assert.ok(logs.some((l) => l.includes('quarantined legacy isolated keychain')))
     } finally {
       if (prevEnv === undefined) delete process.env.DSH_AGY_MAC_FILE_AUTH_ONLY
       else process.env.DSH_AGY_MAC_FILE_AUTH_ONLY = prevEnv

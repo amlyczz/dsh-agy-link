@@ -136,12 +136,37 @@ export async function repairMacSystemKeychainAsync(
 
 interface KeychainCacheDoc {
   version: 1
+  bootId?: string
   systemCheckedAt?: number
   plistMtimeMs?: number
   accounts: Record<string, { mtimeMs: number; size: number }>
 }
 
 const SYSTEM_CHECK_TTL_MS = 24 * 60 * 60_000
+const MAC_BOOT_MARKER_PATHS = [
+  '/private/var/run/com.apple.WindowServer.didRunThisBoot',
+  '/private/var/run/syslog',
+  '/var/run/utmpx',
+] as const
+
+/**
+ * Immutable per-boot session identifier on macOS (zero subprocesses).
+ * macOS re-locks isolated `login.keychain-db` files across reboots even when
+ * their on-disk `mtimeMs`/`size` are unchanged, so the hygiene cache must
+ * invalidate per-account entries whenever the boot session changes.
+ */
+export function readMacBootId(platform: NodeJS.Platform = process.platform): string | undefined {
+  if (platform !== 'darwin') return undefined
+  for (const p of MAC_BOOT_MARKER_PATHS) {
+    try {
+      const st = statSync(p)
+      return `${st.ino}:${Math.trunc(st.birthtimeMs)}`
+    } catch {
+      continue
+    }
+  }
+  return undefined
+}
 
 function readKeychainCache(cacheFile: string): KeychainCacheDoc {
   try {
@@ -149,6 +174,7 @@ function readKeychainCache(cacheFile: string): KeychainCacheDoc {
     if (parsed && parsed.version === 1 && parsed.accounts && typeof parsed.accounts === 'object') {
       return {
         version: 1,
+        ...(typeof parsed.bootId === 'string' && parsed.bootId !== '' ? { bootId: parsed.bootId } : {}),
         ...(typeof parsed.systemCheckedAt === 'number' ? { systemCheckedAt: parsed.systemCheckedAt } : {}),
         ...(typeof parsed.plistMtimeMs === 'number' ? { plistMtimeMs: parsed.plistMtimeMs } : {}),
         accounts: { ...parsed.accounts },
@@ -175,6 +201,7 @@ export interface MacKeychainHygieneOpts {
   userHome?: string
   platform?: NodeJS.Platform
   now?: () => number
+  bootId?: () => string | undefined
   log?: (msg: string) => void
   runRepair?: (userHome: string, platform: string) => Promise<boolean>
   runPurge?: (dir: string, platform: string) => Promise<boolean>
@@ -193,12 +220,19 @@ export async function runMacKeychainHygieneAsync(opts: MacKeychainHygieneOpts): 
   }
   const userHome = opts.userHome ?? homedir()
   const now = (opts.now ?? Date.now)()
+  const currentBootId = (opts.bootId ?? (() => readMacBootId(platform)))()
   const cache = readKeychainCache(opts.cacheFile)
+  const bootChanged = currentBootId !== undefined && cache.bootId !== currentBootId
   const repairFn = opts.runRepair ?? ((h, p) => repairMacSystemKeychainAsync(h, p))
   const purgeFn = opts.runPurge ?? ((d, p) => purgeStaleIsolatedKeychainAsync(d, p))
   const ensureFn = opts.runEnsure ?? ((d, p) => ensureIsolatedKeychainAsync(d, p))
 
   let dirty = false
+  if (bootChanged) {
+    cache.bootId = currentBootId
+    cache.accounts = {}
+    dirty = true
+  }
   let repairedSystem = false
   const plistSig = statSignature(join(userHome, 'Library', 'Preferences', 'com.apple.security.plist'))
   const plistMtime = plistSig?.mtimeMs ?? 0
@@ -226,7 +260,7 @@ export async function runMacKeychainHygieneAsync(opts: MacKeychainHygieneOpts): 
     const kcPath = join(acc.dir, 'Library', 'Keychains', 'login.keychain-db')
     const sig = statSignature(kcPath)
     const prev = cache.accounts[acc.id]
-    if (sig && prev && prev.mtimeMs === sig.mtimeMs && prev.size === sig.size) {
+    if (!bootChanged && sig && prev && prev.mtimeMs === sig.mtimeMs && prev.size === sig.size) {
       skipped++
       continue
     }

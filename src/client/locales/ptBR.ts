@@ -584,4 +584,11 @@ export const ptBR: AgyDictionary = {
   'geminiApp.experimentalTitle': 'Canal desktop Gemini App',
   'geminiApp.experimentalDesc': 'Desativado por padrão. Reutiliza a cota separada do Gemini App via UIA desktop; o harness Task Mode integrado é bem mais fraco que o agy CLI nativo. Ative manualmente para testar ou contribuir.',
   'geminiApp.experimentalNotice': 'Experimental: o harness Task Mode do Gemini App é bem inferior ao agy CLI nativo e depende de UIA desktop. Use o agy CLI para programação diária.',
+  'config.mediaTool': 'Ferramenta de mídia (agy_media)',
+  'config.mediaToolDesc': 'Desativado por padrão. Expõe vídeo, música e TTS aos modelos quando há um backend autorizado.',
+  'config.researchTool': 'Ferramenta Deep Research (agy_research)',
+  'config.researchToolDesc': 'Desativado por padrão. Expõe Deep Research aos modelos quando há um backend autorizado.',
+  'config.paidMediaFallback': 'Permitir fallback pago via API Key',
+  'config.paidMediaFallbackDesc': 'Desativado por padrão. Permite cobrança via Gemini API Key para mídia e pesquisa sem cota de assinatura.',
+  'config.experimentalToolNoBackend': 'Nenhum backend autorizado pronto — a ferramenta segue oculta até ativar o Gemini App ou autorizar uma API Key.',
 }

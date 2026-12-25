@@ -77,11 +77,91 @@ function isPlainObject(value: unknown): value is Record<string, unknown> {
   return typeof value === 'object' && value !== null && !Array.isArray(value)
 }
 
+/** Display label aligned with `agy`'s interactive `/model` picker row. */
+export const ORCHESTRATOR_DISPLAY_NAME = 'Orchestrator'
+
+/** Preferred wire slug for the unified Orchestrator picker row. */
+export const PREFERRED_ORCHESTRATOR_MODEL = 'gemini-pro-orchestrator-neon'
+
+/** Preference order when folding or selecting an account's concrete orchestrator wire slug. */
+export const PREFERRED_ORCHESTRATOR_IDS: readonly string[] = [
+  PREFERRED_ORCHESTRATOR_MODEL,
+  'gemini-pro-orchestrator',
+]
+
 /** Whether `modelId` selects an Antigravity Orchestrator role model. */
 export function isOrchestratorModel(modelId?: string): boolean {
   if (typeof modelId !== 'string') return false
   const normalized = modelId.trim().toLowerCase().replace(/^agy\//, '')
   return normalized.startsWith('gemini-pro-orchestrator')
+}
+
+/**
+ * Collapse all `gemini-pro-orchestrator*` entries into a single `Orchestrator`
+ * row at the first orchestrator entry's position, aligned with `agy`'s `/model`.
+ */
+export function foldOrchestratorModels<T extends { id: string; name: string }>(entries: readonly T[]): T[] {
+  const orchEntries = entries.filter((entry) => isOrchestratorModel(entry.id))
+  if (orchEntries.length === 0) return [...entries]
+  let winner: T | undefined
+  for (const preferred of PREFERRED_ORCHESTRATOR_IDS) {
+    winner = orchEntries.find((entry) => entry.id.trim().toLowerCase() === preferred)
+    if (winner) break
+  }
+  const chosen = winner ?? orchEntries[0]!
+  const out: T[] = []
+  let emitted = false
+  for (const entry of entries) {
+    if (!isOrchestratorModel(entry.id)) {
+      out.push(entry)
+      continue
+    }
+    if (!emitted) {
+      out.push({ ...chosen, name: ORCHESTRATOR_DISPLAY_NAME })
+      emitted = true
+    }
+  }
+  return out
+}
+
+/**
+ * Pick the concrete `gemini-pro-orchestrator*` wire slug an account actually
+ * advertises (falling back to quota backing evidence when discovery has not
+ * populated yet), so a unified `Orchestrator` picker selection works on every
+ * Orchestrator-capable account.
+ */
+export function pickAccountOrchestratorSlug(
+  requestedModel: string,
+  advertisedIds?: readonly string[],
+  quotaModelIds?: readonly string[],
+): string {
+  if (!isOrchestratorModel(requestedModel)) return requestedModel
+  const trimmed = requestedModel.trim()
+  const lower = trimmed.toLowerCase().replace(/^agy\//, '')
+  const advOrch = (advertisedIds ?? []).map((s) => s.trim()).filter((s) => isOrchestratorModel(s))
+  if (advOrch.length > 0) {
+    const exact = advOrch.find((id) => id.toLowerCase() === lower)
+    if (exact) return exact
+    for (const pref of PREFERRED_ORCHESTRATOR_IDS) {
+      const hit = advOrch.find((id) => id.toLowerCase() === pref)
+      if (hit) return hit
+    }
+    return advOrch[0]!
+  }
+  if (Array.isArray(quotaModelIds) && quotaModelIds.length > 0) {
+    const hasBacking = (prefix: string): boolean =>
+      quotaModelIds.some((raw) => {
+        const c = (raw ?? '').trim().toLowerCase()
+        return c === prefix || c.startsWith(prefix + '-')
+      })
+    const hasNeon = hasBacking('gemini-4-neon')
+    const hasCarbon = hasBacking('gemini-4-carbon')
+    if (lower === 'gemini-pro-orchestrator-neon' && !hasNeon && hasCarbon) return 'gemini-pro-orchestrator'
+    if ((lower === 'gemini-pro-orchestrator' || lower === 'gemini-pro-orchestrator-carbon') && !hasCarbon && hasNeon) {
+      return PREFERRED_ORCHESTRATOR_MODEL
+    }
+  }
+  return trimmed
 }
 
 /**

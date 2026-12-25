@@ -339,3 +339,35 @@ test('native web routing validates a boolean setting and reports its effective v
   const status = (await s.call('/plugins/agy-link/status', fakeReq('GET', '/'))).json() as Record<string, unknown>
   assert.equal(status.mcpNativeWeb, true)
 })
+
+test('experimental mediaTool, researchTool, and paidMediaFallback validate booleans and expose status readiness', async () => {
+  const writes: Array<[string, unknown]> = []
+  const s = setup(
+    {
+      setOverride: (k: string, v: unknown) => writes.push([k, v]),
+      mediaService: {
+        authorizedCapabilities: () => ['image', 'video', 'music', 'deep_research'],
+        availableCapabilities: () => ['image', 'video', 'music', 'tts', 'deep_research'],
+      },
+    },
+    { mediaTool: false, researchTool: true, paidMediaFallback: false },
+  )
+  const update = (key: string, value: unknown) => s.call('/plugins/agy-link/config', fakeReq('POST', '/', { key, value }))
+  for (const key of ['mediaTool', 'researchTool', 'paidMediaFallback'] as const) {
+    assert.equal((await update(key, true)).status(), 200, `${key}=true must succeed`)
+    assert.equal((await update(key, 'true')).status(), 400, `${key}="true" must be rejected`)
+  }
+  assert.deepEqual(writes, [
+    ['mediaTool', true],
+    ['researchTool', true],
+    ['paidMediaFallback', true],
+  ])
+  const status = (await s.call('/plugins/agy-link/status', fakeReq('GET', '/'))).json() as Record<string, unknown>
+  assert.equal(status.mediaTool, false)
+  assert.equal(status.researchTool, true)
+  assert.equal(status.paidMediaFallback, false)
+  assert.deepEqual(status.mediaCapabilities, {
+    authorized: ['image', 'video', 'music', 'deep_research'],
+    available: ['image', 'video', 'music', 'tts', 'deep_research'],
+  })
+})

@@ -11,6 +11,7 @@
 // rendered next to it on hosts that can open the page.
 
 import { h } from '../react.ts'
+import { uiIcon } from '../icons.ts'
 import { Button } from '../ui/Button.ts'
 import { isUiVisible, useAgyStatus } from '../status.ts'
 import { useOrchestration } from '../orchestration/data.ts'
@@ -20,6 +21,14 @@ const PLANNER = '#8b5cf6'
 const EXECUTOR = '#10b981'
 
 const LABEL: Record<string, string> = { planner: '规划', executor: '执行', unknown: '模型' }
+
+function liveDot(color: string, title?: string): unknown {
+  return h('span', {
+    className: 'agy-live-dot',
+    style: { background: color },
+    ...(title ? { title } : {}),
+  })
+}
 
 export interface OrchestrationButtonProps {
   t: (key: string, vars?: Record<string, string | number>) => string
@@ -45,17 +54,20 @@ export function OrchestrationButton(props: OrchestrationButtonProps): unknown {
   const { snapshot, unavailable } = useOrchestration(sessionId, visible)
   if (!visible) return null
   const liveRunning = Math.max(0, Math.floor(props.liveRunning ?? 0))
-  const style = { padding: '2px 8px', fontSize: '11px', gap: '4px' } as const
+  // Match the sibling SessionStatus pill's height and typography (`padding: 3px 10px`,
+  // `fontSize: 11.5px`) so both header pills sit on one crisp baseline.
+  const style = { gap: '5px' } as const
   const open = (): void => {
     openOrchestrationTab()
   }
   const count = (n: number): unknown =>
-    h('span', { style: { color: EXECUTOR, fontSize: '10.5px', fontWeight: 700 } }, String(n))
+    h('span', { style: { color: EXECUTOR, fontSize: '11px', fontWeight: 700, fontVariantNumeric: 'tabular-nums' } }, String(n))
   const orchLabel = (() => {
     const v = props.t('orch.btn');
     return v === 'orch.btn' ? '编排' : v;
   })();
   if (snapshot === null) {
+    const iconColor = liveRunning > 0 ? EXECUTOR : 'var(--agy-text-secondary)'
     return h(
       Button,
       {
@@ -67,8 +79,9 @@ export function OrchestrationButton(props: OrchestrationButtonProps): unknown {
         style,
         onClick: open,
       },
-      h('span', { style: { color: liveRunning > 0 ? EXECUTOR : 'var(--agy-text-secondary)', fontSize: '11px' } }, liveRunning > 0 ? '◐' : '◈'),
-      h('span', { style: { color: 'var(--agy-text-secondary)', fontSize: '10.5px' } }, orchLabel),
+      uiIcon('workflow', 13, iconColor),
+      h('span', { style: { color: 'var(--agy-text-secondary)' } }, orchLabel),
+      liveRunning > 0 ? liveDot(EXECUTOR) : null,
       liveRunning > 0 ? count(liveRunning) : null,
     )
   }
@@ -93,11 +106,12 @@ export function OrchestrationButton(props: OrchestrationButtonProps): unknown {
       style,
       onClick: open,
     },
-    h('span', { style: { color, fontSize: '11px' }, title: live ? '本轮进行中' : '上一轮已结束' }, live ? '◐' : '◈'),
-    h('span', { style: { color: 'var(--agy-text-secondary)', fontSize: '10.5px' } }, active === undefined ? orchLabel : LABEL[active.role] ?? orchLabel),
+    uiIcon('workflow', 13, color),
+    h('span', { style: { color: 'var(--agy-text-secondary)' } }, active === undefined ? orchLabel : LABEL[active.role] ?? orchLabel),
     active !== undefined && active.short !== ''
-      ? h('span', { style: { color, fontWeight: 700, fontSize: '10.5px' } }, active.short)
+      ? h('span', { style: { color, fontWeight: 700, fontSize: '11px' } }, active.short)
       : null,
+    live ? liveDot(color, '本轮进行中') : null,
     running > 0 ? count(running) : null,
   )
 }

@@ -6,6 +6,7 @@
 // ETagged snapshot for the whole process while this answer is per conversation
 // (the header badge is per conversation and used to show the google pointer,
 // contradicting a Claude session — reported 2026-11-23).
+import { isGeminiKeyAccountId } from '../../../common/routing-types.ts'
 import type { HostServices } from '../../../host/services.ts'
 import { resolveSessionView } from '../../../host/session-view.ts'
 import { queryParam, runRoute, sendJsonWithEtag, type RawRes, type RouteRegistrar } from '../respond.ts'
@@ -13,7 +14,19 @@ import { queryParam, runRoute, sendJsonWithEtag, type RawRes, type RouteRegistra
 function handleSessionView(services: HostServices, req: unknown, res: unknown): void {
   runRoute(res, async () => {
     const session = queryParam(req, 'session')
-    sendJsonWithEtag(req, res as RawRes, 200, resolveSessionView(services, session))
+    const view = resolveSessionView(services, session)
+    // When the active account's quota window has already rolled past resetTime,
+    // ask the throttled per-account refresher (5m cooldown, deferred while busy)
+    // to fetch fresh numbers instead of waiting up to 15m for the next pool sweep.
+    if (
+      services.getConfig().enabled &&
+      view.stale &&
+      view.accountId !== null &&
+      !isGeminiKeyAccountId(view.accountId)
+    ) {
+      services.quotaRefresher?.trigger(view.accountId)
+    }
+    sendJsonWithEtag(req, res as RawRes, 200, view)
   })
 }
 

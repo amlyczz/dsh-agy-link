@@ -8,6 +8,7 @@
 // planned, the agent's own checklist, the subagents (merged out of the header
 // popover), the tool flow stamped with its seat, and the real context window.
 
+import { uiIcon } from '../icons.ts'
 import { renderInline, renderMarkdown } from '../markdown.ts'
 import { h, useEffect, useState } from '../react.ts'
 import { useOrchestration } from './data.ts'
@@ -108,18 +109,35 @@ function seatRow(seat: OrchestrationSeat): unknown {
   )
 }
 
-function todoGlyph(state: OrchestrationTodo['state']): { glyph: string; color: string } {
-  if (state === 'done') return { glyph: '✓', color: EXECUTOR }
-  if (state === 'in_progress') return { glyph: '▶', color: PLANNER }
-  return { glyph: '○', color: MUTED }
+function statusDot(active: boolean, color: string, size = 7, title?: string): unknown {
+  return h('span', {
+    className: active ? 'agy-live-dot' : undefined,
+    title,
+    style: {
+      display: 'inline-block',
+      width: `${size}px`,
+      height: `${size}px`,
+      borderRadius: '50%',
+      flexShrink: 0,
+      boxSizing: 'border-box',
+      ...(active
+        ? { background: color }
+        : { border: `1.5px solid ${color}`, background: 'transparent' }),
+    },
+  })
+}
+
+function todoIcon(state: OrchestrationTodo['state']): unknown {
+  if (state === 'done') return uiIcon('check', 11, EXECUTOR)
+  if (state === 'in_progress') return uiIcon('play', 10, PLANNER)
+  return statusDot(false, MUTED, 8)
 }
 
 function todoRow(todo: OrchestrationTodo): unknown {
-  const { glyph, color } = todoGlyph(todo.state)
   return h(
     'div',
-    { style: { display: 'flex', gap: '6px', fontSize: '12px', alignItems: 'baseline', color: todo.state === 'done' ? MUTED : TEXT } },
-    h('span', { style: { color, width: '12px', flex: '0 0 12px' } }, glyph),
+    { style: { display: 'flex', gap: '6px', fontSize: '12px', alignItems: 'center', color: todo.state === 'done' ? MUTED : TEXT } },
+    h('span', { style: { display: 'inline-flex', alignItems: 'center', justifyContent: 'center', width: '12px', flex: '0 0 12px' } }, todoIcon(todo.state)),
     h('span', { style: { textDecoration: todo.state === 'done' ? 'line-through' : 'none', minWidth: 0 } }, renderInline(todo.text)),
   )
 }
@@ -128,8 +146,8 @@ function subagentRow(item: SubagentItem, now: number): unknown {
   const color = item.running ? EXECUTOR : MUTED
   return h(
     'div',
-    { style: { display: 'flex', gap: '6px', fontSize: '12px', alignItems: 'baseline', color: TEXT } },
-    h('span', { style: { color, width: '12px', flex: '0 0 12px' }, title: item.running ? 'running' : (item.state ?? 'done') }, item.running ? '●' : '○'),
+    { style: { display: 'flex', gap: '6px', fontSize: '12px', alignItems: 'center', color: TEXT } },
+    h('span', { style: { display: 'inline-flex', alignItems: 'center', justifyContent: 'center', width: '12px', flex: '0 0 12px' } }, statusDot(item.running, color, 6, item.running ? 'running' : (item.state ?? 'done'))),
     h('span', { style: { fontWeight: 600 } }, item.role || item.typeName || 'subagent'),
     h('span', { style: { color: MUTED, overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap', flex: 1 }, title: item.lastAction }, item.lastAction),
     h('span', { style: { color: MUTED, whiteSpace: 'nowrap', fontSize: '11px' } }, formatDuration(Math.max(0, (item.running ? now : item.lastAt) - item.startedAt))),
@@ -141,20 +159,29 @@ function stepRow(step: OrchestrationStep, now: number, last: boolean): unknown {
   const active = step.state === 'ACTIVE'
   const failed = step.state === 'ERROR'
   const end = step.endedAt ?? (active ? now : undefined)
+  const seatTip = label[step.seat] + (step.model !== undefined ? ' · ' + step.model : '')
+  const indicator = active
+    ? statusDot(true, color, 6, seatTip)
+    : failed
+      ? uiIcon('x', 10, '#ef4444')
+      : h('span', {
+          title: seatTip,
+          style: { display: 'inline-block', width: '5px', height: '5px', borderRadius: '50%', background: color, opacity: 0.85 },
+        })
   return h(
     'div',
     {
       style: {
         display: 'flex',
         gap: '6px',
-        alignItems: 'baseline',
+        alignItems: 'center',
         fontSize: '12px',
         padding: '2px 0',
         borderBottom: last ? 'none' : '1px dashed ' + BORDER,
         opacity: step.state === 'CANCELED' ? 0.5 : 1,
       },
     },
-    h('span', { style: { color, width: '6px', flex: '0 0 6px' }, title: label[step.seat] + (step.model !== undefined ? ' · ' + step.model : '') }, active ? '◐' : failed ? '✕' : '•'),
+    h('span', { style: { display: 'inline-flex', alignItems: 'center', justifyContent: 'center', width: '10px', flex: '0 0 10px' }, title: seatTip }, indicator),
     h('span', { style: { fontFamily: 'ui-monospace, monospace', fontSize: '11px', color: failed ? '#ef4444' : TEXT, whiteSpace: 'nowrap' } }, step.tool),
     h('span', { style: { color: MUTED, overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap', flex: 1 }, title: step.brief }, step.brief),
     end === undefined ? null : h('span', { style: { color: MUTED, fontSize: '11px', whiteSpace: 'nowrap' } }, formatDuration(end - step.startedAt)),
@@ -168,8 +195,8 @@ function backgroundRow(task: BackgroundTaskItem): unknown {
     { style: { display: 'flex', flexDirection: 'column', gap: '2px', padding: '2px 0' } },
     h(
       'div',
-      { style: { display: 'flex', alignItems: 'baseline', gap: '6px', fontSize: '12px' } },
-      h('span', { style: { color: MUTED } }, '⌁'),
+      { style: { display: 'flex', alignItems: 'center', gap: '6px', fontSize: '12px' } },
+      uiIcon('terminal', 11, MUTED),
       h('span', { style: { fontFamily: 'ui-monospace, monospace', fontSize: '11px', color: TEXT } }, task.taskId),
       task.skipped > 0
         ? h('span', { style: { fontSize: '10px', color: MUTED } }, '（跳过 ' + task.skipped + ' 行）')
@@ -323,7 +350,7 @@ export function OrchestrationPanel(props: OrchestrationPanelProps): unknown {
   const header = h(
     'div',
     { style: { display: 'flex', alignItems: 'center', flexWrap: 'wrap', gap: '6px 8px', padding: '10px 12px', borderBottom: '1px solid ' + BORDER } },
-    h('span', { style: { color: live ? EXECUTOR : MUTED, fontSize: '12px' }, title: live ? 'turn streaming' : 'idle' }, live ? '●' : '○'),
+    statusDot(live, live ? EXECUTOR : MUTED, 7, live ? 'turn streaming' : 'idle'),
     h('span', { style: { color: TEXT, fontSize: '13px', fontWeight: 600 } }, '编排'),
     snap?.mode !== undefined ? chip(snap.mode, PLANNER) : null,
     snap?.title !== undefined ? h('span', { style: { color: MUTED, fontSize: '11px', overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' } }, snap.title) : null,
@@ -378,6 +405,6 @@ export function OrchestrationPanel(props: OrchestrationPanelProps): unknown {
 
 /** The tab's title row (rendered by the Sidebar's tab strip). */
 export function OrchestrationTabTitle(): unknown {
-  return h('span', { style: { display: 'inline-flex', alignItems: 'center', gap: '6px' } }, h('span', { style: { color: PLANNER } }, '◈'), h('span', null, '编排'))
+  return h('span', { style: { display: 'inline-flex', alignItems: 'center', gap: '5px' } }, uiIcon('workflow', 13, PLANNER), h('span', null, '编排'))
 }
 

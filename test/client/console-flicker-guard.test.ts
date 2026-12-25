@@ -101,6 +101,9 @@ test('isSessionViewEqual compares all session view fields structurally', () => {
 	assert.equal(isSessionViewEqual(base, { ...base, percent: 79 }), false);
 	assert.equal(isSessionViewEqual(base, { ...base, cooling: true }), false);
 	assert.equal(isSessionViewEqual(base, { ...base, accountId: 'acc_2' }), false);
+	assert.equal(isSessionViewEqual(base, { ...base, routeTier: 'pool_credits' }), false);
+	assert.equal(isSessionViewEqual(base, { ...base, fallback: true }), false);
+	assert.equal(isSessionViewEqual(base, { ...base, creditsBalance: 42 }), false);
 });
 
 test('scroll-guard attaches wheel/scroll/touchmove listeners passively and runs idle callbacks after settle', async () => {

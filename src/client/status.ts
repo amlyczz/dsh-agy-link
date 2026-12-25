@@ -4,6 +4,7 @@
 // no overlap guard, and let a slow stale response overwrite a newer one.
 
 import type { DriverCapabilities, GeminiAppDriverKind, GeminiAppPoolData } from '../common/gemini-app-types.ts';
+import type { MediaCapability } from '../common/media-capability-types.ts';
 import type { AccountPoolData } from '../common/pool-types.ts';
 import type { AuthMode, GeminiKeyPoolView, PoolFallbackOrder, PoolSelectionPolicy } from '../common/routing-types.ts';
 import type { WarmupStatusSnapshot } from '../common/warmup-types.ts';
@@ -74,6 +75,13 @@ export interface StatusPayload {
 	mcpSchemaDoctor?: boolean;
 	bridgeDiagnostic?: import('../common/bridge-tools.ts').BridgeDiagnostic | null;
 	imageTool?: boolean;
+	mediaTool?: boolean;
+	researchTool?: boolean;
+	paidMediaFallback?: boolean;
+	mediaCapabilities?: {
+		authorized: readonly MediaCapability[];
+		available: readonly MediaCapability[];
+	};
 	syncAccountCustomizations?: boolean;
 	workspaceRoot?: string;
 	addDirs?: readonly string[];

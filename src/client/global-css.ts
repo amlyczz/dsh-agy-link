@@ -11,6 +11,10 @@ export const GLOBAL_CSS = `${MODAL_CSS}
 	0% { transform: rotate(0deg); }
 	100% { transform: rotate(360deg); }
 }
+@keyframes agy-live-pulse {
+	0%, 100% { opacity: 1; }
+	50% { opacity: 0.38; }
+}
 
 :root, body {
 	--agy-font-family: var(--dsw-font-family, -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, "PingFang SC", "Microsoft YaHei", sans-serif);
@@ -296,6 +300,14 @@ body.dark,
 	width: 8px;
 	height: 8px;
 	border-radius: 50%;
+}
+.agy-live-dot {
+	display: inline-block;
+	width: 5.5px;
+	height: 5.5px;
+	border-radius: 50%;
+	flex-shrink: 0;
+	animation: agy-live-pulse 2s ease-in-out infinite;
 }
 .agy-card-hover {
 	contain: layout style;

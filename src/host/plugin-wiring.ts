@@ -241,11 +241,13 @@ export function mountHostTools(ctx: Context, services: HostServices, isDisposing
   const syncAllTools = (): boolean => {
     const cfg = getConfig()
     const hasBin = bin() !== null
-    const hasImage = cfg.enabled && cfg.imageTool && (hasBin || mediaService.hasAnyBackendFor('image'))
+    const hasImage = cfg.enabled && cfg.imageTool && (hasBin || mediaService.hasAuthorizedBackendFor('image'))
     const hasMedia = cfg.enabled && cfg.mediaTool && (
-      mediaService.hasAnyBackendFor('video') || mediaService.hasAnyBackendFor('music') || mediaService.hasAnyBackendFor('tts')
+      mediaService.hasAuthorizedBackendFor('video')
+      || mediaService.hasAuthorizedBackendFor('music')
+      || mediaService.hasAuthorizedBackendFor('tts')
     )
-    const hasResearch = cfg.enabled && cfg.researchTool && mediaService.hasAnyBackendFor('deep_research')
+    const hasResearch = cfg.enabled && cfg.researchTool && mediaService.hasAuthorizedBackendFor('deep_research')
     let changed = false
     changed = toggleToolRegistration(askToolDispose, toolsSvcRef.current, cfg.askTool && hasBin, () =>
       defineAgyAskTool({

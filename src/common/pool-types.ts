@@ -1,6 +1,7 @@
 // Domain types and models for the Antigravity Multi-Account Pool & Sequential Drain.
 
 import type { UpstreamRefusalKind } from './upstream-refusal.ts'
+import { isOrchestratorModel } from './orchestrator.ts'
 import { EFFORT_SUFFIX_RE } from './reasoning.ts'
 export { GEMINI_KEY_ACCOUNT_ID, GEMINI_KEY_ACCOUNT_PREFIX, extractGeminiKeyId, geminiKeyAccountId, isGeminiKeyAccountId, type RouteTier } from './routing-types.ts'
 
@@ -298,11 +299,10 @@ function quotaSupportsModel(acc: ManagedAccount, clean: string): boolean {
   // per-account `agy models` discovery finishes or when a cached catalog
   // predates a rollout.
   const lower = clean.toLowerCase()
-  if (lower === 'gemini-pro-orchestrator-neon') {
-    return Array.isArray(familyQuotaModels) && familyQuotaModels.some((m) => modelMatches('gemini-4-neon', m.modelId))
-  }
-  if (lower === 'gemini-pro-orchestrator' || lower === 'gemini-pro-orchestrator-carbon') {
-    return Array.isArray(familyQuotaModels) && familyQuotaModels.some((m) => modelMatches('gemini-4-carbon', m.modelId))
+  if (isOrchestratorModel(lower)) {
+    return Array.isArray(familyQuotaModels) && familyQuotaModels.some(
+      (m) => modelMatches('gemini-4-neon', m.modelId) || modelMatches('gemini-4-carbon', m.modelId),
+    )
   }
   return false
 }
@@ -329,6 +329,7 @@ export function accountSupportsModel(
   // evidence win over a negative catalog entry.
   if (catalog && catalog.source === 'discovered' && Array.isArray(catalog.models) && catalog.models.length > 0) {
     if (catalog.models.some((m) => modelMatches(clean, m.id))) return true
+    if (isOrchestratorModel(clean) && catalog.models.some((m) => isOrchestratorModel(m.id))) return true
     if (quotaSupportsModel(acc, clean)) return true
     return false
   }

@@ -584,4 +584,11 @@ export const en: AgyDictionary = {
   'geminiApp.experimentalTitle': 'Gemini App Desktop Channel',
   'geminiApp.experimentalDesc': 'Off by default. Reuses the separate Gemini App quota bucket via desktop UIA; its built-in Task Mode harness is significantly weaker than native agy CLI. Opt in manually or help improve it.',
   'geminiApp.experimentalNotice': 'Experimental: Gemini App’s built-in Task Mode harness is significantly weaker than native agy CLI and relies on desktop UIA (sensitive to upstream UI changes). Use agy CLI for daily coding.',
+  'config.mediaTool': 'Media generation tool (agy_media)',
+  'config.mediaToolDesc': 'Off by default. Exposes video, music, and TTS to models when an authorized backend is ready.',
+  'config.researchTool': 'Deep Research tool (agy_research)',
+  'config.researchToolDesc': 'Off by default. Exposes Deep Research to models when an authorized backend is ready.',
+  'config.paidMediaFallback': 'Allow paid API Key media fallback',
+  'config.paidMediaFallbackDesc': 'Off by default. Permits paid Gemini API Key fallback when subscription backends are unavailable.',
+  'config.experimentalToolNoBackend': 'No authorized backend ready yet — tool stays hidden until Gemini App is signed in or a Gemini API Key is authorized.',
 }

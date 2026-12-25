@@ -582,6 +582,13 @@ export const zh = {
   'geminiApp.experimentalTitle': 'Gemini App 桌面端通道',
   'geminiApp.experimentalDesc': '默认关闭。通过本机桌面端 UIA 复用独立的 Gemini App 额度桶；内置 Task Mode Harness 编码效果明显弱于原生 agy CLI，留给有需要的用户手动开启或社区继续完善。',
   'geminiApp.experimentalNotice': '实验性通道：Gemini App 内置 Task Mode Harness 编码效果明显不如原生 agy CLI，且依赖桌面端 UIA（可能受官方界面更新影响）。日常开发推荐以 agy CLI 为主。',
+  'config.mediaTool': '媒体生成工具 (agy_media)',
+  'config.mediaToolDesc': '默认关闭。向模型开放视频、音乐与语音工具，仅存在已授权后端时生效。',
+  'config.researchTool': '深度研究工具 (agy_research)',
+  'config.researchToolDesc': '默认关闭。向模型开放 Deep Research 工具，仅存在已授权后端时生效。',
+  'config.paidMediaFallback': '允许付费 API Key 媒体兜底',
+  'config.paidMediaFallbackDesc': '默认关闭。订阅池不可用时，允许媒体与研究按量调用 Gemini API Key。',
+  'config.experimentalToolNoBackend': '当前无已授权后端，暂未向模型注册（请开启已登录的 Gemini App，或授权 Gemini API Key）。',
 } as const
 
 export type AgyLocaleKey = keyof typeof zh

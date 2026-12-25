@@ -2,14 +2,19 @@ import test from 'node:test'
 import assert from 'node:assert/strict'
 import { bridgeAllows } from '../../src/common/bridge-tools.ts'
 import { resolveConfig } from '../../src/common/config.ts'
-import { defaultConfig } from '../../src/common/types.ts'
+import { RoutingChangeBus } from '../../src/common/routing-bus.ts'
+import { defaultConfig, type PluginConfig } from '../../src/common/types.ts'
 import type { MediaArtifactResult } from '../../src/common/media-capability-types.ts'
-import type { MediaCapabilityService } from '../../src/features/media/index.ts'
+import { MediaCapabilityService, MediaJobStore } from '../../src/features/media/index.ts'
 import { parseImageCommandInput } from '../../src/host/commands/image.ts'
 import { parseMediaCommandTokens, parseResearchCommandTokens } from '../../src/host/commands/media.ts'
 import { dispatchCommand } from '../../src/host/commands/registry.ts'
 import type { CommandDeps } from '../../src/host/commands/shared.ts'
 import { defineAgyMediaTool, defineAgyResearchTool, formatMediaArtifactMarkdown } from '../../src/host/media-tools.ts'
+import { mountHostTools } from '../../src/host/plugin-wiring.ts'
+import { mkdtempSync, rmSync } from 'node:fs'
+import { tmpdir } from 'node:os'
+import { join } from 'node:path'
 
 test('MCP reverse bridge allows agy_media & agy_research while blocking recursive agy_image/agy_ask/agy_tool', () => {
   const allows = bridgeAllows('host-only', '')
@@ -22,17 +27,21 @@ test('MCP reverse bridge allows agy_media & agy_research while blocking recursiv
 
 test('media config resolves defaults and DSH_AGY_* env overrides cleanly', () => {
   const def = resolveConfig({}, {}, {})
-  assert.equal(def.mediaTool, true)
-  assert.equal(def.researchTool, true)
+  assert.equal(def.mediaTool, false)
+  assert.equal(def.researchTool, false)
   assert.equal(def.paidMediaFallback, false)
   assert.deepEqual(def.mediaBackendOrder, ['agy_oauth', 'gemini_app', 'gemini_api_key'])
 
   const overridden = resolveConfig({}, {
+    DSH_AGY_MEDIA_TOOL: 'true',
+    DSH_AGY_RESEARCH_TOOL: 'true',
     DSH_AGY_PAID_MEDIA_FALLBACK: 'true',
     DSH_AGY_MEDIA_BACKEND_ORDER: 'gemini_app,gemini_api_key',
     DSH_AGY_MEDIA_SYNC_WAIT_MS: '15000',
     DSH_AGY_GEMINI_API_VIDEO_MODEL: 'veo-3.0-fast-generate-001',
   }, {})
+  assert.equal(overridden.mediaTool, true)
+  assert.equal(overridden.researchTool, true)
   assert.equal(overridden.paidMediaFallback, true)
   assert.deepEqual(overridden.mediaBackendOrder, ['gemini_app', 'gemini_api_key'])
   assert.equal(overridden.mediaSyncWaitMs, 15_000)
@@ -138,4 +147,111 @@ test('slash command parsing and attachment gating for /agy video, music, researc
   const videoAccepted = await dispatchCommand(stubDeps, { sub: 'video', arg: 'animate', parts: ['video', 'animate'], raw: '/agy video animate', invocation: withImg })
   assert.equal(videoAccepted.kind, 'success')
   assert.match(videoAccepted.text ?? '', /jv9/)
+})
+
+test('mountHostTools gates agy_media/agy_research/fallback agy_image on experimental flags AND Cost-Gate authorized backends', () => {
+  const dir = mkdtempSync(join(tmpdir(), 'agy-host-tools-gate-'))
+  try {
+    let cfg: PluginConfig = { ...defaultConfig(), enabled: true, authMode: 'google_pool', imageTool: true, mediaTool: false, researchTool: false, paidMediaFallback: false }
+    let appReady = false
+    let apiReady = true
+    const mediaService = new MediaCapabilityService({
+      getConfig: () => cfg,
+      jobStore: new MediaJobStore(dir),
+      appBackend: {
+        id: 'gemini_app',
+        supportedCapabilities: ['image', 'video', 'music', 'deep_research'],
+        isAvailable: () => appReady,
+        listCandidates: () => [],
+        recordSuccess: () => {},
+        recordFailure: () => {},
+        execute: async () => ({ result: { ok: false, capability: 'video', status: 'failed', durationMs: 0, attempts: 0 } }),
+      } as never,
+      apiBackend: {
+        id: 'gemini_api_key',
+        supportedCapabilities: ['image', 'video', 'music', 'tts', 'deep_research'],
+        isAvailable: () => apiReady,
+        listCandidates: () => [],
+        recordSuccess: () => {},
+        recordFailure: () => {},
+        execute: async () => ({ result: { ok: false, capability: 'video', status: 'failed', durationMs: 0, attempts: 0 } }),
+      } as never,
+    })
+
+    const registered = new Set<string>()
+    let noteToolsChangedCount = 0
+    const routingBus = new RoutingChangeBus()
+    const fakeToolsSvc = {
+      register(tool: { name: string }) {
+        registered.add(tool.name)
+        return () => { registered.delete(tool.name) }
+      },
+    }
+    let cleanupInject: (() => void) | undefined
+    const fakeCtx = {
+      inject(_deps: string[], cb: (sub: unknown) => () => void) {
+        cleanupInject = cb({
+          get: (k: string) => (k === 'tools' ? fakeToolsSvc : undefined),
+          on: () => () => {},
+        })
+      },
+    }
+
+    const hostTools = mountHostTools(
+      fakeCtx as never,
+      {
+        getConfig: () => cfg,
+        bin: () => null,
+        version: () => null,
+        resolveVersion: async () => null,
+        pool: {} as never,
+        geminiKeys: {} as never,
+        catalog: { get: () => ({ models: [] }) } as never,
+        imageService: {} as never,
+        mediaService,
+        runs: {} as never,
+        log: () => {},
+        semaphore: { acquire: async () => () => {} } as never,
+        readEffortUnsupported: () => new Set(),
+        rememberEffortUnsupported: () => {},
+        setMirrorToolCheck: () => {},
+        routingBus,
+        bridgeState: { bridge: { noteToolsChanged: () => { noteToolsChangedCount++ } } },
+      } as never,
+      () => false,
+    )
+
+    // 1. Default opt-in flags false + API key blocked by Cost Gate -> nothing registered
+    assert.deepEqual([...registered].sort(), [])
+
+    // 2. Opt in to experimental tools while Gemini App is off and paidMediaFallback is false -> still blocked by Cost Gate!
+    cfg = { ...cfg, mediaTool: true, researchTool: true }
+    hostTools.syncTools()
+    assert.deepEqual([...registered].sort(), [], 'blocked paid API key alone must never expose agy_media/agy_research/agy_image')
+
+    // 3. Explicitly authorize paidMediaFallback -> all three register immediately
+    cfg = { ...cfg, paidMediaFallback: true }
+    hostTools.syncTools()
+    assert.deepEqual([...registered].sort(), ['agy_image', 'agy_media', 'agy_research'])
+
+    // 4. Disable paidMediaFallback, enable Gemini App -> routingBus hot-syncs and notifies MCP bridge
+    cfg = { ...cfg, paidMediaFallback: false }
+    hostTools.syncTools()
+    assert.deepEqual([...registered].sort(), [])
+    appReady = true
+    routingBus.notify()
+    assert.deepEqual([...registered].sort(), ['agy_image', 'agy_media', 'agy_research'])
+    assert.equal(noteToolsChangedCount, 1)
+
+    // 5. Disable Gemini App again -> tools unregister cleanly and notify MCP bridge
+    appReady = false
+    apiReady = false
+    routingBus.notify()
+    assert.deepEqual([...registered].sort(), [])
+    assert.equal(noteToolsChangedCount, 2)
+
+    cleanupInject?.()
+  } finally {
+    rmSync(dir, { recursive: true, force: true })
+  }
 })

@@ -2,6 +2,7 @@
 //
 // Extracted from AccountPoolManager so one cohesive module owns the rule and the
 // pool keeps a thin delegate (budget: pool.ts sits on the 600-line ceiling).
+import { isOrchestratorModel } from '../common/orchestrator.ts'
 import { accountSupportsModel, baseModelSlug, effectiveFamilyQuota, modelFamilyOf, modelMatches, type ManagedAccount } from '../common/pool-types.ts'
 
 /**
@@ -31,8 +32,8 @@ function refusalHealed(acc: ManagedAccount, model: string, learnedAt: number): b
   const lower = model.trim().toLowerCase()
   const listedDirect = (quota?.models ?? []).some((m) => modelMatches(model, m.modelId))
   const listedVirtual =
-    (lower === 'gemini-pro-orchestrator-neon' && (quota?.models ?? []).some((m) => modelMatches('gemini-4-neon', m.modelId))) ||
-    ((lower === 'gemini-pro-orchestrator' || lower === 'gemini-pro-orchestrator-carbon') && (quota?.models ?? []).some((m) => modelMatches('gemini-4-carbon', m.modelId)))
+    isOrchestratorModel(lower) &&
+    (quota?.models ?? []).some((m) => modelMatches('gemini-4-neon', m.modelId) || modelMatches('gemini-4-carbon', m.modelId))
   if (!listedDirect && !listedVirtual) return false
   return (quota?.updatedAt ?? 0) > learnedAt || Date.now() - learnedAt >= LISTED_REFUSAL_RETRY_MS
 }

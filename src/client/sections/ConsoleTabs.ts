@@ -29,6 +29,7 @@ import { renderBtwRow } from './BtwSettingsRows.ts';
 import { renderPoolWideCatalogRow } from './CatalogRows.ts';
 import { ConversationsStorageRow } from './ConversationsStorageRow.ts';
 import { EcosystemPanel } from './EcosystemPanel.ts';
+import { renderExperimentalRows } from './ExperimentalSection.ts';
 import { type GeminiAppPoolController } from './GeminiAppPanel.ts';
 import { renderImageRow } from './ImageSettingsRows.ts';
 import { filterGeminiAppLineup } from '../../common/gemini-app-models.ts';
@@ -317,47 +318,6 @@ function renderModelsTab(p: ConsoleTabsProps, visibleCatalog: ReadonlyArray<Cata
 	);
 }
 
-function renderExperimentalSection(t: Translator, geminiApp?: GeminiAppPoolController): unknown {
-	if (!geminiApp) return null;
-	return sectionCard('experimental', t('section.experimental'), [
-		h(Row, {
-			key: 'gemini-app-experimental',
-			left: h('div', { style: { display: 'flex', flexDirection: 'column', gap: '3px', minWidth: 0 } },
-				h('div', { style: { display: 'flex', alignItems: 'center', gap: '6px', flexWrap: 'wrap' } },
-					h('span', { style: { fontWeight: 600, fontSize: '12.5px', color: 'var(--agy-text-primary)' } }, t('geminiApp.experimentalTitle')),
-					h('span', {
-						style: {
-							...S.badgeTag!,
-							background: 'var(--agy-warn-bg)',
-							color: 'var(--agy-warn-text)',
-							border: '1px solid var(--agy-warn-border)',
-							fontSize: '10px',
-							fontWeight: 700,
-							padding: '1px 6px',
-							whiteSpace: 'nowrap',
-						},
-					}, t('geminiApp.experimentalBadge')),
-				),
-				h('div', { style: { fontSize: '11.5px', color: 'var(--agy-text-tertiary)', lineHeight: 1.45 } }, t('geminiApp.experimentalDesc')),
-			),
-			right: segGroup([
-				h(Button, {
-					key: 'on',
-					variant: geminiApp.data?.enabled === true ? 'segActive' : 'seg',
-					disabled: geminiApp.busy === 'cfg:enabled',
-					onClick: () => void geminiApp.setEnabled(true),
-				}, t('config.on')),
-				h(Button, {
-					key: 'off',
-					variant: geminiApp.data?.enabled !== true ? 'segActive' : 'seg',
-					disabled: geminiApp.busy === 'cfg:enabled',
-					onClick: () => void geminiApp.setEnabled(false),
-				}, t('config.off')),
-			]),
-		}),
-	]);
-}
-
 function renderFeaturesTab(p: ConsoleTabsProps, visibleCatalog: ReadonlyArray<CatalogModelView>): unknown {
 	const { t, status, loadingAction, setCfg, effortLabels } = p;
 	return h('div', { style: { display: 'flex', flexDirection: 'column', gap: '10px' } },
@@ -441,7 +401,13 @@ function renderFeaturesTab(p: ConsoleTabsProps, visibleCatalog: ReadonlyArray<Ca
 			renderHeaderBadgeRow({ t, status, loadingAction, setCfg }),
 			...renderOrchestrationVisibilityRows({ t, status, loadingAction, setCfg }),
 		]),
-		renderExperimentalSection(t, p.geminiApp),
+		sectionCard('experimental', t('section.experimental'), renderExperimentalRows({
+			t,
+			status,
+			loadingAction,
+			setCfg,
+			...(p.geminiApp ? { geminiApp: p.geminiApp } : {}),
+		})),
 	);
 }
 

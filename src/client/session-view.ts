@@ -28,7 +28,10 @@ export function isSessionViewEqual(a: SessionView | null, b: SessionView | null)
 		a.window === b.window &&
 		a.stale === b.stale &&
 		a.cooling === b.cooling &&
-		a.eligible === b.eligible
+		a.eligible === b.eligible &&
+		a.routeTier === b.routeTier &&
+		a.fallback === b.fallback &&
+		a.creditsBalance === b.creditsBalance
 	)
 }
 

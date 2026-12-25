@@ -85,6 +85,10 @@ export class MediaCapabilityService {
     return MEDIA_CAPABILITIES.filter((cap) => this.hasAnyBackendFor(cap))
   }
 
+  authorizedCapabilities(): readonly MediaCapability[] {
+    return MEDIA_CAPABILITIES.filter((cap) => this.hasAuthorizedBackendFor(cap))
+  }
+
   async generateMedia(req: MediaGenerationRequest, signal?: AbortSignal): Promise<MediaArtifactResult> {
     const prompt = req.prompt.trim()
     if (prompt === '') {

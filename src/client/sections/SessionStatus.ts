@@ -11,7 +11,7 @@ import {
 import type { AccountPoolData, ManagedAccount, ModelFamily, RouteTier } from '../../common/pool-types.ts';
 import type { SessionQuotaWindow, SessionView } from '../../common/session-view.ts';
 import { resolveConsoleHealth } from '../health.ts';
-import { agyIcon } from '../icons.ts';
+import { agyIcon, uiIcon } from '../icons.ts';
 import { h, useEffect, useRef, useState } from '../react.ts';
 import { useSessionView } from '../session-view.ts';
 import { isUiVisible, useAgyStatus } from '../status.ts';
@@ -248,7 +248,16 @@ function HeaderBadge({ hostId, sessionId, t }: { hostId: string; sessionId: stri
 			}, tierPillText)
 			: null,
 		showPct
-			? h('span', { className: 'agy-session-status-label', style: { color: pctColor, fontWeight: 700, fontSize: '10.5px' } }, `${activePct}%`)
+			? readout.stale
+				? h('span', {
+					className: 'agy-session-status-label',
+					title: t('header.quotaStale'),
+					style: { display: 'inline-flex', alignItems: 'center', color: 'var(--agy-text-tertiary)' },
+				}, uiIcon('refresh', 11, 'currentColor'))
+				: h('span', {
+					className: 'agy-session-status-label',
+					style: { color: pctColor, fontWeight: 700, fontSize: '10.5px', fontVariantNumeric: 'tabular-nums' },
+				}, `${activePct}%`)
 			: null,
 	);
 	return h('div', { style: { display: 'inline-flex', alignItems: 'center', gap: '6px' } },

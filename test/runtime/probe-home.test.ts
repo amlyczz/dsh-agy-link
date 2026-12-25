@@ -5,7 +5,7 @@ import { join, resolve } from 'node:path'
 import { test } from 'node:test'
 import { hasConfiguredMcpOrHooks, prepareZeroMcpProbeEnv } from '../../src/runtime/agy/probe-home.ts'
 import { resetLightweightNodeRuntimeCache, resolveLightweightNodeRuntime } from '../../src/runtime/agy/node-bin.ts'
-import { runMacKeychainHygieneAsync } from '../../src/runtime/agy/keychain-async.ts'
+import { readMacBootId, runMacKeychainHygieneAsync } from '../../src/runtime/agy/keychain-async.ts'
 
 test('prepareZeroMcpProbeEnv is a no-op when no MCP servers or hooks are configured', () => {
   const dir = mkdtempSync(join(tmpdir(), 'agy-probe-empty-'))
@@ -99,6 +99,7 @@ test('runMacKeychainHygieneAsync caches verified isolated keychains and skips se
       userHome: dir,
       platform: 'darwin',
       now: () => 10_000,
+      bootId: () => undefined,
       runRepair: async () => { repairs++; return false },
       runPurge: async () => { purges++; return false },
       runEnsure: async () => false,
@@ -114,16 +115,64 @@ test('runMacKeychainHygieneAsync caches verified isolated keychains and skips se
       userHome: dir,
       platform: 'darwin',
       now: () => 20_000,
+      bootId: () => 'boot-1',
       runRepair: async () => { repairs++; return false },
       runPurge: async () => { purges++; return false },
       runEnsure: async () => false,
     })
     assert.equal(repairs, 1, 'cached system keychain check must be skipped')
-    assert.equal(purges, 1, 'unchanged isolated keychain must be skipped')
-    assert.equal(second.skipped, 1)
+    assert.equal(purges, 2, 'missing bootId in prior cache triggers one-time re-check')
+    assert.equal(second.skipped, 0)
+
+    const third = await runMacKeychainHygieneAsync({
+      accounts: [{ id: 'acc_1', dir: accDir, systemHome: false }],
+      cacheFile,
+      userHome: dir,
+      platform: 'darwin',
+      now: () => 25_000,
+      bootId: () => 'boot-1',
+      runRepair: async () => { repairs++; return false },
+      runPurge: async () => { purges++; return false },
+      runEnsure: async () => false,
+    })
+    assert.equal(repairs, 1, 'cached system keychain check must remain skipped')
+    assert.equal(purges, 2, 'unchanged isolated keychain within same boot must be skipped')
+    assert.equal(third.skipped, 1)
+
+    // Simulating a macOS reboot: file mtime/size are unchanged, but bootId changes
+    // because securityd re-locks all isolated login.keychain-db files on reboot.
+    let ensured = 0
+    const afterReboot = await runMacKeychainHygieneAsync({
+      accounts: [{ id: 'acc_1', dir: accDir, systemHome: false }],
+      cacheFile,
+      userHome: dir,
+      platform: 'darwin',
+      now: () => 30_000,
+      bootId: () => 'boot-2',
+      runRepair: async () => { repairs++; return false },
+      runPurge: async () => { purges++; return true },
+      runEnsure: async () => { ensured++; return true },
+    })
+    assert.equal(purges, 3, 'reboot must invalidate per-account cache and re-verify locked keychain')
+    assert.equal(ensured, 1, 'purged post-reboot keychain must be re-provisioned')
+    assert.equal(afterReboot.purged, 1)
+    assert.equal(afterReboot.provisioned, 1)
+    assert.equal(afterReboot.skipped, 0)
   } finally {
     if (prev === undefined) delete process.env.DSH_AGY_MAC_FILE_AUTH_ONLY
     else process.env.DSH_AGY_MAC_FILE_AUTH_ONLY = prev
     rmSync(dir, { recursive: true, force: true })
+  }
+})
+
+test('readMacBootId returns undefined off darwin and a stable non-empty marker on darwin', () => {
+  assert.equal(readMacBootId('linux'), undefined)
+  assert.equal(readMacBootId('win32'), undefined)
+  if (process.platform === 'darwin') {
+    const id1 = readMacBootId('darwin')
+    const id2 = readMacBootId('darwin')
+    assert.equal(typeof id1, 'string')
+    assert.ok((id1 ?? '').length > 0)
+    assert.equal(id1, id2)
   }
 })

@@ -2,6 +2,7 @@
 // Reconciles each account's real discovered catalog (`agy models`) or raw REST
 // quota breakdown into a clean, deduplicated list without effort-tier duplicates
 // or internal `-sonar` / `-image` / bare `-tiered` noise.
+import { foldOrchestratorModels } from './orchestrator.ts'
 import { effectiveFamilyQuota, modelFamilyOf, type ManagedAccount, type ModelFamily, type ModelQuotaInfo } from './pool-types.ts'
 import { normalizeEfforts, splitEffortSuffix } from './reasoning.ts'
 
@@ -113,7 +114,7 @@ function projectFromAuthoritativeCatalog(
   const quotaModels = collectAccountQuotaModels(acc)
   const seenIds = new Set<string>()
   const rows: AccountModelDisplayItem[] = []
-  for (const entry of catalogModels) {
+  for (const entry of foldOrchestratorModels(catalogModels)) {
     if (!entry || typeof entry.id !== 'string') continue
     const id = entry.id.trim()
     const lowerId = id.toLowerCase()

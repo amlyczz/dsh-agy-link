@@ -11,6 +11,7 @@
 //
 // Pure by construction: no IO, no clock, no config reads — the callers pass
 // everything in.
+import { isOrchestratorModel } from '../../common/orchestrator.ts'
 import type { ModelFamily, ModelQuotaInfo, ManagedAccount } from '../../common/pool-types.ts'
 import { effectiveFamilyQuota, modelFamilyOf } from '../../common/pool-types.ts'
 import { foldEfforts, isPlaceholderModelName } from './parse.ts'
@@ -166,8 +167,7 @@ function accountQuotaOffers(account: ManagedAccount, wanted: string): boolean {
       return candidate === target || candidate.startsWith(target + '-')
     })
   if (matches(wanted)) return true
-  if (wanted === 'gemini-pro-orchestrator-neon') return matches('gemini-4-neon')
-  if (wanted === 'gemini-pro-orchestrator' || wanted === 'gemini-pro-orchestrator-carbon') return matches('gemini-4-carbon')
+  if (isOrchestratorModel(wanted)) return matches('gemini-4-neon') || matches('gemini-4-carbon')
   return false
 }
 

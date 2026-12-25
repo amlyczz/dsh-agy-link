@@ -26,10 +26,12 @@ import { buildAgyArgs } from '../provider/attempt.ts'
 import { runAgyAttempt } from '../provider/attempt-outcome.ts'
 export { STATUS_NOTICE_BLOCK_INDEX, StatusNoticeBlock, awaitWithNotices } from '../provider/notices.ts'
 export { AGY_PROMPT_SAFE_BYTES, AGY_SINGLE_MESSAGE_MAX_BYTES, buildDigest, collectUnsentImageRefs, elideMiddle, isRealUserMessage, isSyntheticHarnessMessage, latestUserMessageAny, latestUserTaskText, utf8Bytes } from '../provider/prompt-text.ts'
+import { pickAccountOrchestratorSlug } from '../common/orchestrator.ts'
+import type { ManagedAccount } from '../common/pool-types.ts'
 import { routingPoolSharesSingleEgress, PROVIDER_ID, type PluginConfig, type RouteTier } from '../common/types.ts'
 import { ActiveRunTracker, type LiveSessionAccount } from './active-runs.ts'
 import type { RunRecording } from './recording.ts'
-import { findEntry, resolveModelSlug } from './models.ts'
+import { findEntry, resolveModelSlug, type ModelCatalog } from './models.ts'
 import { detectSystemProxy } from './wincred.ts'
 import { classifyPlanToolContinuation, isGoalToolContinuation, isPlanMode, resolveGoalContext } from './dsh-goal.ts'
 import { classifyAskToolContinuation } from './dsh-ask.ts'
@@ -48,6 +50,17 @@ export type { AgyAdapterDeps } from '../provider/adapter-contract.ts'
 export { parseEffortUnsupported, parseModelNotRecognized } from '../provider/effort-policy.ts'
 import { detectContinuation } from '../provider/continuation.ts'
 export { detectContinuation, toolCallIdOf } from '../provider/continuation.ts'
+
+function resolveAccountWireModel(
+  catalog: ModelCatalog,
+  account: ManagedAccount | undefined,
+  activeModel: string,
+): string {
+  if (!account) return activeModel
+  const accCat = typeof catalog.getAccountCatalog === 'function' ? catalog.getAccountCatalog(account.id) : undefined
+  const advertised = accCat?.source === 'discovered' ? accCat.models.map((m) => m.id) : undefined
+  return pickAccountOrchestratorSlug(activeModel, advertised, account.quotas?.google?.models?.map((m) => m.modelId))
+}
 
 export class AgyAdapter extends LlmAdapter {
   private readonly recentlyCompactedSessions = new Map<string, number>()
@@ -349,7 +362,8 @@ export class AgyAdapter extends LlmAdapter {
     })
     cfg = selection.effectiveCfg ?? cfg
     const account = selection.account
-    const { family, activeModel } = selection
+    const { family } = selection
+    const activeModel = resolveAccountWireModel(this.deps.catalog, account, selection.activeModel)
     if (account && !isAux && !options.agyQuotaModel && (selection.routeTier === undefined || selection.routeTier === 'pool_free')) {
       this.deps.pool?.markAccountActive(account.id, family)
     }

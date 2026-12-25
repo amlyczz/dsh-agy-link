@@ -8,6 +8,7 @@ import { React, renderToStaticMarkup } from '../helpers/client-render.ts'
 
 import test from 'node:test'
 import assert from 'node:assert/strict'
+import { createRequire } from 'node:module'
 
 import { buildSessionView } from '../../src/common/session-view.ts'
 import type { AccountPoolData, ManagedAccount } from '../../src/common/pool-types.ts'
@@ -120,5 +121,73 @@ test('the rendered badge no longer announces another family\'s account for a ses
     modalHostManager.activeId = prevActive
     publishStatusSnapshot({ showHeaderBadge: true } as never)
     disposeStatusPolling()
+  }
+})
+
+test('a stale session readout renders a refresh icon instead of a misleading bare 0% next to a green dot', async () => {
+  const nodeRequire = createRequire(import.meta.url)
+  const { JSDOM } = nodeRequire('jsdom') as { JSDOM: new (html?: string, options?: Record<string, unknown>) => any }
+  const ReactDOMClient = nodeRequire('react-dom/client') as any
+  const testUtils = nodeRequire('react-dom/test-utils') as any
+  const dom = new JSDOM('<!doctype html><html><body></body></html>', { pretendToBeVisual: true, url: 'http://127.0.0.1:53305/' })
+  const saved: Array<[string, PropertyDescriptor | undefined]> = []
+  const setG = (k: string, v: unknown) => {
+    saved.push([k, Object.getOwnPropertyDescriptor(globalThis, k)])
+    Object.defineProperty(globalThis, k, { value: v, configurable: true, writable: true })
+  }
+  const prevOpen = agyModalStore.open
+  const prevActive = modalHostManager.activeId
+  let root: any
+  try {
+    setG('window', dom.window)
+    setG('document', dom.window.document)
+    setG('HTMLElement', dom.window.HTMLElement)
+    setG('Node', dom.window.Node)
+    setG('IS_REACT_ACT_ENVIRONMENT', true)
+    const staleAcc = account({
+      id: 'acc_q98',
+      alias: 'q98',
+      quotas: { google: { remainingFraction: 0, resetTime: new Date(Date.now() - 120_000).toISOString(), updatedAt: Date.now() - 180_000 } },
+    })
+    const stalePool: AccountPoolData = { ...pool, activeAccountIds: { google: 'acc_q98' }, resolvedActiveAccountIds: { google: 'acc_q98' }, accounts: [staleAcc] }
+    const staleView = buildSessionView({ poolData: stalePool, accounts: [staleAcc], model: 'gemini-4-neon' })
+    assert.equal(staleView.stale, true)
+    assert.equal(staleView.percent, 0)
+    const staleStatus = { pool: stalePool, showHeaderBadge: true }
+    setG('fetch', async (url: string) => ({
+      ok: true,
+      status: 200,
+      json: async () => (String(url).includes('/session-view') ? staleView : staleStatus),
+    }))
+    modalHostManager.activeId = null
+    agyModalStore.setOpen(false)
+    publishStatusSnapshot(staleStatus as never)
+    const Badge = createSessionStatus(locale as never, () => null)
+    const container = dom.window.document.createElement('div')
+    dom.window.document.body.appendChild(container)
+    root = ReactDOMClient.createRoot(container)
+    await testUtils.act(async () => {
+      root.render(createElement(Badge, { sessionId: 'sess-stale' } as never))
+      await new Promise((r) => setTimeout(r, 20))
+    })
+    const btn = container.querySelector('.agy-session-status-btn') as HTMLElement | null
+    assert.ok(btn, 'header badge rendered')
+    assert.match(btn!.textContent ?? '', /AGY · q98/)
+    assert.equal((btn!.textContent ?? '').includes('0%'), false, 'stale 0% must not render as a bare percentage next to a green dot')
+    assert.ok(btn!.querySelector('svg'), 'stale readout renders a refresh SVG indicator')
+    assert.match(btn!.getAttribute('title') ?? '', /header\.quotaStale/, 'tooltip preserves stale detail')
+  } finally {
+    if (root) {
+      await testUtils.act(async () => { root.unmount() })
+    }
+    agyModalStore.setOpen(prevOpen)
+    modalHostManager.activeId = prevActive
+    publishStatusSnapshot({ showHeaderBadge: true } as never)
+    disposeStatusPolling()
+    for (const [k, d] of saved.reverse()) {
+      if (d !== undefined) Object.defineProperty(globalThis, k, d)
+      else delete (globalThis as Record<string, unknown>)[k]
+    }
+    dom.window.close()
   }
 })

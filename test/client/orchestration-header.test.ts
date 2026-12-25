@@ -20,7 +20,7 @@ import { setServicesContext } from '../../src/client/services.ts'
 import { disposeStatusPolling, publishStatusSnapshot } from '../../src/client/status.ts'
 import { OrchestrationButton } from '../../src/client/sections/OrchestrationButton.ts'
 import { isRealSubagentItem, SubagentControl, type SubagentItem } from '../../src/client/sections/SubagentPanel.ts'
-import { OrchestrationPanel } from '../../src/client/orchestration/Panel.ts'
+import { OrchestrationPanel, OrchestrationTabTitle } from '../../src/client/orchestration/Panel.ts'
 import { resetOrchestrationDataForTests, UNAVAILABLE_AFTER_FAILURES } from '../../src/client/orchestration/data.ts'
 import type { OrchestrationSnapshot } from '../../src/client/orchestration/types.ts'
 
@@ -126,6 +126,9 @@ test('header: with a right Sidebar the 编排 chip is the one entry and carries 
   ))
   const chip = view.container.querySelector('.agy-orchestration-btn') as HTMLElement | null
   assert.ok(chip, 'the 编排 chip renders')
+  assert.ok(chip!.querySelector('svg'), 'the 编排 chip uses a crisp vector SVG icon')
+  assert.equal(/[◈◐]/.test(chip!.textContent ?? ''), false, 'must not render legacy Unicode ◈/◐ glyphs')
+  assert.ok(chip!.querySelector('.agy-live-dot'), 'live running count renders a subtle live status dot')
   assert.match(chip!.textContent ?? '', /编排/)
   assert.match(chip!.textContent ?? '', /2/, 'the chip shows the live count even before any snapshot')
   assert.equal(view.container.querySelector('.agy-subagent-chain'), null, 'no second count pill next to it')
@@ -163,6 +166,9 @@ test('header: once a snapshot arrives the chip names the seat and shows the larg
   await act(async () => { await wait(20) })
   const chip = view.container.querySelector('.agy-orchestration-btn') as HTMLElement | null
   assert.ok(chip)
+  assert.ok(chip!.querySelector('svg'), 'active seat chip uses vector SVG icon')
+  assert.ok(chip!.querySelector('.agy-live-dot'), 'streaming turn renders live pulse dot')
+  assert.equal(/[◈◐]/.test(chip!.textContent ?? ''), false, 'must not fall back to Unicode ◈/◐')
   assert.match(chip!.textContent ?? '', /规划/, 'the active seat label')
   assert.match(chip!.textContent ?? '', /orchestrator neon/)
   assert.match(chip!.textContent ?? '', /3/, 'the live tracker count wins over the snapshot (0 subagents)')
@@ -309,4 +315,13 @@ test('issue #258: Background Task items do not count as subagents, and showOrche
     publishStatusSnapshot({ showHeaderBadge: true, showTranslateAction: true, showOrchestration: true, nativeSubagents: true })
     disposeStatusPolling()
   }
+})
+
+test('orchestration tab title renders vector SVG icon instead of Unicode diamond', async () => {
+  installDom()
+  const view = await mount(h(OrchestrationTabTitle, null))
+  assert.ok(view.container.querySelector('svg'), 'tab title renders crisp SVG icon')
+  assert.match(view.container.textContent ?? '', /编排/)
+  assert.equal(/[◈◐]/.test(view.container.textContent ?? ''), false, 'tab title omits Unicode ◈/◐ glyphs')
+  await view.unmount()
 })

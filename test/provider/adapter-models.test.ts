@@ -219,4 +219,62 @@ test('listModels hides orchestrator entries when showOrchestration=false while r
   assert.deepEqual(ids, ['gemini-4-hydrogen'])
   const resolved = await adapter.resolveModel('antigravity', 'gemini-pro-orchestrator-neon')
   assert.equal(resolved.id, 'gemini-pro-orchestrator-neon')
+  assert.equal(resolved.name, 'Orchestrator')
+})
+
+test('listModels folds multiple orchestrator variants into one Orchestrator row aligned with agy /model', async () => {
+  const { adapter } = makeAdapter({
+    fallbackModels: [
+      { id: 'gemini-4-hydrogen', name: 'Gemini 4 Hydrogen' },
+      { id: 'gemini-pro-orchestrator', name: 'Orchestrator (Carbon)' },
+      { id: 'gemini-pro-orchestrator-neon', name: 'Orchestrator (Neon)' },
+      { id: 'claude-opus-5-5', name: 'Claude Opus 5.5' },
+    ],
+  })
+  const models = await adapter.listModels('antigravity')
+  assert.deepEqual(
+    models.map((m) => [m.id, m.name]),
+    [
+      ['gemini-4-hydrogen', 'Gemini 4 Hydrogen'],
+      ['gemini-pro-orchestrator-neon', 'Orchestrator'],
+      ['claude-opus-5-5', 'Claude Opus 5.5'],
+    ],
+  )
+
+  // Both legacy and preferred slugs resolve with unified Orchestrator label while echoing id.
+  const neonResolved = await adapter.resolveModel('antigravity', 'gemini-pro-orchestrator-neon')
+  assert.equal(neonResolved.id, 'gemini-pro-orchestrator-neon')
+  assert.equal(neonResolved.name, 'Orchestrator')
+  const carbonResolved = await adapter.resolveModel('antigravity', 'gemini-pro-orchestrator')
+  assert.equal(carbonResolved.id, 'gemini-pro-orchestrator')
+  assert.equal(carbonResolved.name, 'Orchestrator')
+
+  // Account/fallback offering only gemini-pro-orchestrator keeps that id with Orchestrator label.
+  const { adapter: carbonOnly } = makeAdapter({
+    fallbackModels: [
+      { id: 'gemini-4-carbon', name: 'Gemini 4 Carbon' },
+      { id: 'gemini-pro-orchestrator', name: 'Orchestrator (Carbon)' },
+    ],
+  })
+  const carbonModels = await carbonOnly.listModels('antigravity')
+  assert.deepEqual(
+    carbonModels.map((m) => [m.id, m.name]),
+    [
+      ['gemini-4-carbon', 'Gemini 4 Carbon'],
+      ['gemini-pro-orchestrator', 'Orchestrator'],
+    ],
+  )
+
+  // Hiding the folded id or bare "orchestrator" hides the single row; legacy selectedModels keeps it visible.
+  const { adapter: hiddenById } = makeAdapter({ hiddenModels: ['gemini-pro-orchestrator-neon'] })
+  assert.equal((await hiddenById.listModels('antigravity')).some((m) => m.id.startsWith('gemini-pro-orchestrator')), false)
+
+  const { adapter: hiddenByAlias } = makeAdapter({ hiddenModels: ['orchestrator'] })
+  assert.equal((await hiddenByAlias.listModels('antigravity')).some((m) => m.id.startsWith('gemini-pro-orchestrator')), false)
+
+  const { adapter: legacySelected } = makeAdapter({ selectedModels: ['gemini-pro-orchestrator'] })
+  assert.deepEqual(
+    (await legacySelected.listModels('antigravity')).map((m) => [m.id, m.name]),
+    [['gemini-pro-orchestrator-neon', 'Orchestrator']],
+  )
 })

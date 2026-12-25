@@ -4,6 +4,7 @@
 import type { FallbackModelDef, PluginConfig } from '../../common/types.ts'
 import { EFFORT_LABEL_SUFFIX_RE, EFFORT_SUFFIXES, normalizeEfforts, splitEffortSuffix } from '../../common/reasoning.ts'
 import { PREFERRED_CLAUDE, PREFERRED_CLAUDE_OPUS, PREFERRED_GEMINI_HYDROGEN } from '../../common/model-lineup.ts'
+import { PREFERRED_ORCHESTRATOR_MODEL } from '../../common/orchestrator.ts'
 
 export interface RawModel { slug: string; label: string }
 
@@ -220,6 +221,7 @@ const CLAUDE55_SLUG_EFFORT_RE = new RegExp(`^(claude-(?:sonnet|opus)-5-5)-(?:${E
 
 export function resolveModelSlug(id: string): string {
   const s = id.trim().toLowerCase()
+  if (s === 'orchestrator') return PREFERRED_ORCHESTRATOR_MODEL
   if (s === 'claude-opus') return PREFERRED_CLAUDE_OPUS
   if (s === 'claude-sonnet') return PREFERRED_CLAUDE
   if (s === 'claude-opus-4-6' || s === 'claude-opus-4-8' || s === 'claude-opus-4.6' || s === 'claude-opus-4-5') {

@@ -48,13 +48,12 @@ test('buildAccountModelRows uses authoritative catalog without duplicates or int
   })
 
   const rows = buildAccountModelRows(acc, daoCatalog)
-  assert.equal(rows.length, 9, 'exact 9 unique models from authoritative catalog')
+  assert.equal(rows.length, 8, 'exact 8 unique models from authoritative catalog with orchestrator variants folded')
   assert.deepEqual(rows.map((r) => r.id), [
     'gemini-4-argon',
     'gemini-4-neon',
     'gemini-4-hydrogen',
     'gemini-pro-orchestrator-neon',
-    'gemini-pro-orchestrator-g1-pro',
     'gemini-3.8-flash',
     'claude-opus-5-5',
     'claude-sonnet-5-5',
@@ -66,7 +65,7 @@ test('buildAccountModelRows uses authoritative catalog without duplicates or int
   assert.deepEqual(h.efforts, ['low', 'medium', 'high', 'xhigh'])
 
   const orchestrator = rows.find((r) => r.id === 'gemini-pro-orchestrator-neon')!
-  assert.equal(orchestrator.name, 'Orchestrator (Neon)')
+  assert.equal(orchestrator.name, 'Orchestrator')
 })
 
 test('buildAccountModelRows fallback collapses raw 33-row REST duplicates and strips sonar/image noise', () => {
@@ -165,6 +164,22 @@ test('accountSupportsModel recognizes CLI orchestrator models and -xhigh/-tiered
   assert.equal(accountSupportsModel(proAcc, 'gemini-pro-orchestrator', null, staleCat), true)
   assert.equal(accountSupportsModel(freeAcc, 'gemini-pro-orchestrator-neon', null, staleCat), false)
   assert.equal(accountSupportsModel(freeAcc, 'gemini-pro-orchestrator', null, staleCat), false)
+
+  // Carbon-only account (quota or discovered catalog) can serve unified Orchestrator selection:
+  const carbonOnlyAcc = baseAccount({
+    id: 'carbon_only',
+    quotas: { google: { models: [{ modelId: 'gemini-4-carbon-high', remainingFraction: 1 }] } },
+  })
+  assert.equal(accountSupportsModel(carbonOnlyAcc, 'gemini-pro-orchestrator-neon', null, undefined), true)
+  assert.equal(
+    accountSupportsModel(
+      baseAccount({ id: 'cat_carbon_only' }),
+      'gemini-pro-orchestrator-neon',
+      null,
+      { source: 'discovered', models: [{ id: 'gemini-pro-orchestrator' }] },
+    ),
+    true,
+  )
 })
 
 test('accountHasFamilyAccess stays open for an account nobody has asked about yet', () => {

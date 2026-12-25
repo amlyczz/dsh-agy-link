@@ -11,6 +11,7 @@ import {
   type ModelFamily,
   type RouteTier,
 } from '../common/pool-types.ts'
+import { pickAccountOrchestratorSlug } from '../common/orchestrator.ts'
 import type { RoutingChangeBus } from '../common/routing-bus.ts'
 import { resolveModelSlug } from '../domain/models/parse.ts'
 import { isModelQuotaClear, resolveEligibleActiveAccountId } from '../domain/accounts/selection.ts'
@@ -315,10 +316,15 @@ function finalizeSelectedDecision(
   }
   if (decision.tier === 'pool_credits') {
     if (deps.pool && quotaModel === '') deps.pool.markCreditsAccountActive?.(decision.account.id)
+    const resolvedActiveModel = pickAccountOrchestratorSlug(
+      activeModel,
+      undefined,
+      decision.account.quotas?.google?.models?.map((m) => m.modelId),
+    )
     return {
       account: decision.account,
       family,
-      activeModel,
+      activeModel: resolvedActiveModel,
       routeTier: 'pool_credits',
       routeFallback: decision.fallback,
       bankedResetHints: decision.bankedResetHints,
@@ -329,10 +335,15 @@ function finalizeSelectedDecision(
     if (typeof deps.pool.markAccountActive === 'function') deps.pool.markAccountActive(decision.account.id, family)
     else deps.pool.setActiveAccount(decision.account.id, family)
   }
+  const resolvedActiveModel = pickAccountOrchestratorSlug(
+    activeModel,
+    undefined,
+    decision.account.quotas?.google?.models?.map((m) => m.modelId),
+  )
   return {
     account: decision.account,
     family,
-    activeModel,
+    activeModel: resolvedActiveModel,
     routeTier: 'pool_free',
     routeFallback: decision.fallback,
     bankedResetHints: decision.bankedResetHints,

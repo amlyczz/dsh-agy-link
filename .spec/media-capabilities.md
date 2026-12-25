@@ -37,11 +37,13 @@
 
 ## 3. 对外暴露面与反向 MCP 桥不递归契约
 
-- **动态按需注册**：`agy_media`（`video` / `music` / `tts`）与 `agy_research`（`deep_research`）仅在存在可用后端时注册，零后端时不占模型上下文 token；`routingBus` 变更时热同步并通知 MCP 桥 `noteToolsChanged()`。
+- **双层门控按需注册（实验性默认关闭 × Cost-Gate 已授权后端）**：
+  - `mediaTool`（`agy_media`）与 `researchTool`（`agy_research`）均为实验性 opt-in 开关，**默认 `false`**（并在设置页「功能 → 实验性功能」提供显式开关；当配置了 Gemini API Key 且非独立 `gemini_api_key` 模式时按需展开 `paidMediaFallback` 付费兜底开关）。
+  - 即使手动开启，宿主注册仅在 `hasAuthorizedBackendFor(...)` 为真时生效（`agy_image` 在无 `agy` 二进制时亦按 `hasAuthorizedBackendFor('image')` 判定）：未开启 Gemini App 且未授权付费 API Key 时绝不向模型暴露调不通的工具，零上下文 token 占用；`routingBus` 或配置变更时热同步并通知 MCP 桥 `noteToolsChanged()`。
 - **反向 MCP 桥开放策略（`src/common/bridge-tools.ts`）**：
   - `agy_image` / `agy_ask` / `agy_tool` 保留在 `INTERNAL_TOOL_NAMES`（防止 `agy → MCP → agy` 递归）；
-  - `agy_media` 与 `agy_research` 后端仅走 `gemini_app` / `gemini_api_key`，**永不拉起 `agy`**，因此有意不加入 `INTERNAL_TOOL_NAMES`，使 Antigravity 模型自身也可经反向 MCP 桥调用 Veo / Lyria / TTS / Deep Research。
-- **斜杠命令**：`/agy video`（支持附带聊天图片作为 I2V 参考图）、`/agy music`、`/agy tts`、`/agy research`、`/agy media-jobs [list|status|cancel]`，以及 `/agy image --backend <auto|agy_oauth|gemini_app|gemini_api_key>`。
+  - `agy_media` 与 `agy_research` 后端仅走 `gemini_app` / `gemini_api_key`，**永不拉起 `agy`**，因此有意不加入 `INTERNAL_TOOL_NAMES`，使 Antigravity 模型自身在用户显式启用并具备已授权后端时也可经反向 MCP 桥调用 Veo / Lyria / TTS / Deep Research。
+- **斜杠命令**：`/agy video`（支持附带聊天图片作为 I2V 参考图）、`/agy music`、`/agy tts`、`/agy research`、`/agy media-jobs [list|status|cancel]`，以及 `/agy image --backend <auto|agy_oauth|gemini_app|gemini_api_key>`（显式人工触发，直接可用且依然严格遵守 Cost Gate）。
 
 ## 4. 测试锚点
 

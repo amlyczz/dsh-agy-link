@@ -5,9 +5,9 @@
 import { isMediaBackendId, type MediaBackendId } from './media-capability-types.ts'
 
 export interface MediaConfigFields {
-  /** Register the `agy_media` DSH tool when at least one video/music/tts backend is available. */
+  /** Experimental opt-in (default `false`): register `agy_media` when a Cost-Gate-authorized backend can serve video/music/tts. */
   mediaTool: boolean
-  /** Register the `agy_research` DSH tool when at least one Deep Research backend is available. */
+  /** Experimental opt-in (default `false`): register `agy_research` when a Cost-Gate-authorized backend can serve Deep Research. */
   researchTool: boolean
   /**
    * Explicit Cost Gate: allow free subscription pools (`agy_oauth`, `gemini_app`)
@@ -42,8 +42,8 @@ export const DEFAULT_MEDIA_BACKEND_ORDER: readonly MediaBackendId[] = [
 ] as const
 
 export const DEFAULT_MEDIA_CONFIG: MediaConfigFields = {
-  mediaTool: true,
-  researchTool: true,
+  mediaTool: false,
+  researchTool: false,
   paidMediaFallback: false,
   mediaBackendOrder: DEFAULT_MEDIA_BACKEND_ORDER,
   mediaJobTimeoutMs: 15 * 60_000,

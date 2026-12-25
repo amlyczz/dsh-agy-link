@@ -45,13 +45,16 @@ export function apply(ctx: Context, entryConfig: Record<string, unknown> = {}): 
   observeBridgeAssemblies(ctx, services.bridgeSteps, () => bridgeState.bridge !== null || (getConfig().mcpBridge && getConfig().enabled))
   runBootHygiene(services)
   if (process.platform === 'darwin') {
+    // Schedule ahead of BOOT_PROBE_DELAY_MS (1500ms) while staying off the sync
+    // apply() hot path, so post-reboot locked isolated keychains are re-provisioned
+    // before any boot probe spawns agy.
     const kcTimer = setTimeout(() => {
       void runMacKeychainHygieneAsync({
         accounts: services.pool.getAccounts(),
         cacheFile: join(stateDir(), 'keychain-hygiene-cache.json'),
         log,
       }).catch(() => undefined)
-    }, 1_500)
+    }, 50)
     kcTimer.unref?.()
     ctx.effect(() => () => clearTimeout(kcTimer))
   }

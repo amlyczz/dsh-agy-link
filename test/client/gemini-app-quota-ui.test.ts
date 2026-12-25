@@ -182,6 +182,41 @@ test('experimental Gemini App toggle gates account grid, pool count, features ta
 	assert.ok(featuresHtml.includes(zh['geminiApp.experimentalTitle']));
 	assert.ok(featuresHtml.includes(zh['geminiApp.experimentalBadge']));
 	assert.ok(featuresHtml.includes(zh['geminiApp.experimentalDesc']));
+	assert.ok(featuresHtml.includes(zh['config.mediaTool']));
+	assert.ok(featuresHtml.includes(zh['config.researchTool']));
+	assert.equal(featuresHtml.includes(zh['config.paidMediaFallback']), false, 'paidMediaFallback stays hidden without a Gemini API Key');
+	assert.equal(featuresHtml.includes(zh['config.experimentalToolNoBackend']), false, 'no warning while experimental tools are off');
+
+	// Turning on mediaTool without an authorized backend shows an inline readiness hint;
+	// adding a Gemini API Key in google_pool mode progressively reveals the paidMediaFallback Cost Gate toggle.
+	const withKeyAndMedia = makeProps('features');
+	withKeyAndMedia.status = {
+		...withKeyAndMedia.status,
+		authMode: 'google_pool',
+		mediaTool: true,
+		researchTool: false,
+		paidMediaFallback: false,
+		geminiApiKey: { configured: true, masked: 'AIza...1234', baseUrl: '' },
+		mediaCapabilities: { authorized: [], available: ['image', 'video', 'music', 'tts', 'deep_research'] },
+	};
+	const gatedHtml = renderToStaticMarkup(renderConsoleTabContent(withKeyAndMedia));
+	assert.ok(gatedHtml.includes(zh['config.paidMediaFallback']), 'paidMediaFallback appears when a Gemini API Key exists in non-standalone mode');
+	assert.ok(gatedHtml.includes(zh['config.experimentalToolNoBackend']), 'inline readiness hint explains why enabled tool is not yet exposed');
+
+	// Once an authorized backend is ready (and in standalone gemini_api_key mode), hint & redundant paid fallback disappear.
+	const readyStandalone = makeProps('features');
+	readyStandalone.status = {
+		...readyStandalone.status,
+		authMode: 'gemini_api_key',
+		mediaTool: true,
+		researchTool: true,
+		paidMediaFallback: false,
+		geminiApiKey: { configured: true, masked: 'AIza...1234', baseUrl: '' },
+		mediaCapabilities: { authorized: ['image', 'video', 'music', 'tts', 'deep_research'], available: ['image', 'video', 'music', 'tts', 'deep_research'] },
+	};
+	const readyHtml = renderToStaticMarkup(renderConsoleTabContent(readyStandalone));
+	assert.equal(readyHtml.includes(zh['config.paidMediaFallback']), false, 'standalone gemini_api_key mode omits redundant paidMediaFallback toggle');
+	assert.equal(readyHtml.includes(zh['config.experimentalToolNoBackend']), false, 'no missing-backend warning when authorized backends are ready');
 
 	const formHtml = renderToStaticMarkup(createElement(AddGeminiAppForm, {
 		t: makeTranslator(zh),

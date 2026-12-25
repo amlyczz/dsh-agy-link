@@ -126,6 +126,21 @@ function buildGeminiAppStatusView(gs: GeminiAppPublicStatusLike | null) {
   }
 }
 
+function buildMediaStatusFields(services: HostServices, cfg: ReturnType<HostServices['getConfig']>) {
+  return {
+    imageTool: cfg.imageTool,
+    mediaTool: cfg.mediaTool,
+    researchTool: cfg.researchTool,
+    paidMediaFallback: cfg.paidMediaFallback,
+    ...(services.mediaService ? {
+      mediaCapabilities: {
+        authorized: [...services.mediaService.authorizedCapabilities()],
+        available: [...services.mediaService.availableCapabilities()],
+      },
+    } : {}),
+  }
+}
+
 function handleStatus(services: HostServices, req: unknown, res: unknown): void {
   const { getConfig, bin, store, pool, quota, warmup, auth, poolAuth, adapter, acpPool, backgroundWakeup, translation, lastRun } = services
   const { version: versionCache, dormantReason } = services.status
@@ -187,7 +202,7 @@ function handleStatus(services: HostServices, req: unknown, res: unknown): void 
           backgroundWakeupTtlMinutes: cfg.backgroundWakeupTtlMinutes,
           backgroundWakeupMaxPerSession: cfg.backgroundWakeupMaxPerSession,
           backgroundWakeState: typeof backgroundWakeup?.status === 'function' ? backgroundWakeup.status() : null,
-          imageTool: cfg.imageTool,
+          ...buildMediaStatusFields(services, cfg),
           syncAccountCustomizations: cfg.syncAccountCustomizations,
           workspaceRoot: cfg.workspaceRoot,
           addDirs: Array.isArray(cfg.addDirs) ? cfg.addDirs : [],

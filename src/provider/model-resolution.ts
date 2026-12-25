@@ -7,7 +7,7 @@ import type { LlmModelInfo, LlmResolvedModelInfo } from '@deepseek-ai/dsh-llm'
 import { resolveUnifiedCredentialOrder } from '../common/credential-order.ts'
 import { filterGeminiAppLineup, findGeminiAppModel } from '../common/gemini-app-models.ts'
 import type { DriverCapabilities, GeminiAppConfig, GeminiAppDriverKind, GeminiAppPoolData } from '../common/gemini-app-types.ts'
-import { isOrchestratorModel } from '../common/orchestrator.ts'
+import { foldOrchestratorModels, isOrchestratorModel, ORCHESTRATOR_DISPLAY_NAME } from '../common/orchestrator.ts'
 import { accountSupportsModel, GEMINI_KEY_ACCOUNT_ID, geminiKeyAccountId, modelMatches, type ManagedAccount } from '../common/pool-types.ts'
 import { accountAuthState, isFamilyCooling } from '../common/quota-bench.ts'
 import { effortLabel, normalizeEfforts } from '../common/reasoning.ts'
@@ -338,8 +338,8 @@ export function resolveUnifiedCatalogSnapshot(
     )
   }
   const quota = quotaCatalogForAccounts(quotaScope)
-  const mergedModels = mergeCatalogWithQuotaModels(entries, quota)
-  return { activeKind, entries, mergedModels, activeKeyCatalogId, activeAcc: catalogActiveAcc }
+  const mergedModels = foldOrchestratorModels(mergeCatalogWithQuotaModels(entries, quota))
+  return { activeKind, entries: foldOrchestratorModels(entries), mergedModels, activeKeyCatalogId, activeAcc: catalogActiveAcc }
 }
 
 export function listAvailableModels(deps: ModelResolutionDeps): readonly LlmModelInfo[] {
@@ -376,15 +376,18 @@ function applyModelVisibilityFilters(
 ): readonly CatalogEntry[] {
   const selected = cfg.selectedModels.map((s) => s.trim()).filter((s) => s !== '')
   const hidden = new Set(cfg.hiddenModels.map((s) => s.trim()))
+  const hideAllOrch = cfg.hiddenModels.some((s) => s.trim().toLowerCase() === 'orchestrator')
   return merged.filter((m) =>
     (cfg.showOrchestration || !isOrchestratorModel(m.id)) &&
     (selected.length === 0 || isSelected(m.id, selected)) &&
-    !hidden.has(m.id),
+    !hidden.has(m.id) &&
+    !(hideAllOrch && isOrchestratorModel(m.id)),
   )
 }
 
 function isSelected(id: string, selected: readonly string[]): boolean {
-  return selected.some((want) => modelMatches(want, id))
+  const orch = isOrchestratorModel(id)
+  return selected.some((want) => modelMatches(want, id) || (orch && isOrchestratorModel(want)))
 }
 
 /** Union of the quota-derived catalogs of several accounts, first label wins. */
@@ -425,7 +428,9 @@ export function resolveModelInfo(deps: ModelResolutionDeps, model: string): LlmR
       ?? findEntry(deps.catalog.get(), cleanId)
       ?? quotaCatalogForAccounts(quotaScopeAccounts(pool, accounts, activeAcc, cfg.poolWideCatalog)).find((m) => m.id === cleanId)
       ?? (appDef ? { id: appDef.id, name: appDef.name, efforts: [] } : undefined))
-  const rawName = entry ? entry.name : cleanId
+  const rawName = (isOrchestratorModel(cleanId) || cleanId.toLowerCase() === 'orchestrator')
+    ? ORCHESTRATOR_DISPLAY_NAME
+    : (entry ? entry.name : cleanId)
   const name = (typeof rawName === 'string' && rawName.trim() !== '') ? rawName.trim() : cleanId
   const configuredWindow = typeof cfg.contextWindowDefault === 'number' && cfg.contextWindowDefault > 0 ? cfg.contextWindowDefault : 200_000
   const appWindow = activeKind === 'gemini_app' ? appDef?.contextWindow : undefined
