@@ -3,7 +3,7 @@
 // the shared ImageService (reusing the account pool, quota rotation, region
 // failover, and artifact validation).
 import { pathToFileURL } from 'node:url'
-import { defineTool } from '@deepseek-ai/dsh-tools'
+import { defineHostIndependentTool } from '../common/dsh-tool-host.ts'
 import { isMediaBackendId, type MediaBackendPreference } from '../common/media-capability-types.ts'
 import type { ImageRequest, ImageResult, ImageService } from './image.ts'
 import { SUPPORTED_ASPECT_RATIOS } from './image.ts'
@@ -31,7 +31,7 @@ export function defineAgyImageTool(deps: {
   imageService: () => ImageService
   log?: (msg: string) => void
 }) {
-  return defineTool({
+  return defineHostIndependentTool({
     name: 'agy_image',
     description:
       'Generate or edit an image using Google Antigravity built-in image generation (`generate_image`), reusing the agy account pool and region/quota failover. Returns markdown with the verified local image path.',

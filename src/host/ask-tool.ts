@@ -2,7 +2,7 @@
 // delegation tool so any DSH model can consult an Antigravity model. Alias
 // resolution mirrors the pi bridge (flash / pro / gemini / sonnet / opus
 // plus exact slugs, newest version wins, effort nearest-match).
-import { defineTool } from '@deepseek-ai/dsh-tools'
+import { defineHostIndependentTool } from '../common/dsh-tool-host.ts'
 import type { Catalog } from './models.ts'
 import { defaultEffortFor, findEntry } from './models.ts'
 import type { OneShotDeps } from './oneshot.ts'
@@ -99,7 +99,7 @@ export function askEffortHelp(): string {
 
 export function defineAgyAskTool(deps: OneShotDeps & { catalog: () => Catalog }) {
   const catalogNow = deps.catalog()
-  return defineTool({
+  return defineHostIndependentTool({
     name: 'agy_ask',
     description: 'Delegate a one-shot task to a Google Antigravity model via the agy CLI (e.g. ask Gemini for a review while keeping the current model). Returns the final answer text.',
     parameters: {

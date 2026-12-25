@@ -4,7 +4,7 @@
 // can also invoke them safely via the reverse MCP bridge with zero recursion risk.
 
 import { pathToFileURL } from 'node:url'
-import { defineTool } from '@deepseek-ai/dsh-tools'
+import { defineHostIndependentTool } from '../common/dsh-tool-host.ts'
 import {
   isMediaBackendId,
   type MediaArtifactResult,
@@ -137,7 +137,7 @@ export function defineAgyMediaTool(deps: {
   mediaService: () => MediaCapabilityService
   log?: (msg: string) => void
 }) {
-  return defineTool({
+  return defineHostIndependentTool({
     name: 'agy_media',
     description:
       'Generate video (Veo), music (Lyria), or speech (TTS) using configured Gemini App subscription accounts or authorized Gemini API Keys, with per-capability multi-account rotation and Cost-Gate billing protection. Long jobs return a durable jobId; use action="status" or action="cancel" to manage them.',
@@ -180,7 +180,7 @@ export function defineAgyResearchTool(deps: {
   mediaService: () => MediaCapabilityService
   log?: (msg: string) => void
 }) {
-  return defineTool({
+  return defineHostIndependentTool({
     name: 'agy_research',
     description:
       'Run Gemini Deep Research via Gemini App (Chat Mode) or authorized Gemini Interactions API Keys. Returns a durable jobId for long-running research reports or the verified Markdown report when complete.',

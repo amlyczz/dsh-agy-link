@@ -2,7 +2,7 @@
 //
 // MOVED VERBATIM from src/host/mirror-tool.ts (Phase 5h): same tool name,
 // description, parameters, presenters and execute body.
-import { defineTool } from '@deepseek-ai/dsh-tools'
+import { defineHostIndependentTool } from '../../common/dsh-tool-host.ts'
 import { checklistToDshTodos, formatChecklistMarkdown, parseChecklistSteps } from '../../common/checklist.ts'
 import type { RunRegistry } from '../../host/run-registry.ts'
 import { toolInput, unwrapMcpTool } from './args.ts'
@@ -67,7 +67,7 @@ export function defineAgyMirrorTool(deps: { runs: RunRegistry }) {
       ...(unwrapped.server ? { server: unwrapped.server } : server ? { server } : {}),
     }
   }
-  return defineTool({
+  return defineHostIndependentTool({
     name: MIRROR_TOOL_NAME,
     description:
       'Internal to the dsh-agy-link bridge: replays one tool activity recorded from a Google Antigravity (agy) CLI run so it renders as a native tool card and rides the agent loop. Emitted automatically by the antigravity provider — do not call it directly.',
