@@ -40,8 +40,9 @@ body.dark .agy-btw-card,
 }
 .agy-btw-head {
   display: flex;
+  flex-wrap: wrap;
   align-items: center;
-  gap: 8px;
+  gap: 4px 8px;
   min-height: 34px;
   padding: 4px 8px 4px 12px;
   background: var(--dsw-alias-markdown-code-block-banner, rgba(127, 127, 127, .05));
@@ -64,7 +65,7 @@ body.dark .agy-btw-card,
   color: var(--dsw-alias-state-business-primary, #4176e6);
 }
 .agy-btw-question {
-  flex: 1 1 auto;
+  flex: 1 1 80px;
   min-width: 0;
   overflow: hidden;
   text-overflow: ellipsis;
@@ -73,7 +74,11 @@ body.dark .agy-btw-card,
   color: var(--dsw-alias-label-primary-dimmed, var(--dsw-alias-label-secondary, #5c606b));
 }
 .agy-btw-status {
-  flex: none;
+  flex: 0 1 auto;
+  min-width: 0;
+  max-width: 100%;
+  overflow: hidden;
+  text-overflow: ellipsis;
   font-size: 11.5px;
   font-variant-numeric: tabular-nums;
   color: var(--dsw-alias-label-tertiary, #8a8f98);
@@ -84,10 +89,22 @@ body.dark .agy-btw-card,
 }
 .agy-btw-actions {
   display: inline-flex;
+  flex-wrap: wrap;
   align-items: center;
+  justify-content: flex-end;
   gap: 2px;
-  flex: none;
-  margin-left: 4px;
+  flex: 0 1 auto;
+  max-width: 100%;
+  margin-left: auto;
+}
+@media (max-width: 560px) {
+  .agy-btw-head {
+    gap: 4px 6px;
+    padding: 4px 8px;
+  }
+  .agy-btw-question {
+    flex: 1 1 auto;
+  }
 }
 .agy-btw-pager {
   display: inline-flex;

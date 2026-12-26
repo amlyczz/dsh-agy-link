@@ -68,6 +68,11 @@ export function publishBtwView(view: BtwSessionView): void {
     rec.view.epoch !== undefined && view.epoch !== undefined && view.epoch !== rec.view.epoch
   if (epochChanged) {
     rec.retiredEpochs.add(rec.view.epoch!)
+    while (rec.retiredEpochs.size > 32) {
+      const oldest = rec.retiredEpochs.values().next().value
+      if (oldest === undefined) break
+      rec.retiredEpochs.delete(oldest)
+    }
     rec.dismissedAt = null
     rec.sseFailures = 0
     closeTransport(rec)

@@ -1,11 +1,21 @@
 // Durable DSH session -> agy conversation binding record (spec ADR-4).
 
-/** Strip a trailing account suffix (`:acc_<...>` or `:primary`) to identify the owning DSH session. */
+/**
+ * Strip a trailing account suffix (`:acc_<...>`, `:primary`, `:gemini_api_key`,
+ * or `:gemini_key:<id>`) to identify the owning DSH session.
+ */
 export function baseSessionKey(key: string): string {
+  const geminiKeyIdx = key.lastIndexOf(':gemini_key:')
+  if (geminiKeyIdx >= 0) {
+    const keyId = key.slice(geminiKeyIdx + ':gemini_key:'.length)
+    if (/^[A-Za-z0-9_-]+$/.test(keyId)) return key.slice(0, geminiKeyIdx)
+  }
   const colon = key.lastIndexOf(':')
   if (colon >= 0) {
     const suffix = key.slice(colon + 1)
-    if (suffix === 'primary' || /^acc_[A-Za-z0-9_]+$/.test(suffix)) return key.slice(0, colon)
+    if (suffix === 'primary' || suffix === 'gemini_api_key' || /^acc_[A-Za-z0-9_]+$/.test(suffix)) {
+      return key.slice(0, colon)
+    }
   }
   return key
 }

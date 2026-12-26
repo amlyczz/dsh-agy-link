@@ -95,7 +95,7 @@ export class MediaJobStore {
   }
 
   private persist(): void {
-    const ordered = this.list()
+    const ordered = this.list(this.maxRetained)
     const payload: MediaJobsFile = { version: 1, jobs: ordered }
     try {
       writeFileAtomicSync(this.filePath, JSON.stringify(payload, null, 2) + '\n', 0o600)
@@ -107,9 +107,11 @@ export class MediaJobStore {
   private evictIfNeeded(): void {
     if (this.jobs.size <= this.maxRetained) return
     const ordered = [...this.jobs.values()].sort((a, b) => a.updatedAt - b.updatedAt)
-    // Prefer evicting terminal jobs first so in-flight jobs are never lost.
+    // Prefer evicting terminal jobs first so in-flight jobs are preserved while
+    // keeping total retained count strictly bounded by maxRetained.
     const terminal = ordered.filter((j) => j.status === 'completed' || j.status === 'failed' || j.status === 'cancelled')
-    const pool = terminal.length > 0 ? terminal : ordered
+    const active = ordered.filter((j) => j.status === 'queued' || j.status === 'running')
+    const pool = [...terminal, ...active]
     let toRemove = this.jobs.size - this.maxRetained
     for (const job of pool) {
       if (toRemove <= 0) break

@@ -129,6 +129,21 @@ function renderTurn(
   )
 }
 
+function formatBtwStatus(lastEntry: BtwEntry | undefined, t: BtwCardProps['t']): string {
+  if (!lastEntry) return ''
+  if (lastEntry.status === 'running') {
+    return lastEntry.answer.trim() === ''
+      ? `${tr(t, 'btw.thinking', 'Thinking…')} · ${tr(t, 'btw.escCancel', 'Esc to cancel')}`
+      : `${tr(t, 'btw.streaming', 'Streaming…')} · ${tr(t, 'btw.escCancel', 'Esc to cancel')}`
+  }
+  const parts: string[] = []
+  if (lastEntry.model) parts.push(lastEntry.model)
+  const dur = formatDuration(lastEntry.durationMs)
+  if (dur) parts.push(dur)
+  if (lastEntry.status === 'aborted') parts.push(tr(t, 'btw.aborted', 'Stopped'))
+  return parts.join(' · ')
+}
+
 export function BtwCard(props: BtwCardProps): unknown {
   const { view, t, onAsk, onCancel, onDismiss, onNavigate } = props
   const [collapsed, setCollapsed] = useState(false)
@@ -141,6 +156,14 @@ export function BtwCard(props: BtwCardProps): unknown {
     atEpoch: undefined,
   })
   const bodyRef = useRef<{ scrollTop?: number; scrollHeight?: number } | null>(null)
+  const copyTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null)
+
+  useEffect(() => () => {
+    if (copyTimerRef.current !== null) {
+      clearTimeout(copyTimerRef.current)
+      copyTimerRef.current = null
+    }
+  }, [])
 
   const threads = resolveThreads(view)
   const activeIdx = Math.max(0, Math.min(view.activeIndex, Math.max(0, threads.length - 1)))
@@ -163,26 +186,17 @@ export function BtwCard(props: BtwCardProps): unknown {
   const badge = tr(t, 'btw.badge', '/atw Side Question')
   const latestWithAnswer = [...entries].reverse().find((e) => e.answer.trim() !== '')
 
-  const statusText = (() => {
-    if (!lastEntry) return ''
-    if (lastEntry.status === 'running') {
-      return lastEntry.answer.trim() === ''
-        ? `${tr(t, 'btw.thinking', 'Thinking…')} · ${tr(t, 'btw.escCancel', 'Esc to cancel')}`
-        : `${tr(t, 'btw.streaming', 'Streaming…')} · ${tr(t, 'btw.escCancel', 'Esc to cancel')}`
-    }
-    const parts: string[] = []
-    if (lastEntry.model) parts.push(lastEntry.model)
-    const dur = formatDuration(lastEntry.durationMs)
-    if (dur) parts.push(dur)
-    if (lastEntry.status === 'aborted') parts.push(tr(t, 'btw.aborted', 'Stopped'))
-    return parts.join(' · ')
-  })()
+  const statusText = formatBtwStatus(lastEntry, t)
 
   const copyAnswer = (): void => {
     if (!latestWithAnswer) return
     void win.navigator?.clipboard?.writeText(latestWithAnswer.answer).then(() => {
       setCopied(true)
-      setTimeout(() => setCopied(false), 1500)
+      if (copyTimerRef.current !== null) clearTimeout(copyTimerRef.current)
+      copyTimerRef.current = setTimeout(() => {
+        copyTimerRef.current = null
+        setCopied(false)
+      }, 1500)
     }).catch(() => undefined)
   }
 
