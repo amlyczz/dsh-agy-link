@@ -19,6 +19,7 @@ const syntheticMirrorCache = new WeakMap<
 		contentLen: number;
 		err: boolean;
 		errorRef: unknown;
+		metaRef: unknown;
 		synthetic: ToolBlock | null;
 	}
 >();
@@ -157,6 +158,7 @@ function resolveSyntheticMirrorBlock(block: ToolBlock | undefined): ToolBlock | 
 	const contentLen = Array.isArray(contentRef) ? contentRef.length : -1;
 	const err = isError(block);
 	const errorRef = settled.error;
+	const metaRef = settled.meta;
 	const cached = syntheticMirrorCache.get(block);
 	if (
 		cached !== undefined &&
@@ -164,7 +166,8 @@ function resolveSyntheticMirrorBlock(block: ToolBlock | undefined): ToolBlock | 
 		cached.contentRef === contentRef &&
 		cached.contentLen === contentLen &&
 		cached.err === err &&
-		cached.errorRef === errorRef
+		cached.errorRef === errorRef &&
+		cached.metaRef === metaRef
 	) {
 		return cached.synthetic;
 	}
@@ -184,7 +187,7 @@ function resolveSyntheticMirrorBlock(block: ToolBlock | undefined): ToolBlock | 
 				}),
 			},
 		} as unknown as ToolBlock);
-	syntheticMirrorCache.set(block, { raw, contentRef, contentLen, err, errorRef, synthetic });
+	syntheticMirrorCache.set(block, { raw, contentRef, contentLen, err, errorRef, metaRef, synthetic });
 	return synthetic;
 }
 

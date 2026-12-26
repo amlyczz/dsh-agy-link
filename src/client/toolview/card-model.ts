@@ -195,7 +195,7 @@ function buildCardModel(block: ToolBlock, info: ReturnType<typeof mirrorInfo>, p
  * `run_command`, and the same run mixes two different execution engines.
  */
 function bridgeBadge(server: string | undefined): readonly { label: string; tone: 'accent' }[] | undefined {
-	return server !== undefined && /^dsh(-tools)?(-\d+)?$/.test(server) ? [{ label: 'DSH', tone: 'accent' }] : undefined;
+	return server !== undefined && /^dsh(?:-tools)?(?:-\d+(?:-[a-f0-9]+)?)?$/.test(server) ? [{ label: 'DSH', tone: 'accent' }] : undefined;
 }
 
 interface CachedCardModel {

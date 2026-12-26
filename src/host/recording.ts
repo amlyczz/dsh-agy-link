@@ -92,6 +92,10 @@ export class RunRecording {
   /** Answered CLI `ask_question` hook payloads keyed by stepKey (or fallback queue). */
   private answeredQuestions: Map<string, { questions: unknown; output: string }> | null = null
   private pendingAnsweredQuestions: Array<{ questions: unknown; output: string }> = []
+  /** Stashed `ToolExecutionResult.meta` from reverse-bridged DSH tool calls, bound to step index on replay. */
+  private pendingBridgedMeta: Map<string, unknown[]> | null = null
+  private stepBridgedMeta: Map<number, unknown> | null = null
+  private bridgedMetaCount = 0
   /** Toggle long-wait watchdog / keepalive exemption while awaiting DSH user question input. */
   setInteractiveWait: ((active: boolean) => void) | null = null
   /** Isolated pool-account HOME used for this run's agy conversation DB. */
@@ -139,6 +143,37 @@ export class RunRecording {
       return
     }
     this.pendingAnsweredQuestions.push({ questions, output })
+  }
+
+  /** Stash `presentationMeta` returned by a reverse-bridged DSH tool for the next matching step replay. */
+  recordBridgedToolMeta(toolName: string, meta: unknown): void {
+    if (toolName === '' || meta === undefined || meta === null) return
+    if (this.bridgedMetaCount >= 64) return
+    this.pendingBridgedMeta ??= new Map()
+    let queue = this.pendingBridgedMeta.get(toolName)
+    if (queue === undefined) {
+      queue = []
+      this.pendingBridgedMeta.set(toolName, queue)
+    }
+    queue.push(meta)
+    this.bridgedMetaCount += 1
+  }
+
+  /** Bind the oldest stashed bridged `meta` for `toolName` to `step` (idempotent on replay). */
+  consumeBridgedToolMeta(step: number, toolName: string): unknown {
+    if (this.stepBridgedMeta?.has(step)) return this.stepBridgedMeta.get(step)
+    const queue = this.pendingBridgedMeta?.get(toolName)
+    if (queue === undefined || queue.length === 0) return undefined
+    const meta = queue.shift()
+    if (queue.length === 0) this.pendingBridgedMeta?.delete(toolName)
+    this.stepBridgedMeta ??= new Map()
+    this.stepBridgedMeta.set(step, meta)
+    return meta
+  }
+
+  /** Read the bridged `meta` already bound to `step`, if any. */
+  bridgedToolMetaAt(step: number): unknown {
+    return this.stepBridgedMeta?.get(step)
   }
 
   private enrichAnsweredQuestionEvent(ev: AgyEvent): AgyEvent {

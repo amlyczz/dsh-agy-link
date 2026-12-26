@@ -6,6 +6,7 @@ export type ReactApi = {
 	useState: <S>(initial: S) => [S, (next: S | ((prev: S) => S)) => void];
 	useEffect?: (setup: () => (() => void) | void, deps?: unknown[]) => void;
 	memo?: <P>(component: (props: P) => unknown, areEqual?: (prev: P, next: P) => boolean) => (props: P) => unknown;
+	Component?: new (props: Record<string, unknown>) => { props: Record<string, unknown>; state: unknown };
 };
 
 export function react(): ReactApi {

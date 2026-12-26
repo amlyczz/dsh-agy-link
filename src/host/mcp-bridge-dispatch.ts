@@ -52,6 +52,8 @@ export interface BridgeCallDispatchInput {
   ptcConflictRetryDelaysMs?: readonly number[]
   audit: (outcome: string) => void
   readImage?: BridgeImageReader
+  onToolResultMeta?: (event: { sessionId: string; dshName: string; meta: unknown }) => void
+  sessionHeader?: string
 }
 
 /** Best-effort extraction of readable text from an execution result. */
@@ -108,6 +110,26 @@ function staleDispatch(
   if (!staleStep) return false
   return (attempt.err !== undefined && /unknown tool/i.test(text))
     || (name === 'run_code' && isStalePtcToolError(attempt.settled, text))
+}
+
+function bridgeSuccess(
+  opts: BridgeCallDispatchInput,
+  step: BridgeStep | undefined,
+  settled: unknown,
+  text: string,
+  content: unknown,
+): { status: number; body: Record<string, unknown> } {
+  const meta = (settled as { meta?: unknown } | null | undefined)?.meta
+  if (meta !== undefined && meta !== null && opts.onToolResultMeta !== undefined) {
+    const agentSessionId = (step?.agent as { session?: { id?: unknown } } | undefined)?.session?.id
+    const sessionId = (opts.sessionHeader ?? '') || (typeof agentSessionId === 'string' ? agentSessionId : '')
+    try {
+      opts.onToolResultMeta({ sessionId, dshName: opts.dshName, meta })
+    } catch (err) {
+      opts.audit('meta-forward-failed: ' + String(err).slice(0, 120))
+    }
+  }
+  return { status: 200, body: { ok: true, text, ...(content ? { content } : {}) } }
 }
 
 export async function executeBridgeToolCall(
@@ -262,14 +284,7 @@ export async function executeBridgeToolCall(
       audit('deferred-retried caller=' + (agent === undefined ? 'none' : 'agent'))
       const rawContent = await extractBridgeContentBlocks(retried.settled, readImage)
       const annotated = annotateDeferredRetry(resultText(retried.settled), rawContent, dshName)
-      return {
-        status: 200,
-        body: {
-          ok: true,
-          text: annotated.text,
-          ...(annotated.content ? { content: annotated.content } : {}),
-        },
-      }
+      return bridgeSuccess(opts, step, retried.settled, annotated.text, annotated.content)
     }
 
     audit((first.settled !== undefined ? 'tool returned error' : 'failed: ' + failText).slice(0, 200))
@@ -277,13 +292,5 @@ export async function executeBridgeToolCall(
   }
 
   audit('ok caller=' + (agent === undefined ? 'none' : 'agent'))
-  const content = await extractBridgeContentBlocks(first.settled, readImage)
-  return {
-    status: 200,
-    body: {
-      ok: true,
-      text: resultText(first.settled),
-      ...(content ? { content } : {}),
-    },
-  }
+  return bridgeSuccess(opts, step, first.settled, resultText(first.settled), await extractBridgeContentBlocks(first.settled, readImage))
 }

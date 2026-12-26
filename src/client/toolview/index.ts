@@ -22,3 +22,4 @@ export { trimTrailingBlankLines, previewLine } from './format.ts';
 export { AgyMirrorToolView } from './mirror-view.ts';
 export { runCodeModel, AgyCodeToolView, AgyRunCodeToolView } from './run-code-view.ts';
 export { installAgyToolView } from './register.ts';
+export { setToolViewSlotsForTest, isBridgeServer, findDelegatedToolView, buildDelegatedProps } from './slot-delegate.ts';
