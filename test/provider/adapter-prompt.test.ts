@@ -336,7 +336,9 @@ test('prompt assembly uses real user task instead of trailing time context', asy
 
 test('plan approval continues execution via agy (drops --mode plan) while dismissal stops cleanly', async () => {
   const { adapter, store } = makeAdapter({ permissionMode: 'accept-edits' })
-  store.set('sess-plan:primary', { conversationId: 'conv-plan-1', lastMessageCount: 2, updatedAt: Date.now() })
+  // Only the prior user message ('make a plan') was already sent; the bridge
+  // approval tool-result at index 1 is the new trailing message to forward.
+  store.set('sess-plan:primary', { conversationId: 'conv-plan-1', lastMessageCount: 1, updatedAt: Date.now() })
   const argsFile = join(workDir, 'args-plan-exec.json')
   process.env.FAKE_AGY_MODE = 'ok'
   process.env.FAKE_AGY_ARGS_FILE = argsFile

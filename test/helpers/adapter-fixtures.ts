@@ -29,9 +29,14 @@ export function msg(role: 'user' | 'assistant' | 'system', text: string): Messag
   return { role, content: [{ type: 'text', text }] } as unknown as Message
 }
 
+let adapterStoreSeq = 0
+
 export function makeAdapter(cfgOverrides: Partial<PluginConfig> = {}, deps: Partial<AgyAdapterDeps> = {}) {
   const cfg: PluginConfig = { ...defaultConfig(), permissionMode: 'plan', timeoutMs: 20_000, ...cfgOverrides }
-  const store = new SessionStore(join(workDir, 'sessions.json'))
+  // Isolate each test adapter's session store so the fake CLI's fixed
+  // conversation id does not trigger cross-session collision guards between
+  // unrelated tests in the same file.
+  const store = new SessionStore(join(workDir, `sessions-${++adapterStoreSeq}.json`))
   const catalog = new ModelCatalog(
     async () => { throw new Error('no discovery in tests') },
     cfg.fallbackModels,

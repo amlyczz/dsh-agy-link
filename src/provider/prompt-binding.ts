@@ -10,6 +10,7 @@ import type { Message } from '@deepseek-ai/dsh-llm'
 import type { CompactionNotice } from '../common/compaction.ts'
 import type { ManagedAccount } from '../common/pool-types.ts'
 import type { PluginConfig } from '../common/types.ts'
+import { baseSessionKey } from '../common/session-binding.ts'
 import type { SessionBinding, SessionStore } from '../host/sessions.ts'
 import type { ImageRefLike } from '../common/media-types.ts'
 import { resolveModelSlug } from '../domain/models/parse.ts'
@@ -273,7 +274,10 @@ export function resolvePromptBinding(input: ResolveBindingInput): ResolvedPrompt
     binding = deps.store.get(bindingKey)
     if (binding === undefined && account === undefined) {
       for (const [k, b] of Object.entries(deps.store.all())) {
-        if (k.startsWith(`${bindingKey}:`)) {
+        // Match only the exact base session (e.g. `sess`, `sess:primary`,
+        // `sess:acc_1`), never a longer session id that merely shares the
+        // prefix (`sess:branch:acc_1`).
+        if (baseSessionKey(k) === bindingKey) {
           binding = b
           break
         }
