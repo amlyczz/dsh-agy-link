@@ -9,6 +9,15 @@ export function suffixDelta(prev: string, next: string): string {
   return '\n' + next
 }
 
+export {
+  GROUNDING_URL_MARKER,
+  GROUNDING_URL_MAX_LENGTH,
+  STREAMED_URL_MAX_LENGTH,
+  StreamUrlCircuitBreaker,
+  URL_TRUNCATED_NOTICE,
+  sanitizeStreamedUrls,
+} from './stream-url-circuit-breaker.ts'
+
 /** Rewrite local image paths and file:// URLs to point to the local media route. */
 export function rewriteImageMarkdown(text: string, mediaBaseUrl?: string): string {
   if (!mediaBaseUrl || !text) return text

@@ -20,7 +20,8 @@ import { type CompactionNotice, renderCompactionMarker } from '../../common/comp
 import { buildGoalCompleteToolCallBlock, buildPlanExitToolCallBlock, type GoalContext, type HostToolSupport } from '../../host/dsh-goal.ts'
 import { askSynthesisChunks, trailingAskQuestions, type AskStepLike } from '../../host/dsh-ask.ts'
 import { composeThinkingText } from './thoughts.ts'
-import { splitPendingEmbedFragment, splitPendingMarkdownLink, splitPendingWarn, stripQuotaBannerLines, suffixDelta } from './text.ts'
+import { sanitizeStreamedUrls, splitPendingEmbedFragment, splitPendingMarkdownLink, splitPendingWarn, stripQuotaBannerLines, suffixDelta } from './text.ts'
+import { clearPendingFragments, StreamUrlBreakerPool, type PendingFragmentState } from './stream-url-circuit-breaker.ts'
 import { formatAssistantText } from './text-format.ts'
 import { buildToolCallBlock } from './tool-block.ts'
 import { usageFromRaw } from './usage.ts'
@@ -118,12 +119,9 @@ export class EventMapper {
   private sawTextStep: boolean
   private finished = false
   private totalTextOutput = ''
-  private pendingEmbedFrag = ''
-  // Issue #202: an unterminated `[label](file:///…)` tail, held so the
-  // file:// → / rewrite sees a complete link instead of half of one.
-  private pendingLinkFrag = ''
-  private pendingWarnFrag = ''
-  private pendingLeadingWs = ''
+  // `link` holds an unterminated `[label](file:///…)` tail across chunks (issue #202).
+  private readonly pending: PendingFragmentState = { warn: '', embed: '', link: '', leadingWs: '' }
+  private readonly urlBreakers = new StreamUrlBreakerPool()
   private readonly toolCallStates = new Map<string, ToolCallState>()
   private emittedCompactionNotice = false
   /** The span's last tool step: a trailing `ask_question` becomes the host's question card. */
@@ -147,12 +145,12 @@ export class EventMapper {
   }
 
   private *flushPendingWarn(dropQuotaBanner = true): Generator<StreamChunk> {
-    if (this.pendingWarnFrag === '') return
-    const raw = this.pendingWarnFrag
-    this.pendingWarnFrag = ''
+    if (this.pending.warn === '') return
+    const raw = this.pending.warn
+    this.pending.warn = ''
     if (dropQuotaBanner && (isAgyQuotaBannerLine(raw) || isAgyFailureBanner(raw))) return
-    const text = this.pendingLeadingWs + raw
-    this.pendingLeadingWs = ''
+    const text = this.pending.leadingWs + raw
+    this.pending.leadingWs = ''
     this.sawTextStep = true
     yield* this.ensureBlock('text')
     const d = this.appendDelta(formatAssistantText(text, this.opts.mediaBaseUrl))
@@ -161,18 +159,55 @@ export class EventMapper {
 
   private *flushPendingEmbed(): Generator<StreamChunk> {
     yield* this.flushPendingWarn(true)
-    for (const tail of [this.pendingLinkFrag, this.pendingEmbedFrag]) {
+    const breakerTail = this.urlBreakers.flushActive(); this.urlBreakers.clear()
+    for (const tail of [this.pending.link + breakerTail, this.pending.embed]) {
       if (tail === '') continue
-      const text = this.pendingLeadingWs + tail
-      this.pendingLeadingWs = ''
+      const text = this.pending.leadingWs + tail
+      this.pending.leadingWs = ''
       this.sawTextStep = true
       yield* this.ensureBlock('text')
       const d = this.appendDelta(formatAssistantText(text, this.opts.mediaBaseUrl))
       if (d) yield d
     }
-    this.pendingLinkFrag = ''
-    this.pendingEmbedFrag = ''
-    this.pendingLeadingWs = ''
+    clearPendingFragments(this.pending)
+  }
+
+  private *resetForSnapshot(stepKey: string): Generator<StreamChunk> {
+    if (this.urlBreakers.activeStepKey !== null && this.urlBreakers.activeStepKey !== stepKey) yield* this.flushPendingEmbed()
+    else { clearPendingFragments(this.pending); this.urlBreakers.drop(stepKey) }
+  }
+
+  private *emitStepText(stepKey: string, text: string, fragment: boolean, atSpanTextStart: boolean): Generator<StreamChunk> {
+    let d: StreamChunk | null = null
+    if (fragment) {
+      const warnSplit = splitPendingWarn(this.pending.warn + text); this.pending.warn = warnSplit.pending
+      const stripped = stripQuotaBannerLines(warnSplit.ready)
+      if (stripped !== '' || this.pending.embed !== '') {
+        const embedSplit = splitPendingEmbedFragment(this.pending.embed + stripped); this.pending.embed = embedSplit.pending
+        const linkSplit = splitPendingMarkdownLink(this.pending.link + this.urlBreakers.feed(stepKey, embedSplit.ready)); this.pending.link = linkSplit.pending
+        if (linkSplit.ready !== '') {
+          if (atSpanTextStart && linkSplit.ready.trim() === '') {
+            if (this.pending.leadingWs.length < 256) this.pending.leadingWs += linkSplit.ready
+          } else {
+            const rawText = this.pending.leadingWs + linkSplit.ready; this.pending.leadingWs = ''
+            this.sawTextStep = true; yield* this.ensureBlock('text')
+            const processed = formatAssistantText(rawText, this.opts.mediaBaseUrl)
+            this.emittedByKey.set(stepKey, (this.emittedByKey.get(stepKey) ?? '') + processed)
+            d = this.appendDelta(processed)
+          }
+        }
+      }
+    } else {
+      yield* this.resetForSnapshot(stepKey)
+      const cleaned = stripQuotaBannerLines(sanitizeStreamedUrls(text))
+      if (cleaned !== '' && !(atSpanTextStart && cleaned.trim() === '')) {
+        this.sawTextStep = true; yield* this.ensureBlock('text')
+        const processed = formatAssistantText(cleaned, this.opts.mediaBaseUrl)
+        d = this.appendDelta(suffixDelta(this.emittedByKey.get(stepKey) ?? '', processed))
+        this.emittedByKey.set(stepKey, processed)
+      }
+    }
+    if (d) yield d
   }
 
   private *ensureBlock(type: 'text' | 'reasoning'): Generator<StreamChunk> {
@@ -314,48 +349,8 @@ export class EventMapper {
           this.bannerOnlyShown.add(ev.stepKey)
           yield* this.emitThinking(ev.stepKey, absIndex, thoughtTokens, true)
         }
-        let d: StreamChunk | null = null
         const atSpanTextStart = this.openType !== 'text' && this.totalTextOutput === ''
-        if (ev.fragment === true) {
-          // Sequential fragment (text_delta): hold incomplete `⚠` quota banners
-          // and `<agent-embed>` tags across chunk boundaries.
-          const warnSplit = splitPendingWarn(this.pendingWarnFrag + ev.text)
-          this.pendingWarnFrag = warnSplit.pending
-          const stripped = stripQuotaBannerLines(warnSplit.ready)
-          if (stripped !== '' || this.pendingEmbedFrag !== '') {
-            const embedSplit = splitPendingEmbedFragment(this.pendingEmbedFrag + stripped)
-            this.pendingEmbedFrag = embedSplit.pending
-            const linkSplit = splitPendingMarkdownLink(this.pendingLinkFrag + embedSplit.ready)
-            this.pendingLinkFrag = linkSplit.pending
-            if (linkSplit.ready !== '') {
-              if (atSpanTextStart && linkSplit.ready.trim() === '') {
-                if (this.pendingLeadingWs.length < 256) this.pendingLeadingWs += linkSplit.ready
-              } else {
-                const rawText = this.pendingLeadingWs + linkSplit.ready
-                this.pendingLeadingWs = ''
-                this.sawTextStep = true
-                yield* this.ensureBlock('text')
-                const processedText = formatAssistantText(rawText, this.opts.mediaBaseUrl)
-                const acc = (this.emittedByKey.get(ev.stepKey) ?? '') + processedText
-                this.emittedByKey.set(ev.stepKey, acc)
-                d = this.appendDelta(processedText)
-              }
-            }
-          }
-        } else {
-          // Cumulative snapshot: emit only the grown suffix (without agy quota banners).
-          const cleaned = stripQuotaBannerLines(ev.text)
-          if (cleaned !== '' && !(atSpanTextStart && cleaned.trim() === '')) {
-            this.sawTextStep = true
-            yield* this.ensureBlock('text')
-            const processedText = formatAssistantText(cleaned, this.opts.mediaBaseUrl)
-            const prev = this.emittedByKey.get(ev.stepKey) ?? ''
-            const delta = suffixDelta(prev, processedText)
-            this.emittedByKey.set(ev.stepKey, processedText)
-            d = this.appendDelta(delta)
-          }
-        }
-        if (d) yield d
+        yield* this.emitStepText(ev.stepKey, ev.text, ev.fragment === true, atSpanTextStart)
         if (deferred) {
           // This DONE closed the step's text: the chip lands after the
           // complete sentence, never between two of its fragments.
@@ -477,7 +472,7 @@ export class EventMapper {
       // tool timed out mid-run or network closed after generation). Keep the answer,
       // surface the error as a reasoning annotation, and finish normally.
       if (ev.response === '') return
-      const respText = formatAssistantText(ev.response, this.opts.mediaBaseUrl)
+      const respText = formatAssistantText(sanitizeStreamedUrls(ev.response), this.opts.mediaBaseUrl)
       if (!this.sawTextStep) {
         yield* this.ensureBlock('text')
         const d = this.appendDelta(respText)
@@ -490,7 +485,7 @@ export class EventMapper {
       }
     } else if (!this.sawTextStep && ev.response !== '') {
       yield* this.ensureBlock('text')
-      const d = this.appendDelta(formatAssistantText(ev.response, this.opts.mediaBaseUrl))
+      const d = this.appendDelta(formatAssistantText(sanitizeStreamedUrls(ev.response), this.opts.mediaBaseUrl))
       if (d) yield d
     }
     const close = this.closeOpen()
