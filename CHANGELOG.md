@@ -1,5 +1,27 @@
 # Changelog
 
+## 0.6.201 (2026-12-27)
+
+### English
+
+- **Fix(provider): preserve warm agy conversation bindings across `dsh-live-compact` `spine-checkpoint` / `spine-fold` local pruning (issue #439, PR #444, thanks @chenzemin).** Track `lastSpineKey` watermarks, ignore tool-result spoofing, realign in-memory slicing without mutating the store before turn completion, and rebase stored `lastMessageCount` on confirmed spine advances while keeping full compaction (`keyRotated`) precedence and #273 high-water protection for ordinary shrinks.
+- **Fix(sessions, host, acp): guard cross-session `conversationId` collisions with O(1) indexed lookups, split per-step dispatch permits & bare-route turn pinning, harden `staleDispatch()`, and eliminate duplicate `session/cancel` during ACP handoff (issues #425, #434; PRs #445, #446, #447, thanks @Sheldon-Bacchus).** Reject distinct DSH base sessions claiming the same `conversationId` (covering `:acc_*`, `:primary`, `:gemini_api_key`, and `:gemini_key:*` suffixes), replace O(B²) collision scans with a lazy `conversationId` index, pause new dispatches immediately when a step closes while keeping the cross-step run lease alive for in-flight calls, prevent queued calls from an aborted turn from executing on the next turn, and pass `{ skipCancel: true }` into `closeSessionConfirmed()` when handoff already cancelled the holder.
+- **Fix(mapper, client): trip runaway streamed URLs and guard oversized compaction mutation scans (PR #448, thanks @Sheldon-Bacchus).** Add an O(N) `StreamUrlCircuitBreaker` / `StreamUrlBreakerPool` capping runaway `search_web` grounding redirect URLs (1024 chars) and ordinary `http(s)` URLs (4096 chars) outside code fences, and skip compaction text-node scans beyond 4096 chars.
+- **Fix(client): pass absolute paths in `openInRightSidebar` for DSH `workspaceFiles` (PR #451, thanks @Ronnoc).** Keep absolute paths intact and resolve relative paths against the session working directory when opening local files in DSH's right sidebar.
+- **Fix(provider, bridge): recognize `@restregular/dsh-memory` recall snapshots as synthetic context, filter Windows `win_bash` in `host-only` scope, and remove the contradictory host-only routing sentence (issues #441, #442; PR #443).** `{ kind: 'memory', form: 'recall' }` now rides the snapshot channel without triggering false mid-turn `session/cancel` preemption; `win_bash` is excluded in `host-only` scope and host-only routing explicitly allows native AGY workspace file/image/terminal tools.
+- **Fix(client): make the `/atw` `BtwCard` header responsive on narrow mobile screens (issue #440).** Allow `.agy-btw-head` and `.agy-btw-actions` to wrap cleanly with right alignment, let `.agy-btw-status` shrink with ellipsis so Collapse and Dismiss buttons are never clipped, and bound the copy-toast timer and retired-epoch cache.
+- **Fix(media, test): preserve up to `maxRetained` jobs and enforce strict eviction bounds in `MediaJobStore`, fix cross-platform download-dir assertion on Windows, and add Gemini API media backend/parser/artifact regression coverage.**
+
+### 中文
+
+- **修复(provider)：在 `dsh-live-compact` 的 `spine-checkpoint` / `spine-fold` 局部修剪下保留暖 `agy` 会话绑定（issue #439，PR #444，感谢 @chenzemin）。** 跟踪 `lastSpineKey` 水印、忽略 tool-result 伪造、回合成功前仅在内存重对齐切片位置、确认推进后重设 `lastMessageCount` 基线，同时保持全量压缩（`keyRotated`）优先及普通缩减下的 #273 高水位保护。
+- **修复(sessions, host, acp)：为 `SessionStore` 增加跨会话 `conversationId` 冲突防线与 O(1) 索引查询、拆分单步分发许可与裸路由回合钉选、加固 `staleDispatch()` 并消除 ACP 交接重复 `session/cancel`（issue #425、#434；PR #445、#446、#447，感谢 @Sheldon-Bacchus）。** 拒绝不同 DSH 基础会话共享同一 `conversationId`（覆盖 `:acc_*`、`:primary`、`:gemini_api_key` 与 `:gemini_key:*` 后缀），以懒建索引替代 O(B²) 全表扫描；步骤关闭时立即暂停新分发同时保持跨步运行租约让在途调用平滑收尾，阻止已中止回合排队调用落入下一回合，交接已取消时通过 `{ skipCancel: true }` 避免重复取消。
+- **修复(mapper, client)：流式超长 URL 熔断与超大文本节点压缩扫描防护（PR #448，感谢 @Sheldon-Bacchus）。** 新增 O(N) `StreamUrlCircuitBreaker` / `StreamUrlBreakerPool`，在代码块外实时截断失控的 `search_web` 跳转链接（1024 字符）与普通超长 `http(s)` 链接（4096 字符），并对超过 4096 字符的文本节点跳过压缩标记扫描。
+- **修复(client)：`openInRightSidebar` 传递绝对路径以适配 DSH `workspaceFiles`（PR #451，感谢 @Ronnoc）。** 打开右侧栏预览时保留绝对路径，并将相对路径按会话工作目录解析为绝对路径。
+- **修复(provider, bridge)：将 `@restregular/dsh-memory` 的 `{ kind: 'memory', form: 'recall' }` 识别为合成快照上下文、`host-only` 纳入 Windows `win_bash` 过滤并消除自相矛盾的路由提示词（issue #441、#442；PR #443）。** 记忆 recall 经 snapshot 通道传递而不再触发错误 `session/cancel` 抢占；`host-only` 不再暴露 `win_bash` 并明确放行 AGY 原生工作区文件/图片/终端工具。
+- **修复(client)：适配手机窄屏下的 `/atw` 旁路提问卡片顶栏布局（issue #440）。** 允许 `.agy-btw-head` 与 `.agy-btw-actions` 自动折行并靠右对齐、状态文本可收缩省略，确保「收起」与关闭按钮永不被裁剪，并收紧复制提示定时器与退役 epoch 集合上限。
+- **修复(media, test)：修复 `MediaJobStore` 持久化截断至 30 条及驱逐边界问题、修复 macOS 下载目录测试在 Windows 下的路径分隔符断言，并补齐 Gemini API 媒体后端/解析器/产物校验回归测试覆盖。**
+
 ## 0.6.200 (2026-12-25)
 
 ### English
