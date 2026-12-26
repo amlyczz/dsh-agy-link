@@ -33,7 +33,7 @@
   <img src="./docs/assets/console.png" alt="Antigravity 4 标签管理控制台 — 多账号池、三级瀑布流路由与多 Bucket 配额监控" width="760" />
 </p>
 <p align="center">
-  <img src="./docs/assets/model-picker.png" alt="DSH 模型选择器中的 Antigravity (agy 1.5.25) 模型列表" width="240" />
+  <img src="./docs/assets/model-picker.png" alt="DSH 模型选择器中的 Antigravity (agy CLI) 模型列表" width="240" />
   &nbsp;&nbsp;
   <img src="./docs/assets/models-orchestrator.png" alt="模型与编排器（Orchestrator Planner/Executor）配置" width="520" />
 </p>
@@ -73,12 +73,12 @@
 
 拥有多个 Google Antigravity / Gemini 账号或 API Key？**dsh-agy-link 让多凭证调度自动化、可视化且风控友好**：
 
-- 👥 **多账号池化与独立沙箱**：在 DSH 内添加任意数量的 Google OAuth 账号与 Gemini API Key 凭证卡片，每个备用账号拥有独立 HOME 目录沙箱与 `0600` 原子化凭证（带 `.bak` 自愈备份）。Windows 上以「身份级引用计数租约」接管机器级 `gemini:antigravity` 凭据槽，**同一账号的多会话并行运行**，仅跨账号切换时短暂串行交接。
+- 👥 **多账号池化与独立沙箱**：在 DSH 内添加任意数量的 Google OAuth 账号与 Gemini API Key 凭证卡片，每个备用账号拥有独立 HOME 目录沙箱与 `0600` 原子化凭证（带 `.bak` 自愈备份）。Windows 上自动适配 `agy 1.5.30+` / `1.6.4` 统一凭据槽（`gemini:antigravity-unified` / `gemini:antigravity`）并以「身份级引用计数租约」协调并发，**同一账号的多会话并行运行**，仅跨账号切换时短暂串行交接；macOS 支持 `macFileAuthOnly` 纯文件凭据模式与 `bootId` 缓存自愈。
 - ⚡ **按模型族独立切换与冷却 (`Gemini` / `Claude`)**：控制台每个模型族独立显示「当前使用 / 预计使用 / 设为当前」并支持独立冷却与清除冷却；某个模型族限流不影响其余模型族正常调度。
 - 🔄 **三级瀑布流与凭证混排调度 (`google_pool` / `pool_fallback` / `gemini_api_key`)**：支持 `expiry_first`（快过期优先）与 `manual_order`（严格按 `credentialOrder` OAuth + API Key 混排顺次切换）策略；L1 免费配额耗尽后可按 `credits_then_key` / `key_then_credits` 顺序平滑瀑布流降级至 L2 **AI Credits**（`useG1Credits` / `/agy credits`）或 L3 **Gemini API Key 备用池**，配合 **配额重置卡**（`/agy reset-card`）与 `RoutingChangeBus` 实时唤醒，对话不中断。
 - 📊 **CLI 优先多 Bucket 配额监控与自动预热**：默认通过官方 `agy -p /usage` 采集配额（`quotaViaCli: true`），同时展示 **5 小时滚动额度** 与 **7 天周额度** 及消耗节奏指示；支持单账号/一键预热及宿主驱动的持久化预热进度条，可按需开启到达重置窗口自动预热（`autoWarmup`）。
 - 🧠 **抖动安全鉴权与风控熔断**：基于 agy 运行日志的 `keyringAuth` 传输证据精准区分代理抖动（自动按 `NETWORK` 重试）与真实登出（粘性 `authRequired` 需二次确认），绝不误伤健康账号；遇 `TOS_VIOLATION` 立即隔离该账号并停止自动故障转移，防止连坐封号。
-- 🔑 **统一凭据入口（OAuth / Token / API Key，开启实验开关后解锁 Gemini App）**：控制台「➕ 添加账号」弹窗默认收纳浏览器免粘贴 PKCE 回环登录（含手动回调粘贴兜底）、`refresh_token` / Token JSON 导入与多 Gemini API Key 管理；在「功能与界面 → 实验性功能」手动开启后额外解锁 **Gemini App (Task Mode)** 桌面端通道。具备抖动安全 `NETWORK`/`AUTH` 区分与 `TOS_VIOLATION` 熔断。
+- 🔑 **统一凭据入口（OAuth / Token / API Key，开启实验开关后解锁 Gemini App 与多模态媒体）**：控制台「➕ 添加账号」弹窗默认收纳浏览器免粘贴 PKCE 回环登录（含手动回调粘贴兜底）、`refresh_token` / Token JSON 导入与多 Gemini API Key 管理；在「功能与界面 → 实验性功能」按需开启后可额外解锁 **Gemini App (Task Mode)** 桌面端通道，以及带 Cost Gate 计费防护的 **多模态媒体（`agy_media`：视频/音乐/TTS）与深度研究（`agy_research`）** 工具。具备抖动安全 `NETWORK`/`AUTH` 区分与 `TOS_VIOLATION` 熔断。
 - 🧪 **实验性可选通道：Gemini App 桌面端**（**默认关闭**，留给社区共建）：与主 `agy` CLI 完全解耦；需手动在 **功能与界面 → 实验性功能** 中开启。详见下文 [实验性通道说明](#-实验性通道gemini-app-桌面端默认关闭--社区共建) 与 [docs/GEMINI-APP-ARCHITECTURE.md](./docs/GEMINI-APP-ARCHITECTURE.md)。
 - 🌐 **独立账号代理**：每个 OAuth 账号与 API Key 均可单独配置 HTTP(S) / SOCKS 代理，未配置时回退全局代理或自动探测系统代理。
 
@@ -88,13 +88,14 @@
 
 | 能力 | 说明 |
 | --- | --- |
-| 🎨 **官方专属品牌与 4 标签控制台** | `assets/icon.svg` 矢量微标自适应深浅主题；顶部 `AGY · 别名` 徽标弹窗与「设置 → 插件 → Antigravity」共用 **账号与配额 / 模型与编排 / 功能与界面 / 运行与生态** 4 标签控制台，窄屏自动切换全屏抽屉并支持触控重排 |
-| 📋 **按账号真实模型目录与编排器配置** | 同步 `agy 1.6.1`（含 `Gemini Helium`、`Gemini 4 Neon / Carbon / Hydrogen`、`Orchestrator` 与 `Claude Opus/Sonnet 5.5`）模型目录，提供允许清单勾选（`selectedModels`）、`poolWideCatalog` 并集路由、动态思考档自愈，以及 Orchestrator 规划（Planner）/ 执行（Executor）独立模型配置 |
-| 🛡️ **4 档权限、OS 沙箱、反向 MCP 桥与提问直连** | 支持 `skip`、`auto`、`accept-edits`、`plan`（`/aplan` 单次只读守卫）与 `--sandbox`；`mcpBridge` 支持 `global/workspace/both/acp`（ACP 会话级直传）、标准 MCP 工具桥接（DSH PTC 模式下隐藏并拒绝原始 `run_code` 程序）、超长工具名自动压缩与独立 `mcpSchemaDoctor`；`askQuestionBridge` 将 CLI `ask_question` 与 MCP `ask_user_question` 直接桥接至 DSH 原生交互提问卡片。详见[桥接配置](docs/CONFIGURATION.md) |
-| ⚡ **默认持久化 `agy acp` / CLI (`-p`) 双传输** | 默认开启持久化 `agy acp` stdio JSON-RPC 会话池（主回合与 `isAux` 辅助请求均复用，支持在途非守护后台任务/子代理/Swarm 自动异步保活并在人工 steer 时立即让行，流前异常无缝回退 `cli`）；后台 `/usage` 配额刷新自动避让活跃对话回合 |
-| 🃏 **全链路工具卡片与 Generative UI** | 镜像 Terminal / Diff / Read / Search / MCP（含 `alwaysLoad` 阈值调控与直调拆解）卡片，并为 `swarm`、`run_workflow`、`schedule`、`manage_task`、子代理与 `image-generator` 提供专属卡片；工具结果会剥离 agy 状态信封、解出 MCP `CallToolResult` 载荷（含内联图片）；支持 `<agent-embed>` 严格 CSP 沙箱微件 |
+| 🎨 **官方专属品牌与 4 标签控制台** | `assets/icon.svg` 矢量微标自适应深浅主题；顶部 `AGY · 别名` 徽标弹窗与「设置 → 插件 → Antigravity」共用 **账号与配额 / 模型与编排 / 功能与界面 / 运行与生态** 4 标签控制台（活跃卡片按钉选模型族显示品牌色边框），窄屏自动切换全屏抽屉并支持触控重排 |
+| 📋 **按账号真实模型目录与编排器配置** | 同步 `agy 1.6.x`（含 `Gemini Helium`、`Gemini 4 Neon / Carbon / Hydrogen`、统一折叠的 `Orchestrator` 行与 `Claude Opus/Sonnet 5.5`）模型目录，提供允许清单勾选（`selectedModels`）、`poolWideCatalog` 并集路由、动态思考档自愈，以及 Orchestrator 规划（Planner）/ 执行（Executor）独立模型配置 |
+| 🛡️ **4 档权限、OS 沙箱、反向 MCP 桥与提问直连** | 支持 `skip`、`auto`、`accept-edits`、`plan`（`/aplan` 单次只读守卫）与 `--sandbox`；`mcpBridge` 支持 `global/workspace/both/acp`（ACP 会话级直传）、`host-only` 基础工具过滤（含 Windows `win_bash`）、`mcpNativeWeb`（放行 AGY 原生联网）、标准 MCP 工具桥接（DSH PTC 模式下隐藏并拒绝原始 `run_code` 程序）、超长工具名自动压缩与独立 `mcpSchemaDoctor`；`askQuestionBridge` 将 CLI `ask_question` 与 MCP `ask_user_question` 直接桥接至 DSH 原生交互提问卡片。详见[桥接配置](docs/CONFIGURATION.md) |
+| ⚡ **默认持久化 `agy acp`、原生插话与多目录工作区** | 默认开启持久化 `agy acp` stdio JSON-RPC 会话池，支持 **ACP 原生轮内插话（steer，直接并入运行中回合不中断重跑）**、非守护后台任务/子代理/Swarm 自动异步保活、**DSH v0.4 多文件夹工作区** 与 **SSH/WSL Execution Host（`host: 'independent'`）**、跨会话 `conversationId` 冲突防线，以及兼容 `dsh-live-compact` 局部修剪与 `@restregular/dsh-memory` 记忆召回的暖缓存保留；流前异常无缝回退 `cli` |
+| 🃏 **全链路工具卡片与 Generative UI** | 镜像 Terminal / Diff / Read / Search / MCP（含 `alwaysLoad` 阈值调控与直调拆解）卡片，并为 `swarm`、`run_workflow`、`schedule`、`manage_task`、子代理与 `image-generator` 提供专属卡片；工具结果会剥离 agy 状态信封、解出 MCP `CallToolResult` 载荷（含内联图片）；内置流式超长 URL 熔断防卡顿与 `<agent-embed>` 严格 CSP 沙箱微件 |
 | 🧭 **Orchestrator 编排页（右栏）** | 新增「编排」页与头部入口：两个席位卡（planner / executor 及其模型、调用次数、最近上下文）、planner 的计划（Markdown 渲染）、`update_steps` 待办、子代理与后台任务、按席位着色的工具步骤流，以及本轮 token 与真实上下文窗口；支持 `showOrchestration` / `nativeSubagents` 一键显隐与禁用 |
-| 🎬 **多模态附件、内联播放与远程内置预览** | 通过 `--add-dir` / `addDirs` 安全暂存 **图片、PDF、音频、视频** 附件（非图单文件默认上限 `mediaMaxFileBytes` 20 MiB）；聊天内支持图片全屏灯箱、视频预览、**内联 `<audio>` 播放器**、Mermaid 图表、交互决策芯片与上下文压缩卡；支持 `builtInMediaPreviewOnly` 仅内置预览（远程浏览器自动强制启用） |
+| 🎬 **多模态附件、原生右侧栏预览与转码** | 通过 `--add-dir` / `addDirs` 安全暂存 **图片、PDF、音频、视频** 附件（非图单文件默认上限 `mediaMaxFileBytes` 20 MiB）；文件/图片/音视频统一在 **DSH 原生右侧栏 `documentpreview`** 预览（支持 `.mp4/.webm/.mov/.mkv`、常见音频与 `.tif/.heic/.avif` 及按需 FFmpeg `H.264 + faststart` 转码缓存，无侧栏时回退灯箱或内联播放）；支持 Mermaid、交互决策芯片、上下文压缩卡与 `builtInMediaPreviewOnly` 远程内置模式 |
+| 🎞️ **实验性多模态媒体与深度研究（默认关闭）** | 在「功能与界面 → 实验性功能」按需开启后注册 `agy_media`（视频/音乐/TTS）与 `agy_research`（深度研究），内置 Cost Gate 计费防护、按能力桶独立冷却与多账号轮换 |
 | 📊 **原生上下文缓存与 1M 计量** | 无损映射 `cache_read_tokens`、思考 token 与 1M 物理上下文负载计量；超长上下文自动采用 8:2 掐头去尾并按阈值切为临时 `.md` 分页读取 |
 | 🎨 **对话内生图与命令行生图** | 注册 `agy_image` DSH 工具（`imageTool: true`）、`/agy image` 命令、`image-generator` 卡片与 `dsh-agy-image` CLI；默认 `gemini-helium`，目录中没有时回退 `gemini-4-hydrogen`（下架的 `gemini-3.8-flash` 只在更旧的 agy 目录里才会被选到），均衡 `medium` 思考档 |
 | 🗣 **`/tsl` 大白话翻译 & `/atw` 旁路提问** | `/tsl`（`tslEnabled` 可开关）每会话 1:1 绑定持久化译文卡片（支持替换原文）；`/atw`（`btwEnabled` 可开关）在输入框上方悬浮流式只读问答卡片（SSE 推送 + 多线程切换 + 只读工具步骤，不打断主回合、不污染会话历史） |
