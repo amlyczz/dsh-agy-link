@@ -415,8 +415,12 @@ test('client sections (EcosystemPanel, RuntimeControlsRows, ImageSettingsRows, W
     assert.match(runtimeHtml, /config\.permissionMode/)
     assert.match(runtimeHtml, /config\.mcpScopeAll/)
     assert.match(runtimeHtml, /config\.mcpScopeHostOnly/)
+    assert.match(runtimeHtml, /config\.mcpConfigScopeAcp/)
+    assert.match(runtimeHtml, /config\.mcpUseHostToolPolicy/)
     const runtimeOffHtml = renderToStaticMarkup(createElement(RuntimeControlsSection as never, { t, status: { ...status, mcpBridge: false }, loadingAction: null, setCfg }))
     assert.equal(runtimeOffHtml.includes('config.mcpScopeAll'), false)
+    assert.equal(runtimeOffHtml.includes('config.mcpConfigScopeAcp'), false)
+    assert.equal(runtimeOffHtml.includes('config.mcpUseHostToolPolicy'), false)
 
     const imageRowHtml = renderToStaticMarkup(createElement('div', null, renderImageRow(
       t,
