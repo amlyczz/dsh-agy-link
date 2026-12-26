@@ -301,7 +301,7 @@ test('session status header badge: hidden when showHeaderBadge=false and restore
 	await act(() => { root.unmount(); });
 });
 
-test('openInRightSidebar: opens file in DSH native right sidebar with relativized path and line options', () => {
+test('openInRightSidebar: opens file in DSH native right sidebar with absolute path and line options', () => {
 	// Without context, returns false
 	setClientContext(null);
 	assert.equal(openInRightSidebar('D:/proj/test.md'), false);
@@ -333,18 +333,18 @@ test('openInRightSidebar: opens file in DSH native right sidebar with relativize
 
 	setClientContext({ sidebarRight: mockSidebarRight, sessions: mockSessions, sidebarRightTabs: mockTabs });
 
-	// 1. File inside cwd is relativized
+	// 1. File inside cwd preserves its absolute path (DSH workspaceFiles requires absolute paths)
 	opened.length = 0;
 	assert.equal(openInRightSidebar('file:///D:/proj/zombie-madness/zombie_madness_reconstruction_masterplan.md'), true);
 	assert.equal(opened.length, 1);
-	assert.equal(opened[0]?.url, 'dsh-resource://file/session/session-alpha-1/zombie_madness_reconstruction_masterplan.md');
+	assert.equal(opened[0]?.url, 'dsh-resource://file/session/session-alpha-1/D:/proj/zombie-madness/zombie_madness_reconstruction_masterplan.md');
 	assert.equal(opened[0]?.options, undefined);
 
 	// 2. Line number hash is extracted into options.params.line
 	opened.length = 0;
 	assert.equal(openInRightSidebar('file:///D:/proj/zombie-madness/src/main.ts#L42'), true);
 	assert.equal(opened.length, 1);
-	assert.equal(opened[0]?.url, 'dsh-resource://file/session/session-alpha-1/src/main.ts');
+	assert.equal(opened[0]?.url, 'dsh-resource://file/session/session-alpha-1/D:/proj/zombie-madness/src/main.ts');
 	assert.deepEqual(opened[0]?.options, { params: { line: 42 } });
 
 	// 3. File outside cwd retains full normalized path
@@ -356,7 +356,13 @@ test('openInRightSidebar: opens file in DSH native right sidebar with relativize
 	// 4. Backslash spellings and `file://` with one slash also normalize
 	opened.length = 0;
 	assert.equal(openInRightSidebar('file://D:\\proj\\zombie-madness\\docs\\plan.md'), true);
-	assert.equal(opened[0]?.url, 'dsh-resource://file/session/session-alpha-1/docs/plan.md');
+	assert.equal(opened[0]?.url, 'dsh-resource://file/session/session-alpha-1/D:/proj/zombie-madness/docs/plan.md');
+
+	// 5. Relative paths are resolved against session cwd
+	opened.length = 0;
+	assert.equal(openInRightSidebar('./docs/guide.md#L10'), true);
+	assert.equal(opened[0]?.url, 'dsh-resource://file/session/session-alpha-1/D:/proj/zombie-madness/docs/guide.md');
+	assert.deepEqual(opened[0]?.options, { params: { line: 10 } });
 
 	// Clean up
 	setClientContext(null);
@@ -416,7 +422,7 @@ test('file links scanner: clicking a local file link opens the native sidebar (n
 	opened.length = 0;
 	a.click();
 	assert.equal(opened.length, 1);
-	assert.equal(opened[0]?.url, 'dsh-resource://file/session/session-beta-2/plan.md');
+	assert.equal(opened[0]?.url, 'dsh-resource://file/session/session-beta-2/D:/workspace/plan.md');
 
 	// The click is consumed: no navigation and the address is not opened twice.
 	assert.equal(a.dataset.agyFileEnhanced, 'true');
