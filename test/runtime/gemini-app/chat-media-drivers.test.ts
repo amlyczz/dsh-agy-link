@@ -77,7 +77,7 @@ test('macOS Chat JXA targets chat-input-mode-ask, detects NSSavePanel takeover, 
   const poll = await driver.pollChatMediaTurn({ account: MAC_ACC, chatTool: 'image', prevRespCount: 0, triggerDownload: true })
   assert.equal(poll?.phase, 'completed')
   assert.equal(poll?.downloadTriggered, true)
-  assert.equal(driver.prepareDownloadDir(MAC_ACC, '/tmp/dl'), '/tmp/fake-home/Downloads')
+  assert.equal(driver.prepareDownloadDir(MAC_ACC, '/tmp/dl'), join('/tmp/fake-home', 'Downloads'))
 })
 
 test('Windows ensureWindowsIsolatedDownloadPrefs configures silent isolated downloads without clobbering existing prefs', async () => {
