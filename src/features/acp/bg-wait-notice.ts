@@ -54,6 +54,7 @@ export function persistInterimAcpBinding(opts: {
   const hasPriorBinding = input.binding !== undefined
   const surfaceChars = input.binding?.lastSurfaceChars ?? existing?.lastSurfaceChars
   const compactionKey = input.binding?.lastCompactionKey ?? existing?.lastCompactionKey
+  const spineKey = input.binding?.lastSpineKey ?? existing?.lastSpineKey
   // Fresh sessions (`input.binding === undefined`) already delivered the first-contact
   // digest + live request for `input.messages`, so seed the interim watermark from
   // `input.messages` rather than 0 — otherwise a mid-turn steer re-packs the whole
@@ -62,6 +63,7 @@ export function persistInterimAcpBinding(opts: {
     ? {
         ...(typeof surfaceChars === 'number' ? { lastSurfaceChars: surfaceChars } : {}),
         ...(typeof compactionKey === 'string' && compactionKey !== '' ? { lastCompactionKey: compactionKey } : {}),
+        ...(typeof spineKey === 'string' && spineKey !== '' ? { lastSpineKey: spineKey } : {}),
       }
     : bindingWatermarks(input.messages, existing)
   const lastMessageCount = hasPriorBinding

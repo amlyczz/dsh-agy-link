@@ -10,7 +10,7 @@
 //
 // The async outcome closure lives in ./attempt-outcome.ts (it also drives the
 // credential-slot dispatch); the adapter calls runAgyAttempt from there.
-import { bindingWatermarks } from './prompt-binding.ts'
+import { resolveBindingWatermark } from './prompt-binding.ts'
 import { LlmError } from '@deepseek-ai/dsh-llm'
 import type { AcpAsyncHoldTiming, BackgroundTurnObserver } from '../common/background-types.ts'
 import type { AgyEvent, PluginConfig } from '../common/types.ts'
@@ -511,30 +511,28 @@ export function persistBindingOnResult(
   // actually wrote to beats the binding we entered with.
   const finalId = ev.conversationId || recorder.streamCid || input.binding?.conversationId
   if (!finalId) return
-  const prevCount = Math.max(
-    input.binding?.lastMessageCount ?? 0,
-    deps.store.get(input.sessionAccountKey)?.lastMessageCount ?? 0,
-  )
-  warnWatermarkDrop({
-    ...(deps.log ? { log: deps.log } : {}),
-    source: 'persistBindingOnResult',
-    key: input.sessionAccountKey,
-    conversationId: finalId,
-    previousCount: prevCount,
-    nextCount: input.messages.length,
-    messages: input.messages,
-  })
+  const { watermarks, prevCount, watermarkBaseline, spineRebased } =
+    resolveBindingWatermark(input.messages, input.binding, deps.store.get(input.sessionAccountKey), finalId)
+  if (!spineRebased) {
+    warnWatermarkDrop({
+      ...(deps.log ? { log: deps.log } : {}),
+      source: 'persistBindingOnResult',
+      key: input.sessionAccountKey,
+      conversationId: finalId,
+      previousCount: prevCount,
+      nextCount: input.messages.length,
+      messages: input.messages,
+    })
+  }
   const mergedImages =
     input.binding?.sentImageIds || input.newlySentImageIds.length > 0
       ? [...new Set([...(input.binding?.sentImageIds ?? []), ...input.newlySentImageIds])]
       : undefined
   const resolvedCwd = input.binding?.cwd || input.workspaceRoot
-  // Same high-water rule as finalize.writeSuccessBinding (issue #273).
-  const watermarkBaseline = input.binding === undefined || input.binding.conversationId === finalId ? prevCount : 0
   deps.store.set(input.sessionAccountKey, {
     conversationId: finalId,
     lastMessageCount: Math.max(watermarkBaseline, input.messages.length),
-    ...bindingWatermarks(input.messages, input.binding),
+    ...watermarks,
     updatedAt: Date.now(),
     model: input.activeModel,
     ...confirmedPrefix(input.binding, finalId),
