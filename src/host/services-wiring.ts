@@ -259,7 +259,8 @@ export function createAgyAdapterForHost(opts: {
       const bridge = bridgeState.bridge
       if (!bridge) return undefined
       const sessionId = getConfig().mcpConfigScope === 'acp' && options.sessionId ? String(options.sessionId) : undefined
-      const lease = enterHostStep(ctx, bridgeSteps, options, mcpServerKey(bridge.port, sessionId), route => bridge.noteToolsChanged(route))
+      const lease = enterHostStep(ctx, bridgeSteps, { ...options, pinTurn: getConfig().mcpConfigScope !== 'acp' },
+        mcpServerKey(bridge.port, sessionId), route => bridge.noteToolsChanged(route))
       if (!sessionId || !lease) return lease
       let route: string
       return { ...lease, bind: key => (route = lease.bind(key)), sealTurn: () => sealAcpTurn(bridge, route, lease.owner()) }
