@@ -271,7 +271,7 @@ test('image scanner: enhances file:// image links with native icon, sidebar open
 	// Left-click opens in DSH right sidebar (no lightbox modal opened)
 	imgLink.click();
 	assert.equal(opened.length, 1);
-	assert.equal(opened[0]?.url, 'dsh-resource://file/session/sess-img-1/pic.png');
+	assert.equal(opened[0]?.url, 'dsh-resource://file/session/sess-img-1//home/user/pic.png');
 	assert.equal(document.querySelector('.agy-lightbox-backdrop'), null);
 
 	// Right-click delegates to native contextMenus.open with kind: 'file'
@@ -289,7 +289,7 @@ test('image scanner: enhances file:// image links with native icon, sidebar open
 	assert.ok(thumbWrap);
 	thumbWrap.click();
 	assert.equal(opened.length, 2);
-	assert.equal(opened[1]?.url, 'dsh-resource://file/session/sess-img-1/card.png');
+	assert.equal(opened[1]?.url, 'dsh-resource://file/session/sess-img-1//home/user/card.png');
 	assert.equal(document.querySelector('.agy-lightbox-backdrop'), null);
 
 	// Without sidebar context, clicking image falls back to lightbox
