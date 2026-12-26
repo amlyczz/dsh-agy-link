@@ -254,6 +254,45 @@ test('compaction: installer (complete + loading) and dispose', async () => {
 	dispose3();
 });
 
+test('compaction: huge characterData nodes are ignored by the mutation filter', async () => {
+	Object.defineProperty(document, 'readyState', { configurable: true, value: 'complete' });
+	setScrollActiveForTest(true);
+	const anchorP = document.createElement('p');
+	const anchor = document.createElement('a');
+	anchor.setAttribute('href', '#agy-compaction?before=5000&after=100&items=2&summary=big-node-guard');
+	anchor.textContent = 'compacted';
+	anchorP.appendChild(anchor);
+	document.body.appendChild(anchorP);
+	const holder = document.createElement('div');
+	const textNode = document.createTextNode('seed');
+	holder.appendChild(textNode);
+	document.body.appendChild(holder);
+	const cardsBefore = document.querySelectorAll('.agy-compaction-card').length;
+	const dispose = installCompactionCard();
+	setScrollActiveForTest(false);
+	try {
+		textNode.data = `${'x'.repeat(5000)} #agy-compaction-card?before=1`;
+		await wait(150);
+		assert.equal(anchorP.isConnected, true, 'oversized characterData must not trigger a scan');
+		assert.equal(document.querySelectorAll('.agy-compaction-card').length, cardsBefore);
+
+		textNode.data = '#agy-compaction';
+		await wait(180);
+		assert.equal(anchorP.isConnected, false, 'small characterData marker triggers the scan');
+		assert.equal(document.querySelectorAll('.agy-compaction-card').length, cardsBefore + 1);
+	} finally {
+		dispose();
+		setScrollActiveForTest(false);
+		anchorP.remove();
+		holder.remove();
+		for (const card of Array.from(document.querySelectorAll('.agy-compaction-card'))) {
+			if ((card as HTMLElement).dataset.before === '5000' && (card as HTMLElement).dataset.summary === 'big-node-guard') {
+				card.remove();
+			}
+		}
+	}
+});
+
 // ---------------------------------------------------------------------------
 // 4. scroll-guard
 // ---------------------------------------------------------------------------
@@ -315,4 +354,3 @@ test('scroll guard: no-window branches are safe', () => {
 	disposeScrollListener();
 	assert.equal(isScrollActive(), false);
 });
-
