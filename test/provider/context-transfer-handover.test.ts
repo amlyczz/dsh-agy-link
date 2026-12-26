@@ -501,8 +501,8 @@ test('route hints qualify only advertised collisions and preserve the leading sl
     cfg.mcpToolAllowlist = 'read_file,send.message,send_message,read_ticket'
     const filtered = await makePrompt(['read_file', 'send.message', 'send_message', 'schedule'], server)
     assert.match(filtered, /send_message \(MCP name send_message__2\)/)
-    assert.doesNotMatch(filtered.split(' Only for exact')[0]!, /read_file|schedule/)
-    assert.match(filtered, /AGY built-in read_file\/view_file as indicated, never DSH MCP/)
+    assert.doesNotMatch(filtered.split(' For context-transfer')[0]!, /read_file|schedule/)
+    assert.match(filtered, /use AGY built-in read_file\/view_file only on the exact indicated paths, never DSH MCP/)
     const generic = await makePrompt(['read_ticket'], server)
     assert.match(generic, /advertised tool names/)
     assert.doesNotMatch(generic, /MUST/)

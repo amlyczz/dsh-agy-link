@@ -590,7 +590,7 @@ test('working-context, DSH 0.2.2 snapshot/catalog forms, and built-in harness ki
     content: [{ type: 'text', text: 'catalog listing' }],
     source: { kind: 'custom-catalog-producer', form: 'catalog' },
   } as unknown as Message
-  const builtinKinds = ['working-directory', 'ptc-mode', 'repeat-tool-reminder', 'user-approval'].map((kind) => ({
+  const builtinKinds = ['working-directory', 'ptc-mode', 'repeat-tool-reminder', 'user-approval', 'memory'].map((kind) => ({
     role: 'user',
     content: [{ type: 'text', text: `notice from ${kind}` }],
     source: { kind },

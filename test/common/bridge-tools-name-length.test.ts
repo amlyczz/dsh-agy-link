@@ -2,7 +2,7 @@
 // which made every `mcp__dingtalk-workspace__*` tool invisible over the bridge.
 import assert from 'node:assert/strict'
 import { test } from 'node:test'
-import { compressMcpName, MCP_TOOL_NAME_MAX, projectBridgeTools } from '../../src/common/bridge-tools.ts'
+import { bridgeAllows, compressMcpName, MCP_TOOL_NAME_MAX, projectBridgeTools } from '../../src/common/bridge-tools.ts'
 
 const NAME_RE = /^[a-zA-Z0-9_-]{1,64}$/
 const scheme = (name: string) => ({ name, description: name, parameters: { type: 'object' } })
@@ -56,4 +56,12 @@ test('issue #299: the real bridge prefix fits dingtalk names into agy labels', (
     assert.match(`mcp_${server}_${name}`, NAME_RE)
   }
   assert.equal(new Set(tools.map(({ name }) => name)).size, tools.length)
+})
+
+test('issue #442: host-only filters Windows win_bash as a basic terminal tool', () => {
+  const allows = bridgeAllows('host-only', '')
+  assert.equal(allows('win_bash'), false)
+  assert.equal(allows('bash'), false)
+  assert.equal(allows('send_message'), true)
+  assert.equal(bridgeAllows('all', '')('win_bash'), true)
 })
