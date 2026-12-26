@@ -18,7 +18,7 @@
 // state it touches is passed in as a callback or a value, so the adapter keeps
 // being the single owner of activeRuns / failoverBudget / rateLimitFailover /
 // networkStreak.
-import { bindingWatermarks } from './prompt-binding.ts'
+import { bindingWatermarks, resolveBindingWatermark } from './prompt-binding.ts'
 import { estimatePromptTokens } from '../common/token-estimate.ts'
 import { confirmedPrefix, type SystemWatermarks } from './system-budget.ts'
 import type { Message } from '@deepseek-ai/dsh-llm'
@@ -179,27 +179,20 @@ function writeSuccessBinding(input: FinalizeInput): void {
   // longer exists — the exact "silently opens an empty page" failure.
   const finalId = input.conversationId ?? input.binding?.conversationId
   if (!finalId) return
-  const prevCount = Math.max(
-    input.binding?.lastMessageCount ?? 0,
-    input.store.get(input.sessionAccountKey)?.lastMessageCount ?? 0,
-  )
-  warnWatermarkDrop({
-    ...(input.log ? { log: input.log } : {}),
-    source: 'writeSuccessBinding',
-    key: input.sessionAccountKey,
-    conversationId: finalId,
-    previousCount: prevCount,
-    nextCount: input.messages.length,
-    messages: input.messages,
-  })
+  const { watermarks, prevCount, watermarkBaseline, spineRebased } =
+    resolveBindingWatermark(input.messages, input.binding, input.store.get(input.sessionAccountKey), finalId)
+  if (!spineRebased) {
+    warnWatermarkDrop({
+      ...(input.log ? { log: input.log } : {}),
+      source: 'writeSuccessBinding',
+      key: input.sessionAccountKey,
+      conversationId: finalId,
+      previousCount: prevCount,
+      nextCount: input.messages.length,
+      messages: input.messages,
+    })
+  }
   const previous = input.binding?.conversationId === finalId ? input.binding : undefined
-  // The watermark is a HIGH-WATER mark for THIS conversation (issue #273): a
-  // turn whose message list is momentarily shorter (telemetry pruning, an aux
-  // hop's borrowed prefix) must not move it down, or the compaction heuristic
-  // can never trip again and an oversized conversation is resumed forever. A
-  // conversation change starts from zero, because the old mark says nothing
-  // about the new one.
-  const watermarkBaseline = input.binding === undefined || input.binding.conversationId === finalId ? prevCount : 0
   const confirmed = input.rec.getResultEvent()?.ok && !input.outcome.idleGraceTerminated
   const measuredInputTokens = confirmed ? resolveInputTokens(input, undefined) : undefined
   const firstMeasuredInputTokens = confirmed ? resolveFirstInputTokens(input) : undefined
@@ -223,7 +216,7 @@ function writeSuccessBinding(input: FinalizeInput): void {
   input.store.set(input.sessionAccountKey, {
     conversationId: finalId,
     lastMessageCount: Math.max(watermarkBaseline, input.messages.length),
-    ...bindingWatermarks(input.messages, input.binding),
+    ...watermarks,
     updatedAt: Date.now(),
     model: input.activeModel,
     sentImageIds: mergeSentImageIds(input.binding?.sentImageIds, input.newlySentImageIds),

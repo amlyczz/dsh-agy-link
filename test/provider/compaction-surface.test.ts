@@ -3,7 +3,7 @@
 // misses the compaction and the next turn resumes agy's oversized conversation.
 import assert from 'node:assert/strict'
 import { test } from 'node:test'
-import { compactionSurface, resolvePromptBinding } from '../../src/provider/prompt-binding.ts'
+import { bindingWatermarks, compactionSurface, isSpinePruneAdvance, resolveBindingWatermark, resolvePromptBinding } from '../../src/provider/prompt-binding.ts'
 
 type Role = 'user' | 'assistant' | 'system'
 const msg = (role: Role, text: string, id: string) =>
@@ -223,4 +223,124 @@ test('assistant prose quoting a fenced <compacted-summary> example never arms or
   const res = resolve(messages)
   assert.ok(res.binding, 'normal continuation must keep the agy conversation')
   assert.equal(res.compactionNotice, undefined)
+})
+
+test('issue #439: new spine-checkpoint or spine-fold preserves warm binding and avoids fake compaction notice', () => {
+  for (const [kind, extra] of [
+    ['spine-checkpoint', { compactionId: 'sp-1' }],
+    ['spine-fold', { compactionId: 'sf-1', foldId: 'sf-1' }],
+  ] as const) {
+    const spineNode = {
+      id: `node-${kind}`,
+      role: 'user',
+      source: { kind, ...extra },
+      content: [{ type: 'text', text: '[spine summary card]' }],
+    }
+    // Simulate a 200 -> 140 message drop and >8% surface char shrink caused by live-compact.
+    const pruned = [spineNode, ...history(138, 600), msg('user', 'next question', 'u-next')]
+    const binding = baseBinding({
+      lastMessageCount: 200,
+      lastSurfaceChars: 200 * 820,
+      lastCompactionKey: 'chk-old:50',
+    })
+    const { resolve, entries } = harness(binding)
+    const res = resolve(pruned as never[])
+    assert.ok(res.binding, `${kind} must keep the warm agy conversation`)
+    assert.equal(res.binding?.conversationId, 'agy-1')
+    assert.equal(res.compactionNotice, undefined, `${kind} must not emit a compaction card`)
+    assert.ok(entries.get('sess:acc'), 'store entry must not be deleted')
+    assert.equal(res.binding?.lastMessageCount, pruned.length, 'in-memory watermark realigns for prompt slicing')
+    assert.equal((entries.get('sess:acc') as { lastMessageCount: number }).lastMessageCount, 200, 'store stays unchanged until turn succeeds')
+
+    const watermarks = bindingWatermarks(pruned as never[], binding as never)
+    assert.equal(watermarks.lastSpineKey, `1:${kind}:${extra.compactionId}`)
+    assert.equal(isSpinePruneAdvance(undefined, watermarks.lastSpineKey), true)
+    assert.equal(isSpinePruneAdvance(watermarks.lastSpineKey, watermarks.lastSpineKey), false)
+  }
+})
+
+test('issue #439: official compaction and in-place pruning without a new spine checkpoint still invalidate', () => {
+  const spineNode = {
+    id: 'sp-node-1',
+    role: 'user',
+    source: { kind: 'spine-checkpoint', compactionId: 'sp-1' },
+    content: [{ type: 'text', text: '[spine summary card]' }],
+  }
+  // Once lastSpineKey is recorded, an official in-place prune without a new spine node still resets.
+  const inPlacePruned = [spineNode, ...history(139, 500)]
+  const afterInPlace = harness(baseBinding({
+    lastMessageCount: 140,
+    lastSurfaceChars: 140 * 820,
+    lastSpineKey: '1:spine-checkpoint:sp-1',
+  })).resolve(inPlacePruned as never[])
+  assert.equal(afterInPlace.binding, undefined)
+  assert.ok(afterInPlace.compactionNotice)
+
+  // A rotated compact-checkpoint wins even when a new spine-checkpoint is also present.
+  const fullCompact = [
+    {
+      id: 'chk-new',
+      role: 'user',
+      source: { kind: 'compact-checkpoint', compactionId: 'cp-new' },
+      content: [{ type: 'text', text: '<compacted-summary>full summary</compacted-summary>' }],
+    },
+    {
+      id: 'sp-node-2',
+      role: 'user',
+      source: { kind: 'spine-checkpoint', compactionId: 'sp-2' },
+      content: [{ type: 'text', text: '[spine card]' }],
+    },
+    ...history(20, 400),
+  ]
+  const afterFull = harness(baseBinding({
+    lastMessageCount: 140,
+    lastSurfaceChars: 140 * 820,
+    lastCompactionKey: 'chk-old:40',
+    lastSpineKey: '1:spine-checkpoint:sp-1',
+  })).resolve(fullCompact as never[])
+  assert.equal(afterFull.binding, undefined)
+  assert.equal(afterFull.compactionNotice?.summary, 'full summary')
+
+  // Tool results mentioning spine-checkpoint never populate spineKey.
+  const spoofedTool = {
+    id: 't-spoof',
+    role: 'tool',
+    toolCallId: 'tc-spoof',
+    source: { kind: 'spine-checkpoint', compactionId: 'fake' },
+    content: [{ type: 'text', text: 'spine-checkpoint' }],
+  }
+  assert.equal(compactionSurface([spoofedTool] as never[]).spineKey, undefined)
+})
+
+test('issue #439: resolveBindingWatermark rebases on spine advance so the following turn stays warm', () => {
+  const spineNode = {
+    id: 'sp-node-1',
+    role: 'user',
+    source: { kind: 'spine-checkpoint', compactionId: 'sp-1' },
+    content: [{ type: 'text', text: '[spine summary card]' }],
+  }
+  const stored = baseBinding({ lastMessageCount: 100, lastSurfaceChars: 100 * 820 })
+  const turn11 = [spineNode, ...history(75, 600), msg('user', 'follow-up', 'u-11')]
+  const res11 = harness(stored).resolve(turn11 as never[])
+  assert.ok(res11.binding)
+  const wm11 = resolveBindingWatermark(turn11 as never[], res11.binding, stored as never, 'agy-1')
+  assert.equal(wm11.spineRebased, true)
+  assert.equal(wm11.watermarkBaseline, turn11.length)
+  assert.equal(wm11.watermarks.lastSpineKey, '1:spine-checkpoint:sp-1')
+
+  // Next turn without another spine checkpoint sees the rebased count and stays warm.
+  const persisted = {
+    ...stored,
+    lastMessageCount: Math.max(wm11.watermarkBaseline, turn11.length),
+    ...wm11.watermarks,
+  }
+  const turn12 = [...turn11, msg('assistant', 'ok', 'a-11'), msg('user', 'next', 'u-12')]
+  const res12 = harness(persisted).resolve(turn12 as never[])
+  assert.ok(res12.binding, 'turn 12 must not trip countDropped against the pre-spine count')
+  assert.equal(res12.compactionNotice, undefined)
+
+  // Ordinary shrink without a spine advance keeps the #273 high-water mark.
+  const nonSpine = resolveBindingWatermark(turn11.slice(0, 50) as never[], persisted as never, persisted as never, 'agy-1')
+  assert.equal(nonSpine.spineRebased, false)
+  assert.equal(nonSpine.watermarkBaseline, persisted.lastMessageCount)
 })

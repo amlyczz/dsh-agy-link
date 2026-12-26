@@ -18,6 +18,13 @@ export interface SessionBinding {
    * (issue #286).
    */
   lastCompactionKey?: string
+  /**
+   * Count and newest identity of local partial-pruning checkpoints
+   * (`spine-checkpoint` / `spine-fold` from `dsh-live-compact`). Advancing this
+   * watermark shrinks DSH's surface without invalidating the warm agy
+   * server-side conversation (issue #439).
+   */
+  lastSpineKey?: string
   updatedAt: number
   model?: string
   /**
