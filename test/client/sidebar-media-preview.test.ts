@@ -412,9 +412,9 @@ test('unified sidebar routing: image, video, and audio links all open in right s
   const links = Array.from(document.querySelectorAll('a'))
   for (const link of links) link.click()
   assert.deepEqual(opened, [
-    'dsh-resource://file/session/sess-u1/a.png',
-    'dsh-resource://file/session/sess-u1/b.mp4',
-    'dsh-resource://file/session/sess-u1/c.mp3',
+    'dsh-resource://file/session/sess-u1/D:/work/a.png',
+    'dsh-resource://file/session/sess-u1/D:/work/b.mp4',
+    'dsh-resource://file/session/sess-u1/D:/work/c.mp3',
   ])
   assert.equal(document.querySelector('.agy-lightbox-backdrop'), null)
   assert.equal(document.querySelectorAll('.agy-audio-card').length, 0)

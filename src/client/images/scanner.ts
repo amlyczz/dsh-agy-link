@@ -82,10 +82,12 @@ export function canPreviewFiles(ctx: unknown): boolean {
 
 /**
  * Open a local file in DSH's native right Sidebar (the `ui-sidebar-documentpreview`
- * tab), exactly like the native `fileMention` chip does.
+ * tab), matching DSH's `fileAddressFor` / `resolveWorkspacePath`.
  *
- * The address is built the way `fileAddressFor` builds it: a path inside the
- * Session workspace travels relative, anything else keeps its absolute spelling.
+ * DSH's `workspaceFiles` host RPC (`assertAbsolutePath`) requires an absolute
+ * path inside `dsh-resource://file/session/<sessionId>/<path>`: absolute paths
+ * keep their full spelling, and relative paths are resolved against the Session
+ * working directory (`cwd`).
  * Returns `false` when no Sidebar can take it, so callers can fall back.
  */
 export function openInRightSidebar(rawPath: string): boolean {
@@ -100,13 +102,11 @@ export function openInRightSidebar(rawPath: string): boolean {
   const parsed = parseLocalFileTarget(rawPath)
   if (parsed.path === '') return false
 
-  const cwd = resolveSessionDirectory(clientContext, sessionId)
-  let addressPath = parsed.path
-  if (cwd !== '') {
-    const lowerCwd = cwd.toLowerCase()
-    if (parsed.path.toLowerCase() === lowerCwd) addressPath = ''
-    else if (parsed.path.toLowerCase().startsWith(`${lowerCwd}/`)) addressPath = parsed.path.slice(cwd.length + 1)
-  }
+  const isAbsolute = /^[A-Za-z]:\//.test(parsed.path) || parsed.path.startsWith('/')
+  const cwd = isAbsolute ? '' : resolveSessionDirectory(clientContext, sessionId)
+  const addressPath = isAbsolute || cwd === ''
+    ? parsed.path
+    : `${cwd}/${parsed.path.replace(/^(?:\.?\/)+/, '')}`
 
   try {
     sidebarRight.openResource(
