@@ -160,6 +160,7 @@ export async function confirmSessionClose(
   sessionId: string,
   timeoutMs = DEFAULT_HANDOFF_CLOSE_MS,
   signal?: AbortSignal,
+  opts?: { skipCancel?: boolean },
 ): Promise<boolean> {
   if (signal?.aborted) throw new Error(`ACP closeSession for ${sessionId} aborted`)
   if (host.hasExited()) {
@@ -176,7 +177,9 @@ export async function confirmSessionClose(
     }
     return false
   }
-  try { host.cancelSession(sessionId) } catch { /* peer may already be closing */ }
+  if (!opts?.skipCancel) {
+    try { host.cancelSession(sessionId) } catch { /* peer may already be closing */ }
+  }
   while (host.hasPendingPromptFor(sessionId) && host.isAlive()) {
     const remaining = deadline - Date.now()
     if (remaining <= 0) return false
@@ -230,7 +233,7 @@ export interface SessionHolderLike {
   hasOpenSession?: (sessionId: string) => boolean
   cancelSession?: (sessionId: string) => void
   /** Strict close that resolves `true` ONLY when close/exit is confirmed. */
-  closeSessionConfirmed?: (sessionId: string, timeoutMs?: number, signal?: AbortSignal) => Promise<boolean>
+  closeSessionConfirmed?: (sessionId: string, timeoutMs?: number, signal?: AbortSignal, opts?: { skipCancel?: boolean }) => Promise<boolean>
   /** Minimal-mock fallback when `closeSessionConfirmed` is absent (treats error/timeout as unresolved). */
   closeSession?: (sessionId: string) => Promise<void>
 }
@@ -367,13 +370,17 @@ export async function releaseOtherSessionHolders<P extends SessionHolderLike>(
     opts.log?.(
       `[acp-pool] releasing session ${sessionId} from pid=${proc.pid ?? '?'} before resuming on pid=${opts.except?.pid ?? 'new'}`,
     )
-    if (proc.isAlive()) {
-      try { proc.cancelSession?.(sessionId) } catch { /* peer may already be closing */ }
+    let cancelSent = false
+    if (proc.isAlive() && typeof proc.cancelSession === 'function') {
+      try {
+        proc.cancelSession(sessionId)
+        cancelSent = true
+      } catch { /* peer may already be closing */ }
     }
 
     let confirmed = false
     if (typeof proc.closeSessionConfirmed === 'function') {
-      confirmed = await proc.closeSessionConfirmed(sessionId, timeoutMs, opts.signal)
+      confirmed = await proc.closeSessionConfirmed(sessionId, timeoutMs, opts.signal, cancelSent ? { skipCancel: true } : undefined)
     } else if (proc.isAlive() && typeof proc.closeSession === 'function') {
       const outcome = await waitLegacyClose(proc.closeSession(sessionId), timeoutMs, opts.signal)
       if (outcome === 'aborted') throw new Error(`ACP session ownership handoff for ${sessionId} aborted`)

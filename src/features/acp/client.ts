@@ -553,7 +553,7 @@ export class AcpProcess extends EventEmitter {
   }
 
   /** Fail-closed close for ownership handoff: waits for active prompt settle and confirms `session/close`. */
-  async closeSessionConfirmed(sessionId: string, timeoutMs = 3_000, signal?: AbortSignal): Promise<boolean> {
+  async closeSessionConfirmed(sessionId: string, timeoutMs = 3_000, signal?: AbortSignal, opts?: { skipCancel?: boolean }): Promise<boolean> {
     const existing = this.closeRequests.get(sessionId)
     if (existing) return existing
     this.emit('session-closing', sessionId)
@@ -567,7 +567,7 @@ export class AcpProcess extends EventEmitter {
       waitPromptSettled: (sid, ms, sig) => waitPromptSettledOnEmitter(this, sid, ms, sig),
       requestClose: async (sid, ms, sig) => { await this.request('session/close', { sessionId: sid }, ms, sig) },
       clearSessionState: (sid) => { this.clearSessionState(sid); this.emit('session-closed', sid) },
-    }, sessionId, timeoutMs, signal)
+    }, sessionId, timeoutMs, signal, opts)
     this.closeRequests.set(sessionId, close)
     try { return await close } finally { this.closeRequests.delete(sessionId) }
   }
