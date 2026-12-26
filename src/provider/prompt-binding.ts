@@ -122,11 +122,44 @@ function isCompactionArtifactMessage(m: Message, text: string): boolean {
   return COMPACTION_SUMMARY_BLOCK_RE.test(stripFencedCode(text))
 }
 
+function spineCheckpointIdentity(m: Message, index: number): string | undefined {
+  if (isToolResultMessage(m)) return undefined
+  const src = (m as unknown as { source?: { kind?: unknown; foldId?: unknown; compactionId?: unknown } }).source
+  const kind = src?.kind
+  if (kind !== 'spine-checkpoint' && kind !== 'spine-fold') return undefined
+  const rawId = src?.foldId ?? src?.compactionId ?? (m as { id?: unknown }).id
+  const id = typeof rawId === 'string' && rawId !== '' ? rawId : `#${index}`
+  return `${kind}:${id}`
+}
+
+function parseSpineCount(key: string | undefined): number | undefined {
+  if (typeof key !== 'string') return undefined
+  const sep = key.indexOf(':')
+  if (sep <= 0) return undefined
+  const count = Number(key.slice(0, sep))
+  return Number.isSafeInteger(count) && count >= 0 ? count : undefined
+}
+
+/**
+ * True when DSH picked up a new `dsh-live-compact` partial-pruning checkpoint
+ * (`spine-checkpoint` / `spine-fold`) without decreasing the checkpoint count
+ * (issue #439).
+ */
+export function isSpinePruneAdvance(prevKey: string | undefined, nextKey: string | undefined): boolean {
+  if (nextKey === undefined || nextKey === prevKey) return false
+  const prevCount = parseSpineCount(prevKey)
+  const nextCount = parseSpineCount(nextKey)
+  if (nextCount === undefined) return false
+  return prevCount === undefined || nextCount >= prevCount
+}
+
 export interface CompactionSurface {
   /** Total characters of every message text DSH handed us this turn. */
   chars: number
   /** Identity of the newest compaction artifact, when the list carries one. */
   key?: string
+  /** Count + newest identity of `spine-checkpoint` / `spine-fold` nodes (#439). */
+  spineKey?: string
 }
 
 /**
@@ -145,6 +178,8 @@ export interface CompactionSurface {
 export function compactionSurface(messages: readonly Message[]): CompactionSurface {
   let chars = 0
   let key: string | undefined
+  let spineCount = 0
+  let newestSpine: string | undefined
   for (let i = messages.length - 1; i >= 0; i--) {
     const m = messages[i]
     if (!m) continue
@@ -154,14 +189,25 @@ export function compactionSurface(messages: readonly Message[]): CompactionSurfa
       const id = (m as { id?: unknown }).id
       key = `${typeof id === 'string' ? id : '#' + i}:${text.length}`
     }
+    const spineId = spineCheckpointIdentity(m, i)
+    if (spineId !== undefined) {
+      spineCount += 1
+      if (newestSpine === undefined) newestSpine = spineId
+    }
   }
-  return { chars, ...(key === undefined ? {} : { key }) }
+  const spineKey = spineCount > 0 && newestSpine !== undefined ? `${spineCount}:${newestSpine}` : undefined
+  return {
+    chars,
+    ...(key === undefined ? {} : { key }),
+    ...(spineKey === undefined ? {} : { spineKey }),
+  }
 }
 
 interface CompactionDetection {
   compacted: boolean
   keyRotated: boolean
   countDropped: boolean
+  spinePruned: boolean
 }
 
 /**
@@ -185,10 +231,12 @@ function classifyCompaction(binding: SessionBinding, messages: readonly Message[
   const countDropped = (messages.length <= 4 && binding.lastMessageCount >= 5) ||
     (binding.lastMessageCount > 10 && messages.length < Math.floor(binding.lastMessageCount * 0.8)) ||
     (binding.lastMessageCount <= 10 && messages.length < binding.lastMessageCount - 2)
+  const spinePruned = !keyRotated && isSpinePruneAdvance(binding.lastSpineKey, surface.spineKey)
   return {
-    compacted: keyRotated || surfaceShrank || countDropped,
+    compacted: keyRotated || (!spinePruned && (surfaceShrank || countDropped)),
     keyRotated,
     countDropped,
+    spinePruned,
   }
 }
 
@@ -199,12 +247,41 @@ function classifyCompaction(binding: SessionBinding, messages: readonly Message[
 export function bindingWatermarks(
   messages: readonly Message[],
   binding: SessionBinding | undefined,
-): Pick<SessionBinding, 'lastSurfaceChars' | 'lastCompactionKey'> {
+): Pick<SessionBinding, 'lastSurfaceChars' | 'lastCompactionKey' | 'lastSpineKey'> {
   const surface = compactionSurface(messages)
+  const lastSpineKey = surface.spineKey ?? binding?.lastSpineKey
   return {
     lastSurfaceChars: surface.chars,
     lastCompactionKey: surface.key ?? binding?.lastCompactionKey,
+    ...(lastSpineKey !== undefined ? { lastSpineKey } : {}),
   }
+}
+
+/**
+ * Shared watermark computation for binding writers: keeps the high-water mark
+ * on ordinary shrinks (#273), and rebases on a confirmed `spine-checkpoint` /
+ * `spine-fold` advance (#439).
+ */
+export function resolveBindingWatermark(
+  messages: readonly Message[],
+  binding: SessionBinding | undefined,
+  stored: SessionBinding | undefined,
+  finalId: string,
+): {
+  watermarks: Pick<SessionBinding, 'lastSurfaceChars' | 'lastCompactionKey' | 'lastSpineKey'>
+  prevCount: number
+  watermarkBaseline: number
+  spineRebased: boolean
+} {
+  const prevCount = Math.max(binding?.lastMessageCount ?? 0, stored?.lastMessageCount ?? 0)
+  const watermarks = bindingWatermarks(messages, binding)
+  const prevSpineKey = stored?.lastSpineKey ?? binding?.lastSpineKey
+  const spineRebased = binding !== undefined && binding.conversationId === finalId &&
+    isSpinePruneAdvance(prevSpineKey, watermarks.lastSpineKey)
+  const watermarkBaseline = binding === undefined || binding.conversationId === finalId
+    ? (spineRebased ? Math.min(prevCount, messages.length) : prevCount)
+    : 0
+  return { watermarks, prevCount, watermarkBaseline, spineRebased }
 }
 
 /**
@@ -354,6 +431,13 @@ export function resolvePromptBinding(input: ResolveBindingInput): ResolvedPrompt
       deps.store.delete(sessionAccountKey)
     }
     binding = undefined
+  } else if (binding !== undefined && detection?.spinePruned && messages.length < binding.lastMessageCount) {
+    // Realign the in-memory view for prompt slicing without mutating the store
+    // before the turn succeeds (keeps retries idempotent, #439).
+    binding = {
+      ...binding,
+      lastMessageCount: Math.min(binding.lastMessageCount, Math.max(0, lastAssistantIdx + 1)),
+    }
   }
   // No watermark update on a non-compaction shrink (issue #273): lowering it
   // raises the compaction threshold forever and pins an oversized conversation.
