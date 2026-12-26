@@ -1,5 +1,15 @@
 // Durable DSH session -> agy conversation binding record (spec ADR-4).
 
+/** Strip a trailing account suffix (`:acc_<...>` or `:primary`) to identify the owning DSH session. */
+export function baseSessionKey(key: string): string {
+  const colon = key.lastIndexOf(':')
+  if (colon >= 0) {
+    const suffix = key.slice(colon + 1)
+    if (suffix === 'primary' || /^acc_[A-Za-z0-9_]+$/.test(suffix)) return key.slice(0, colon)
+  }
+  return key
+}
+
 export interface SessionBinding {
   conversationId: string
   /** DSH message count at bind/update time (digest watermark). */
