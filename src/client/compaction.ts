@@ -413,12 +413,22 @@ function scheduleCompactionScan(delayMs = 100): void {
 
 const COMPACTION_MUTATION_SELECTOR = 'a[href*="#agy-compaction"], .agy-compaction-card';
 
+/** Markers are tiny; never scan huge streaming text nodes on every mutation. */
+const MAX_COMPACTION_SCAN_TEXT = 4096;
+
+function hasCompactionMarkerText(text: string): boolean {
+  return (
+    text.length <= MAX_COMPACTION_SCAN_TEXT &&
+    (text.includes('agy-compaction-card') || text.includes('#agy-compaction'))
+  );
+}
+
 function hasLegacyCompactionParagraph(el: Element): boolean {
   const tag = el.tagName?.toLowerCase();
   if (tag === 'p') {
     if (el.childElementCount > 0) return false;
     const txt = (el.firstChild?.nodeType === 3 ? el.firstChild.nodeValue : el.textContent) ?? '';
-    return txt.includes('agy-compaction-card') || txt.includes('#agy-compaction');
+    return hasCompactionMarkerText(txt);
   }
   if ((tag === 'div' || tag === 'blockquote') && el.childElementCount > 0 && el.childElementCount <= 3) {
     // Only inspect tiny wrappers with direct leaf <p> children — never flatten
@@ -428,7 +438,7 @@ function hasLegacyCompactionParagraph(el: Element): boolean {
       const child = children[k];
       if (!child || child.tagName?.toLowerCase() !== 'p' || child.childElementCount > 0) continue;
       const txt = (child.firstChild?.nodeType === 3 ? child.firstChild.nodeValue : child.textContent) ?? '';
-      if (txt.includes('agy-compaction-card') || txt.includes('#agy-compaction')) return true;
+      if (hasCompactionMarkerText(txt)) return true;
     }
   }
   return false;
@@ -440,7 +450,7 @@ export function hasRelevantCompactionMutation(mutations: readonly MutationRecord
     if (!m) continue;
     if (m.type === 'characterData') {
       const val = m.target?.nodeValue ?? m.target?.textContent ?? '';
-      if (val.includes('agy-compaction-card') || val.includes('#agy-compaction')) return true;
+      if (hasCompactionMarkerText(val)) return true;
       continue;
     }
     const targetEl = m.target?.nodeType === 1 ? (m.target as Element) : m.target?.parentElement;
@@ -450,7 +460,7 @@ export function hasRelevantCompactionMutation(mutations: readonly MutationRecord
       if (!added) continue;
       if (added.nodeType === 3) {
         const val = added.nodeValue ?? added.textContent ?? '';
-        if (val.includes('agy-compaction-card') || val.includes('#agy-compaction')) return true;
+        if (hasCompactionMarkerText(val)) return true;
         continue;
       }
       if (added.nodeType !== 1) continue;
