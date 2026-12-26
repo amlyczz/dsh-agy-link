@@ -196,6 +196,8 @@ function handleStatus(services: HostServices, req: unknown, res: unknown): void 
           backgroundWakeup: cfg.backgroundWakeup,
           mcpBridge: cfg.mcpBridge,
           mcpBridgeScope: cfg.mcpBridgeScope,
+          mcpConfigScope: cfg.mcpConfigScope,
+          mcpUseHostToolPolicy: cfg.mcpUseHostToolPolicy,
           mcpNativeWeb: cfg.mcpNativeWeb,
           mcpSchemaDoctor: cfg.mcpSchemaDoctor !== false,
           bridgeDiagnostic: adapter.bridgeDiagnostic ?? null,
