@@ -8,7 +8,7 @@
 import { requestPolicy, projectStepTools, INTERNAL_TOOL_NAMES } from '../common/bridge-tools.ts'
 import type { PluginConfig } from '../common/types.ts'
 export { toMcpName } from '../common/bridge-tools.ts'
-import { captureTurn, type BridgeStep, type TurnOwner } from './bridge-steps.ts'
+import { captureTurn, isStepDispatchOpen, type BridgeStep, type TurnOwner } from './bridge-steps.ts'
 import { type BridgeExecutePayload } from './bridge-execute-payload.ts'
 import { type BridgeReadyGate } from './bridge-ready.ts'
 export { createBridgeReadyGate, DEFAULT_BRIDGE_READY_TIMEOUT_MS, type BridgeReadyGate } from './bridge-ready.ts'
@@ -259,7 +259,7 @@ export function startMcpBridge(opts: McpBridgeOptions): Promise<McpBridge> {
       const resolveBoundStep = () => {
         const route = grant ? grant() : routeAliases.resolve(rawRoute)
         const step = route && opts.resolveStep?.(route)
-        if (!step) return undefined
+        if (!step || !isStepDispatchOpen(step)) return undefined
         const svc = opts.tools()
         return svc && registryGap(step, svc, requestedName) ? undefined : step
       }

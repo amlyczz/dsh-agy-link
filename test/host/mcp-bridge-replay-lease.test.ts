@@ -309,16 +309,16 @@ test('issue #282: a bridged call started during the held window survives the con
   const rec = new RunRecording('run-282-inflight')
   const lease1 = steps.enter(agent, { sessionId: agent.session.id, signal: turnAbort.signal, tools: schemas })!
   const token = lease1.bind('acc-1')
-  lease1.hold(rec.whenSettled())
-  lease1.close()
-
+  let started!: () => void
+  const inExecute = new Promise<void>((resolve) => { started = resolve })
   const bridge = await startMcpBridge({
     bridgeScript: BRIDGE_SCRIPT,
     allowlist: () => '',
-    resolveStep: (t) => steps.resolve(t),
+    resolveStep: (t) => steps.resolveDispatch(t),
     tools: () => ({
       schemas: () => schemas,
       execute: async (payload) => {
+        started()
         // Longer than the handoff below, like a real MCP server round-trip.
         await new Promise((r) => setTimeout(r, 180))
         if (payload.signal.aborted) throw new Error('aborted mid-flight')
@@ -333,9 +333,12 @@ test('issue #282: a bridged call started during the held window survives the con
       headers: { authorization: 'Bearer ' + bridge.token, 'x-dsh-route': token },
       body: JSON.stringify({ dshName: 'mcp__github__list_commits', arguments: {} }),
     })
-    // Let the call reach `svc.execute`, then hand the route to step 2 exactly
-    // as DSH does when the agy_tool replay finishes and the next span binds.
-    await new Promise((r) => setTimeout(r, 60))
+    // Let the call reach `svc.execute` while step 1 is still open, then cut and
+    // hand the route to step 2 exactly as DSH does when the agy_tool replay
+    // finishes and the next span binds.
+    await inExecute
+    lease1.hold(rec.whenSettled())
+    lease1.close()
     steps.capture({ agent, signal: turnAbort.signal, toolStep: toolStepOf(names) } as never)
     const lease2 = steps.enter(agent, { sessionId: agent.session.id, signal: turnAbort.signal, tools: schemas })!
     lease2.resume()
@@ -406,17 +409,19 @@ test('a clean 0.2.2 PTC handoff never replays a failed downstream operation', as
   let lease = enter()
   const token = lease.bind('account')
   const before = steps.resolve(token)!
-  let finish!: () => void
-  lease.hold(new Promise<void>(resolve => { finish = resolve }))
-  lease.close()
+  let finish: (() => void) | undefined
   let executions = 0
   const bridge = await startMcpBridge({
-    bridgeScript: BRIDGE_SCRIPT, allowlist: () => '', resolveStep: key => steps.resolve(key),
+    bridgeScript: BRIDGE_SCRIPT, allowlist: () => '', resolveStep: key => steps.resolveDispatch(key),
     tools: () => ({
       schemas: () => [...entries.values()],
       execute: async ({ calls }) => {
         executions++
         if (executions === 1) {
+          // The old span cuts while its PTC call is still running; the next span
+          // binds under the same AGY route before the old call settles.
+          lease.hold(new Promise<void>(resolve => { finish = resolve }))
+          lease.close()
           lease = enter()
           assert.equal(lease.bind('account'), token)
         }
@@ -424,7 +429,7 @@ test('a clean 0.2.2 PTC handoff never replays a failed downstream operation', as
       },
     }),
   })
-  t.after(async () => { finish(); lease.close(); await bridge.close() })
+  t.after(async () => { finish?.(); lease.close(); await bridge.close() })
   const response = await fetch(bridge.url + '/call', {
     method: 'POST', headers: { authorization: 'Bearer ' + bridge.token, 'x-dsh-route': token },
     body: JSON.stringify({ dshName: 'submit_order', arguments: {} }),
@@ -435,6 +440,52 @@ test('a clean 0.2.2 PTC handoff never replays a failed downstream operation', as
   assert.equal(before.signal.aborted, false)
   assert.equal(before.toolSet.view(agent).size, 1)
   assert.equal(executions, 1)
+})
+
+test('a submitted call is not replayed while the next step bind is still pending', async t => {
+  const steps = new BridgeSteps()
+  const agent = { session: { id: 'handoff-pending-bind' } }
+  const signal = new AbortController().signal
+  const entries = new Map([['submit_order', schema('submit_order')]])
+  const enter = () => {
+    steps.capture({ agent, signal, toolSet: { view: () => entries } })
+    return steps.enter(agent, { signal, sessionId: agent.session.id, tools: [schema('run_code')] })!
+  }
+  let lease = enter()
+  const route = lease.bind('account')
+  let finish: (() => void) | undefined
+  let notify: (route?: string) => void = () => {}
+  let executions = 0
+  const bridge = await startMcpBridge({
+    bridgeScript: BRIDGE_SCRIPT, allowlist: () => '', callRebindWaitMs: 300, resolveStep: key => steps.resolveDispatch(key),
+    tools: () => ({
+      schemas: () => [...entries.values()],
+      execute: async () => {
+        executions++
+        if (executions === 1) {
+          // The call was already submitted when the old span cuts. The next
+          // step opens, but its bind lands only after this call returns and
+          // the downstream error text is inspected.
+          lease.hold(new Promise<void>(resolve => { finish = resolve }))
+          lease.close()
+          lease = enter()
+          setImmediate(() => { lease.bind('account'); notify(route) })
+        }
+        throw new Error('Downstream step: unknown tool after order submit')
+      },
+    }),
+  })
+  notify = (target) => bridge.noteToolsChanged(target)
+  t.after(async () => { finish?.(); lease.close(); await bridge.close() })
+  const response = await fetch(bridge.url + '/call', {
+    method: 'POST', headers: { authorization: 'Bearer ' + bridge.token, 'x-dsh-route': route },
+    body: JSON.stringify({ dshName: 'submit_order', arguments: {} }),
+  })
+  assert.equal(response.status, 422)
+  assert.match(await response.text(), /after order submit/)
+  await new Promise(r => setTimeout(r, 80))
+  assert.equal(executions, 1, 'a submitted call must not replay across the bind gap')
+  assert.equal(lease.bind('account'), route, 'the continuation still hands off the same route token')
 })
 
 test('nested program bindings stay within both the entry and live bridge policies', async t => {

@@ -39,6 +39,23 @@ export interface BridgeStep extends AssemblyStep {
   schemas: StepSchemas
   /** Re-enter the host driver's initiator scope for this validated live step. */
   runInInitiator?: <T>(fn: () => T) => T
+  /**
+   * Permission to start NEW tool dispatches on this step. Independent of the
+   * cross-step AGY run lease (`active`/`turnSignal`/`hold`): a held route keeps
+   * `resolve()` alive while its step's dispatch permit is already closed, so a
+   * closed step never runs a newly dequeued call. Absent on hand-built test
+   * doubles, which are treated as open for backward compatibility.
+   */
+  dispatch?: StepDispatchPermit
+}
+
+export interface StepDispatchPermit {
+  open: boolean
+}
+
+/** Dispatch view: only an explicitly closed managed step refuses new calls. */
+export function isStepDispatchOpen(step: { dispatch?: StepDispatchPermit } | undefined): boolean {
+  return step?.dispatch?.open !== false
 }
 
 /** A disposed set can temporarily hide the step. Never transfer a grant to
@@ -162,13 +179,27 @@ export function isStepDisposed(step: { toolSet: StepToolSet; agent: unknown } | 
 // The host owns the admitted set. Only an active generation may borrow it.
 export class BridgeSteps {
   private readonly assemblies = new WeakMap<object, AssemblyStep>()
-  private readonly owners = new WeakMap<object, { key: string; token: string }>()
+  private readonly owners = new WeakMap<object, { key: string; token: string; turnSignal: AbortSignal }>()
   private readonly leases = new WeakMap<object, LeaseEntry>()
   private readonly active = new Map<string, BridgeStep & { stop: AbortController }>()
 
   private revoke(token: string): void {
-    this.active.get(token)?.stop.abort()
+    const step = this.active.get(token)
+    if (step) {
+      this.pauseDispatch(step)
+      step.stop.abort()
+    }
     this.active.delete(token)
+  }
+
+  /** Stop NEW dispatches at once; the run lease / execution signal stay untouched. */
+  private pauseDispatch(step: { dispatch?: StepDispatchPermit } | undefined): void {
+    if (step) step.dispatch = { open: false }
+  }
+
+  private pauseActiveDispatch(agent: object): void {
+    const token = this.owners.get(agent)?.token
+    this.pauseDispatch(token === undefined ? undefined : this.active.get(token))
   }
 
   capture(context: Partial<AssemblyStep>): void {
@@ -186,7 +217,7 @@ export class BridgeSteps {
 
   enter(
     agent: object | undefined,
-    options: Pick<GenerateOptions, 'tools' | 'signal'> & { sessionId?: string; purpose?: string },
+    options: Pick<GenerateOptions, 'tools' | 'signal'> & { sessionId?: string; purpose?: string; pinTurn?: boolean },
     runInInitiator?: <T>(fn: () => T) => T,
     onChange?: (route?: string) => void,
   ) {
@@ -195,6 +226,7 @@ export class BridgeSteps {
       options.signal !== assembly.signal || String(options.sessionId) !== String(assembly.agent.session.id) ||
       (options.purpose && options.purpose !== 'chat')) return
     const prevLease = this.leases.get(agent)
+    this.pauseActiveDispatch(agent)
     // Preserve a held continuation lease until this step atomically binds or
     // exits, eliminating the `no-step-binding` window during `agy_tool` replay.
     let handoff: LeaseEntry | undefined
@@ -208,15 +240,10 @@ export class BridgeSteps {
     }
     const stop = new AbortController()
     const signal = AbortSignal.any([assembly.signal, stop.signal])
+    const pinTurn = options.pinTurn === true
     const step: BridgeStep & { stop: AbortController } = {
-      ...assembly,
-      turnSignal: assembly.signal,
-      schemas: options.tools ?? [],
-      signal,
-      stop,
-      ...(runInInitiator
-        ? { runInInitiator: <T>(fn: () => T): T => (signal.aborted ? fn() : runInInitiator(fn)) }
-        : {}),
+      ...assembly, turnSignal: assembly.signal, schemas: options.tools ?? [], signal, stop,
+      ...(runInInitiator ? { runInInitiator: <T>(fn: () => T): T => (signal.aborted ? fn() : runInInitiator(fn)) } : {}),
     }
     let token: string | undefined
     let heldUntil: Promise<void> | undefined
@@ -230,6 +257,7 @@ export class BridgeSteps {
     const release = (opts?: { keepStepAlive?: boolean }) => {
       if (released) return
       released = true
+      this.pauseDispatch(step)
       assembly.signal.removeEventListener('abort', onTurnAbort)
       const wasActive = token !== undefined && this.active.get(token) === step
       // A clean continuation handoff hands in-flight calls to `assembly.signal`
@@ -249,6 +277,7 @@ export class BridgeSteps {
       entry.held = true
     }
     const close = (): boolean => {
+      this.pauseDispatch(step)
       if (released) return true
       if (entry.handedOff === true) return false
       if (heldUntil === undefined || assembly.signal.aborted || this.leases.get(agent) !== entry) {
@@ -267,13 +296,18 @@ export class BridgeSteps {
       if (this.assemblies.get(agent) !== assembly) throw new Error('The host step has ended')
       if (this.leases.get(agent) !== entry) throw new Error('The host step has been superseded')
       let owner = this.owners.get(agent)
-      if (!owner || owner.key !== key) {
+      // A bare (non-ACP) route keyed only by account must not lend its token to
+      // a different turn of the same agent: a call queued in the old turn would
+      // otherwise resolve the new turn's step after dequeue. Pin the turn signal
+      // so each turn mints a fresh token while a same-turn step handoff keeps it.
+      if (!owner || owner.key !== key || (pinTurn && owner.turnSignal !== assembly.signal)) {
         if (owner) this.revoke(owner.token)
-        owner = { key, token: randomBytes(32).toString('hex') }
+        owner = { key, token: randomBytes(32).toString('hex'), turnSignal: assembly.signal }
         this.owners.set(agent, owner)
       }
       token = owner.token
       const prevActive = this.active.get(token)
+      if (prevActive && prevActive !== step) this.pauseDispatch(prevActive)
       // Install the new step before releasing the handed-off lease so a
       // concurrent /tools or /call request never observes an unbound gap.
       this.active.set(token, step)
@@ -318,6 +352,16 @@ export class BridgeSteps {
       }
     }
     return step
+  }
+
+  /**
+   * Dispatch view of a route: the cross-step run lease must still be bound AND
+   * the bound step must still permit new tool dispatches. `resolve()` stays the
+   * run-lease view used for turn ownership and replay-continuity checks.
+   */
+  resolveDispatch(token: string): BridgeStep | undefined {
+    const step = this.resolve(token)
+    return step && isStepDispatchOpen(step) ? step : undefined
   }
 
   /** Use the same step projection for prompt routing and reverse MCP. */

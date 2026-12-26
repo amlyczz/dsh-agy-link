@@ -5,7 +5,7 @@
 import { randomUUID } from 'node:crypto'
 import type { ServerResponse } from 'node:http'
 import { bridgeExecutePayload, type BridgeExecutePayload } from './bridge-execute-payload.ts'
-import { isStepDisposed, type BridgeStep } from './bridge-steps.ts'
+import { isStepDisposed, isStepDispatchOpen, type BridgeStep } from './bridge-steps.ts'
 import {
   annotateDeferredRetry,
   DEFER_EXECUTE_TOOL_NAME,
@@ -91,16 +91,21 @@ export function settledToolResult(result: unknown, callId: string): unknown {
 
 function stillAdmitted(step: BridgeStep | undefined, { svc, agent, grant }: BridgeCallDispatchInput, target: string): boolean {
   if (!step) return true
-  if (step.agent !== agent || step.signal.aborted) return false
+  if (step.agent !== agent || step.signal.aborted || !isStepDispatchOpen(step)) return false
   return (!grant && !svc.getAll && !step.toolStep) || resolveStepSchemas(step, svc).some(tool => tool.name === target)
 }
 
 function staleDispatch(
-  step: BridgeStep | undefined, resolve: () => BridgeStep | undefined, name: string,
+  step: BridgeStep | undefined, name: string,
   attempt: { err?: unknown; settled?: unknown }, text: string,
 ): boolean {
-  // A clean handoff can replace the step while the old call is still valid.
-  if (!isStepDisposed(step) && !step?.signal.aborted && resolve()) return false
+  // Only a provably stale step (aborted/disposed/missing) may replay a call
+  // that already entered `svc.execute`. A live step whose replacement has not
+  // bound yet (a transient handoff gap where `resolve()` is momentarily
+  // undefined) is NOT stale evidence: retrying on a downstream "unknown tool"
+  // message would duplicate a side effect that already ran.
+  const staleStep = step === undefined || step.signal.aborted || isStepDisposed(step)
+  if (!staleStep) return false
   return (attempt.err !== undefined && /unknown tool/i.test(text))
     || (name === 'run_code' && isStalePtcToolError(attempt.settled, text))
 }
@@ -119,10 +124,10 @@ export async function executeBridgeToolCall(
   const waitForStep = opts.waitForStep ?? (() => waitForToolChange(toolChanges, res, callRebindWaitMs, opts.route))
 
   const refreshStepForCall = (): boolean => {
-    if (!resolveBoundStep) return true
-    if (!opts.grant && step && !svc.getAll && !step.toolStep && !step.signal.aborted && !isStepDisposed(step)) return true
+    if (!resolveBoundStep) return step ? isStepDispatchOpen(step) : true
+    if (!opts.grant && step && !svc.getAll && !step.toolStep && !step.signal.aborted && !isStepDisposed(step) && isStepDispatchOpen(step)) return true
     step = resolveBoundStep()
-    return Boolean(step && !step.signal.aborted && !isStepDisposed(step))
+    return Boolean(step && !step.signal.aborted && !isStepDisposed(step) && isStepDispatchOpen(step))
   }
 
   const runDispatch = async (
@@ -185,10 +190,10 @@ export async function executeBridgeToolCall(
         await abortableSleep(delayMs, clientSignal)
         continue
       }
-      if (!retriedStale && !clientSignal.aborted && resolveBoundStep && staleDispatch(step, resolveBoundStep, call.name, attempt, errText)) {
+      if (!retriedStale && !clientSignal.aborted && resolveBoundStep && staleDispatch(step, call.name, attempt, errText)) {
         retriedStale = true
         const next = resolveBoundStep()
-        if (next && next !== step && !next.signal.aborted && !isStepDisposed(next)) {
+        if (next && next !== step && !next.signal.aborted && !isStepDisposed(next) && isStepDispatchOpen(next)) {
           step = next
         } else {
           if (revoked()) return { stepUnavailable: true }
