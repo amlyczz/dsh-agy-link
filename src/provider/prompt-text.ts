@@ -138,6 +138,16 @@ export function snapshotSource(message: Message): string | undefined {
   if (source.kind === 'runtime-context' || source.kind === 'memory' || source.form === 'snapshot') return JSON.stringify([source.kind, source.plugin])
 }
 
+/** External channel plugins declare real human input under `plugin:<channel>`
+ * with `form: 'user'` / `'message'`; blanket `plugin:*` filtering must not drop them (#454). */
+export function isExternalChannelUserMessage(m: Message): boolean {
+  const src = (m as unknown as ForeignSource).source
+  if (m.role !== 'user') return false
+  const kind = src?.kind
+  if (typeof kind !== 'string' || !kind.startsWith('plugin:')) return false
+  const form = (src as { form?: string }).form
+  return form === 'user' || form === 'message'
+}
 export function isSyntheticHarnessMessage(m: Message): boolean {
   if (isToolResultMessage(m)) return false
   if (snapshotSource(m)) return true
@@ -158,6 +168,7 @@ export function isSyntheticHarnessMessage(m: Message): boolean {
     if (kind.endsWith('-working-context') || kind.endsWith('-tool-catalog')) return true
     // Each DSH context producer names its own kind (`plugin:memory`,
     // `plugin:recall`, …) — dsh-llm has no shared catch-all `plugin` kind.
+    if (isExternalChannelUserMessage(m)) return false
     if (kind.startsWith('plugin:')) return true
     const form = (src as { form?: string }).form
     if (form === 'snapshot' || form === 'catalog') return true

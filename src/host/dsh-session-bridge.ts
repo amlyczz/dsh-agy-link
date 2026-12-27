@@ -6,6 +6,7 @@ import { readFile, stat } from 'node:fs/promises'
 import { join } from 'node:path'
 import { isAgyLinkNoticeSource } from '../common/agy-link-source.ts'
 import type { MediaRefLike } from '../common/media-types.ts'
+import { isExternalChannelUserMessage } from '../provider/prompt-text.ts'
 import { PROVIDER_ID } from '../common/types.ts'
 import { optionalService } from './optional-service.ts'
 
@@ -482,7 +483,7 @@ export function collectSessionCwds(sessionsSvc: unknown, ctx?: unknown): string[
 function isHumanNextStepMessage(msg: unknown): boolean {
   if (msg === null || typeof msg !== 'object') return false
   const source = (msg as { source?: { kind?: unknown; form?: unknown } }).source
-  return source?.kind === 'user' && !isAgyLinkNoticeSource(source)
+  return (source?.kind === 'user' || isExternalChannelUserMessage(msg as never)) && !isAgyLinkNoticeSource(source)
 }
 
 /** True when DSH's `agent.inbox.nextStep` currently holds an un-claimed human steer message. */

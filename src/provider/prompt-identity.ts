@@ -19,6 +19,7 @@ import {
   utf8Bytes,
   collectMediaRefs,
   isMemorySnapshotMessage,
+  isExternalChannelUserMessage,
   isSyntheticHarnessMessage,
   isToolResultMessage,
   textOf,
@@ -75,6 +76,7 @@ export function hasMediaRefs(m: Message): boolean {
 function isHumanTypedTurnMessage(m: Message): boolean {
   if (m.role !== 'user') return false
   if (isToolResultMessage(m) || isSyntheticHarnessMessage(m) || isMemorySnapshotMessage(m)) return false
+  if (isExternalChannelUserMessage(m)) return textOf(m).trim() !== '' || hasMediaRefs(m)
   const kind = (m as unknown as { source?: { kind?: unknown } }).source?.kind
   if (typeof kind === 'string' && kind !== '' && kind !== 'user') return false
   return textOf(m).trim() !== '' || hasMediaRefs(m)
