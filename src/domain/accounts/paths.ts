@@ -1,51 +1,81 @@
 // Account-pool filesystem paths and the crash-safe atomic JSON writer.
 import { randomBytes } from 'node:crypto'
-import { readFileSync, renameSync, unlinkSync, writeFileSync } from 'node:fs'
+import { statSync, writeFileSync } from 'node:fs'
+import { rename, stat, writeFile } from 'node:fs/promises'
 import { homedir } from 'node:os'
 import { basename, dirname, join } from 'node:path'
+import { renameWithRetrySync, safeUnlinkAsync, safeUnlinkSync, sleepAsync } from '../../common/file-lock.ts'
 
-/**
- * Write `body` to `file` without ever publishing a torn snapshot: a CSPRNG tmp
- * name opened exclusively (`wx`, mode `0600` owner-only), a JSON round-trip
- * check, then `rename` with retries. Two host processes persisting at once used
- * to collide on one fixed `.pool.json.tmp` and silently truncate the pool.
- */
-function sleepBrief(ms: number): void {
+function tempPathFor(file: string): string {
+  const dir = dirname(file)
+  return join(dir, '.' + basename(file) + '.' + process.pid + '.' + randomBytes(6).toString('hex') + '.tmp')
+}
+
+export function writeJsonAtomic(file: string, body: string, opts?: { prevalidated?: boolean }): void {
+  const tmp = tempPathFor(file)
+  const expectedBytes = Buffer.byteLength(body, 'utf8')
+  let renamed = false
   try {
-    Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, ms)
-  } catch {
-    const until = Date.now() + ms
-    while (Date.now() < until) { /* fallback */ }
+    writeFileSync(tmp, body, { encoding: 'utf8', mode: 0o600, flag: 'wx' })
+    if (statSync(tmp).size !== expectedBytes) {
+      throw new Error(`atomic write truncated: expected ${expectedBytes} bytes for ${basename(file)}`)
+    }
+    if (!opts?.prevalidated) JSON.parse(body)
+    renameWithRetrySync(tmp, file)
+    renamed = true
+  } finally {
+    if (!renamed) safeUnlinkSync(tmp)
   }
 }
 
-export function writeJsonAtomic(file: string, body: string): void {
-  const dir = dirname(file)
-  const tmp = join(dir, '.' + basename(file) + '.' + process.pid + '.' + randomBytes(6).toString('hex') + '.tmp')
-  writeFileSync(tmp, body, { encoding: 'utf8', mode: 0o600, flag: 'wx' })
-  // Never rename a truncated/unparsable snapshot over the real file.
-  JSON.parse(readFileSync(tmp, 'utf8'))
-  let lastErr: unknown
-  for (let attempt = 0; attempt < 5; attempt++) {
-    try {
-      renameSync(tmp, file)
-      return
-    } catch (e) {
-      lastErr = e
-      const code = (e as NodeJS.ErrnoException)?.code
-      if (attempt < 4 && (code === 'EBUSY' || code === 'EPERM' || code === 'EACCES')) {
-        sleepBrief(25 * (attempt + 1))
-        continue
-      }
-      break
-    }
-  }
+/** Write and validate JSON to a unique temp file beside `file` without renaming yet. */
+export async function writeJsonTempAsync(
+  file: string,
+  body: string,
+  opts?: { prevalidated?: boolean },
+): Promise<string> {
+  const tmp = tempPathFor(file)
+  const expectedBytes = Buffer.byteLength(body, 'utf8')
+  let ready = false
   try {
-    unlinkSync(tmp)
-  } catch {
-    // best effort
+    await writeFile(tmp, body, { encoding: 'utf8', mode: 0o600, flag: 'wx' })
+    const info = await stat(tmp)
+    if (info.size !== expectedBytes) {
+      throw new Error(`atomic write truncated: expected ${expectedBytes} bytes for ${basename(file)}`)
+    }
+    if (!opts?.prevalidated) JSON.parse(body)
+    ready = true
+    return tmp
+  } finally {
+    if (!ready) await safeUnlinkAsync(tmp)
   }
-  throw lastErr
+}
+
+/** Async non-blocking equivalent of `writeJsonAtomic`. */
+export async function writeJsonAtomicAsync(file: string, body: string, opts?: { prevalidated?: boolean }): Promise<void> {
+  const tmp = await writeJsonTempAsync(file, body, opts)
+  let renamed = false
+  try {
+    let lastErr: unknown
+    for (let attempt = 0; attempt < 5; attempt++) {
+      try {
+        await rename(tmp, file)
+        renamed = true
+        return
+      } catch (e) {
+        lastErr = e
+        const code = (e as NodeJS.ErrnoException)?.code
+        if (attempt < 4 && (code === 'EBUSY' || code === 'EPERM' || code === 'EACCES')) {
+          await sleepAsync(25 * (attempt + 1))
+          continue
+        }
+        break
+      }
+    }
+    throw lastErr
+  } finally {
+    if (!renamed) await safeUnlinkAsync(tmp)
+  }
 }
 
 export function defaultPoolDir(home?: string): string {
@@ -53,8 +83,6 @@ export function defaultPoolDir(home?: string): string {
     return join(process.env.DSH_STATE_DIR, 'agy-accounts')
   }
   const effectiveHome = home ?? homedir()
-  // Guard against isolated sub-account environments where HOME/USERPROFILE
-  // has been redirected into `<dshState>/agy-accounts/<accountId>`.
   const norm = effectiveHome.replace(/\\/g, '/')
   const marker = '/.dsh/agy-accounts/'
   const idx = norm.indexOf(marker)

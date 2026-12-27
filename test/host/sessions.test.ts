@@ -25,12 +25,16 @@ test('delete removes bindings', () => {
   assert.equal(s.get('s2'), undefined)
 })
 
-test('corrupted file recovers to empty instead of throwing', () => {
+test('corrupt file loads empty, preserves the original, and persists dirty writes after repair', () => {
   const corruptFile = join(dir, 'corrupt.json')
   writeFileSync(corruptFile, '{not json', 'utf8')
   const s = new SessionStore(corruptFile)
   assert.equal(Object.keys(s.all()).length, 0)
   s.set('s3', { conversationId: 'c3', lastMessageCount: 0, updatedAt: 1 })
+  assert.equal(readFileSync(corruptFile, 'utf8'), '{not json')
+  assert.equal(s.get('s3')?.conversationId, 'c3')
+  writeFileSync(corruptFile, '{}', 'utf8')
+  s.flushSync()
   assert.equal(new SessionStore(corruptFile).get('s3')?.conversationId, 'c3')
 })
 
@@ -53,7 +57,7 @@ test('a concurrent writer does not lose the other host bindings (dirty-key merge
   assert.ok('session-a' in onDisk, 'the first host binding must survive the second host write')
   assert.ok('session-b' in onDisk)
   assert.equal(new SessionStore(mergeFile).get('session-a')?.conversationId, 'ca')
-  // Deletions still win over a concurrent re-add of the SAME key.
+  // A deletion still applies when the same key has not changed on disk.
   headless.delete('session-a')
   assert.equal(new SessionStore(mergeFile).get('session-a'), undefined)
   assert.equal(new SessionStore(mergeFile).get('session-b')?.conversationId, 'cb')

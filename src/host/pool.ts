@@ -26,6 +26,7 @@ import { PoolAdmin } from '../domain/accounts/admin.ts'
 import { earliestAvailableCountdown, earliestResetCountdown, sweepOldAgyLogs, sweepOldAgyLogsAsync } from '../domain/accounts/countdown.ts'
 import type { SweepRun } from '../common/dir-sweep.ts'
 import { PoolStore } from '../domain/accounts/store.ts'
+import { poolUiSummarySignature } from '../domain/accounts/store-merge.ts'
 import { reconcileCooldownsFromQuota } from '../domain/accounts/cooldown-reconcile.ts'
 import { freshlyExhaustedFamilies } from '../domain/accounts/quota-exhaustion.ts'
 import {
@@ -83,6 +84,7 @@ export class AccountPoolManager {
   onChange?: () => void
   private batchDepth = 0
   private batchDirty = false
+  private lastUiSummary = ''
   private policyGetter: () => PoolSelectionPolicy = () => 'expiry_first'
   private lowQuotaCooldownGetter: () => boolean = () => true
 
@@ -106,12 +108,14 @@ export class AccountPoolManager {
     this.data = this.store.bootstrapDefaultAccount(this.data, detectSystemProxyNonBlocking, { firstRun: loaded.firstRun })
     this.data = this.store.normalizeLegacyPrimary(this.data)
     this.store.snapshot(this.data)
+    this.lastUiSummary = poolUiSummarySignature(this.data)
     for (const acc of this.data.accounts) this.store.markKnown(acc.id)
     this.admin = new PoolAdmin({
       baseDir,
       authStrikes: this.authStrikes,
       getData: () => this.data,
       persist: () => this.persist(),
+      persistDeferred: () => this.persistDeferred(),
       markKnown: (id) => this.store.markKnown(id),
       ensureIsolatedKeychain,
       pool: this,
@@ -160,10 +164,43 @@ export class AccountPoolManager {
     }
   }
 
+  private notifyIfChanged(force = false): void {
+    const nextSummary = poolUiSummarySignature(this.data)
+    if (!force && nextSummary === this.lastUiSummary) return
+    this.lastUiSummary = nextSummary
+    this.onChange?.()
+  }
+
   private persist(): void {
     if (this.batchDepth > 0) { this.batchDirty = true; return }
     this.data = this.store.persist(this.data)
+    this.lastUiSummary = poolUiSummarySignature(this.data)
     this.onChange?.()
+  }
+
+  private persistDeferred(): void {
+    if (this.batchDepth > 0) { this.batchDirty = true; return }
+    this.store.schedulePersist(
+      () => this.data,
+      (merged) => { this.data = merged },
+      () => this.notifyIfChanged(false),
+    )
+    this.notifyIfChanged(false)
+  }
+
+  /** Await any pending debounced async pool persistence. */
+  flush(): Promise<void> {
+    return this.store.flush()
+  }
+
+  /** Synchronously flush any pending debounced pool write (exit / dispose). */
+  flushSync(): void {
+    this.store.flushSync()
+  }
+
+  /** Dispose pending timers/listeners after flushing synchronously. */
+  dispose(): void {
+    this.store.dispose()
   }
 
   getPoolData(defaultProxy?: string): Readonly<AccountPoolData> {
