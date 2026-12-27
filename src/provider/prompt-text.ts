@@ -1,6 +1,11 @@
 // Pure prompt-text helpers: message flattening, harness-message sniffing,
 // image-ref collection, UTF-8 budget arithmetic and the ADR-7 history digest.
 import type { Message } from '@deepseek-ai/dsh-llm'
+import {
+  isDeclaredSyntheticSource,
+  isDeclaredUserSource,
+  type SourceKindRules,
+} from '../common/source-kinds.ts'
 import { AGY_LINK_NOTICE_KIND } from '../common/agy-link-source.ts'
 import { PROVIDER_ID } from '../common/types.ts'
 import { isMirrorToolNotFoundText, MIRROR_TOOL_RELOAD_NOTICE } from '../common/mirror-error.ts'
@@ -138,10 +143,12 @@ export function snapshotSource(message: Message): string | undefined {
   if (source.kind === 'runtime-context' || source.kind === 'memory' || source.form === 'snapshot') return JSON.stringify([source.kind, source.plugin])
 }
 
-export function isSyntheticHarnessMessage(m: Message): boolean {
+export function isSyntheticHarnessMessage(m: Message, rules?: SourceKindRules): boolean {
   if (isToolResultMessage(m)) return false
-  if (snapshotSource(m)) return true
   const src = (m as unknown as ForeignSource).source
+  if (isDeclaredUserSource(src, rules)) return false
+  if (isDeclaredSyntheticSource(src, rules)) return true
+  if (snapshotSource(m)) return true
   const kind = src?.kind
   if (kind !== undefined && kind !== '' && kind !== 'user') {
     // An ACP report is the agent's own narration of background work that
@@ -180,11 +187,11 @@ export function isSyntheticHarnessMessage(m: Message): boolean {
 }
 
 /** True for a real human user turn (not a tool result, not a synthetic harness snapshot). */
-export function isRealUserMessage(m: Message): boolean {
+export function isRealUserMessage(m: Message, rules?: SourceKindRules): boolean {
   const role = (m as { role?: string }).role
   if (role !== 'user') return false
   if (isToolResultMessage(m)) return false
-  if (isSyntheticHarnessMessage(m)) return false
+  if (isSyntheticHarnessMessage(m, rules)) return false
   return textOf(m).trim() !== ''
 }
 
@@ -193,11 +200,11 @@ export function isRealUserMessage(m: Message): boolean {
  * This is the live task; a digest or tool-result-only trailing span must never drop it
  * (issue #35: "续跑提示词里没有任务").
  */
-export function latestUserTaskText(messages: readonly Message[]): string {
+export function latestUserTaskText(messages: readonly Message[], rules?: SourceKindRules): string {
   for (let i = messages.length - 1; i >= 0; i--) {
     const m = messages[i]
     if (m === undefined) continue
-    if (isSyntheticHarnessMessage(m)) continue
+    if (isSyntheticHarnessMessage(m, rules)) continue
     // Memory recall snapshots injected by dsh-mnemon carry role:'user' so they
     // flow on the first turn, but they must never hijack the live task text (#158).
     if ((m as unknown as ForeignSource).source?.kind === 'dsh-mnemon') continue
@@ -488,6 +495,8 @@ export interface DigestBudget {
   includeTaskLine?: boolean
   /** Objective path notes for historical attachments placed in-place on their owning User message. */
   attachmentsByMessage?: ReadonlyMap<Message, readonly string[]>
+  /** Optional source.kind classification rules from PluginConfig. */
+  sourceRules?: SourceKindRules
 }
 
 /**
@@ -510,13 +519,13 @@ export function buildDigest(
     perLineCap !== undefined && utf8Bytes(line) > perLineCap
       ? trimToUtf8Bytes(line, perLineCap)
       : line
-  const taskText = stripNulBytes(latestUserTaskText(messages.slice(fromIdx)))
+  const taskText = stripNulBytes(latestUserTaskText(messages.slice(fromIdx), budgetOpts.sourceRules))
   const taskLine = includeTaskLine && taskText !== '' ? 'User: ' + taskText : ''
   const otherLines: string[] = []
   for (let i = fromIdx; i < messages.length; i++) {
     const m = messages[i]
     if (m === undefined || m.role === 'system') continue
-    if (isSyntheticHarnessMessage(m)) continue
+    if (isSyntheticHarnessMessage(m, budgetOpts.sourceRules)) continue
     // Binary tool output (e.g. a quoted .git blob) can carry NUL bytes; they
     // are illegal in argv and would kill the spawn before agy starts.
     const rawText = stripNulBytes(textOf(m))

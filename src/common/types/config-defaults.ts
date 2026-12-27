@@ -1,6 +1,7 @@
 // Default configuration factory for dsh-agy-link (re-exported by ./config.ts).
 import { DEFAULT_FALLBACK_MODELS, PREFERRED_CLAUDE, PREFERRED_GEMINI_HELIUM } from '../model-lineup.ts'
 import { DEFAULT_MEDIA_CONFIG } from '../media-config.ts'
+import { DEFAULT_SOURCE_KIND_CONFIG } from '../source-kinds.ts'
 import type { PluginConfig } from './config.ts'
 
 export function defaultConfig(): PluginConfig {
@@ -57,8 +58,7 @@ export function defaultConfig(): PluginConfig {
     workspaceRoot: '',
     addDirs: [],
     fallbackModels: DEFAULT_FALLBACK_MODELS,
-    hiddenModels: [],
-    selectedModels: [],
+    hiddenModels: [], selectedModels: [], ...DEFAULT_SOURCE_KIND_CONFIG,
     askTool: false, askDefaultEffort: '',
     mediaDir: '',
     mediaTtlMs: 86_400_000,

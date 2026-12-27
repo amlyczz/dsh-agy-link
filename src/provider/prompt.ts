@@ -1,3 +1,4 @@
+import { sourceKindRulesOf, type SourceKindRules } from '../common/source-kinds.ts'
 import { projectStepTools } from '../common/bridge-tools.ts'
 import { NATIVE_SUBAGENTS_DISABLED_NOTICE } from '../common/subagent-policy.ts'
 import { lastHistoryIndex } from './history-boundary.ts'
@@ -111,8 +112,11 @@ function bridgeRouting({ bridgeServer: server, routingTools, cfg, options, ctx }
 type DigestMode = 'none' | 'first' | 'foreign'
 
 /** Index of the last assistant message plus the user/tool messages after it. */
-function trailingSpanOf(messages: readonly Message[]): { lastAssistantIdx: number; trailingUser: Message[] } {
-  const lastAssistantIdx = lastHistoryIndex(messages)
+function trailingSpanOf(
+  messages: readonly Message[],
+  rules?: SourceKindRules,
+): { lastAssistantIdx: number; trailingUser: Message[] } {
+  const lastAssistantIdx = lastHistoryIndex(messages, rules)
   // Include tool-role messages (dsh-llm 0.1.7+) in the trailing span. A
   // post-tool hop's trailing run is otherwise empty and the call is dispatched
   // with no task at all (issue #34).
@@ -178,7 +182,8 @@ export async function buildPromptPlan(input: PromptPlanInput, freshConversation 
   const { options, cfg, ctx, policy, account, activeModel, deps } = input
   const { isAux, isTranslateSession, translateSession, sessionKey, isImage, workspaceRoot, neutralAuxWorkspace } = ctx
   const messages = options.messages
-  const { lastAssistantIdx, trailingUser } = trailingSpanOf(messages)
+  const sourceRules = sourceKindRulesOf(cfg)
+  const { lastAssistantIdx, trailingUser } = trailingSpanOf(messages, sourceRules)
   const bindingKey = isTranslateSession && sessionKey !== '' ? `${sessionKey}#tsl` : sessionKey
   let persistBinding = policy.persistBinding(isTranslateSession)
   const sessionAccountKey = account ? `${bindingKey}:${account.id}` : bindingKey
@@ -198,7 +203,7 @@ export async function buildPromptPlan(input: PromptPlanInput, freshConversation 
   const branch = buildBranchPrompt({
     options, cfg, ctx, translateSession, isTranslateSession, isImage, binding, lastAssistantIdx, messages,
   })
-  const catalogTail = trailingUser.some(isSkillCatalog) && trailingUser.every(isSyntheticHarnessMessage)
+  const catalogTail = trailingUser.some(isSkillCatalog) && trailingUser.every((m) => isSyntheticHarnessMessage(m, sourceRules))
   if (catalogTail && !isImage && !isAux && deps.getActiveRun(sessionKey)?.isSettled !== false) {
     throw new LlmError('request carries no user text or images to forward to agy', Err.AGY_ERROR)
   }
@@ -261,7 +266,7 @@ export async function buildPromptPlan(input: PromptPlanInput, freshConversation 
     delta.nextPrefixFilesExpireAt = prefixExpired ? undefined : bindingForDelta?.prefixFilesExpireAt
     const refreshDelta = prefixExpired ? makeDelta() : undefined
     const slashBytes = leadingSlash ? utf8Bytes(leadingSlash.commandLine) + 2 : 0
-    const latest = utf8Bytes(prompt) + slashBytes + utf8Bytes(routing) > maxBytes ? latestUserTaskText(messages) : undefined
+    const latest = utf8Bytes(prompt) + slashBytes + utf8Bytes(routing) > maxBytes ? latestUserTaskText(messages, sourceRules) : undefined
     const delivered = await deliverSystemPrompt(delta, prompt, routing, sessionKey, stagedDirs, slashBytes, maxBytes, latest, refreshDelta)
     prompt = delivered.prompt
     delta.nextSnapshotHashes = delivered.nextSnapshotHashes
@@ -334,7 +339,7 @@ function buildBranchPrompt(input: BranchPromptInput): { prompt: string; digest: 
     return { prompt: buildCompactionPrompt(messages, cfg.compactionMaxChars, promptBudgetBytes(cfg)), digest: 'none' }
   }
 
-  return { prompt: buildChatPromptText({ binding, lastAssistantIdx, messages, isAux: ctx.isAux }), digest: binding === undefined ? (lastAssistantIdx >= 0 ? 'first' : 'none') : 'foreign' }
+  return { prompt: buildChatPromptText({ binding, lastAssistantIdx, messages, isAux: ctx.isAux, sourceRules: sourceKindRulesOf(cfg) }), digest: binding === undefined ? (lastAssistantIdx >= 0 ? 'first' : 'none') : 'foreign' }
 }
 
 interface ChatPromptInput {
@@ -342,6 +347,7 @@ interface ChatPromptInput {
   lastAssistantIdx: number
   messages: readonly Message[]
   isAux: boolean
+  sourceRules?: SourceKindRules
 }
 
 /**
@@ -356,7 +362,7 @@ interface ChatPromptInput {
  * watermark so an aborted/interrupted prior message is not dragged in.
  */
 function buildChatPromptText(input: ChatPromptInput): string {
-  const { binding, lastAssistantIdx, messages, isAux } = input
+  const { binding, lastAssistantIdx, messages, isAux, sourceRules } = input
   const trailingStart = binding !== undefined
     ? Math.max(Math.min(binding.lastMessageCount, messages.length), lastAssistantIdx + 1)
     : lastAssistantIdx + 1
@@ -364,7 +370,7 @@ function buildChatPromptText(input: ChatPromptInput): string {
   const effectiveTrailingUser = messages.slice(trailingStart).filter((m) => {
     const role = (m as { role?: string }).role
     if (role !== 'user' && role !== 'tool') return false
-    if (isSyntheticHarnessMessage(m)) return false
+    if (isSyntheticHarnessMessage(m, sourceRules)) return false
     return true
   })
 
@@ -374,10 +380,10 @@ function buildChatPromptText(input: ChatPromptInput): string {
   // `trailingStart` (separated by mid-turn tool steps or an interim watermark,
   // and NOT stopped/interrupted), keep all of them together so steering never
   // drops earlier questions in the turn while leaving aux/linear prompts intact.
-  const turnTexts = !isAux && binding?.interrupted !== true && hasTurnHumanBefore(messages, trailingStart)
-    ? currentTurnHumanMessages(messages, 0).map(textOf).filter((t) => t.trim() !== '')
+  const turnTexts = !isAux && binding?.interrupted !== true && hasTurnHumanBefore(messages, trailingStart, sourceRules)
+    ? currentTurnHumanMessages(messages, 0, sourceRules).map(textOf).filter((t) => t.trim() !== '')
     : []
-  const latestTask = latestUserTaskText(messages) || latestUserMessageAny(messages)
+  const latestTask = latestUserTaskText(messages, sourceRules) || latestUserMessageAny(messages)
   const taskText = turnTexts.length >= 2
     ? formatMultiMessageTurnTask(turnTexts)
     : latestTask
@@ -425,9 +431,13 @@ function buildChatPromptText(input: ChatPromptInput): string {
   return prompt
 }
 
-function hasTurnHumanBefore(messages: readonly Message[], trailingStart: number): boolean {
+function hasTurnHumanBefore(
+  messages: readonly Message[],
+  trailingStart: number,
+  rules?: SourceKindRules,
+): boolean {
   if (trailingStart <= 0) return false
-  const turnMsgs = currentTurnHumanMessages(messages, 0)
+  const turnMsgs = currentTurnHumanMessages(messages, 0, rules)
   if (turnMsgs.length < 2) return false
   const firstIdx = messages.indexOf(turnMsgs[0]!)
   return firstIdx >= 0 && firstIdx < trailingStart
@@ -480,10 +490,12 @@ async function applyContextDigest(input: DigestInput): Promise<{
         })
       : { attachmentsByMessage: new Map(), stagedDir: null, stagedIds: [] }
     if (hist.stagedDir !== null && !stagedDirs.includes(hist.stagedDir)) stagedDirs.push(hist.stagedDir)
+    const sourceRules = sourceKindRulesOf(cfg)
     const digest = buildDigest(messages.slice(0, lastAssistantIdx + 1), 0, cfg.contextTransferMaxChars, {
       maxBytes: cfg.contextTransferFileMaxBytes,
       maxLineBytes: 40_000,
       includeTaskLine: false,
+      ...(sourceRules ? { sourceRules } : {}),
       ...(hist.attachmentsByMessage.size > 0 ? { attachmentsByMessage: hist.attachmentsByMessage } : {}),
     })
     const liveWrapped = wrapLiveRequest(prompt)
@@ -524,10 +536,12 @@ async function applyContextDigest(input: DigestInput): Promise<{
       : { attachmentsByMessage: new Map(), stagedDir: null, stagedIds: [] }
     if (hist.stagedDir !== null && !stagedDirs.includes(hist.stagedDir)) stagedDirs.push(hist.stagedDir)
     stagedIds = hist.stagedIds
+    const sourceRules = sourceKindRulesOf(cfg)
     const foreignDigest = buildDigest(span, 0, cfg.contextTransferMaxChars, {
       maxBytes: cfg.contextTransferFileMaxBytes,
       maxLineBytes: 40_000,
       includeTaskLine: false,
+      ...(sourceRules ? { sourceRules } : {}),
       ...(hist.attachmentsByMessage.size > 0 ? { attachmentsByMessage: hist.attachmentsByMessage } : {}),
     })
     if (foreignDigest !== '') {

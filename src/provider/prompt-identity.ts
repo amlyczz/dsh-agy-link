@@ -13,6 +13,7 @@
 // typed turn must never preempt the run that produced it.
 import { extractLeadingAgySlash, formatWithLeadingAgySlash } from './leading-slash.ts'
 import { isAgyLinkNoticeSource } from '../common/agy-link-source.ts'
+import { isDeclaredUserSource, type SourceKindRules } from '../common/source-kinds.ts'
 import type { SessionBinding } from '../common/session-binding.ts'
 import type { Message } from '@deepseek-ai/dsh-llm'
 import {
@@ -72,11 +73,12 @@ export function hasMediaRefs(m: Message): boolean {
   return refs.length > 0
 }
 
-function isHumanTypedTurnMessage(m: Message): boolean {
+function isHumanTypedTurnMessage(m: Message, rules?: SourceKindRules): boolean {
   if (m.role !== 'user') return false
-  if (isToolResultMessage(m) || isSyntheticHarnessMessage(m) || isMemorySnapshotMessage(m)) return false
-  const kind = (m as unknown as { source?: { kind?: unknown } }).source?.kind
-  if (typeof kind === 'string' && kind !== '' && kind !== 'user') return false
+  if (isToolResultMessage(m) || isSyntheticHarnessMessage(m, rules) || isMemorySnapshotMessage(m)) return false
+  const src = (m as unknown as { source?: { kind?: unknown; form?: unknown } }).source
+  const kind = src?.kind
+  if (typeof kind === 'string' && kind !== '' && kind !== 'user' && !isDeclaredUserSource(src, rules)) return false
   return textOf(m).trim() !== '' || hasMediaRefs(m)
 }
 
@@ -86,7 +88,11 @@ function isHumanTypedTurnMessage(m: Message): boolean {
  * steps do not close the turn, so an in-turn steer sees both the opening
  * request and every follow-up sent while tools were running.
  */
-export function currentTurnHumanMessages(messages: readonly Message[], minIndex = 0): Message[] {
+export function currentTurnHumanMessages(
+  messages: readonly Message[],
+  minIndex = 0,
+  rules?: SourceKindRules,
+): Message[] {
   let lastCompletedAssistantIdx = -1
   for (let i = messages.length - 1; i >= 0; i--) {
     const m = messages[i]
@@ -99,14 +105,18 @@ export function currentTurnHumanMessages(messages: readonly Message[], minIndex 
   const out: Message[] = []
   for (let i = start; i < messages.length; i++) {
     const m = messages[i]
-    if (m !== undefined && isHumanTypedTurnMessage(m)) out.push(m)
+    if (m !== undefined && isHumanTypedTurnMessage(m, rules)) out.push(m)
   }
   return out
 }
 
 /** Non-empty human texts in the current active turn, in chronological order. */
-export function currentTurnHumanTexts(messages: readonly Message[], minIndex = 0): string[] {
-  return currentTurnHumanMessages(messages, minIndex)
+export function currentTurnHumanTexts(
+  messages: readonly Message[],
+  minIndex = 0,
+  rules?: SourceKindRules,
+): string[] {
+  return currentTurnHumanMessages(messages, minIndex, rules)
     .map((m) => textOf(m))
     .filter((t) => t.trim() !== '')
 }
@@ -119,12 +129,13 @@ export function currentTurnHumanTexts(messages: readonly Message[], minIndex = 0
 export function hasSameTurnUnresolvedFollowUp(
   messages: readonly Message[],
   binding?: Pick<SessionBinding, 'interrupted' | 'lastMessageCount'>,
+  rules?: SourceKindRules,
 ): boolean {
   if (binding?.interrupted === true) return false
-  return currentTurnHumanMessages(messages, 0).length >= 2
+  return currentTurnHumanMessages(messages, 0, rules).length >= 2
 }
 
-function findTrailingHumanCandidate(messages: readonly Message[]): Message | undefined {
+function findTrailingHumanCandidate(messages: readonly Message[], rules?: SourceKindRules): Message | undefined {
   let lastAssistantIdx = -1
   for (let i = messages.length - 1; i >= 0; i--) {
     const m = messages[i]
@@ -136,7 +147,7 @@ function findTrailingHumanCandidate(messages: readonly Message[]): Message | und
   for (let i = messages.length - 1; i > lastAssistantIdx; i--) {
     const m = messages[i]
     if (m === undefined || m.role !== 'user') continue
-    if (isToolResultMessage(m) || isSyntheticHarnessMessage(m) || isMemorySnapshotMessage(m)) continue
+    if (isToolResultMessage(m) || isSyntheticHarnessMessage(m, rules) || isMemorySnapshotMessage(m)) continue
     if (textOf(m).trim() !== '') return m
     // An image-only / attachment-only turn is still a human task.
     if (hasMediaRefs(m)) return m
@@ -153,8 +164,8 @@ function findTrailingHumanCandidate(messages: readonly Message[]): Message | und
  * run that is producing that continuation is a self-inflicted cancel loop
  * (issue #205).
  */
-export function hasNewHumanTask(messages: readonly Message[]): boolean {
-  return findTrailingHumanCandidate(messages) !== undefined
+export function hasNewHumanTask(messages: readonly Message[], rules?: SourceKindRules): boolean {
+  return findTrailingHumanCandidate(messages, rules) !== undefined
 }
 
 /**

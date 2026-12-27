@@ -1,5 +1,6 @@
 // Cohesive factory helpers extracted from createHostServices (services.ts)
 // so composition stays readable and every function remains <= 120 lines.
+import { sourceKindRulesOf } from '../common/source-kinds.ts'
 import type { Context } from '@deepseek-ai/cordis'
 import { join } from 'node:path'
 import { dshHome, stateDir } from '../common/config.ts'
@@ -310,8 +311,8 @@ export function createAgyAdapterForHost(opts: {
     backgroundObserver: opts.backgroundWakeup,
     appendAcpNotice: opts.appendAcpNotice,
     noteAcpReport: (sessionKey, text, seq) => opts.backgroundWakeup.noteAcpReport(sessionKey, text, seq),
-    hasPendingHumanSteer: (sessionId) => hasPendingHumanNextStep(ctx, sessionId),
-    subscribeHumanSteer: (sessionId, onSteer) => subscribeHumanNextStep(ctx, sessionId, onSteer),
+    hasPendingHumanSteer: (sessionId) => hasPendingHumanNextStep(ctx, sessionId, sourceKindRulesOf(getConfig())),
+    subscribeHumanSteer: (sessionId, onSteer) => subscribeHumanNextStep(ctx, sessionId, onSteer, () => sourceKindRulesOf(getConfig())),
     reinstallCredentialSlot: (account) => reinstallAccountCredentialSlot({
       pool, acpPool, getConfig, version: opts.version, log, account,
     }),

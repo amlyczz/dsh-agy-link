@@ -16,6 +16,7 @@ import type { CallContext } from '../provider/call-context.ts'
 import type { FailoverBudget } from '../provider/failover-budget.ts'
 import type { StatusNoticeBlock } from '../provider/notices.ts'
 import type { PromptPlan } from '../provider/prompt.ts'
+import { sourceKindRulesOf } from '../common/source-kinds.ts'
 import { promptBudgetBytes } from '../provider/prompt-budget.ts'
 import { bindingWatermarks } from '../provider/prompt-binding.ts'
 import {
@@ -226,7 +227,8 @@ export async function* acquireSessionOwnership(opts: {
   const liveRun = opts.activeRuns.get(opts.sessionKey)
   const runLive = liveRun !== undefined && !liveRun.isSettled && !liveRun.isAbortRequested
   const identity = promptIdentity(prompt)
-  const lifecycleHop = !hasNewHumanTask(opts.messages)
+  const sourceRules = sourceKindRulesOf(opts.cfg)
+  const lifecycleHop = !hasNewHumanTask(opts.messages, sourceRules)
   const samePrompt = prevPrompt !== undefined && (prevPrompt.prompt === identity || lifecycleHop)
   const redriveLiveRun = async function* (run: RunRecording, from: number): AsyncGenerator<StreamChunk, void, void> {
     opts.activeSessionPrompts.set(opts.sessionKey, { prompt: identity, startedAt: now, inFlight: true })
@@ -266,7 +268,7 @@ export async function* acquireSessionOwnership(opts: {
   }
   if (runLive && !samePrompt && await steerLiveRun({
     liveRun, account: opts.account, activeModel: opts.activeModel, plan: opts.plan,
-    messages: opts.messages, binding, isAux: opts.isAux, log: opts.deps.log,
+    messages: opts.messages, binding, isAux: opts.isAux, log: opts.deps.log, sourceRules,
   })) {
     yield* redriveLiveRun(liveRun, (liveRun.lastCutIndex ?? -1) + 1)
     return { handled: true }

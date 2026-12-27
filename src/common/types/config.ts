@@ -200,6 +200,18 @@ export interface PluginConfig extends MediaConfigFields {
    * it also appears here.
    */
   selectedModels: readonly string[]
+  /**
+   * Custom `message.source.kind` patterns (exact or trailing `*` wildcard)
+   * treated as real human inputs (e.g. external chat-channel bridges using
+   * `plugin:<channel>`). Overrides synthetic filtering and enables multi-message
+   * turn merging and mid-turn steer detection for matching sources.
+   */
+  userSourceKinds: readonly string[]
+  /**
+   * Additional `message.source.kind` patterns (exact or trailing `*` wildcard)
+   * treated as synthetic harness context noise.
+   */
+  syntheticSourceKinds: readonly string[]
   askTool: boolean
   /**
    * Default effort for `agy_ask` calls that name no level (argument or model
