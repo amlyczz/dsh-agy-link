@@ -138,9 +138,8 @@ export function snapshotSource(message: Message): string | undefined {
   if (source.kind === 'runtime-context' || source.kind === 'memory' || source.form === 'snapshot') return JSON.stringify([source.kind, source.plugin])
 }
 
-/** External channel plugins declare real human input under `plugin:<channel>` with
- * an explicit `form: 'user'` / `'message'`; blanket `plugin:*` filtering must
- * not drop them (#454). */
+/** External channel plugins declare real human input under `plugin:<channel>`
+ * with `form: 'user'` / `'message'`; blanket `plugin:*` filtering must not drop them (#454). */
 export function isExternalChannelUserMessage(m: Message): boolean {
   const src = (m as unknown as ForeignSource).source
   if (m.role !== 'user') return false
@@ -149,7 +148,6 @@ export function isExternalChannelUserMessage(m: Message): boolean {
   const form = (src as { form?: string }).form
   return form === 'user' || form === 'message'
 }
-
 export function isSyntheticHarnessMessage(m: Message): boolean {
   if (isToolResultMessage(m)) return false
   if (snapshotSource(m)) return true
