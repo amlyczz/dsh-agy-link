@@ -72,6 +72,15 @@ export function isDeclaredSyntheticSource(source: SourceLike, rules?: SourceKind
   return typeof source.kind === 'string' && matchesSourceKindRule(source.kind, rules?.syntheticSourceKinds)
 }
 
+/** Compat helper for #454: `plugin:<channel>` with `form: 'user' | 'message'` or matching `userSourceKinds`. */
+export function isExternalChannelUserMessage(
+  m: { readonly role?: unknown; readonly source?: SourceLike },
+  rules?: SourceKindRules,
+): boolean {
+  const src = m.source
+  return m.role === 'user' && typeof src?.kind === 'string' && src.kind.startsWith('plugin:') && isDeclaredUserSource(src, rules)
+}
+
 /** True for host UI `user` messages or explicitly declared external human channel messages. */
 export function isHumanSource(source: SourceLike, rules?: SourceKindRules): boolean {
   if (!source || isAgyLinkNoticeSource(source)) return false

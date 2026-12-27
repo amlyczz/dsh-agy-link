@@ -4,8 +4,10 @@ import type { Message } from '@deepseek-ai/dsh-llm'
 import {
   isDeclaredSyntheticSource,
   isDeclaredUserSource,
+  isExternalChannelUserMessage,
   type SourceKindRules,
 } from '../common/source-kinds.ts'
+export { isExternalChannelUserMessage }
 import { AGY_LINK_NOTICE_KIND } from '../common/agy-link-source.ts'
 import { PROVIDER_ID } from '../common/types.ts'
 import { isMirrorToolNotFoundText, MIRROR_TOOL_RELOAD_NOTICE } from '../common/mirror-error.ts'

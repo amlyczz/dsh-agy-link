@@ -1,5 +1,15 @@
 # Changelog
 
+## 0.6.202 (2026-12-27)
+
+### English
+
+- **Fix(provider,host): treat `plugin:<channel>` messages with `form: 'user'` or `'message'` as real human input (issue #454).** External chat-channel plugins no longer get their inbound messages dropped as synthetic `plugin:*` telemetry; notices/snapshots remain synthetic. Human-turn and mid-turn steer recognition share the same rule.
+
+### 中文
+
+- **修复(provider,host)：将 `plugin:<channel>` 且 `form: 'user'` / `'message'` 的消息视为真实用户输入（issue #454）。** 外部聊天通道插件的入站消息不再被 `plugin:*` 合成过滤器丢弃；notice/snapshot 仍按合成上下文处理，human turn 与 mid-turn steer 识别使用同一规则。
+
 ## 0.6.201 (2026-12-27)
 
 ### English
