@@ -792,3 +792,17 @@ test('issue #207: immediate retry after Stop on a dying activeRun waits cleanly 
   assert.equal(finish2.reason.kind, 'stop')
   assert.ok(dyingRec?.isSettled, 'adapter waited for dying run to settle before spawning retry')
 })
+
+test('issue #454: plugin:<channel> user/message forms are real human turns; notice/snapshot stay synthetic', () => {
+  const realChannel = { role: 'user', content: [{ type: 'text', text: '来自 QQ 的真实消息' }], source: { kind: 'plugin:dsh-onebot', form: 'user' } } as unknown as Message
+  const realChannelMessage = { role: 'user', content: [{ type: 'text', text: '真实消息' }], source: { kind: 'plugin:chat-channel', form: 'message' } } as unknown as Message
+  const channelNotice = { role: 'user', content: [{ type: 'text', text: 'context notice' }], source: { kind: 'plugin:dsh-onebot', form: 'notice' } } as unknown as Message
+  const channelSnapshot = { role: 'user', content: [{ type: 'text', text: 'snapshot' }], source: { kind: 'plugin:dsh-onebot', form: 'snapshot' } } as unknown as Message
+
+  assert.equal(isSyntheticHarnessMessage(realChannel), false)
+  assert.equal(isSyntheticHarnessMessage(realChannelMessage), false)
+  assert.equal(hasNewHumanTask([msg('user', 'q'), realChannel]), true)
+  assert.equal(hasNewHumanTask([msg('user', 'q'), realChannelMessage]), true)
+  assert.equal(isSyntheticHarnessMessage(channelNotice), true)
+  assert.equal(isSyntheticHarnessMessage(channelSnapshot), true)
+})
