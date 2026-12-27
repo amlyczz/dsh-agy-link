@@ -8,7 +8,7 @@
 import { raceAbort } from '../../common/types.ts'
 import type { AcpAsyncHoldTiming } from '../../common/background-types.ts'
 import { AcpAsyncHoldTracker } from './bg-hold-tracker.ts'
-import type { AcpStreamState } from './protocol.ts'
+import { appendAcpText, type AcpStreamState } from './protocol.ts'
 
 export { AcpAsyncHoldTracker, type AcpAsyncHoldTrackerOptions } from './bg-hold-tracker.ts'
 
@@ -41,7 +41,7 @@ function bumpStreamWave(streamState: AcpStreamState): void {
   streamState.textSeq++
   streamState.thoughtSeq++
   if (streamState.accumulatedText !== '' && !streamState.accumulatedText.endsWith('\n')) {
-    streamState.accumulatedText += '\n\n'
+    appendAcpText(streamState, '\n\n')
   }
 }
 
