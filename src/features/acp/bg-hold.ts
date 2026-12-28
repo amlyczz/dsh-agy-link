@@ -37,6 +37,61 @@ function formatHoldNotice(pending: readonly string[]): string {
   )
 }
 
+export type HoldInterruptReason = 'proc_exit' | 'idle_cap' | 'turn_cap' | 'max_continuations'
+
+function formatHoldInterruptedNotice(
+  reason: HoldInterruptReason,
+  pending: readonly string[],
+  maxContinuations: number,
+): string {
+  const hasPending = pending.length > 0
+  const label = hasPending ? pending.join(', ') : ''
+  if (reason === 'proc_exit') {
+    const zh = hasPending
+      ? `⚠️ 后台等待被中断：agy 进程在后台任务（${label}）完成前退出（例如宿主重启/重载或进程终止）；任务结果未确认，请重新核查状态。\n`
+      : '⚠️ 后台等待被中断：agy 进程在收到后台任务完成回复前退出（例如宿主重启/重载或进程终止）；任务结果未确认，请重新核查状态。\n'
+    const en = hasPending
+      ? `⚠️ Async hold interrupted: agy exited before pending background work (${label}) finished (e.g. host restart/reload or process termination). Outcome is unconfirmed — please re-check status.\n`
+      : '⚠️ Async hold interrupted: agy exited before delivering the final reply for a background completion (e.g. host restart/reload or process termination). Outcome is unconfirmed — please re-check status.\n'
+    return zh + en
+  }
+  if (reason === 'max_continuations') {
+    const zhTarget = hasPending ? `后台任务（${label}）尚未完成` : '后台任务完成通知尚未收尾'
+    const enTarget = hasPending ? `background work (${label}) was still pending` : 'a background completion remained unanswered'
+    return (
+      `⚠️ 后台等待已达最大续轮次数（${maxContinuations}），本轮在${zhTarget}时结束；任务结果未确认。\n` +
+      `⚠️ Async hold reached its maximum continuation limit (${maxContinuations}) while ${enTarget}. Outcome is unconfirmed.\n`
+    )
+  }
+  const zhCap = reason === 'turn_cap' ? '回合时长上限' : '空闲超时'
+  const enCap = reason === 'turn_cap' ? 'turn duration cap' : 'idle timeout'
+  const zhTarget = hasPending ? `后台任务（${label}）尚未完成` : '后台任务完成通知尚未收尾'
+  const enTarget = hasPending ? `background work (${label}) was still pending` : 'a background completion remained unanswered'
+  return (
+    `⚠️ 后台等待已达${zhCap}，本轮在${zhTarget}时结束；任务结果未确认。\n` +
+    `⚠️ Async hold reached its ${enCap} while ${enTarget}. Outcome is unconfirmed.\n`
+  )
+}
+
+function settleInterruptedHold(
+  opts: HoldLoopOptions,
+  reason: HoldInterruptReason,
+  currentResult: Record<string, unknown>,
+  maxContinuations: number,
+  now: () => number,
+): Record<string, unknown> {
+  opts.flushBannerGate()
+  opts.subTrackerFlush?.()
+  opts.flushTranscriptUsage()
+  opts.tracker.refreshFromDisk()
+  const hasPending = opts.tracker.hasPendingWork(now())
+  if (!hasPending && !opts.tracker.hasUnansweredCompletion()) return currentResult
+  const pending = hasPending ? opts.tracker.describePending() : []
+  opts.log?.(`acp: async hold interrupted (${reason}) with unresolved work (${pending.join(', ') || 'unanswered completion'})`)
+  opts.emitSyntheticText('acp-hold-interrupted', formatHoldInterruptedNotice(reason, pending, maxContinuations))
+  return { ...currentResult, _agyHoldInterrupted: reason }
+}
+
 function bumpStreamWave(streamState: AcpStreamState): void {
   streamState.textSeq++
   streamState.thoughtSeq++
@@ -163,6 +218,7 @@ export async function holdAcpAsyncTurnIfNeeded(opts: HoldLoopOptions): Promise<R
     })
 
   let autonomousActive = false
+  let breakReason: HoldInterruptReason | null = null
   let waveStartSeq = opts.tracker.beginAutonomousWave()
   const openAutonomousTools = new Set<string>()
   let sawAutonomousTextSinceTool = false
@@ -239,6 +295,12 @@ export async function holdAcpAsyncTurnIfNeeded(opts: HoldLoopOptions): Promise<R
     steerTriggered = true
     wakeLoop()
   })
+  const resetAutonomousWave = (): void => {
+    autonomousActive = false; openAutonomousTools.clear()
+    sawAutonomousTextSinceTool = false; sawAutonomousToolInWave = false
+    sawUsageAfterText = false; sawAutonomousTextChunk = false
+    waveStartSeq = opts.tracker.beginAutonomousWave()
+  }
   const flushForEarlyYield = (): void => {
     opts.flushBannerGate()
     opts.subTrackerFlush?.()
@@ -263,7 +325,7 @@ export async function holdAcpAsyncTurnIfNeeded(opts: HoldLoopOptions): Promise<R
         opts.log?.('acp: yielding async hold early for pending human steer (next-step)')
         return currentResult
       }
-      if (procExited || !opts.proc.isAlive()) break
+      if (procExited || !opts.proc.isAlive()) { breakReason = 'proc_exit'; break }
       const qfErr = opts.hasQuotaFailover()
       if (qfErr !== null) throw new Error(qfErr)
 
@@ -272,8 +334,10 @@ export async function holdAcpAsyncTurnIfNeeded(opts: HoldLoopOptions): Promise<R
       if (opts.tracker.refreshFromDisk()) lastActivityAt = now()
 
       const ts = now()
-      if ((opts.maxTurnMs > 0 && ts - opts.startedAt >= opts.maxTurnMs) || (effectiveIdleMs > 0 && ts - lastActivityAt >= effectiveIdleMs)) {
-        opts.log?.('acp: async hold reached idle/turn cap; settling turn')
+      const hitTurnCap = opts.maxTurnMs > 0 && ts - opts.startedAt >= opts.maxTurnMs
+      if (hitTurnCap || (effectiveIdleMs > 0 && ts - lastActivityAt >= effectiveIdleMs)) {
+        breakReason = hitTurnCap ? 'turn_cap' : 'idle_cap'
+        opts.log?.(`acp: async hold reached ${breakReason}; settling turn`)
         break
       }
 
@@ -289,18 +353,9 @@ export async function holdAcpAsyncTurnIfNeeded(opts: HoldLoopOptions): Promise<R
           ((sawUsageAfterText && quietFor >= timing.autonomousDrainMs) || quietFor >= timing.autonomousTextQuietMs)
         const silentWaveDone = isSilentWaveDone({ transcriptDone, acpDone, openToolCount: openAutonomousTools.size, sawTextSinceTool: sawAutonomousTextSinceTool, sawToolInWave: sawAutonomousToolInWave, quietFor, quietMs: timing.autonomousTextQuietMs })
         if (transcriptDone || acpDone || silentWaveDone) {
-          opts.flushBannerGate()
-          opts.subTrackerFlush?.()
-          opts.flushTranscriptUsage()
-          opts.tracker.refreshFromDisk()
+          flushForEarlyYield()
           if (silentWaveDone && !opts.tracker.sawNewFinalPlannerSince(waveStartSeq)) {
-            autonomousActive = false
-            openAutonomousTools.clear()
-            sawAutonomousTextSinceTool = false
-            sawAutonomousToolInWave = false
-            sawUsageAfterText = false
-            sawAutonomousTextChunk = false
-            waveStartSeq = opts.tracker.beginAutonomousWave()
+            resetAutonomousWave()
             if (opts.tracker.hasPendingWork(now())) {
               completedWaitSince = null
             } else if (opts.tracker.hasUnansweredCompletion()) {
@@ -315,16 +370,11 @@ export async function holdAcpAsyncTurnIfNeeded(opts: HoldLoopOptions): Promise<R
             }
             opts.tracker.finishAutonomousWave(true)
             opts.tracker.refreshFromDisk()
-            if (opts.tracker.shouldHold(now()) && continuations < timing.maxContinuations) {
+            if (opts.tracker.shouldHold(now())) {
+              if (continuations >= timing.maxContinuations) { breakReason = 'max_continuations'; break }
               continuations += 1
-              autonomousActive = false
-              openAutonomousTools.clear()
-              sawAutonomousTextSinceTool = false
-              sawAutonomousToolInWave = false
-              sawUsageAfterText = false
-              sawAutonomousTextChunk = false
               completedWaitSince = null
-              waveStartSeq = opts.tracker.beginAutonomousWave()
+              resetAutonomousWave()
               bumpStreamWave(opts.streamState)
             } else {
               return currentResult
@@ -341,7 +391,7 @@ export async function holdAcpAsyncTurnIfNeeded(opts: HoldLoopOptions): Promise<R
           autonomousActive = true
           lastAutonomousUpdateAt = ts
         } else if (ts - completedWaitSince >= timing.nativeWakeGraceMs) {
-          if (continuations >= timing.maxContinuations) break
+          if (continuations >= timing.maxContinuations) { breakReason = 'max_continuations'; break }
           if (steerTriggered || opts.hasPendingHumanSteer?.()) {
             flushForEarlyYield()
             opts.log?.('acp: yielding async hold early for pending human steer (next-step)')
@@ -395,7 +445,9 @@ export async function holdAcpAsyncTurnIfNeeded(opts: HoldLoopOptions): Promise<R
 
       await waitStep(timing.pollMs)
     }
-    return currentResult
+    return breakReason !== null
+      ? settleInterruptedHold(opts, breakReason, currentResult, timing.maxContinuations, now)
+      : currentResult
   } finally {
     if (wakeTimer !== null) {
       clearTimeout(wakeTimer)

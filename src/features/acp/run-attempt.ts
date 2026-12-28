@@ -289,7 +289,7 @@ async function runAcpPrompt(opts: {
         flushTranscriptUsage()
       }
     }
-    const canRetryTurn = () => !input.isAux && !input.signal?.aborted && !quotaCancelled && !isCancelled() && result._agyScheduleRelease !== true
+    const canRetryTurn = () => !input.isAux && !input.signal?.aborted && !quotaCancelled && !isCancelled() && result._agyScheduleRelease !== true && result._agyHoldInterrupted === undefined
     const readFlags = (): AcpPromptFlags => ({ sawText, sawThinking, sawTools, sawRealOutput, trailingSawText, trailingSawThinking })
     const { resEv, selfHealed, danglingBanner } = await recoverAcpPromptResult({
       deps, input, sid,
