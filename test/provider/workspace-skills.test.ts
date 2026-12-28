@@ -26,11 +26,29 @@ test('discoverAgyNativeSkillNames parses frontmatter, falls back to folder name,
 
     writeSkill(repo, '.agents', 'dir-alpha', '---\nname: fefw-modding\ndescription: Modding\n---\n')
     writeSkill(repo, '.agent', 'dir-beta', '---\nname: "quoted-skill"\n---\n')
+    writeSkill(repo, '_agent', 'dir-gamma', "---\nname: 'single-quoted'\n---\n")
+    writeSkill(repo, '_agent', 'no-name-fm', '---\ndescription: missing name\n---\n')
     writeSkill(sub, '_agents', 'fallback-name', '# No frontmatter\n')
 
-    const found = discoverAgyNativeSkillNames([sub])
-    assert.deepEqual([...found].sort(), ['fallback-name', 'fefw-modding', 'quoted-skill'])
+    // Non-directory entry, directory without SKILL.md, unreadable SKILL.md (dir),
+    // and a skills path that is a file rather than a directory.
+    writeFileSync(join(repo, '.agents', 'skills', 'README.md'), 'ignore me', 'utf8')
+    mkdirSync(join(repo, '.agents', 'skills', 'no-skill-md'), { recursive: true })
+    mkdirSync(join(repo, '.agents', 'skills', 'dir-as-skill-md', 'SKILL.md'), { recursive: true })
+    mkdirSync(join(sub, '.agent'), { recursive: true })
+    writeFileSync(join(sub, '.agent', 'skills'), 'not a directory', 'utf8')
+
+    // Also pass blank entries and overlapping dirs to exercise trimming & visitedDirs dedupe.
+    const found = discoverAgyNativeSkillNames(['', '   ', sub, repo, sub])
+    assert.deepEqual(
+      [...found].sort(),
+      ['dir-as-skill-md', 'fallback-name', 'fefw-modding', 'no-name-fm', 'quoted-skill', 'single-quoted'],
+    )
     assert.equal(found.has('outer-skill'), false)
+
+    // Directory without any enclosing .git only scans itself (no ancestor walk).
+    const outerFound = discoverAgyNativeSkillNames([outer])
+    assert.deepEqual([...outerFound], ['outer-skill'])
   } finally {
     rmSync(outer, { recursive: true, force: true })
   }
@@ -62,11 +80,20 @@ test('dedupeSkillCatalog removes native workspace skills (including multiline de
 
 test('dedupeSkillCatalog returns empty string when all skills are native and preserves unstructured catalogs', () => {
   const allNative = '<system-reminder>\n<available_skills>\n- `a`: one\n- `b`: two\n</available_skills>\n</system-reminder>'
+  assert.equal(dedupeSkillCatalog('', new Set(['a'])), '')
+  assert.equal(dedupeSkillCatalog(allNative, undefined), allNative)
+  assert.equal(dedupeSkillCatalog(allNative, new Set()), allNative)
   assert.equal(dedupeSkillCatalog(allNative, new Set(['a', 'b'])), '')
   assert.equal(dedupeSkillCatalog(allNative, new Set(['c'])), allNative)
 
   const unstructured = '<system-reminder>\n- a: one\n</system-reminder>'
   assert.equal(dedupeSkillCatalog(unstructured, new Set(['a'])), unstructured)
+
+  const emptyBlock = '<system-reminder>\n<available_skills>\n\n</available_skills>\n</system-reminder>'
+  assert.equal(dedupeSkillCatalog(emptyBlock, new Set(['a'])), emptyBlock)
+
+  const unknownBullet = '<system-reminder>\n<available_skills>\n- `a`: one\n- malformed entry without colon\n</available_skills>\n</system-reminder>'
+  assert.equal(dedupeSkillCatalog(unknownBullet, new Set(['a'])), unknownBullet)
 })
 
 test('systemDelta drops native workspace skills from skillCatalog and skips empty catalog', () => {
