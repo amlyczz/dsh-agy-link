@@ -29,6 +29,7 @@ import {
   WORKSPACE_DIRS_SNAPSHOT_KEY,
   workspaceDirsContextText,
 } from './workspace-dirs.ts'
+import { discoverAgyNativeSkillNames } from './workspace-skills.ts'
 import { extractLeadingAgySlash, formatWithLeadingAgySlash } from './leading-slash.ts'
 import type { PurposePolicy } from './purpose-policy.ts'
 import { currentTurnHumanMessages } from './prompt-identity.ts'
@@ -250,9 +251,10 @@ export async function buildPromptPlan(input: PromptPlanInput, freshConversation 
   // An explicit empty system prevents fallback to system messages in catalog-only mode.
   const skillCatalog = !isAux && bridge?.skill ? messages.findLast(isSkillCatalog) : undefined
   const extraWorkspaceDirs = resolveExtraWorkspaceDirs(ctx, cfg, messages)
+  const nativeSkillNames = skillCatalog && !neutralAuxWorkspace ? discoverAgyNativeSkillNames([workspaceRoot, ...extraWorkspaceDirs]) : undefined
   const workspaceSnapshot = workspaceDirsDeltaText(isAux, forward, extraWorkspaceDirs, bindingForDelta)
   const makeDelta = (previous?: SessionBinding) => systemDelta(
-    forward ? options.system : '', messages, cfg.cloakSystemPrompt, forward && !isAux, previous, skillCatalog, workspaceSnapshot,
+    forward ? options.system : '', messages, cfg.cloakSystemPrompt, forward && !isAux, previous, skillCatalog, workspaceSnapshot, nativeSkillNames,
   )
   const delta = forward || skillCatalog || workspaceSnapshot !== undefined ? makeDelta(bindingForDelta) : undefined
   const maxBytes = promptBudgetBytes(cfg)

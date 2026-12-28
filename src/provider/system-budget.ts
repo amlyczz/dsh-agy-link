@@ -4,6 +4,7 @@ import type { SessionBinding } from '../host/sessions.ts'
 import { cloakPromptText } from './prompt-cloak.ts'
 import { snapshotSource, textOf, trimToUtf8Bytes, utf8Bytes } from './prompt-text.ts'
 import { WORKSPACE_DIRS_SNAPSHOT_KEY } from './workspace-dirs.ts'
+import { dedupeSkillCatalog } from './workspace-skills.ts'
 
 export interface SystemWatermarks {
   nextSystemHash?: string
@@ -62,7 +63,7 @@ export function collectEffectiveSystem(messages: readonly Message[]): string {
 export function systemDelta(
   rawSystem: string | undefined, messages: readonly Message[], cloak: boolean,
   includeSnapshots: boolean, binding?: SessionBinding, skillCatalog?: Message,
-  workspaceDirsSnapshot?: string,
+  workspaceDirsSnapshot?: string, nativeSkillNames?: ReadonlySet<string>,
 ): SystemDelta {
   const fallback = rawSystem === undefined ? collectEffectiveSystem(messages) : ''
   const system = cloakPromptText(rawSystem ?? fallback, cloak)
@@ -87,7 +88,8 @@ export function systemDelta(
     hashes.push([WORKSPACE_DIRS_SNAPSHOT_KEY, digest])
     if (binding?.sentSnapshotHashes?.[WORKSPACE_DIRS_SNAPSHOT_KEY] !== digest) snapshots.push(workspaceDirsSnapshot)
   }
-  const text = skillCatalog ? renderSkillCatalog(textOf(skillCatalog), cloak) : ''
+  const dedupedCatalog = skillCatalog ? dedupeSkillCatalog(textOf(skillCatalog), nativeSkillNames) : ''
+  const text = dedupedCatalog ? renderSkillCatalog(dedupedCatalog, cloak) : ''
   let pending: SystemDelta['skillCatalog']
   if (text) {
     const digest = hash(text)
