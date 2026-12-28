@@ -205,8 +205,8 @@ export class QuotaService {
    * slot owner: isolated accounts fall back to the REST path, which signs with
    * each account's own token and reports authentic quotas.
    */
-  private async readCliUsageFamilies(account: ManagedAccount): Promise<Partial<Record<ModelFamily, FamilyQuotaInfo>> | null> {
-    return (await this.readCliUsageDetail(account))?.families ?? null
+  private async readCliUsageFamilies(account: ManagedAccount, force = false): Promise<Partial<Record<ModelFamily, FamilyQuotaInfo>> | null> {
+    return (await this.readCliUsageDetail(account, force))?.families ?? null
   }
 
   private cliGateBase(account: ManagedAccount) {
@@ -222,7 +222,8 @@ export class QuotaService {
     }
   }
 
-  private readCliUsageDetail(account: ManagedAccount) {
+  private readCliUsageDetail(account: ManagedAccount, force = false) {
+    if (force) this.cliUsageSkipUntil.delete(account.id)
     return probeCliUsageWithGate({ ...this.cliGateBase(account), skipUntil: this.cliUsageSkipUntil })
   }
 
@@ -514,8 +515,8 @@ export class QuotaService {
     const deps: QuotaRefreshDeps = {
       pool: this.pool,
       shouldUseCli: () => this.cliDeps.viaCli?.() !== false,
-      readCliUsageFamilies: async (a) => {
-        const detail = await this.readCliUsageDetail(a)
+      readCliUsageFamilies: async (a, isForce) => {
+        const detail = await this.readCliUsageDetail(a, isForce)
         if (!detail) return null
         cliGroups = detail.groups
         cliAuthoritative = detail.authoritative

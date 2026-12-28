@@ -174,3 +174,24 @@ test('CLI usage negative cache: a timed-out probe is skipped instead of costing 
     rmSync(dir, { recursive: true, force: true, maxRetries: 10, retryDelay: 30 })
   }
 })
+
+test('CLI usage negative cache: force=true clears cliUsageSkipUntil so manual sync can re-probe immediately', async () => {
+  const dir = mkdtempSync(join(tmpdir(), 'agy-cli-skip-force-'))
+  try {
+    const pool = new AccountPoolManager(dir)
+    const acc = pool.getAccounts()[0]!
+    const quota = new QuotaService(pool, () => '', () => '1.5.15', { bin: () => '/nonexistent/agy-test' })
+    const skip = (quota as unknown as { cliUsageSkipUntil: Map<string, number> }).cliUsageSkipUntil
+    skip.set(acc.id, Date.now() + 60_000)
+    await (quota as unknown as {
+      readCliUsageFamilies: (a: unknown, force?: boolean) => Promise<Record<string, unknown> | null>
+    }).readCliUsageFamilies(acc, false)
+    assert.ok(skip.has(acc.id), 'background refresh keeps the negative cache entry')
+    await (quota as unknown as {
+      readCliUsageFamilies: (a: unknown, force?: boolean) => Promise<Record<string, unknown> | null>
+    }).readCliUsageFamilies(acc, true)
+    assert.equal(skip.has(acc.id), false, 'manual force=true clears cliUsageSkipUntil before probing')
+  } finally {
+    rmSync(dir, { recursive: true, force: true, maxRetries: 10, retryDelay: 30 })
+  }
+})

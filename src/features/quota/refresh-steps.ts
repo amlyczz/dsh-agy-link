@@ -69,7 +69,7 @@ export interface QuotaRefreshPoolDeps {
 /** CLI `/usage` and CloudCode PA HTTP transport seams used by quota refresh. */
 export interface QuotaTransportDeps {
   shouldUseCli(): boolean
-  readCliUsageFamilies(account: ManagedAccount): Promise<Partial<Record<ModelFamily, FamilyQuotaInfo>> | null>
+  readCliUsageFamilies(account: ManagedAccount, force?: boolean): Promise<Partial<Record<ModelFamily, FamilyQuotaInfo>> | null>
   getValidAccessToken(account: ManagedAccount): Promise<string | null>
   proxyFor(account: ManagedAccount): string | undefined
   fetchUserInfo(token: string, proxyUrl?: string): Promise<{ email?: string; name?: string } | null>
@@ -317,7 +317,7 @@ export async function tryRefreshViaCli(
   email: string | undefined,
   force: boolean,
 ): Promise<{ handled: boolean; quotas: Partial<Record<ModelFamily, FamilyQuotaInfo>> | null }> {
-  const cliFamilies = await deps.readCliUsageFamilies(account)
+  const cliFamilies = await deps.readCliUsageFamilies(account, force)
   if (cliFamilies === null || Object.keys(cliFamilies).length === 0) {
     return { handled: false, quotas: null }
   }
