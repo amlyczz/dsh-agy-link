@@ -150,7 +150,9 @@ export function apply(ctx: ClientContext): void {
 			agyModalStore.open = false;
 			closeActiveLightbox();
 			setOverlaySuspended(false);
-			document?.documentElement?.classList.remove('agy-modal-open');
+			if (typeof document !== 'undefined') {
+				document.documentElement?.classList.remove('agy-modal-open');
+			}
 		};
 	});
 	try { installAgyToolView(ctx); } catch (err) { console.warn('[dsh-agy-link] agy tool view registration failed:', err); }
