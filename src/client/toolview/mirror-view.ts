@@ -7,6 +7,7 @@ import { CardBody } from './card-bodies.ts';
 import { cls, diffStat, displaySummary, displayTitle, previewLine, tr } from './format.ts';
 import { IconChevronDownOutline14, toolIconFor } from './icons.ts';
 import { hx, react } from './runtime.ts';
+import { delegatedCardNode } from './slot-delegate.ts';
 import { subscribeToolSeats, toolSeatFor } from '../orchestration/seats.ts';
 import { useToggle } from './toggle.ts';
 import type { AgyToolViewProps, CardBadge } from './types.ts';
@@ -59,6 +60,31 @@ function useSeat(run: string, step: number): ReturnType<typeof toolSeatFor> {
 	return toolSeatFor(run, step);
 }
 
+function seatBadgeNode(seat: ReturnType<typeof toolSeatFor>): unknown {
+	if (seat === undefined || seat.seat === 'unknown') return null;
+	const color = seat.seat === 'planner' ? '#8b5cf6' : '#10b981';
+	return hx('span', {
+		className: 'agy-tv-seat',
+		title: (seat.seat === 'planner' ? 'planner' : 'executor') + (seat.model !== undefined ? ' · ' + seat.model : ''),
+		style: {
+			display: 'inline-flex',
+			alignItems: 'center',
+			height: '15px',
+			padding: '0 5px',
+			borderRadius: '7px',
+			fontSize: '9.5px',
+			fontWeight: 700,
+			lineHeight: '15px',
+			letterSpacing: '0.02em',
+			flexShrink: 0,
+			color,
+			border: '1px solid ' + color,
+			opacity: 0.9,
+			whiteSpace: 'nowrap',
+		},
+	}, seat.seat === 'planner' ? 'PLN' : 'EXE');
+}
+
 export function AgyMirrorToolView(props: AgyToolViewProps): unknown {
 	const h = hx;
 	const { block, cwd, home, openFile, inspect, t, callId } = props;
@@ -89,28 +115,7 @@ export function AgyMirrorToolView(props: AgyToolViewProps): unknown {
 	const stat = diffStat(model);
 	const preview = !open && model.kind !== 'diff' ? previewLine(model, cwd, home) : undefined;
 	const hasFileLink = (model.kind === 'diff' || model.kind === 'read') && model.path && openFile !== undefined;
-	const seatBadge = seat === undefined || seat.seat === 'unknown'
-		? null
-		: h('span', {
-			className: 'agy-tv-seat',
-			title: (seat.seat === 'planner' ? 'planner' : 'executor') + (seat.model !== undefined ? ' · ' + seat.model : ''),
-			style: {
-				display: 'inline-flex',
-				alignItems: 'center',
-				height: '15px',
-				padding: '0 5px',
-				borderRadius: '7px',
-				fontSize: '9.5px',
-				fontWeight: 700,
-				lineHeight: '15px',
-				letterSpacing: '0.02em',
-				flexShrink: 0,
-				color: seat.seat === 'planner' ? '#8b5cf6' : '#10b981',
-				border: '1px solid ' + (seat.seat === 'planner' ? '#8b5cf6' : '#10b981'),
-				opacity: 0.9,
-				whiteSpace: 'nowrap',
-			},
-		}, seat.seat === 'planner' ? 'PLN' : 'EXE');
+	const seatBadge = seatBadgeNode(seat);
 
 	const onFileClick = (e: { stopPropagation: () => void }) => {
 		e.stopPropagation();
@@ -169,12 +174,14 @@ export function AgyMirrorToolView(props: AgyToolViewProps): unknown {
 		...(preview !== undefined ? [h('span', { key: 'prev', className: 'agy-tv-preview', title: preview }, preview)] : []),
 	);
 
+	const delegatedNode = delegatedCardNode(props, model, settle, err);
 	return h('div', {
 		className: cls('agy-tv-root', open && 'agy-tv-open'),
 		'data-state': state,
 		'data-kind': model.kind,
 	},
 		header,
+		...(delegatedNode !== null ? [delegatedNode] : []),
 		...(open ? [h('div', { key: 'wrap', className: 'agy-tv-body-wrap' },
 			h(CardBody, { model, openFile, cwd, home, inspect, t, cardKey })
 		)] : [])

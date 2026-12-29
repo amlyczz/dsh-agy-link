@@ -5,6 +5,7 @@ import { isError, parsedArgsRaw } from './args.ts';
 import { AgyMirrorToolView } from './mirror-view.ts';
 import { AgyRunCodeToolView } from './run-code-view.ts';
 import { react } from './runtime.ts';
+import { attachToolViewSlots, type ToolViewSlotsReader } from './slot-delegate.ts';
 import type { AgyToolViewProps, ToolBlock, ToolResultBlock } from './types.ts';
 
 function sameToolBlock(a: ToolBlock | undefined, b: ToolBlock | undefined): boolean {
@@ -14,7 +15,7 @@ function sameToolBlock(a: ToolBlock | undefined, b: ToolBlock | undefined): bool
 	if (isError(a) !== isError(b)) return false;
 	const ra = a as ToolResultBlock;
 	const rb = b as ToolResultBlock;
-	if (ra.error !== rb.error) return false;
+	if (ra.error !== rb.error || ra.meta !== rb.meta) return false;
 	if (ra.content === rb.content) return true;
 	if (!Array.isArray(ra.content) || !Array.isArray(rb.content) || ra.content.length !== rb.content.length) return false;
 	for (let i = 0; i < ra.content.length; i++) {
@@ -63,14 +64,14 @@ function memoizeToolView<P>(Component: (props: P) => unknown): (props: P) => unk
 const RUN_CODE_PRIORITY = -1;
 
 export function installAgyToolView(ctx: {
-	slots: {
+	slots: ToolViewSlotsReader & {
 		inject(name: string, register: () => () => void): void;
 		register(opts: { name: string; key?: string; id: string; order?: number; priority?: number; label?: string | (() => string); locale?: string }, C: (p: unknown) => unknown): () => void;
 	};
 }): void {
 	try {
 		ctx.slots?.inject?.('tool.call.toolview', () => {
-			const disposers: (() => void)[] = [];
+			const disposers: (() => void)[] = [attachToolViewSlots(ctx.slots)];
 			// Each entry is registered on its own: one slot that a future host
 			// release claims at the same priority must not take the other down.
 			const register = (opts: Parameters<typeof ctx.slots.register>[0], C: Parameters<typeof ctx.slots.register>[1]): void => {

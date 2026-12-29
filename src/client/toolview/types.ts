@@ -6,6 +6,7 @@ export type ToolResultBlock = {
 	content: readonly { type?: string; text?: string }[];
 	isError: boolean;
 	error?: { name?: string; code?: string };
+	meta?: unknown;
 	parentCallId?: string;
 	subCalls?: readonly unknown[];
 };

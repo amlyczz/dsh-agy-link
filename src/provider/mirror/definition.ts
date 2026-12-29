@@ -80,6 +80,12 @@ export function defineAgyMirrorTool(deps: { runs: RunRegistry }) {
     output: {
       schema: { type: 'string' },
       render: (_args, value) => [{ type: 'text', text: value }],
+      presentationMeta: (args) => {
+        const runId = typeof args.run === 'string' ? args.run : ''
+        const step = typeof args.step === 'number' ? args.step : -1
+        const meta = deps.runs.get(runId)?.bridgedToolMetaAt(step)
+        return (meta === undefined ? null : meta) as never
+      },
     },
     presentCall: (args) => presentMirrorCall(enrichArgs(args as Record<string, unknown>)),
     presentResult: (args, result) => presentMirrorResult(enrichArgs(args as Record<string, unknown>), result),
@@ -116,6 +122,9 @@ export function defineAgyMirrorTool(deps: { runs: RunRegistry }) {
       const out = t.output
       let outStr = typeof out === 'string' ? out : ''
       const effTool = unwrapMcpTool(t.name, t.args).tool
+      // Bind any host-side presentationMeta captured from a reverse-bridged DSH
+      // tool call so `output.presentationMeta` persists it onto the tool/result.
+      rec.consumeBridgedToolMeta(step, effTool)
       // The card's seat badge is looked up by (run, step); attribution is
       // cosmetic, so it never fails the step.
       noteToolSeatFromRecording(rec, step, effTool)
