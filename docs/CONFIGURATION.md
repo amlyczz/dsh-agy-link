@@ -73,6 +73,8 @@ Resolution order (highest first): `DSH_AGY_*` environment variable → runtime o
 | `promptMaxBytes` | `DSH_AGY_PROMPT_MAX_BYTES` | `150000` | Byte budget kept for one prompt (v0.6.103+; was 180000). agy's own ceiling is ~192000 and its system prompt, tool schemas and skills count against it too, so the default leaves 42 KB for them. Lower this further (min `16000`) if agy still truncates requests inside the default budget |
 | `compactionMaxChars` | `—` | `800000` | Character budget for compaction input |
 | `allowAuxiliary` | `—` | `true` | Allow auxiliary calls (titles, goal derivation) through the adapter |
+| `userSourceKinds` | `DSH_AGY_USER_SOURCE_KINDS` | `[]` | Custom `message.source.kind` patterns (comma-separated, exact or trailing `*` wildcard) treated as real human user inputs (e.g. external IM/chat channel plugins using `plugin:*`). Overrides synthetic filtering and enables turn merging and mid-turn steer detection |
+| `syntheticSourceKinds` | `DSH_AGY_SYNTHETIC_SOURCE_KINDS` | `[]` | Additional `message.source.kind` patterns (comma-separated, exact or trailing `*` wildcard) treated as synthetic harness context noise |
 
 ## Media
 

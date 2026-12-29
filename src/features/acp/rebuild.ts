@@ -1,4 +1,5 @@
 import { plannedWatermarks } from '../../provider/system-budget.ts'
+import { sourceKindRulesOf } from '../../common/source-kinds.ts'
 import { lastHistoryIndex } from '../../provider/history-boundary.ts'
 // Rebuilding a session agy can no longer find.
 //
@@ -82,11 +83,13 @@ export async function rebuildAcpSession(opts: {
 
 async function restoreDigest(input: AttemptInput): Promise<void> {
   const { cfg } = input
-  const history = input.messages.slice(0, lastHistoryIndex(input.messages) + 1)
+  const sourceRules = sourceKindRulesOf(cfg)
+  const history = input.messages.slice(0, lastHistoryIndex(input.messages, sourceRules) + 1)
   const digest = buildDigest(history, 0, cfg.contextTransferMaxChars, {
     maxBytes: cfg.contextTransferFileMaxBytes,
     maxLineBytes: 40_000,
     includeTaskLine: false,
+    ...(sourceRules ? { sourceRules } : {}),
   })
   const extraDirs: string[] = []
   const liveWrapped = wrapLiveRequest(input.prompt)

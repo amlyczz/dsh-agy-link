@@ -4,6 +4,7 @@
 // process environment is honored without reload.
 import { defaultConfig, type PluginConfig } from './types.ts'
 import { applyMediaConfigOverrides } from './media-config.ts'
+import { resolveSourceKindConfig } from './source-kinds.ts'
 import {
   asAuthMode,
   asAutoCompactOverride,
@@ -205,7 +206,7 @@ export function resolveConfig(
         )
       : base.fallbackModels,
     hiddenModels: asStringArray(get('hiddenModels')) ?? base.hiddenModels,
-    selectedModels: asStringArray(get('selectedModels')) ?? base.selectedModels,
+    selectedModels: asStringArray(get('selectedModels')) ?? base.selectedModels, ...resolveSourceKindConfig(get, env, asStringArray, base),
     askTool: asBool(get('askTool')) ?? base.askTool, askDefaultEffort: asString(get('askDefaultEffort')) ?? base.askDefaultEffort,
     mediaDir: asString(get('mediaDir')) ?? base.mediaDir,
     mediaTtlMs: asNum(get('mediaTtlMs')) ?? base.mediaTtlMs,

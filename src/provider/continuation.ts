@@ -4,6 +4,7 @@
 // from the adapter because tests and the host import it from there.
 import type { Message } from '@deepseek-ai/dsh-llm'
 import { parseMirrorCallId } from '../common/mirror-call-id.ts'
+import type { SourceKindRules } from '../common/source-kinds.ts'
 import { isSyntheticHarnessMessage, isToolResultMessage, type ForeignSource, type UnknownBlock } from './prompt-text.ts'
 
 /**
@@ -34,7 +35,10 @@ export function toolCallIdOf(m: Message): string | null {
  * latter made every post-tool hop spawn a fresh agy process with a
  * digest-only prompt (issues #34 / #35).
  */
-export function detectContinuation(messages: readonly Message[]): { runId: string; eventIndex: number } | null {
+export function detectContinuation(
+  messages: readonly Message[],
+  rules?: SourceKindRules,
+): { runId: string; eventIndex: number } | null {
   // DSH appends context messages after it stores a tool result. Each producer
   // uses its OWN kind (`time-context`, `agent-instructions`, `plugin:<name>`)
   // and form, so matching only `plugin`+`snapshot` left every other one looking
@@ -57,7 +61,7 @@ export function detectContinuation(messages: readonly Message[]): { runId: strin
       continue
     }
     if (candidate.role !== 'user') break
-    if (!isSyntheticHarnessMessage(messages[i] as Message)) break
+    if (!isSyntheticHarnessMessage(messages[i] as Message, rules)) break
     i--
   }
   const last = messages[i]
