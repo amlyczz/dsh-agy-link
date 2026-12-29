@@ -23,6 +23,7 @@ export interface AcpAsyncHoldTiming {
   nativeWakeGraceMs?: number
   autonomousDrainMs?: number
   autonomousTextQuietMs?: number
+  autonomousTextFallbackMs?: number
   maxContinuations?: number
 }
 

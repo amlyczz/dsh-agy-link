@@ -240,7 +240,7 @@ test('holdAcpAsyncTurnIfNeeded warns on turn_cap, max_continuations, and skips w
       maxTurnMs: 10_000,
       isCancelled: () => false,
       hasQuotaFailover: () => null,
-      timing: { pollMs: 10, nativeWakeGraceMs: 200, autonomousDrainMs: 15, autonomousTextQuietMs: 35, maxContinuations: 0 },
+      timing: { pollMs: 10, nativeWakeGraceMs: 200, autonomousDrainMs: 15, autonomousTextQuietMs: 35, autonomousTextFallbackMs: 35, maxContinuations: 0 },
       flushTranscriptUsage: () => 0,
       flushBannerGate: () => {},
       handleAcpUpdate: () => {},

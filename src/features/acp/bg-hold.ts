@@ -19,6 +19,7 @@ const DEFAULT_HOLD_TIMING: Required<AcpAsyncHoldTiming> = {
   nativeWakeGraceMs: 6_000,
   autonomousDrainMs: 600,
   autonomousTextQuietMs: 3_500,
+  autonomousTextFallbackMs: 30_000,
   maxContinuations: 12,
 }
 
@@ -154,6 +155,23 @@ export interface HoldLoopOptions {
  * post-tool PLANNER_RESPONSE TTFT routinely exceeds the 3.5 s text-quiet window
  * (#397), so treating that silence as a finished wave returns the stale
  * pre-hold end_turn while agy is still working. */
+/** An ACP autonomous wave with streamed text finishes promptly once
+ * `usage_update` arrives (`drainMs`). Without `usage_update` or a terminal
+ * transcript `PLANNER_RESPONSE`, agy may still be streaming a large tool call
+ * argument in the same response (#463), so only fall back after `fallbackMs`
+ * (30 s by default) instead of the 3.5 s text-quiet window. */
+export function isAcpWaveDone(input: {
+  openToolCount: number
+  sawTextSinceTool: boolean
+  sawUsageAfterText: boolean
+  quietFor: number
+  drainMs: number
+  fallbackMs: number
+}): boolean {
+  if (input.openToolCount !== 0 || !input.sawTextSinceTool) return false
+  return (input.sawUsageAfterText && input.quietFor >= input.drainMs) || input.quietFor >= input.fallbackMs
+}
+
 export function isSilentWaveDone(input: {
   transcriptDone: boolean
   acpDone: boolean
@@ -347,10 +365,7 @@ export async function holdAcpAsyncTurnIfNeeded(opts: HoldLoopOptions): Promise<R
           openAutonomousTools.size === 0 &&
           opts.tracker.sawNewFinalPlannerSince(waveStartSeq) &&
           quietFor >= timing.autonomousDrainMs
-        const acpDone =
-          openAutonomousTools.size === 0 &&
-          sawAutonomousTextSinceTool &&
-          ((sawUsageAfterText && quietFor >= timing.autonomousDrainMs) || quietFor >= timing.autonomousTextQuietMs)
+        const acpDone = isAcpWaveDone({ openToolCount: openAutonomousTools.size, sawTextSinceTool: sawAutonomousTextSinceTool, sawUsageAfterText, quietFor, drainMs: timing.autonomousDrainMs, fallbackMs: opts.timing?.autonomousTextFallbackMs ?? Math.max(timing.autonomousTextFallbackMs, timing.autonomousTextQuietMs) })
         const silentWaveDone = isSilentWaveDone({ transcriptDone, acpDone, openToolCount: openAutonomousTools.size, sawTextSinceTool: sawAutonomousTextSinceTool, sawToolInWave: sawAutonomousToolInWave, quietFor, quietMs: timing.autonomousTextQuietMs })
         if (transcriptDone || acpDone || silentWaveDone) {
           flushForEarlyYield()
