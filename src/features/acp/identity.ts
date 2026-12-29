@@ -9,7 +9,7 @@
 // proof available: `applyAuthResult: email=<addr>, authMethod=consumer` a few
 // seconds after start.
 import { looksLikeNetworkError, raceAbort, sleepWithAbort } from '../../common/types.ts'
-import { readLogSlice } from '../../host/agy-log.ts'
+import { readLogSlice } from '../../runtime/agy/log.ts'
 
 /** How long to wait for agy to print its resolved identity into the log. */
 export const IDENTITY_PROBE_MS = 8_000

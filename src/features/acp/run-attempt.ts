@@ -8,7 +8,7 @@ import {
   raceAbort,
   type AgyEvent,
 } from '../../common/types.ts'
-import { logSize, readLogSlice } from '../../host/agy-log.ts'
+import { logSize, readLogSlice } from '../../runtime/agy/log.ts'
 import type { RunRecording } from '../../host/recording.ts'
 import { ensureIsolatedKeychain } from '../../runtime/agy/keychain.ts'
 import { resolveModelSlug } from '../../domain/models/parse.ts'
@@ -23,7 +23,7 @@ import { createLiveQuotaController, reportDirectToolQuota } from '../../provider
 import { SubagentTracker } from '../subagent/tracker.ts'
 import { beginOrchestrationTurn, instrumentTurn } from '../orchestration/instrument.ts'
 
-import { noteContextWindow } from './context-window.ts'
+import { noteContextWindow } from '../../runtime/agy/context-window.ts'
 import { AcpBannerGate } from './banner-gate.ts'
 import { AcpSessionHandoffError } from './session-handoff.ts'
 import type { AcpProcess } from './client.ts'

@@ -16,7 +16,7 @@ import type { RoutingChangeBus } from '../common/routing-bus.ts'
 import type { ModelFamily } from '../common/pool-types.ts'
 import type { RunRecording } from '../host/recording.ts'
 import type { RunRegistry } from '../host/run-registry.ts'
-import type { StreamJsonParser } from '../host/parser.ts'
+import type { StreamJsonParser } from '../runtime/agy/parser.ts'
 import type {
   DriverCapabilities,
   GeminiAppConfig,

@@ -23,8 +23,8 @@ import {
   type PluginConfig,
 } from '../../common/types.ts'
 import { resolveModelSlug } from '../../domain/models/parse.ts'
-import { preemptAgyAutoUpdate } from '../../host/auto-updater.ts'
-import { StreamJsonParser } from '../../host/parser.ts'
+import { preemptAgyAutoUpdate } from '../../runtime/agy/auto-updater.ts'
+import { StreamJsonParser } from '../../runtime/agy/parser.ts'
 import type { AccountPoolManager } from '../../host/pool.ts'
 import { parseEffortUnsupported, parseModelNotRecognized } from '../../provider/effort-policy.ts'
 import { withAgyQuietEnv } from '../../runtime/agy/env.ts'

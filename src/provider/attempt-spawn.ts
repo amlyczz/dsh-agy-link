@@ -12,7 +12,7 @@ import { INTERRUPTION_NOTICE, MID_TURN_STEER_NOTICE, withInterruptionNotice, wit
 import { Err } from '../common/types.ts'
 import { ensureIsolatedKeychain } from '../runtime/agy/keychain.ts'
 import { startAgyProcess, type RunningProcess } from '../runtime/agy/process.ts'
-import { agyHomeDirFor, snapshotAgyLogs, type AgyLogSnapshot } from '../host/agy-log.ts'
+import { agyHomeDirFor, snapshotAgyLogs, type AgyLogSnapshot } from '../runtime/agy/log.ts'
 import { readAccountCredential } from '../domain/credentials/backup.ts'
 import { accountTokenFilePath } from '../domain/credentials/docs.ts'
 import { buildAgyEnv, pickProxy } from '../runtime/net/account-env.ts'

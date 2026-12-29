@@ -19,7 +19,7 @@ import {
   looksLikeRateLimit,
   networkRetryDelayMs,
 } from '../../common/types.ts'
-import { StreamJsonParser } from '../../host/parser.ts'
+import { StreamJsonParser } from '../../runtime/agy/parser.ts'
 import type { RunRecording } from '../../host/recording.ts'
 import type { RunOutcome } from '../../runtime/agy/process.ts'
 import type { AttemptDeps, AttemptInput } from '../../provider/attempt.ts'

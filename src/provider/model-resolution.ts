@@ -16,7 +16,7 @@ import { PROVIDER_ID, type PluginConfig, defaultConfig } from '../common/types.t
 import { isGeminiAppAccountEligible } from '../domain/gemini-app/pool.ts'
 import { defaultEffortFor, findEntry, sanitizeCatalogEntries, type CatalogEntry } from '../domain/models/parse.ts'
 import { mergeCatalogWithQuotaModels, quotaCatalogForAccount } from '../domain/models/quota-catalog.ts'
-import { learnedContextWindow } from '../features/acp/context-window.ts'
+import { learnedContextWindow } from '../runtime/agy/context-window.ts'
 import type { GeminiKeyPoolManager } from '../host/gemini-key-pool.ts'
 import { hasGeminiApiKey } from '../host/gemini-key-store.ts'
 import type { ModelCatalog } from '../host/models.ts'

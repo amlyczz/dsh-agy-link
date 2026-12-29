@@ -12,12 +12,12 @@ import type { CompactionNotice } from '../common/compaction.ts'
 import type { RunRecording } from '../host/recording.ts'
 import type { RunRegistry } from '../host/run-registry.ts'
 import { EventMapper } from './mapper/event-mapper.ts'
-import { readFullToolArgs, readStepThoughts } from '../host/agy-db.ts'
+import { readFullToolArgs, readStepThoughts } from '../runtime/agy/db/index.ts'
 import { stepFieldRetry, type StepFieldPhase } from './step-field-retry.ts'
 import { getGitHeadContentAsync } from './mirror/git-head.ts'
 import { unwrapMcpTool } from './mirror/args.ts'
-import type { GoalContext } from '../host/dsh-goal.ts'
-import { NO_BRIDGE_TOOLS, type BridgeToolSupport } from '../host/host-tools.ts'
+import type { GoalContext } from './dsh-goal.ts'
+import { NO_BRIDGE_TOOLS, type BridgeToolSupport } from '../runtime/dsh/host-tools.ts'
 
 /** What the span driver needs from the adapter (nothing more). */
 export interface SpanDeps {

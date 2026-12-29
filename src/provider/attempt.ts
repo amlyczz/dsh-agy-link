@@ -22,10 +22,10 @@ import type { AccountPoolManager } from '../host/pool.ts'
 import type { GeminiKeyPoolManager } from '../host/gemini-key-pool.ts'
 import { confirmedPrefix } from './system-budget.ts'
 import type { SessionStore } from '../host/sessions.ts'
-import { conversationsDirFor, diffConversations, snapshotConversations, type DirSnapshot } from '../host/discovery.ts'
+import { conversationsDirFor, diffConversations, snapshotConversations, type DirSnapshot } from '../runtime/agy/discovery.ts'
 import type { RunRecording } from '../host/recording.ts'
 import type { RunRegistry } from '../host/run-registry.ts'
-import { StreamJsonParser } from '../host/parser.ts'
+import { StreamJsonParser } from '../runtime/agy/parser.ts'
 import { ensureIsolatedKeychain } from '../runtime/agy/keychain.ts'
 import {
   buildStreamInputLine,
@@ -34,7 +34,7 @@ import {
   stripNulBytes,
   type RunningProcess,
 } from '../runtime/agy/process.ts'
-import { agyHomeDirFor, snapshotAgyLogs, type AgyLogSnapshot } from '../host/agy-log.ts'
+import { agyHomeDirFor, snapshotAgyLogs, type AgyLogSnapshot } from '../runtime/agy/log.ts'
 import { createAttemptSlot, type AttemptSlot } from './attempt-slot.ts'
 export { createAttemptSlot, type AttemptSlot } from './attempt-slot.ts'
 import { buildAgyEnv, pickProxy } from '../runtime/net/account-env.ts'

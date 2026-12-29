@@ -25,10 +25,10 @@ import {
 } from '../common/types.ts'
 import { isGeminiKeyAccountId } from '../common/pool-types.ts'
 import type { LiveQuotaFailoverState } from './quota-failover.ts'
-import { readAgyRunLogText, type AgyLogSnapshot } from '../host/agy-log.ts'
+import { readAgyRunLogText, type AgyLogSnapshot } from '../runtime/agy/log.ts'
 import { IDLE_GRACE_NO_REPLY_NOTICE, recoverFinalReply } from './idle-grace-reply.ts'
 import type { RunRecording } from '../host/recording.ts'
-import type { StreamJsonParser } from '../host/parser.ts'
+import type { StreamJsonParser } from '../runtime/agy/parser.ts'
 import type { RunningProcess } from '../runtime/agy/process.ts'
 import { markRequestDone } from '../runtime/agy/reaper.ts'
 import {

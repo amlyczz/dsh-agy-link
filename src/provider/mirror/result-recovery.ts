@@ -11,7 +11,7 @@
 // and capped, because it becomes the mirror's tool result — the model reads it
 // too, and a 40 KB file body per step would be pure context waste.
 import { cleanToolOutput } from '../../common/tool-output.ts'
-import { readFullToolResult } from '../../host/agy-db.ts'
+import { readFullToolResult } from '../../runtime/agy/db/index.ts'
 import type { RunRecording } from '../../host/recording.ts'
 import { isSensitivePath } from '../../common/sensitive-paths.ts'
 import { readFile, stat } from 'node:fs/promises'
