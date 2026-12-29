@@ -224,32 +224,56 @@ function isSelfInjectedDecisionMutation(record: MutationRecord): boolean {
 
 function collectConversationContainersFromMutations(mutations: readonly MutationRecord[]): HTMLElement[] {
   const found = new Set<HTMLElement>();
-  const considerNode = (node: Node | null | undefined): void => {
+  const seenClosest = new Set<Element>();
+  const scannedRoots = new Set<Element>();
+
+  const checkClosest = (node: Node | null | undefined): void => {
     if (!node) return;
     const el: Element | null =
       node.nodeType === 1
         ? (node as Element)
         : (node.parentElement ?? null);
-    if (!el) return;
+    if (!el || seenClosest.has(el)) return;
+    seenClosest.add(el);
     if (typeof el.closest === 'function') {
       const enclosing = el.closest(CONVERSATION_MARKDOWN_SELECTOR) as HTMLElement | null;
       if (enclosing && isConversationMarkdownContainer(enclosing)) {
         found.add(enclosing);
       }
     }
-    if (typeof el.querySelectorAll === 'function') {
-      for (const desc of Array.from(el.querySelectorAll<HTMLElement>(CONVERSATION_MARKDOWN_SELECTOR))) {
-        if (isConversationMarkdownContainer(desc)) found.add(desc);
-      }
+  };
+
+  // O(depth) ancestor walk instead of O(n^2) `roots.some(r => r.contains(el))`.
+  const hasScannedAncestor = (el: Element): boolean => {
+    let cur: Element | null = el;
+    while (cur !== null) {
+      if (scannedRoots.has(cur)) return true;
+      cur = cur.parentElement;
     }
+    return false;
   };
 
   for (const record of mutations) {
     if (isSelfInjectedDecisionMutation(record)) continue;
-    considerNode(record.target);
-    if (record.addedNodes) {
-      for (const added of Array.from(record.addedNodes)) {
-        considerNode(added);
+    // Target only needs ancestor lookup; characterData adds no child subtrees.
+    checkClosest(record.target);
+    if (record.type === 'childList' && record.addedNodes) {
+      for (let i = 0; i < record.addedNodes.length; i++) {
+        const added = record.addedNodes[i];
+        if (!added || added.nodeType !== 1) {
+          checkClosest(added);
+          continue;
+        }
+        const el = added as Element;
+        checkClosest(el);
+        if (!hasScannedAncestor(el)) {
+          scannedRoots.add(el);
+          if (typeof el.querySelectorAll === 'function') {
+            for (const desc of Array.from(el.querySelectorAll<HTMLElement>(CONVERSATION_MARKDOWN_SELECTOR))) {
+              if (isConversationMarkdownContainer(desc)) found.add(desc);
+            }
+          }
+        }
       }
     }
   }
@@ -520,7 +544,7 @@ function handleBodyMutations(mutations: readonly MutationRecord[]): void {
   const affected = collectConversationContainersFromMutations(mutations);
   if (affected.length === 0) return;
   for (const c of affected) pendingContainers.add(c);
-  scheduleDecisionScan(100);
+  scheduleDecisionScan(80);
 }
 
 /** Chip copy: localized through the shared bridge (issue #153). */

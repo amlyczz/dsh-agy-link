@@ -316,12 +316,12 @@ test('perf P1-1: all 6 DOM scanners share one body observer and gate callbacks w
 
 	setScrollActiveForTest(true);
 	document.body.appendChild(document.createElement('div'));
-	await Promise.resolve();
+	await wait(40);
 	assert.equal(dispatches, 0, 'interaction lock suppresses shared observer dispatch mid-scroll');
 
 	setScrollActiveForTest(false);
 	document.body.appendChild(document.createElement('div'));
-	await Promise.resolve();
+	await wait(40);
 	assert.equal(dispatches, 1, 'shared observer resumes dispatch once unlocked');
 });
 

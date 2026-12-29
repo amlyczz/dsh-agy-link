@@ -145,6 +145,10 @@ export function hasRelevantEmbedMutation(mutations: readonly MutationRecord[]): 
 	for (let i = 0; i < mutations.length; i++) {
 		const m = mutations[i];
 		if (!m) continue;
+		if (m.type === 'attributes' && m.attributeName === 'href' && m.target?.nodeType === 1) {
+			if ((m.target as Element).matches?.(EMBED_LINK_SELECTOR)) return true;
+			continue;
+		}
 		const targetEl = m.target?.nodeType === 1 ? (m.target as Element) : m.target?.parentElement;
 		if (targetEl?.closest?.(IGNORED_EMBED_ANCESTOR)) continue;
 		if (m.type === 'characterData') {
@@ -339,7 +343,7 @@ export function installAgentEmbedRenderer(): () => void {
 			if (hasRelevantEmbedMutation(mutations)) scheduleScan(100);
 		},
 		() => scan(),
-		{ deferWhileLoading: false },
+		{ deferWhileLoading: false, childListOnly: true, observeHref: true },
 	);
 	const unbindSettle = onScrollSettle(() => scheduleScan(130));
 
