@@ -1,5 +1,33 @@
 # Changelog
 
+## 0.6.203 (2026-12-29)
+
+### English
+
+- **Fix(acp): warn instead of returning stale `end_turn` when async hold is interrupted, and stop 3.5s text-quiet early settlement during autonomous waves (issue #463).** Emit a bilingual synthetic interruption notice and tag `_agyHoldInterrupted` when `bg-hold` breaks due to `proc_exit`, `idle_cap`, `turn_cap`, or `max_continuations` (skipping retries). Add `autonomousTextFallbackMs` (default `30000ms`) so autonomous waves that already emitted text without `usage_update` or terminal `PLANNER_RESPONSE` wait for completion instead of settling after `3.5s`.
+- **Fix(credentials,quota): avoid adopting desktop `unified`/foreign-client grants and clearing `cliUsageSkipUntil` on manual sync (issue #459).** Preserve `unified` and `client_id` metadata when reconciling Windows primary credentials so healthy cached primary grants are not overwritten by Antigravity desktop re-logins; skip `authRequired` quarantining when a system-HOME `unified`/foreign-client grant fails REST refresh with `unauthorized_client`/`invalid_client`. Also clear `cliUsageSkipUntil` when `force=true` so manual quota sync can lift `VALIDATION_REQUIRED`.
+- **Fix(bridge): surface an actionable preset hint when DSH Auto review rejects synthetic bridge call IDs (issue #462).** Annotate `pending root call is missing or ambiguous in the session log` errors and update `approvalPresetHint` / `docs/CONFIGURATION.md` to guide users toward `/permission workspace-write`.
+- **Feat(client): expose `mcpConfigScope` and `mcpUseHostToolPolicy` in settings UI (PR #452, thanks @Ronnoc).** Add localized toggles/controls and end-to-end relay integration coverage.
+- **Fix(toolview,bridge): forward bridged `presentationMeta` and delegate plugin `tool.call.toolview` cards (PR #453, thanks @Ronnoc).** Allow third-party DSH plugin tool views to render natively when called through the reverse MCP bridge.
+- **Fix(stream): cap retained text accumulators without clipping live deltas or tool JSON (PR #456, thanks @Sheldon-Bacchus; #449).** Bound runaway in-memory text accumulation at 2M chars while keeping streaming deltas and tool call arguments intact.
+- **Perf(client): batch DOM observer mutations, bound queue, and rescan on unlock (PR #457, thanks @Sheldon-Bacchus; #449).** Coalesce observer triggers via rAF with a 256-item bounded queue and trigger clean rescans when scroll/interaction locks release.
+- **Feat(persist,lock): async debounced persistence, file-lock hardening, and `PoolStore`/`SessionStore` merge fencing (PR #458, thanks @Sheldon-Bacchus; #449).** Reduce synchronous disk I/O contention across concurrent host processes while preserving dirty-key merge invariants.
+- **Fix(provider,config): support configurable `userSourceKinds` and `syntheticSourceKinds` (PR #460, thanks @zeshuochen; #454).** Extend #454 channel classification with env/override/entry-config allowlists.
+- **Fix(provider): deduplicate AGY-native workspace skills from forwarded DSH `<available_skills>` (PR #461, thanks @Ronnoc).** Prevent duplicate skill injection when skills already exist natively in the workspace.
+
+### 中文
+
+- **修复(acp)：异步等待中断时补发警告而非返回旧 `end_turn`，并修复自主波次 3.5s 文本静默误结算（issue #463）。** 当 `bg-hold` 因 `proc_exit`、`idle_cap`、`turn_cap` 或 `max_continuations` 中断且仍有未完成任务/未回复通知时，标记 `_agyHoldInterrupted`（跳过重试）并输出中英双语中断提示。新增 `autonomousTextFallbackMs`（默认 `30000ms`），防止已输出文本但尚未收到 `usage_update` 或终端 `PLANNER_RESPONSE` 的自主波次被 `3.5s` 静默阈值提前结束并释放 MCP 绑定。
+- **修复(credentials,quota)：避免采纳桌面端 `unified`/异源 client 凭据导致误标 `authRequired`，并在手动同步时清除 `cliUsageSkipUntil`（issue #459）。** 解析并保留 `unified` 与 `client_id` 元数据，主凭据健康时不以桌面端写入的异源 grant 覆盖 `.primary-credential.json`；system-HOME 持有 `unified`/异源 client 凭据在 REST 刷新返回 `unauthorized_client`/`invalid_client` 时不再误标 `authRequired`。同时在 `force=true` 手动同步配额时清除 `cliUsageSkipUntil`，以便解除 `VALIDATION_REQUIRED`。
+- **修复(bridge)：在 DSH Auto review 拒绝合成桥接 call ID 时给出可操作指引（issue #462）。** 捕获 `pending root call is missing or ambiguous in the session log` 并附加切换到 `/permission workspace-write` 的提示，同时补齐 `approvalPresetHint` 与 `docs/CONFIGURATION.md` 说明。
+- **新特性(client)：设置页暴露 `mcpConfigScope` 与 `mcpUseHostToolPolicy`（PR #452，感谢 @Ronnoc）。** 补齐多语言控件与子代理中继端到端测试。
+- **修复(toolview,bridge)：透传反向桥 `presentationMeta` 并委托第三方插件 `tool.call.toolview` 卡片（PR #453，感谢 @Ronnoc）。**
+- **修复(stream)：为流式文本累加器设置 2M 保留上限，同时不裁剪实时 delta 与完整工具 JSON（PR #456，感谢 @Sheldon-Bacchus；#449）。**
+- **性能(client)：DOM 观察器 rAF 合批、256 条有界队列与解锁重扫（PR #457，感谢 @Sheldon-Bacchus；#449）。**
+- **新特性(persist,lock)：异步防抖持久化、跨进程文件锁加固与 `PoolStore`/`SessionStore` 合并围栏（PR #458，感谢 @Sheldon-Bacchus；#449）。**
+- **修复(provider,config)：支持可配置的 `userSourceKinds` 与 `syntheticSourceKinds`（PR #460，感谢 @zeshuochen；#454）。**
+- **修复(provider)：去重 AGY 原生工作区 skills，避免与 DSH `<available_skills>` 重复注入（PR #461，感谢 @Ronnoc）。**
+
 ## 0.6.202 (2026-12-27)
 
 ### English
