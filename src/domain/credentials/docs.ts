@@ -35,6 +35,10 @@ export interface CredentialDoc {
    * way to tell WHOSE token currently sits in it without a network round-trip.
    */
   email?: string
+  /** True on Antigravity unified-session slot grants issued by the desktop/CLI client. */
+  unified?: boolean
+  /** Issuing OAuth client id when recorded inside the credential document. */
+  clientId?: string
 }
 
 /** Parse either agy's nested `{token:{…}}` shape or a flat `{access_token}` doc. */
@@ -89,7 +93,23 @@ export function parseCredentialDoc(raw: string | null | undefined): CredentialDo
     // agy writes the identity it loaded the token for next to (not inside) the
     // token object, so the outer document is consulted as well.
     email: fieldOf([inner, outer], 'id_token_email', 'idTokenEmail', 'email'),
+    ...(outer.unified === true || inner.unified === true ? { unified: true } : {}),
+    ...(fieldOf([inner, outer], 'client_id', 'clientId') !== undefined
+      ? { clientId: fieldOf([inner, outer], 'client_id', 'clientId') }
+      : {}),
   }
+}
+
+/** True when a credential document was issued by a different OAuth client than the plugin's built-in client (issue #459). */
+export function isForeignClientCredential(
+  raw: string | null | undefined,
+  pluginClientId?: string,
+): boolean {
+  const doc = parseCredentialDoc(raw)
+  if (!doc) return false
+  if (doc.unified === true) return true
+  if (pluginClientId && doc.clientId && doc.clientId !== pluginClientId) return true
+  return false
 }
 
 /**

@@ -10,6 +10,7 @@
 // token present, and the same lowercased email as the configured primary.
 
 import {
+  isForeignClientCredential,
   isNonConsumerCredential,
   parseCredentialDoc,
   sameCredentialGrant,
@@ -27,6 +28,10 @@ export interface AdoptSameEmailInput {
   expectedEmail?: string | undefined
   /** Pool id of the primary account, for clearing a stale authRequired flag. */
   primaryId?: string | undefined
+  /** Whether the cached primary account is currently flagged authRequired. */
+  primaryAuthRequired?: boolean | undefined
+  /** Plugin's configured OAuth client id, when known (issue #459). */
+  pluginClientId?: string | undefined
   baseDir: string
   pool?: { clearAuthRequired?(id: string, force?: boolean): void }
   log?: (message: string) => void
@@ -57,6 +62,17 @@ export function adoptSameEmailConsumerPrimary(input: AdoptSameEmailInput): Prima
   const method = liveDoc.authMethod?.trim().toLowerCase()
   if (!method || !CONSUMER_AUTH_METHODS.has(method)) {
     log('[agy-link] same-email primary adoption skipped: slot grant is not an explicit consumer sign-in')
+    return null
+  }
+
+  if (
+    input.primaryRaw &&
+    input.primaryAuthRequired !== true &&
+    parseCredentialDoc(input.primaryRaw)?.refreshToken &&
+    !isForeignClientCredential(input.primaryRaw, input.pluginClientId) &&
+    isForeignClientCredential(live, input.pluginClientId)
+  ) {
+    log('[agy-link] same-email primary adoption skipped: slot grant uses a different OAuth client (unified) while cached primary is healthy')
     return null
   }
 

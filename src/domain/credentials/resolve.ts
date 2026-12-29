@@ -40,6 +40,8 @@ export interface ResolvePrimaryInput {
   force?: boolean
   /** Preserve (and now adopt) an external same-email desktop re-login. */
   respectExternalSignIn?: boolean
+  /** Plugin's configured OAuth client id, when known (issue #459). */
+  pluginClientId?: string
 }
 
 /**
@@ -82,6 +84,8 @@ export async function resolvePrimaryCredentialAt(
           primaryRaw: stored.raw,
           ...(primary?.email === undefined ? {} : { expectedEmail: primary.email }),
           ...(primary?.id === undefined ? {} : { primaryId: primary.id }),
+          primaryAuthRequired: primary?.authRequired === true,
+          ...(input.pluginClientId === undefined ? {} : { pluginClientId: input.pluginClientId }),
           baseDir,
           ...(pool === undefined ? {} : { pool }),
           log,

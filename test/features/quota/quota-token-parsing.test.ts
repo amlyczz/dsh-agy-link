@@ -176,3 +176,33 @@ test('sameCredentialGrant proves a shared grant through the refresh token, never
   assert.equal(sameCredentialGrant(null, a), false, 'an absent slot credential never matches')
   assert.equal(sameCredentialGrant(undefined, undefined), false)
 })
+
+test('issue #459: unauthorized_client on a system-HOME unified/foreign-client grant does not quarantine the primary account', async () => {
+  const { shouldMarkRefreshAuthError } = await import('../../../src/domain/quota/identity.ts')
+  const { shouldMarkAuthRequired } = await import('../../../src/common/types.ts')
+  const pluginId = 'plugin-client.apps.googleusercontent.com'
+  const err401 = 'Error: token endpoint 401: unauthorized_client — Unauthorized'
+  assert.equal(shouldMarkRefreshAuthError({ systemHome: true, dir: '' }, { unified: true }, err401, pluginId, shouldMarkAuthRequired), false)
+  assert.equal(
+    shouldMarkRefreshAuthError({ systemHome: true, dir: '' }, { clientId: 'desktop-client.apps.googleusercontent.com' }, err401, pluginId, shouldMarkAuthRequired),
+    false,
+  )
+  // Genuine invalid_grant on a unified primary still quarantines.
+  assert.equal(
+    shouldMarkRefreshAuthError({ systemHome: true, dir: '' }, { unified: true }, 'Error: invalid_grant: Token has been expired or revoked', pluginId, shouldMarkAuthRequired),
+    true,
+  )
+  // Non-unified primary or isolated secondary accounts still quarantine on unauthorized_client.
+  assert.equal(shouldMarkRefreshAuthError({ systemHome: true, dir: '' }, {}, err401, pluginId, shouldMarkAuthRequired), true)
+  assert.equal(shouldMarkRefreshAuthError({ systemHome: false, dir: '/tmp/acc' }, { unified: true }, err401, pluginId, shouldMarkAuthRequired), true)
+  assert.equal(shouldMarkRefreshAuthError({ systemHome: false, dir: '/tmp/acc' }, {}, err401, pluginId, shouldMarkAuthRequired), true)
+
+  // normalizeStoredToken preserves unified/client_id metadata for CLI/keychain reads.
+  const norm = normalizeStoredToken({
+    token: { access_token: 'a', refresh_token: 'r' },
+    unified: true,
+    client_id: 'desktop-client.apps.googleusercontent.com',
+  })
+  assert.equal(norm?.unified, true)
+  assert.equal(norm?.clientId, 'desktop-client.apps.googleusercontent.com')
+})

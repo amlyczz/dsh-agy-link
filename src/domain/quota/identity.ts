@@ -17,6 +17,10 @@ export interface StoredToken {
   refreshToken?: string
   /** Epoch milliseconds, parsed from either ISO strings or numbers. */
   expiryMs?: number
+  /** True on Antigravity unified-session grants issued by the desktop/CLI client. */
+  unified?: boolean
+  /** Issuing OAuth client id when present on the credential document. */
+  clientId?: string
 }
 
 /** Coerce an expiry value (ISO string, epoch millis, or epoch seconds) to ms. */
@@ -61,7 +65,15 @@ export function normalizeStoredToken(raw: Record<string, unknown>): StoredToken 
     parseExpiryMs(source.expires_in ? Date.now() / 1000 + Number(source.expires_in) : undefined) ??
     parseExpiryMs(raw.expiry)
   if (!accessToken && !refreshToken) return null
-  return { accessToken, refreshToken, expiryMs }
+  const clientId = stringField(source, 'client_id', 'clientId') ?? (source === raw ? undefined : stringField(raw, 'client_id', 'clientId'))
+  const unified = raw.unified === true || source.unified === true
+  return {
+    accessToken,
+    refreshToken,
+    expiryMs,
+    ...(unified ? { unified: true } : {}),
+    ...(clientId ? { clientId } : {}),
+  }
 }
 
 /**
@@ -123,4 +135,22 @@ export function agyUserAgent(version?: string | null): string {
   const arch = process.arch === 'x64' ? 'amd64' : process.arch
   const v = semverAtLeast(version, AGY_UA_MIN_VERSION) ? version! : AGY_UA_FALLBACK_VERSION
   return `antigravity/cli/${v} (aidev_client; os_type=${os}; arch=${arch}; auth_method=consumer)`
+}
+
+/** Decide whether a REST token refresh failure should quarantine `account`.
+ * A system-HOME unified/foreign-client grant cannot be refreshed with the
+ * plugin's built-in OAuth client (#459); `unauthorized_client` there is a
+ * client mismatch rather than a revoked login, so CLI quota handles it. */
+export function shouldMarkRefreshAuthError(
+  account: { systemHome?: boolean; dir?: string },
+  tok: Pick<StoredToken, 'unified' | 'clientId'>,
+  errMsg: string,
+  pluginClientId: string,
+  fallbackCheck: (code: string | undefined, message: string) => boolean,
+): boolean {
+  const foreignClient = tok.unified === true || (Boolean(tok.clientId) && tok.clientId !== pluginClientId)
+  if ((account.systemHome || !account.dir) && foreignClient && /\b(?:unauthorized_client|invalid_client)\b/i.test(errMsg)) {
+    return false
+  }
+  return fallbackCheck(undefined, errMsg)
 }

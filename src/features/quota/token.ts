@@ -10,9 +10,13 @@ import { writeFileAtomicSync } from '../../common/atomic-write.ts'
 import { macFileAuthOnly } from '../../common/config.ts'
 import type { ManagedAccount } from '../../common/pool-types.ts'
 import { shouldMarkAuthRequired } from '../../common/types.ts'
-import { normalizeStoredToken, type StoredToken } from '../../domain/quota/identity.ts'
+import {
+  normalizeStoredToken,
+  shouldMarkRefreshAuthError,
+  type StoredToken,
+} from '../../domain/quota/identity.ts'
 import { formatLocalIso } from '../../common/oauth-constants.ts'
-import { refreshTokens } from '../../host/oauth.ts'
+import { refreshTokens, resolveClientCredentials } from '../../host/oauth.ts'
 import { readAntigravityCredentialRawAsync } from '../../host/wincred.ts'
 import { readAccountCredential, saveCredentialBackup } from '../../domain/credentials/backup.ts'
 import { isExternalDiskSignIn, isNonConsumerCredential } from '../../domain/credentials/docs.ts'
@@ -39,6 +43,8 @@ export interface CredentialDocLike {
   refreshToken?: string
   expiryMs?: number
   email?: string
+  unified?: boolean
+  clientId?: string
 }
 
 /** A refreshed access token, as handed to persistRefreshedToken. */
@@ -572,11 +578,7 @@ async function getValidAccessTokenUncached(
     } catch (err: unknown) {
       if (!isCurrentAccountGrant(deps, account, tok.refreshToken)) return null
       const errMsg = String(err)
-      // Only authoritative OAuth states flag the account; a bare 400
-      // (captive portal / proxy error page) or a transport failure must not.
-      if (shouldMarkAuthRequired(undefined, errMsg)) {
-        deps.pool.markAuthRequired(account.id, errMsg)
-      }
+      if (shouldMarkRefreshAuthError(account, tok, errMsg, resolveClientCredentials().clientId, shouldMarkAuthRequired)) deps.pool.markAuthRequired(account.id, errMsg)
       // Never return an access token that is provably already past its expiry
       // when refresh failed (doing so guaranteed a bogus downstream 401).
       if (typeof tok.expiryMs === 'number' && tok.expiryMs <= Date.now()) {

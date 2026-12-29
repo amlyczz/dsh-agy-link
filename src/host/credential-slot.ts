@@ -51,7 +51,7 @@ import {
   readAntigravityCredentialRaw,
   writeAntigravityCredentialRaw,
 } from './wincred.ts'
-import { fetchUserEmail, fetchUserEmailStrict, refreshTokens } from './oauth.ts'
+import { fetchUserEmail, fetchUserEmailStrict, refreshTokens, resolveClientCredentials } from './oauth.ts'
 import {
   accountTokenFilePath,
   ensureIsolatedDiskTokenClean,
@@ -218,6 +218,7 @@ export async function resolvePrimaryCredential(
     ...(options.proxyUrl === undefined ? {} : { proxyUrl: options.proxyUrl }),
     ...(options.force === undefined ? {} : { force: options.force }),
     ...(options.respectExternalSignIn === undefined ? {} : { respectExternalSignIn: options.respectExternalSignIn }),
+    pluginClientId: resolveClientCredentials().clientId,
   })
 }
 

@@ -64,3 +64,41 @@ test('#407: an identical grant or an empty slot is a no-op', () => {
     liveSlotRaw: null, primaryRaw: fresh, expectedEmail: EMAIL, baseDir: root,
   }), null)
 })
+
+test('#459: does not overwrite a healthy plugin primary grant with a unified desktop grant, but adopts when flagged authRequired', () => {
+  const unified = JSON.stringify({ auth_method: 'consumer', refresh_token: 'desktop-token', id_token_email: EMAIL, unified: true })
+  const foreignClient = JSON.stringify({
+    auth_method: 'consumer',
+    refresh_token: 'other-client-token',
+    id_token_email: EMAIL,
+    client_id: 'desktop-client.apps.googleusercontent.com',
+  })
+  writePrimaryCredentialAt({ raw: stale, email: EMAIL, savedAt: 1 }, root)
+  assert.equal(adoptSameEmailConsumerPrimary({
+    liveSlotRaw: unified,
+    primaryRaw: stale,
+    expectedEmail: EMAIL,
+    primaryAuthRequired: false,
+    baseDir: root,
+  }), null, 'healthy non-unified primary must not be clobbered by desktop unified grant')
+  assert.equal(adoptSameEmailConsumerPrimary({
+    liveSlotRaw: foreignClient,
+    primaryRaw: stale,
+    expectedEmail: EMAIL,
+    primaryAuthRequired: false,
+    pluginClientId: 'plugin-client.apps.googleusercontent.com',
+    baseDir: root,
+  }), null, 'healthy primary must not be clobbered by a different client_id grant')
+  assert.equal(readPrimaryCredentialAt(root)?.raw, stale)
+
+  // If the cached primary is already dead (authRequired), allow recovery.
+  const recovered = adoptSameEmailConsumerPrimary({
+    liveSlotRaw: unified,
+    primaryRaw: stale,
+    expectedEmail: EMAIL,
+    primaryAuthRequired: true,
+    baseDir: root,
+  })
+  assert.ok(recovered, 'authRequired primary may still adopt live desktop grant')
+  assert.equal(readPrimaryCredentialAt(root)?.raw, unified)
+})
