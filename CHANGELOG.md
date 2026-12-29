@@ -1,5 +1,21 @@
 # Changelog
 
+## 0.6.204 (2026-12-29)
+
+### English
+
+- **Fix(bridge): keep grant-pinned ACP step wait alive across multi-second same-turn `agy_tool` replay gaps (issue #464).** Pin `TurnOwner.valid()` to `assembly.signal` and the session route token across step-release gaps, raise the default host-side ACP grant rebind wait budget to `ACP_GRANT_STEP_WAIT_MS` (`30s`) while keeping `DSH_MCP_STEP_WAIT_MS=0` on the stdio bridge, and slice `waitForToolChange` every `500ms` under the `pending` guard (with a `-20ms` timer jitter tolerance) so turn abort or unbind exits promptly without borrowing later turns.
+- **Fix(session-records,translation): support `@deepseek-ai/dsh-session-store` on DSH 0.3+ and show unsaved translations without duplicate model calls (issue #465).** Declare `@deepseek-ai/dsh-session-store` as an optional peer dependency and resolve `appendPluginRecord` from `@deepseek-ai/dsh-session-store` first with fallback to `@deepseek-ai/dsh-session` (preserving issue #188's no-raw-`session.append` guard, also restoring `acp-report` and `acp-notice` persistence on DSH 0.3+). Expose `TranslateResult.persisted` and enter an amber `unsaved` button state with a copyable preview dialog when persistence fails, reopening the cached translation on repeat clicks without re-calling the model.
+- **Fix(provider,accounts): harden wildcard `userSourceKinds`, quarantine corrupt `pool.json` after `last-good` recovery, and follow symlinked workspace skill directories.** Prevent `userSourceKinds: ['*']` from promoting `skill-catalog` or explicit DSH synthetic `ContextForm` entries; rename corrupt `pool.json` out of the way after recovering from `.last-good` so subsequent persists succeed; allow symlinked skill folders during native skill deduplication.
+- **Chore(lint): tighten `budgets-allowlist.json` and `hygiene-allowlist.json` ratchets to lock prior reductions.**
+
+### 中文
+
+- **修复(bridge)：在同回合多秒 `agy_tool` 回放空窗内保持 grant 钉选的 ACP 步骤等待（issue #464）。** 将 `TurnOwner.valid()` 绑定到 `assembly.signal` 与会话路由 token 以跨越步骤释放空窗，宿主侧 ACP grant 重绑默认等待预算提升至 `ACP_GRANT_STEP_WAIT_MS`（`30s`），同时保留 stdio 桥的 `DSH_MCP_STEP_WAIT_MS=0` 回合隔离不变式，并在 `waitForToolChange` 的 `pending` 守卫下按 `500ms` 分片复核（含 `-20ms` 定时器抖动容差），确保回合中止或解绑立即退出且绝不借用后续回合。
+- **修复(session-records,translation)：适配 DSH 0.3+ `@deepseek-ai/dsh-session-store` 并在保存失败时直接展示译文且避免重复调用模型（issue #465）。** 将 `@deepseek-ai/dsh-session-store` 声明为可选 `peerDependencies`，按 `@deepseek-ai/dsh-session-store` → `@deepseek-ai/dsh-session` 顺序解析 `appendPluginRecord`（保留 issue #188 不回退裸 `session.append` 的底线，同时恢复 DSH 0.3+ 上 `acp-report` 与 `acp-notice` 落库）。新增 `TranslateResult.persisted`，落库失败时按钮进入琥珀色 `unsaved` 状态并弹出可复制预览框，再次点击直接重开缓存译文。
+- **修复(provider,accounts)：加固通配 `userSourceKinds`、在 `last-good` 恢复后隔离损坏的 `pool.json` 并支持软链接工作区 Skill 目录。** 防止 `userSourceKinds: ['*']` 误升 `skill-catalog` 或显式 DSH 合成 `ContextForm` 条目；从 `.last-good` 恢复后重命名隔离损坏的 `pool.json`，避免后续写入被永久阻断；原生 Skill 去重跟随软链接目录。
+- **杂项(lint)：收紧 `budgets-allowlist.json` 与 `hygiene-allowlist.json` 棘轮基线以锁定存量改进。**
+
 ## 0.6.203 (2026-12-29)
 
 ### English
