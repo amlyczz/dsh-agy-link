@@ -47,6 +47,15 @@ function rawContent(rawObj: unknown): string {
   return typeof content === 'string' ? content : ''
 }
 
+function safeCloseFd(fd: number): boolean {
+  try {
+    closeSync(fd)
+    return true
+  } catch {
+    return false
+  }
+}
+
 function readTailText(filePath: string): string {
   let fd: number | null = null
   try {
@@ -63,9 +72,7 @@ function readTailText(filePath: string): string {
   } catch {
     return ''
   } finally {
-    if (fd !== null) {
-      try { closeSync(fd) } catch { /* ignore */ }
-    }
+    if (fd !== null) safeCloseFd(fd)
   }
 }
 
@@ -87,11 +94,12 @@ export function listSubagentStates(brainDir: string): Map<string, string> {
         const state = typeof parsed.state === 'string' ? parsed.state : ''
         out.set(id, state)
       } catch {
-        // ignore a partially written descriptor
+        // Skip a partially written descriptor.
+        continue
       }
     }
   } catch {
-    // ignore missing dir
+    return out
   }
   return out
 }
@@ -155,6 +163,21 @@ export function summarizeWakeMessage(rawObj: unknown, fallbackName: string): { d
   }
 }
 
+function baselineTaskLogs(st: BrainScanState, tasksDir: string, outCompletedTasks?: Set<string>): void {
+  if (!existsSync(tasksDir)) return
+  try {
+    for (const file of readdirSync(tasksDir)) {
+      if (!file.endsWith('.log')) continue
+      const full = join(tasksDir, file)
+      const terminal = TERMINAL_LOG_RE.test(readTailText(full))
+      st.knownTaskLogs.set(file, { file, path: full, terminalReported: terminal })
+      if (terminal) outCompletedTasks?.add(file.slice(0, -4).toLowerCase())
+    }
+  } catch {
+    return
+  }
+}
+
 /**
  * Record everything already present so the first poll only reports what
  * arrived *after* the turn ended. Returns true when a subagent was still alive.
@@ -178,27 +201,14 @@ export function baselineSessionBrain(
           const tId = taskIdFromMessage(parsed)
           if (tId !== undefined) outCompletedTasks?.add(tId.toLowerCase())
         } catch {
-          // ignore
+          continue
         }
       }
     } catch {
-      // ignore
+      continue
     }
   }
-  const tasksDir = join(brainDir, '.system_generated', 'tasks')
-  if (existsSync(tasksDir)) {
-    try {
-      for (const file of readdirSync(tasksDir)) {
-        if (!file.endsWith('.log')) continue
-        const full = join(tasksDir, file)
-        const terminal = TERMINAL_LOG_RE.test(readTailText(full))
-        st.knownTaskLogs.set(file, { file, path: full, terminalReported: terminal })
-        if (terminal) outCompletedTasks?.add(file.slice(0, -4).toLowerCase())
-      }
-    } catch {
-      // ignore
-    }
-  }
+  baselineTaskLogs(st, join(brainDir, '.system_generated', 'tasks'), outCompletedTasks)
   const subStates = listSubagentStates(brainDir)
   st.knownSubagents.clear()
   let hasAlive = false
@@ -294,7 +304,7 @@ export function pollSessionBrainDir(
         })
       }
     } catch {
-      // ignore
+      continue
     }
   }
 
@@ -321,7 +331,7 @@ export function pollSessionBrainDir(
         }
       }
     } catch {
-      // ignore
+      return { stoppedByServer: false }
     }
   }
 

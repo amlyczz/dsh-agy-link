@@ -63,6 +63,15 @@ export interface PoolAdminDeps {
   getPolicy?: () => PoolSelectionPolicy
 }
 
+function tryRemoveDirRecursive(dir: string): boolean {
+  try {
+    rmSync(dir, { recursive: true, force: true })
+    return true
+  } catch {
+    return false
+  }
+}
+
 export class PoolAdmin {
   /** 需重新登录 flag lifecycle (mark / confirm / clear / heal / back-off). */
   private readonly authFlags: AccountAuthFlags
@@ -91,12 +100,14 @@ export class PoolAdmin {
   commitStagingAccount(id: string, dir: string, alias?: string, email?: string, proxyUrl?: string): ManagedAccount {
     const data = this.deps.getData()
     const finalDir = join(this.deps.baseDir, id)
+    let committedDir = dir
     try {
       if (existsSync(dir)) {
         renameSync(dir, finalDir)
+        committedDir = finalDir
       }
     } catch {
-      // If rename fails, keep dir
+      committedDir = dir
     }
     const count = data.accounts.length + 1
     const newAccount: ManagedAccount = {
@@ -104,7 +115,7 @@ export class PoolAdmin {
       // Defaults are canonical server data, never client-localized text.
       alias: alias?.trim() || `Backup Google account ${count}`,
       defaultAlias: !alias?.trim(),
-      dir: existsSync(finalDir) ? finalDir : dir,
+      dir: existsSync(committedDir) ? committedDir : dir,
       ...(email ? { email } : {}),
       ...(proxyUrl ? { proxyUrl } : {}),
       enabled: true,
@@ -124,13 +135,7 @@ export class PoolAdmin {
   }
 
   cleanupStagingSlot(dir: string): void {
-    try {
-      if (existsSync(dir)) {
-        rmSync(dir, { recursive: true, force: true })
-      }
-    } catch {
-      // Ignore cleanup error
-    }
+    if (existsSync(dir)) tryRemoveDirRecursive(dir)
   }
 
   /**
@@ -152,7 +157,7 @@ export class PoolAdmin {
         removed++
       }
     } catch {
-      // Ignore sweep errors
+      return removed
     }
     return removed
   }
@@ -211,11 +216,7 @@ export class PoolAdmin {
       const rel = removed.dir !== '' ? relative(this.deps.baseDir, removed.dir) : ''
       const contained = rel !== '' && !rel.startsWith('..') && !isAbsolute(rel)
       if (removed.dir && contained && !removed.systemHome && existsSync(removed.dir)) {
-        try {
-          rmSync(removed.dir, { recursive: true, force: true })
-        } catch {
-          // Ignore deletion errors
-        }
+        tryRemoveDirRecursive(removed.dir)
       }
     }
     // Primary-slot bookkeeping (id, dismissal markers, durable credentials).

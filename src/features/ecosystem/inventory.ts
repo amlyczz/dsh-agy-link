@@ -163,7 +163,8 @@ function resolveSkillFile(skillDir: string): { file: string; version?: string } 
       if (existsSync(nested)) return { file: nested, version: ver }
     }
   } catch {
-    // ignore unreadable subdirs
+    // Unreadable subdirectories return no skill match.
+    return null
   }
   return null
 }
@@ -201,11 +202,12 @@ function scanSkillsDir(
           path: hit.file,
         })
       } catch {
-        // skip unreadable skill
+        // Skip unreadable skill.
+        continue
       }
     }
   } catch {
-    // ignore missing/unreadable dir
+    return count
   }
   return count
 }
@@ -229,7 +231,7 @@ function addRuleFile(
       const meta = parseMarkdownFrontmatter(readFileSync(resolved, 'utf8').slice(0, 4096))
       if (meta.description) description = meta.description
     } catch {
-      // ignore frontmatter read failure
+      description = undefined
     }
     out.push({
       name: basename(resolved),
@@ -261,7 +263,7 @@ function scanRulesDir(
       if (addRuleFile(join(dir, ent.name), source, out, seenPaths, pluginName)) count++
     }
   } catch {
-    // ignore
+    return count
   }
   return count
 }
@@ -338,7 +340,7 @@ function scanPluginsRoot(opts: {
       }
     }
   } catch {
-    // ignore
+    return
   }
 }
 
@@ -376,11 +378,12 @@ function scanAgentsDir(dir: string, source: 'global' | 'workspace', out: Ecosyst
           }
         }
       } catch {
-        // ignore unreadable individual agent entry
+        // Skip unreadable individual agent entry.
+        continue
       }
     }
   } catch {
-    // ignore
+    return
   }
 }
 

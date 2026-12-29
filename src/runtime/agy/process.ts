@@ -148,6 +148,23 @@ const escalating = new WeakSet<ChildProcess>()
  *
  * Exported for the ACP transport, which must not invent a second kill policy.
  */
+function tryKillProcess(pid: number, signal: NodeJS.Signals): boolean {
+  try {
+    process.kill(pid, signal)
+    return true
+  } catch {
+    return false
+  }
+}
+
+function tryKillChild(child: ChildProcess, signal?: NodeJS.Signals): boolean {
+  try {
+    return signal === undefined ? child.kill() : child.kill(signal)
+  } catch {
+    return false
+  }
+}
+
 export function killTree(child: ChildProcess, opts: { escalateMs?: number } = {}): void {
   if (child.pid === undefined) return
   if (IS_WIN) {
@@ -156,32 +173,18 @@ export function killTree(child: ChildProcess, opts: { escalateMs?: number } = {}
       const killer = spawn('taskkill', ['/pid', String(child.pid), '/T', '/F'], { stdio: 'ignore', windowsHide: true })
       killer.on('error', () => {})
     } catch {
-      try { child.kill() } catch { /* already gone */ }
+      tryKillChild(child)
     }
     return
   }
   const pid = child.pid
-  let grouped = true
-  try {
-    process.kill(-pid, 'SIGTERM')
-  } catch {
-    // Not a process-group leader (an older, non-detached spawn): signal the
-    // child directly but STILL escalate — a live child that ignores SIGTERM is
-    // exactly the orphan this function exists to prevent.
-    grouped = false
-    try {
-      child.kill('SIGTERM')
-    } catch {
-      return
-    }
-  }
+  const grouped = tryKillProcess(-pid, 'SIGTERM')
+  if (!grouped && !tryKillChild(child, 'SIGTERM')) return
   if (escalating.has(child)) return
   escalating.add(child)
   const escalate = setTimeout(() => {
-    if (grouped) {
-      try { process.kill(-pid, 'SIGKILL') } catch { /* group already gone */ }
-    }
-    try { child.kill('SIGKILL') } catch { /* already gone */ }
+    if (grouped) tryKillProcess(-pid, 'SIGKILL')
+    tryKillChild(child, 'SIGKILL')
   }, opts.escalateMs ?? 3000)
   escalate.unref?.()
   child.once('exit', () => {
@@ -272,13 +275,13 @@ function writeInitialStdin(opts: RunOptions, child: ChildProcess): void {
       child.stdin?.write(opts.stdinPayload)
       child.stdin?.end()
     } catch {
-      // ignore — child may have exited already
+      return
     }
   } else if (!opts.keepStdin) {
     try {
       child.stdin?.end()
     } catch {
-      // ignore — child may have exited already
+      return
     }
   }
 }

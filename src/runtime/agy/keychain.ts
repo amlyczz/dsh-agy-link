@@ -117,18 +117,21 @@ export function purgeStaleIsolatedKeychain(
     if (e?.code === 'ETIMEDOUT' || e?.killed === true || e?.signal === 'SIGTERM' || /timed?\s*out/i.test(String(err))) {
       return false
     }
-    // Failed to unlock or update settings — locked with unknown passphrase or corrupted
+    // Failed to unlock or update settings — locked with unknown passphrase or corrupted.
+    let deleted = false
     try {
       run('security', ['delete-keychain', kc], env)
+      deleted = true
     } catch {
-      // ignore
+      deleted = false
     }
     try {
       rmSync(kc, { force: true })
-    } catch {
-      // ignore
+      deleted = true
+    } catch (err) {
+      return deleted || (err as NodeJS.ErrnoException)?.code === 'ENOENT'
     }
-    return true
+    return deleted || !existsSync(kc)
   }
 }
 
@@ -217,6 +220,18 @@ export function quarantineIsolatedKeychain(
  * (`list-keychains -d user`) point to any path containing `agy-accounts` or `.dsh`,
  * and restores them to the user's real login keychain (`~/Library/Keychains/login.keychain-db`).
  */
+function readSecurityOutput(
+  run: (file: string, args: readonly string[], env?: NodeJS.ProcessEnv) => string,
+  args: readonly string[],
+  env: NodeJS.ProcessEnv,
+): string | null {
+  try {
+    return run('security', args, env)
+  } catch {
+    return null
+  }
+}
+
 export function repairMacSystemKeychain(
   userHome: string = homedir(),
   platform: string = process.platform,
@@ -237,28 +252,18 @@ export function repairMacSystemKeychain(
   const isIsolatedPath = (p: string) => /[\\/]\.dsh[\\/]agy-accounts[\\/]/i.test(p)
   const env = { ...process.env, HOME: userHome }
 
-  try {
-    const def = run('security', ['default-keychain'], env).trim().replace(/^"|"$/g, '')
-    if (isIsolatedPath(def)) {
-      run('security', ['default-keychain', '-s', realKc], env)
-      repaired = true
-    }
-  } catch {
-    // ignore
+  const rawDef = readSecurityOutput(run, ['default-keychain'], env)
+  if (rawDef !== null && isIsolatedPath(rawDef.trim().replace(/^"|"$/g, ''))) {
+    if (readSecurityOutput(run, ['default-keychain', '-s', realKc], env) !== null) repaired = true
   }
 
-  try {
-    const loginkc = run('security', ['login-keychain'], env).trim().replace(/^"|"$/g, '')
-    if (isIsolatedPath(loginkc)) {
-      run('security', ['login-keychain', '-s', realKc], env)
-      repaired = true
-    }
-  } catch {
-    // ignore
+  const rawLogin = readSecurityOutput(run, ['login-keychain'], env)
+  if (rawLogin !== null && isIsolatedPath(rawLogin.trim().replace(/^"|"$/g, ''))) {
+    if (readSecurityOutput(run, ['login-keychain', '-s', realKc], env) !== null) repaired = true
   }
 
-  try {
-    const rawList = run('security', ['list-keychains', '-d', 'user'], env)
+  const rawList = readSecurityOutput(run, ['list-keychains', '-d', 'user'], env)
+  if (rawList !== null) {
     const entries = rawList
       .split('\n')
       .map((l) => l.trim().replace(/^"|"$/g, ''))
@@ -272,11 +277,10 @@ export function repairMacSystemKeychain(
       if (!cleaned.includes(sysKc) && existsSync(sysKc)) {
         cleaned.push(sysKc)
       }
-      run('security', ['list-keychains', '-d', 'user', '-s', ...cleaned], env)
-      repaired = true
+      if (readSecurityOutput(run, ['list-keychains', '-d', 'user', '-s', ...cleaned], env) !== null) {
+        repaired = true
+      }
     }
-  } catch {
-    // ignore
   }
 
   return repaired

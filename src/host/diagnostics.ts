@@ -68,6 +68,16 @@ export function redactLine(line: string): string {
   return out
 }
 
+function tryChmod(filePath: string, mode: number): boolean {
+  if (process.platform === 'win32') return false
+  try {
+    chmodSync(filePath, mode)
+    return true
+  } catch {
+    return false
+  }
+}
+
 export function writeDoctorReport(deps: DoctorDeps): string {
   const cfg = deps.cfg()
   const cat = deps.catalog().get()
@@ -133,8 +143,8 @@ export function writeDoctorReport(deps: DoctorDeps): string {
       for (const group of findDuplicateEmailGroups(deps.accounts() as never)) {
         lines.push('- duplicate account: ' + group.email + ' -> ' + group.aliases.join(', ') + ' (shares one quota; remove the extra row)')
       }
-    } catch {
-      // diagnostics must never fail the command
+    } catch (err) {
+      lines.push('- duplicate account check unavailable: ' + String(err))
     }
   }
   if (deps.accounts !== undefined) {
@@ -142,8 +152,8 @@ export function writeDoctorReport(deps: DoctorDeps): string {
     try {
       const registry = agyMcpConfigPath('', process.env)
       for (const line of describeStartupCost(registry, deps.accounts() as never)) lines.push(line)
-    } catch {
-      // diagnostics must never fail the command
+    } catch (err) {
+      lines.push('- startup cost check unavailable: ' + String(err))
     }
   }
   lines.push('- node: ' + process.version + ' — ' + process.platform + ' ' + process.arch)
@@ -159,11 +169,11 @@ export function writeDoctorReport(deps: DoctorDeps): string {
   mkdirSync(dir, { recursive: true, mode: 0o700 })
   // mkdir's mode is ignored when the dir already exists (e.g. created 0755 by an
   // older version); tighten it explicitly so upgrades are not left world-readable.
-  try { chmodSync(dir, 0o700) } catch { /* best effort */ }
+  tryChmod(dir, 0o700)
   const file = join(dir, 'doctor-' + new Date().toISOString().replace(/[^0-9]/g, '').slice(0, 14) + '.md')
   // The report is redacted but still diagnostic, owner-only: file 0600 (also
   // chmod after write in case this exact name already existed from an older run).
   writeFileSync(file, lines.join('\n'), { encoding: 'utf8', mode: 0o600 })
-  try { chmodSync(file, 0o600) } catch { /* best effort */ }
+  tryChmod(file, 0o600)
   return file
 }

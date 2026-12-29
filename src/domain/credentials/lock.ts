@@ -39,6 +39,54 @@ export interface SlotLockData {
   nonce?: string
 }
 
+function errnoCode(err: unknown): string | undefined {
+  return (err as NodeJS.ErrnoException)?.code
+}
+
+function inspectAndReclaimStaleLock(lockFile: string, log: (msg: string) => void): boolean {
+  let isStale = false
+  let staleSnapshot = ''
+  try {
+    const content = readFileSync(lockFile, 'utf8')
+    staleSnapshot = content
+    const parsed = JSON.parse(content) as SlotLockData
+    if (typeof parsed.pid === 'number') {
+      if (!isProcessAlive(parsed.pid)) {
+        isStale = true
+        log(`[agy-link] removing stale slot lock from dead process ${parsed.pid} (instant self-heal)`)
+      } else if (Date.now() - (parsed.acquiredAt || 0) > SLOT_LOCK_STALE_MS) {
+        isStale = true
+        log(`[agy-link] removing stale slot lock exceeding ${SLOT_LOCK_STALE_MS}ms timeout`)
+      }
+    } else {
+      isStale = true
+    }
+  } catch {
+    isStale = true
+  }
+  if (!isStale) return false
+  // Guard against stale-lock reclaim TOCTOU: move aside first, verify we did
+  // not race a fresh acquirer, and restore if a different live lock appeared.
+  const staleTmp = `${lockFile}.stale.${process.pid}.${randomBytes(4).toString('hex')}`
+  try {
+    renameSync(lockFile, staleTmp)
+    let movedContent = ''
+    try { movedContent = readFileSync(staleTmp, 'utf8') } catch { movedContent = '' }
+    if (staleSnapshot !== '' && movedContent !== '' && movedContent !== staleSnapshot) {
+      try { renameSync(staleTmp, lockFile) } catch (err) {
+        if (errnoCode(err) !== 'EEXIST') log(`[agy-link] failed to restore active slot lock: ${String(err)}`)
+      }
+    } else {
+      try { unlinkSync(staleTmp) } catch (err) {
+        if (errnoCode(err) !== 'ENOENT') log(`[agy-link] failed to remove stale slot lock temp file: ${String(err)}`)
+      }
+    }
+  } catch (err) {
+    if (errnoCode(err) !== 'ENOENT') log(`[agy-link] failed to reclaim stale slot lock: ${String(err)}`)
+  }
+  return true
+}
+
 /**
  * Acquire a cross-process lock for the Windows credential slot.
  * Inspects any existing lock's PID via `process.kill(pid, 0)`.
@@ -63,8 +111,10 @@ export async function acquireCrossProcessSlotLock(
 
   try {
     mkdirSync(baseDir, { recursive: true })
-  } catch {
-    // ignore
+  } catch (err) {
+    if (errnoCode(err) !== 'EEXIST') {
+      log(`[agy-link] failed to create slot lock dir ${baseDir}: ${String(err)}`)
+    }
   }
 
   for (;;) {
@@ -72,53 +122,12 @@ export async function acquireCrossProcessSlotLock(
       throw new AbortedWaitError('aborted while waiting for cross-process slot lock')
     }
 
-    if (existsSync(lockFile)) {
-      let isStale = false
-      let staleSnapshot = ''
-      let holderPid: number | undefined
-      try {
-        const content = readFileSync(lockFile, 'utf8')
-        staleSnapshot = content
-        const parsed = JSON.parse(content) as SlotLockData
-        holderPid = parsed.pid
-        if (typeof holderPid === 'number') {
-          if (!isProcessAlive(holderPid)) {
-            isStale = true
-            log(`[agy-link] removing stale slot lock from dead process ${holderPid} (instant self-heal)`)
-          } else if (Date.now() - (parsed.acquiredAt || 0) > SLOT_LOCK_STALE_MS) {
-            isStale = true
-            log(`[agy-link] removing stale slot lock exceeding ${SLOT_LOCK_STALE_MS}ms timeout`)
-          }
-        } else {
-          isStale = true
-        }
-      } catch {
-        isStale = true
+    if (existsSync(lockFile) && !inspectAndReclaimStaleLock(lockFile, log)) {
+      if (deadline > 0 && Date.now() >= deadline) {
+        throw new WaitTimeoutError('timed out waiting for cross-process slot lock')
       }
-
-      if (isStale) {
-        // Guard against stale-lock reclaim TOCTOU: move aside first, verify we did
-        // not race a fresh acquirer, and restore if a different live lock appeared.
-        const staleTmp = `${lockFile}.stale.${process.pid}.${randomBytes(4).toString('hex')}`
-        try {
-          renameSync(lockFile, staleTmp)
-          let movedContent = ''
-          try { movedContent = readFileSync(staleTmp, 'utf8') } catch { /* ignore */ }
-          if (staleSnapshot !== '' && movedContent !== '' && movedContent !== staleSnapshot) {
-            try { renameSync(staleTmp, lockFile) } catch { /* another lock exists */ }
-          } else {
-            try { unlinkSync(staleTmp) } catch { /* ignore */ }
-          }
-        } catch {
-          // Another waiter already reclaimed or lock disappeared.
-        }
-      } else {
-        if (deadline > 0 && Date.now() >= deadline) {
-          throw new WaitTimeoutError('timed out waiting for cross-process slot lock')
-        }
-        await new Promise((r) => setTimeout(r, pollMs))
-        continue
-      }
+      await new Promise((r) => setTimeout(r, pollMs))
+      continue
     }
 
     // Atomic exclusive creation (`O_CREAT | O_EXCL` via `wx`): never overwrite
@@ -144,12 +153,12 @@ export async function acquireCrossProcessSlotLock(
               unlinkSync(lockFile)
             }
           }
-        } catch {
-          // best-effort cleanup
+        } catch (err) {
+          if (errnoCode(err) !== 'ENOENT') log(`[agy-link] failed to release slot lock: ${String(err)}`)
         }
       }
-    } catch {
-      // EEXIST from a concurrent acquirer; retry until timeout
+    } catch (err) {
+      if (errnoCode(err) !== 'EEXIST') log(`[agy-link] slot lock acquire attempt failed: ${String(err)}`)
     }
 
     if (deadline > 0 && Date.now() >= deadline) {

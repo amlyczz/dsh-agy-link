@@ -54,8 +54,8 @@ function emitRecord(rec: SessionBtwRecord): void {
   for (const fn of [...rec.listeners]) {
     try {
       fn(rec.view)
-    } catch {
-      // contained
+    } catch (err) {
+      console.warn('[dsh-agy-link] btw listener error:', err)
     }
   }
 }
@@ -91,8 +91,7 @@ export function publishBtwView(view: BtwSessionView): void {
 
 function closeTransport(rec: SessionBtwRecord): void {
   if (rec.es) {
-    try { rec.es.close() } catch { /* ignore */ }
-    rec.es = null
+    try { rec.es.close() } catch (err) { console.warn('[dsh-agy-link] btw EventSource close failed:', err) } finally { rec.es = null }
   }
   if (rec.pollTimer !== null) {
     clearInterval(rec.pollTimer)
@@ -140,7 +139,8 @@ function syncConnection(sessionId: string, rec: SessionBtwRecord): void {
           const next = JSON.parse(ev.data) as BtwSessionView
           if (next && typeof next.sessionId === 'string') publishBtwView(next)
         } catch {
-          // ignore malformed frame
+          // Malformed SSE frame: ignore and wait for the next frame.
+          return
         }
       })
       es.onerror = () => {
@@ -160,8 +160,9 @@ function syncConnection(sessionId: string, rec: SessionBtwRecord): void {
       }
       rec.es = es
       return
-    } catch {
-      // fall through to poll fallback
+    } catch (err) {
+      // Fall through to poll fallback.
+      console.warn('[dsh-agy-link] btw EventSource unavailable:', err)
     }
   }
   startPollFallback(sessionId, rec)
@@ -371,20 +372,21 @@ export function installBtwUi(ctx: ClientContextLike, localeNs: string): () => vo
       })
       if (typeof off === 'function') disposers.push(off)
     }
-  } catch {
-    // host without command/executed event
+  } catch (err) {
+    // Host without command/executed event.
+    console.warn('[dsh-agy-link] btw command/executed hook unavailable:', err)
   }
 
   return () => {
     for (const off of disposers) {
-      try { off() } catch { /* ignore */ }
+      try { off() } catch (err) { console.warn('[dsh-agy-link] btw teardown error:', err) }
     }
     resetBtwStoreForTest()
     try {
       const doc = win.document as { getElementById?: (id: string) => { remove?: () => void } | null } | null | undefined
       doc?.getElementById?.(BTW_STYLE_ID)?.remove?.()
     } catch {
-      // ignore
+      return
     }
   }
 }

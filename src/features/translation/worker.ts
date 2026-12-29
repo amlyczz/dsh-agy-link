@@ -110,6 +110,33 @@ function appendTail(prev: string, chunk: string): string {
   return next.length > STDERR_TAIL_CAP ? next.slice(-STDERR_TAIL_CAP) : next
 }
 
+function tryEndStdin(stdin: Writable | null): boolean {
+  try {
+    stdin?.end()
+    return true
+  } catch {
+    return false
+  }
+}
+
+function tryKillPidGroup(pid: number): boolean {
+  try {
+    process.kill(-pid, 'SIGKILL')
+    return true
+  } catch {
+    return false
+  }
+}
+
+function tryKillWorkerChild(child: WorkerProcessLike): boolean {
+  try {
+    child.kill('SIGKILL')
+    return true
+  } catch {
+    return false
+  }
+}
+
 function killWorkerProcess(worker: ActiveWorker, platform: NodeJS.Platform): void {
   if (worker.idleTimer !== null) {
     clearTimeout(worker.idleTimer)
@@ -117,24 +144,11 @@ function killWorkerProcess(worker: ActiveWorker, platform: NodeJS.Platform): voi
   }
   worker.closed = true
   const child = worker.child
-  try {
-    child.stdin?.end()
-  } catch {
-    // best-effort stdin close
+  tryEndStdin(child.stdin)
+  if (platform !== 'win32' && typeof child.pid === 'number' && child.pid > 0 && tryKillPidGroup(child.pid)) {
+    return
   }
-  if (platform !== 'win32' && typeof child.pid === 'number' && child.pid > 0) {
-    try {
-      process.kill(-child.pid, 'SIGKILL')
-      return
-    } catch {
-      // fall back to direct child kill
-    }
-  }
-  try {
-    child.kill('SIGKILL')
-  } catch {
-    // already exited
-  }
+  tryKillWorkerChild(child)
 }
 
 function resetParserTurnStats(worker: ActiveWorker): void {
@@ -358,8 +372,8 @@ export class TranslationWorkerPool {
     if (account?.dir && !account.systemHome) {
       try {
         ensureIsolatedKeychain(account.dir)
-      } catch {
-        // best-effort isolated keychain check
+      } catch (err) {
+        this.deps.log('translation worker: isolated keychain check failed: ' + String(err))
       }
     }
     const env = withAgyQuietEnv(buildAgyEnv({ account, cfg, telemetryFlags: cfg.disableTelemetry }))

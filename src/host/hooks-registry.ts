@@ -37,12 +37,22 @@ export function isPidAlive(pid: number): boolean {
   }
 }
 
+function tryUnlink(file: string): boolean {
+  try {
+    unlinkSync(file)
+    return true
+  } catch {
+    return false
+  }
+}
+
 export function writePrivateConfigFile(file: string, content: string): void {
   writeFileAtomicSync(file, content, 0o600)
+  if (process.platform === 'win32') return
   try {
     chmodSync(file, 0o600)
   } catch {
-    // Windows: mode bits unsupported
+    return
   }
 }
 
@@ -170,7 +180,7 @@ export function pruneDeadHooksEntries(file: string): number {
   }
   if (dropped === 0) return 0
   if (Object.keys(root).length === 0) {
-    try { unlinkSync(file) } catch { /* best effort */ }
+    tryUnlink(file)
   } else {
     writePrivateConfigFile(file, JSON.stringify(root, null, 2) + '\n')
   }
@@ -243,12 +253,12 @@ export function writeHooksConfig(
       if (!(key in live)) return
       delete live[key]
       if (Object.keys(live).length === 0) {
-        try { unlinkSync(file) } catch { /* best effort */ }
+        tryUnlink(file)
       } else {
         writePrivateConfigFile(file, JSON.stringify(live, null, 2) + '\n')
       }
     } catch {
-      /* best effort */
+      return
     }
   }
 }

@@ -194,7 +194,8 @@ function injectStyles(): void {
 		el.textContent = ACP_CSS
 		;(doc.head ?? doc.documentElement)?.appendChild(el)
 	} catch {
-		// a host without a document (SSR/tests) simply skips the sheet
+		// Hosts without a document (SSR/tests) skip the stylesheet.
+		return
 	}
 }
 
@@ -215,15 +216,16 @@ export function installAcpCards(ctx: ClientContextLike, localeNs: string): () =>
 				ctx.slots.register({ name: 'conversation.chat.node', key: ACP_NOTICE_KIND, locale: localeNs }, AcpNoticeCard as never),
 			) ?? (() => {}),
 		)
-	} catch {
-		// A UI without the chat slots keeps the Definitions above; nothing else breaks.
+	} catch (err) {
+		// A UI without the chat slots keeps the Definitions above.
+		console.warn('[dsh-agy-link] acp card slots unavailable:', err)
 	}
 	return () => {
 		for (const off of teardowns) {
 			try {
 				off()
-			} catch {
-				// ignore teardown races
+			} catch (err) {
+				console.warn('[dsh-agy-link] acp card teardown error:', err)
 			}
 		}
 		try {
@@ -231,7 +233,7 @@ export function installAcpCards(ctx: ClientContextLike, localeNs: string): () =>
 			const el = doc?.getElementById(CARD_STYLE_ID) as { remove?: () => void } | null
 			el?.remove?.()
 		} catch {
-			// ignore
+			return
 		}
 	}
 }

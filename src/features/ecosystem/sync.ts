@@ -72,60 +72,80 @@ function buildMergedHooksJson(primaryObj: Record<string, unknown> | null, target
   return JSON.stringify(nextHooks, null, 2) + '\n'
 }
 
-function writeIfChanged(dstFile: string, content: Buffer | string, srcStat?: StatLike, mode = 0o644): boolean {
-  if (srcStat) {
-    try {
-      if (canSkipByStat(srcStat, statSync(dstFile))) return false
-    } catch {
-      // missing or unreadable target stat
-    }
+function tryStatSync(filePath: string): StatLike | null {
+  try {
+    return statSync(filePath)
+  } catch {
+    return null
   }
+}
+
+async function tryStat(filePath: string): Promise<StatLike | null> {
+  try {
+    return await stat(filePath)
+  } catch {
+    return null
+  }
+}
+
+function tryReadFileSync(filePath: string): Buffer | null {
+  try {
+    return readFileSync(filePath)
+  } catch {
+    return null
+  }
+}
+
+async function tryReadFile(filePath: string): Promise<Buffer | null> {
+  try {
+    return await readFile(filePath)
+  } catch {
+    return null
+  }
+}
+
+function tryUtimesSync(filePath: string, atime: Date | number, mtime: Date | number): boolean {
+  try {
+    utimesSync(filePath, atime, mtime)
+    return true
+  } catch {
+    return false
+  }
+}
+
+async function tryUtimes(filePath: string, atime: Date | number, mtime: Date | number): Promise<boolean> {
+  try {
+    await utimes(filePath, atime, mtime)
+    return true
+  } catch {
+    return false
+  }
+}
+
+function writeIfChanged(dstFile: string, content: Buffer | string, srcStat?: StatLike, mode = 0o644): boolean {
+  if (srcStat && canSkipByStat(srcStat, tryStatSync(dstFile))) return false
   const nextBuf = typeof content === 'string' ? Buffer.from(content, 'utf8') : content
-  if (existsSync(dstFile)) {
-    try {
-      if (readFileSync(dstFile).equals(nextBuf)) {
-        if (srcStat) {
-          try { utimesSync(dstFile, srcStat.atime, srcStat.mtime) } catch { /* best effort */ }
-        }
-        return false
-      }
-    } catch {
-      // rewrite unreadable target
-    }
+  if (existsSync(dstFile) && tryReadFileSync(dstFile)?.equals(nextBuf)) {
+    if (srcStat) tryUtimesSync(dstFile, srcStat.atime, srcStat.mtime)
+    return false
   }
   mkdirSync(dirname(dstFile), { recursive: true })
   writeFileAtomicSync(dstFile, nextBuf, mode)
-  if (srcStat) {
-    try { utimesSync(dstFile, srcStat.atime, srcStat.mtime) } catch { /* best effort */ }
-  }
+  if (srcStat) tryUtimesSync(dstFile, srcStat.atime, srcStat.mtime)
   return true
 }
 
 async function writeIfChangedAsync(dstFile: string, readContent: () => Promise<Buffer | string>, srcStat?: StatLike, mode = 0o644): Promise<boolean> {
-  if (srcStat) {
-    try {
-      if (canSkipByStat(srcStat, await stat(dstFile))) return false
-    } catch {
-      // missing or unreadable target stat
-    }
-  }
+  if (srcStat && canSkipByStat(srcStat, await tryStat(dstFile))) return false
   const raw = await readContent()
   const nextBuf = typeof raw === 'string' ? Buffer.from(raw, 'utf8') : raw
-  try {
-    if ((await readFile(dstFile)).equals(nextBuf)) {
-      if (srcStat) {
-        try { await utimes(dstFile, srcStat.atime, srcStat.mtime) } catch { /* best effort */ }
-      }
-      return false
-    }
-  } catch {
-    // rewrite missing or unreadable target
+  if ((await tryReadFile(dstFile))?.equals(nextBuf)) {
+    if (srcStat) await tryUtimes(dstFile, srcStat.atime, srcStat.mtime)
+    return false
   }
   await mkdir(dirname(dstFile), { recursive: true })
   await writeFileAtomic(dstFile, nextBuf, mode)
-  if (srcStat) {
-    try { await utimes(dstFile, srcStat.atime, srcStat.mtime) } catch { /* best effort */ }
-  }
+  if (srcStat) await tryUtimes(dstFile, srcStat.atime, srcStat.mtime)
   return true
 }
 
@@ -139,16 +159,9 @@ function mirrorSnapshotDir(tree: DirSnapshot, dstDir: string, counters: { copied
       mirrorSnapshotDir(ent.tree, dstPath, counters)
       continue
     }
-    try {
-      if (canSkipByStat(ent.stat, statSync(dstPath))) continue
-    } catch {
-      // target does not exist yet
-    }
-    try {
-      if (writeIfChanged(dstPath, readFileSync(ent.srcPath), ent.stat)) counters.copied++
-    } catch {
-      // ignore unreadable source file
-    }
+    if (canSkipByStat(ent.stat, tryStatSync(dstPath))) continue
+    const data = tryReadFileSync(ent.srcPath)
+    if (data !== null && writeIfChanged(dstPath, data, ent.stat)) counters.copied++
   }
   for (const existing of readdirSync(dstDir, { withFileTypes: true })) {
     if (expectedNames.has(existing.name)) continue
@@ -170,7 +183,7 @@ async function mirrorSnapshotDirAsync(tree: DirSnapshot, dstDir: string, counter
     try {
       if (await writeIfChangedAsync(dstPath, () => readFile(ent.srcPath), ent.stat)) counters.copied++
     } catch {
-      // ignore unreadable source file
+      continue
     }
   }
   for (const existing of await readdir(dstDir, { withFileTypes: true })) {
@@ -227,11 +240,8 @@ function syncOneAccount(snap: PrimaryEcosystemSnapshot, acc: ManagedAccount): { 
   }
   for (const f of snap.allowlistFiles) {
     const dst = join(f.dstKind === 'config' ? targetConfigDir : targetGeminiDir, f.name)
-    try {
-      if (writeIfChanged(dst, readFileSync(f.srcPath), f.stat)) counters.copied++
-    } catch {
-      // ignore unreadable file
-    }
+    const data = tryReadFileSync(f.srcPath)
+    if (data !== null && writeIfChanged(dst, data, f.stat)) counters.copied++
   }
   const mcpOut = mergedJsonOut('mcp_config.json', snap.mcpJson, readJsonConfigFileSync(join(targetConfigDir, 'mcp_config.json')), counters.warnings, buildMergedMcpJson, mcpShapeInvalid)
   if (mcpOut !== null && writeIfChanged(join(targetConfigDir, 'mcp_config.json'), mcpOut)) counters.copied++
@@ -259,7 +269,7 @@ async function syncOneAccountAsync(snap: PrimaryEcosystemSnapshot, acc: ManagedA
     try {
       if (await writeIfChangedAsync(dst, () => readFile(f.srcPath), f.stat)) counters.copied++
     } catch {
-      // ignore unreadable file
+      continue
     }
   }
   const [targetMcp, targetHooks, targetCfg] = await Promise.all([

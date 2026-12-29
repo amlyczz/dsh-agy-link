@@ -168,7 +168,8 @@ export function isDisallowedAbsoluteTarget(
         return false;
       }
     } catch {
-      // ignore missing root
+      // Missing root cannot match the target.
+      continue
     }
   }
   // Allow bare leading-slash relative paths like `/test-image.png` to fall through to root-relative lookup
@@ -204,7 +205,7 @@ function parseRawMediaUri(raw: string): string | null {
     try {
       converted = fileURLToPath(p);
     } catch {
-      // Fallback manual parsing below
+      converted = null;
     }
     if (converted !== null) {
       p = collapseLeadingSlashes(converted);
@@ -268,7 +269,7 @@ function searchInDirectory(
       }
     }
   } catch {
-    // ignore readdir errors
+    return null;
   }
   return null;
 }
@@ -546,7 +547,13 @@ export function handleAssetRequest(
     });
 
     const stream = createReadStream(filePath);
-    stream.on('error', () => { try { res.end(); } catch { /* ignore */ } });
+    stream.on('error', () => {
+      try {
+        res.end();
+      } catch {
+        return;
+      }
+    });
     // @ts-ignore
     stream.pipe(res);
   } catch (err) {

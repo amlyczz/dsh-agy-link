@@ -85,6 +85,10 @@ export function swarmSpawnedNames(input: Record<string, unknown>, fallback: stri
   return [base]
 }
 
+function safeCloseFd(fd: number): boolean {
+  try { closeSync(fd); return true } catch { return false }
+}
+
 export function readTaskTail(filePath: string): string {
   let fd: number | null = null
   try {
@@ -99,9 +103,7 @@ export function readTaskTail(filePath: string): string {
   } catch {
     return ''
   } finally {
-    if (fd !== null) {
-      try { closeSync(fd) } catch { /* ignore */ }
-    }
+    if (fd !== null) safeCloseFd(fd)
   }
 }
 
@@ -119,9 +121,9 @@ export function readSubagentDescriptorStates(brainDir: string): Map<string, stri
           : file.slice(0, -5)
         const state = typeof parsed?.state === 'string' ? parsed.state.trim() : ''
         out.set(id, state)
-      } catch { /* ignore */ }
+      } catch { continue }
     }
-  } catch { /* ignore */ }
+  } catch { return out }
   return out
 }
 
@@ -136,9 +138,9 @@ export function baselineDiskMessages(brainDir: string, seen: Set<string>): void 
         try {
           const parsed = JSON.parse(readFileSync(join(dir, file), 'utf8')) as { id?: unknown }
           if (typeof parsed?.id === 'string' && parsed.id.trim() !== '') seen.add(parsed.id.trim())
-        } catch { /* ignore */ }
+        } catch { continue }
       }
-    } catch { /* ignore */ }
+    } catch { continue }
   }
 }
 
@@ -180,7 +182,7 @@ export function readUnseenBrainMessages(brainDir: string, seen: Set<string>): Un
           ...(taskFromMsg !== undefined ? { taskFromMsg } : {}),
         })
       }
-    } catch { /* ignore */ }
+    } catch { continue }
   }
   return out
 }

@@ -42,6 +42,16 @@ let scrollClassApplied = false;
  * avoids pointless root class mutations (and style invalidation) while
  * scrolling the conversation timeline.
  */
+function runListeners(listeners: ReadonlySet<() => void>): void {
+	for (const fn of listeners) {
+		try {
+			fn();
+		} catch (err) {
+			console.warn('[dsh-agy-link] scroll listener error:', err);
+		}
+	}
+}
+
 function syncScrollClass(active: boolean): void {
 	if (typeof document === 'undefined' || !document.documentElement) return;
 	try {
@@ -49,6 +59,7 @@ function syncScrollClass(active: boolean): void {
 		scrollClassApplied = active;
 	} catch {
 		/* a host without classList must not break scrolling */
+		scrollClassApplied = false;
 	}
 }
 
@@ -64,13 +75,9 @@ function onScrollActivity(): void {
 		isScrolling = false;
 		scrollTimer = null;
 		if (scrollClassApplied) syncScrollClass(false);
-		for (const fn of idleListeners) {
-			try { fn(); } catch { /* ignore listener errors */ }
-		}
+		runListeners(idleListeners);
 		if (overlaySuspended || overlaySuspendRefs > 0) return;
-		for (const fn of settleListeners) {
-			try { fn(); } catch { /* ignore listener errors */ }
-		}
+		runListeners(settleListeners);
 	}, 150);
 }
 
@@ -92,9 +99,7 @@ export function setOverlaySuspended(active: boolean): void {
 	overlaySuspended = active;
 	if (!active && overlaySuspendRefs === 0) {
 		if (scrollClassApplied) syncScrollClass(false);
-		for (const fn of settleListeners) {
-			try { fn(); } catch { /* ignore listener errors */ }
-		}
+		runListeners(settleListeners);
 	}
 }
 
@@ -108,9 +113,7 @@ export function acquireOverlaySuspend(): () => void {
 		overlaySuspendRefs = Math.max(0, overlaySuspendRefs - 1);
 		if (!overlaySuspended && overlaySuspendRefs === 0) {
 			if (scrollClassApplied) syncScrollClass(false);
-			for (const fn of settleListeners) {
-				try { fn(); } catch { /* ignore listener errors */ }
-			}
+			runListeners(settleListeners);
 		}
 	};
 }
@@ -151,13 +154,9 @@ export function onScrollSettle(fn: () => void): () => void {
 /** Run the end-of-gesture callbacks (test seam for the 150ms settle timer). */
 export function settleScrollForTest(): void {
 	syncScrollClass(false);
-	for (const fn of idleListeners) {
-		try { fn(); } catch { /* ignore listener errors */ }
-	}
+	runListeners(idleListeners);
 	if (overlaySuspended || overlaySuspendRefs > 0) return;
-	for (const fn of settleListeners) {
-		try { fn(); } catch { /* ignore listener errors */ }
-	}
+	runListeners(settleListeners);
 }
 
 export function onScrollIdle(fn: () => void): () => void {

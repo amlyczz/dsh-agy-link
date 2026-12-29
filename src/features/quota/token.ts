@@ -107,6 +107,14 @@ function execFileT(file: string, args: readonly string[], timeoutMs: number): Pr
   })
 }
 
+async function tryExecFileT(file: string, args: readonly string[], timeoutMs: number): Promise<string | null> {
+  try {
+    return (await execFileT(file, args, timeoutMs)).trim()
+  } catch {
+    return null
+  }
+}
+
 /**
  * Reads the active primary Antigravity OAuth token from the Linux Secret
  * Service (GNOME Keyring / KDE Wallet via FreeDesktop secrets). agy 1.1.15+
@@ -118,14 +126,10 @@ export async function readLinuxSecretToken(): Promise<StoredToken | null> {
   if (process.platform !== 'linux') return null
 
   // 1. secret-tool (standard libsecret CLI) when available.
-  try {
-    const raw = (await execFileT('secret-tool', ['lookup', 'service', 'gemini', 'username', 'antigravity'], 3000)).trim()
-    if (raw) {
-      const tok = parseGoKeyringPayload(raw)
-      if (tok) return tok
-    }
-  } catch {
-    // fall through to the DBus fallback
+  const secretRaw = await tryExecFileT('secret-tool', ['lookup', 'service', 'gemini', 'username', 'antigravity'], 3000)
+  if (secretRaw) {
+    const tok = parseGoKeyringPayload(secretRaw)
+    if (tok) return tok
   }
 
   // 2. Direct Secret Service query via python3 + dbus (preinstalled on most
@@ -146,14 +150,10 @@ export async function readLinuxSecretToken(): Promise<StoredToken | null> {
     '    pass',
   ].join('\n')
   for (const pyBin of ['python3', 'python']) {
-    try {
-      const raw = (await execFileT(pyBin, ['-c', pyScript], 4000)).trim()
-      if (raw) {
-        const tok = parseGoKeyringPayload(raw)
-        if (tok) return tok
-      }
-    } catch {
-      // try next interpreter
+    const raw = await tryExecFileT(pyBin, ['-c', pyScript], 4000)
+    if (raw) {
+      const tok = parseGoKeyringPayload(raw)
+      if (tok) return tok
     }
   }
   return null
@@ -270,7 +270,8 @@ export async function getStoredToken(
       const tok = normalizeStoredToken(raw)
       if (tok && (tok.accessToken || tok.refreshToken)) return tok
     } catch {
-      // corrupted disk file — treat as absent
+      // Corrupted disk file: treat as absent.
+      return null
     }
     return null
   })()
@@ -310,15 +311,12 @@ export async function getStoredToken(
     ]
     const targetKc = candidates.find((p) => existsSync(p))
     if (targetKc) {
-      try {
-        await execFileT('security', ['unlock-keychain', '-p', '', targetKc], 3000)
-        const raw = (await execFileT('security', ['find-generic-password', '-s', 'gemini', '-a', 'antigravity', '-w', targetKc], 3000)).trim()
+      if ((await tryExecFileT('security', ['unlock-keychain', '-p', '', targetKc], 3000)) !== null) {
+        const raw = await tryExecFileT('security', ['find-generic-password', '-s', 'gemini', '-a', 'antigravity', '-w', targetKc], 3000)
         if (raw) {
           const tok = parseGoKeyringPayload(raw)
           if (tok && (tok.accessToken || tok.refreshToken)) return tok
         }
-      } catch {
-        // ignore
       }
     }
   }

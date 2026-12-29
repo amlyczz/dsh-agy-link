@@ -51,7 +51,8 @@ export function sweepStalePresenceLocks(accountDir: string, now = Date.now(), ma
       rmSync(full, { force: true })
       removed++
     } catch {
-      // a lock another process is holding: leave it
+      // A lock another process is holding: leave it.
+      continue
     }
   }
   return removed
@@ -124,8 +125,10 @@ export function killOrphan(pid: number): void {
       return
     }
     process.kill(pid, 'SIGTERM')
-  } catch {
-    // already gone
+  } catch (err) {
+    // Process already exited or cannot be signalled by this user.
+    if ((err as NodeJS.ErrnoException)?.code === 'ESRCH') return
+    return
   }
 }
 
@@ -210,6 +213,24 @@ export interface MaintenanceDeps {
   now?: () => number
 }
 
+function safeRunCount(fn: () => number): number {
+  try {
+    return fn()
+  } catch {
+    return 0
+  }
+}
+
+function safeRunVoid(fn: (() => unknown) | undefined): boolean {
+  if (!fn) return true
+  try {
+    void fn()
+    return true
+  } catch {
+    return false
+  }
+}
+
 function collectMaintenanceSteps(
   deps: MaintenanceDeps,
   now: number,
@@ -223,25 +244,13 @@ function collectMaintenanceSteps(
   }
   for (const acc of accounts) {
     if (!acc.dir || acc.systemHome === true) continue
-    try {
-      presence += sweepStalePresenceLocks(acc.dir, now)
-    } catch {
-      // ignore
-    }
+    presence += safeRunCount(() => sweepStalePresenceLocks(acc.dir!, now))
   }
-  let staging = 0
-  try {
-    staging = deps.sweepStaging()
-  } catch {
-    // ignore
+  return {
+    presence,
+    staging: safeRunCount(deps.sweepStaging),
+    logs: safeRunCount(deps.sweepLogs),
   }
-  let logs = 0
-  try {
-    logs = deps.sweepLogs()
-  } catch {
-    // ignore
-  }
-  return { presence, staging, logs }
 }
 
 function logMaintenanceSummary(
@@ -271,11 +280,7 @@ export function runMaintenancePass(deps: MaintenanceDeps): { presence: number; s
       reaped = []
     }
   }
-  try {
-    void deps.syncEcosystem?.()
-  } catch {
-    // ignore
-  }
+  safeRunVoid(deps.syncEcosystem)
   const result = { presence, staging, logs, reaped }
   logMaintenanceSummary(deps.log, result)
   return result
@@ -363,8 +368,8 @@ export async function runMaintenancePassAsync(
   if (run.stopped) return { presence, staging, logs, contextTransfers, crashes, diagnostics, reaped }
   try {
     await deps.syncEcosystem?.()
-  } catch {
-    // ignore
+  } catch (err) {
+    if (!run.stopped) deps.log('[agy-link] maintenance: ' + String(err), 'warn')
   }
   const result = { presence, staging, logs, contextTransfers, crashes, diagnostics, reaped }
   logMaintenanceSummary(deps.log, result)
@@ -433,11 +438,12 @@ export function describeStartupCost(
         try {
           if (now - statSync(join(dir, name)).mtimeMs >= PRESENCE_LOCK_MAX_AGE_MS) staleLocks++
         } catch {
-          // ignore
+          continue
         }
       }
     } catch {
-      // no presence dir for this account
+      // No presence dir for this account.
+      continue
     }
   }
   if (staleLocks > 0) {

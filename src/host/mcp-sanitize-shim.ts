@@ -34,7 +34,7 @@ function log(message: string): void {
   try {
     process.stderr.write('[dsh-mcp-sanitize] ' + message + '\n')
   } catch {
-    /* a broken stderr must not break the proxy */
+    return
   }
 }
 
@@ -107,7 +107,7 @@ function terminateChildTree(sig: 'SIGTERM' | 'SIGKILL'): void {
   try {
     child.kill(sig)
   } catch {
-    /* child already gone */
+    return
   }
 }
 
@@ -162,7 +162,7 @@ child.stderr?.on('data', (chunk: Buffer | string) => {
   try {
     process.stderr.write(chunk)
   } catch {
-    /* ignore */
+    return
   }
 })
 
@@ -192,7 +192,8 @@ function forwardInbound(line: string): void {
       }
     }
   } catch {
-    // pass non-JSON through untouched
+    writeChild(line + '\n')
+    return
   }
   writeChild(line + '\n')
 }
@@ -282,7 +283,7 @@ function safeWrite(text: string): void {
   try {
     process.stdout.write(text)
   } catch {
-    /* the client went away; the child exit handler decides the fate */
+    return
   }
 }
 

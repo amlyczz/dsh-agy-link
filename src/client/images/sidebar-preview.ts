@@ -397,6 +397,16 @@ function buildDefinitions(): Array<Record<string, unknown>> {
   ];
 }
 
+function runDisposers(disposers: readonly (() => void)[], label: string): void {
+  for (const dispose of disposers) {
+    try {
+      dispose();
+    } catch (err) {
+      console.warn(`[dsh-agy-link] ${label}:`, err);
+    }
+  }
+}
+
 function registerPreviewDefinitions(ctx: SidebarPreviewContextLike): () => void {
   const registerAll = (scope: SidebarPreviewContextLike): (() => void) => {
     const previews = readClientService<DocumentPreviewsServiceLike>(scope, 'documentPreviews');
@@ -410,15 +420,7 @@ function registerPreviewDefinitions(ctx: SidebarPreviewContextLike): () => void 
         console.warn('[dsh-agy-link] sidebar documentPreview registration failed:', err);
       }
     }
-    return () => {
-      for (const dispose of disposers) {
-        try {
-          dispose();
-        } catch {
-          // already disposed with documentPreviews service
-        }
-      }
-    };
+    return () => runDisposers(disposers, 'sidebar documentPreview dispose failed');
   };
 
   if (typeof ctx.inject !== 'function') {
@@ -434,7 +436,7 @@ function registerPreviewDefinitions(ctx: SidebarPreviewContextLike): () => void 
     try {
       fiber?.dispose?.();
     } catch {
-      // fiber already disposed
+      return;
     }
   };
 }
@@ -468,11 +470,7 @@ export function installSidebarMediaPreviews(ctx: SidebarPreviewContextLike): () 
           { name: 'sidebar.right.tab.document', key: SIDEBAR_IMAGE_COMPAT_ID, locale: NS },
           ImageRenderer,
         );
-        const cleanup = (): void => {
-          for (const d of [d3, d2, d1]) {
-            try { d(); } catch { /* already torn down */ }
-          }
-        };
+        const cleanup = (): void => runDisposers([d3, d2, d1], 'sidebar document slot dispose failed');
         slotDisposers.push(cleanup);
         return cleanup;
       });
@@ -480,20 +478,8 @@ export function installSidebarMediaPreviews(ctx: SidebarPreviewContextLike): () 
       console.warn('[dsh-agy-link] sidebar document slot registration failed:', err);
     }
 
-    disposers.push(() => {
-      for (const cleanup of slotDisposers.splice(0)) {
-        try { cleanup(); } catch { /* already torn down */ }
-      }
-    });
+    disposers.push(() => runDisposers(slotDisposers.splice(0), 'sidebar document slot teardown failed'));
   }
 
-  return () => {
-    for (const dispose of disposers.reverse()) {
-      try {
-        dispose();
-      } catch {
-        // ignore teardown errors
-      }
-    }
-  };
+  return () => runDisposers(disposers.reverse(), 'sidebar preview teardown failed');
 }

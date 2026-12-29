@@ -192,6 +192,24 @@ export function buildContentDisposition(filePath: string, download: boolean): st
   return `attachment; filename="${asciiFallback}"; filename*=UTF-8''${encoded}`
 }
 
+function safeEndResponse(res: HttpResponseLike): boolean {
+  try {
+    res.end()
+    return true
+  } catch {
+    return false
+  }
+}
+
+function safeDestroyStream(stream: ReturnType<typeof createReadStream>): boolean {
+  try {
+    stream.destroy()
+    return true
+  } catch {
+    return false
+  }
+}
+
 export function sendMediaStream(
   req: HttpRequestLike,
   res: HttpResponseLike,
@@ -248,8 +266,8 @@ export function sendMediaStream(
         return
       }
       const stream = createReadStream(filePath, { start, end })
-      stream.on('error', () => { try { res.end() } catch { /* ignore */ } })
-      res.on?.('close', () => { try { stream.destroy() } catch { /* ignore */ } })
+      stream.on('error', () => { safeEndResponse(res) })
+      res.on?.('close', () => { safeDestroyStream(stream) })
       // @ts-ignore HttpResponseLike wraps Node ServerResponse
       stream.pipe(res)
       return
@@ -268,8 +286,8 @@ export function sendMediaStream(
   }
 
   const stream = createReadStream(filePath)
-  stream.on('error', () => { try { res.end() } catch { /* ignore */ } })
-  res.on?.('close', () => { try { stream.destroy() } catch { /* ignore */ } })
+  stream.on('error', () => { safeEndResponse(res) })
+  res.on?.('close', () => { safeDestroyStream(stream) })
   // @ts-ignore HttpResponseLike wraps Node ServerResponse
   stream.pipe(res)
 }
