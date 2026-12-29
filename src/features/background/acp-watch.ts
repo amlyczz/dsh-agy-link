@@ -10,6 +10,7 @@
 // Split out of watcher.ts to keep both files inside the module size budget. The
 // watcher supplies the shared plumbing through `AcpWatchHost`.
 import type { BackgroundAttemptSettledInfo } from '../../common/background-types.ts'
+import { appendCapped } from '../../common/stream-cap.ts'
 import { hasStandingBackgroundWork, type SessionWatchState } from './watch-state.ts'
 import type { WakeNoticeItem } from './schedule-parse.ts'
 
@@ -76,6 +77,7 @@ export function attachAcpWatch(
   cancelReportTimer(st)
   cancelToolGrace(st)
   st.acpReportText = ''
+  st.acpReportTextTruncated = false
   st.acpReportGen = turnGen
   st.acpDeferredTools = []
   st.acpOutstanding = new Set(outstanding)
@@ -116,7 +118,9 @@ export function attachAcpWatch(
         // kept: a lone "\n\n" is a paragraph break, and dropping it glued
         // separate paragraphs together.
         markAutonomousActivity(st)
-        st.acpReportText += text
+        const capped = appendCapped(st.acpReportText, text, st.acpReportTextTruncated === true)
+        st.acpReportText = capped.text
+        if (capped.truncated) st.acpReportTextTruncated = true
         armAcpReportFlush(host, st, turnGen, host.acpReportSilenceMs)
       }
     } else if (kind === 'usage_update') {
@@ -316,6 +320,7 @@ export async function flushAcpReport(host: AcpWatchHost, st: SessionWatchState):
     return
   }
   st.acpReportText = ''
+  st.acpReportTextTruncated = false
   st.acpLastReport = text
   // The agent already narrated what these tools did; the mechanical notices
   // would only repeat it.
@@ -391,6 +396,7 @@ export function noteAcpReport(st: SessionWatchState, text: string, seq: number):
   if (st.acpReportText.trim() !== want) return
   // The same text is still queued for a wake: drop it, it is on screen now.
   st.acpReportText = ''
+  st.acpReportTextTruncated = false
   if (st.acpReportTimer !== null) {
     clearTimeout(st.acpReportTimer)
     st.acpReportTimer = null

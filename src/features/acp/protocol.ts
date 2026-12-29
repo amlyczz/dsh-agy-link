@@ -1,6 +1,7 @@
 // Pure ACP (Agent Client Protocol) JSON-RPC types and wire-to-AgyEvent mapping,
 // verified against `agy acp` (1.5.12).
 import type { AgyEvent, PermissionMode, RawUsage } from '../../common/types.ts'
+import { appendCapped } from '../../common/stream-cap.ts'
 
 export interface JsonRpcRequest {
   jsonrpc: '2.0'
@@ -26,6 +27,7 @@ export interface AcpStreamState {
   textSeq: number
   thoughtSeq: number
   accumulatedText: string
+  accumulatedTextTruncated?: boolean
   /**
    * Usage sample attached to streamed steps. agy 1.5.x's `usage_update` only
    * carries { used, size } — a context-window occupancy figure, NOT a usage
@@ -43,6 +45,17 @@ export interface AcpStreamState {
   lastContextUsed: number
   toolArgsByCallId: Map<string, { name: string; args: unknown }>
   dshApprovalRejections: Set<string>
+}
+
+export function appendAcpText(state: AcpStreamState, text: string): void {
+  const next = appendCapped(state.accumulatedText, text, state.accumulatedTextTruncated)
+  state.accumulatedText = next.text
+  if (next.truncated) state.accumulatedTextTruncated = true
+}
+
+export function resetAcpText(state: AcpStreamState): void {
+  state.accumulatedText = ''
+  state.accumulatedTextTruncated = false
 }
 
 export function createAcpStreamState(): AcpStreamState {
@@ -201,7 +214,7 @@ export function acpUpdateToAgyEvents(
   if (kind === 'agent_message_chunk') {
     const content = asObj(update.content)
     if (content?.type === 'text' && typeof content.text === 'string' && content.text !== '') {
-      state.accumulatedText += content.text
+      appendAcpText(state, content.text)
       // Only attach usage when it carries real per-call metrics (output or cache
       // tokens), never a bare `{ input_tokens: used }` snapshot from usage_update
       // which would clobber PromptResponse.usage (#158).

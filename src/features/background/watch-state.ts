@@ -37,6 +37,7 @@ export interface SessionWatchState {
   dispatching: boolean
   /** Accumulated post-turn ACP report text, flushed as one unit. */
   acpReportText: string
+  acpReportTextTruncated?: boolean
   acpReportTimer: NodeJS.Timeout | null
   /** Tool completions held back during the agent's own-report grace window. */
   acpDeferredTools: WakeNoticeItem[]
@@ -201,6 +202,7 @@ export function resetWatchState(st: SessionWatchState): void {
   st.acpLastAutonomousAt = 0
   st.pendingNotices = []
   st.acpReportText = ''
+  st.acpReportTextTruncated = false
   st.acpReportGen = 0
   st.acpDeferredTools = []
   if (st.acpReportTimer !== null) { clearTimeout(st.acpReportTimer); st.acpReportTimer = null }
