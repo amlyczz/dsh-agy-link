@@ -212,9 +212,9 @@ const renderLine = (
 			},
 		},
 			pacing?.status === 'unactivated'
-				? h('span', { title: t('quota.unactivatedTitle'), style: { color: 'var(--agy-text-tertiary)', fontSize: '10px', fontWeight: 500, whiteSpace: 'nowrap', maxWidth: '100%', overflow: 'hidden', textOverflow: 'ellipsis' } }, t('quota.unactivated'))
+				? h('span', { title: t('quota.unactivatedTitle'), style: { color: 'var(--agy-text-tertiary)', fontSize: '11px', fontWeight: 500, whiteSpace: 'nowrap', maxWidth: '100%', overflow: 'hidden', textOverflow: 'ellipsis' } }, t('quota.unactivated'))
 				: resetStr
-					? h('span', { title: resetStr, style: { color: 'var(--agy-text-secondary)', fontSize: '10.5px', fontWeight: 500, fontVariantNumeric: 'tabular-nums', whiteSpace: 'nowrap', maxWidth: '100%', overflow: 'hidden', textOverflow: 'ellipsis' } }, `↻ ${resetStr}`)
+					? h('span', { title: resetStr, style: { color: 'var(--agy-text-secondary)', fontSize: '11px', fontWeight: 500, fontVariantNumeric: 'tabular-nums', whiteSpace: 'nowrap', maxWidth: '100%', overflow: 'hidden', textOverflow: 'ellipsis' } }, `↻ ${resetStr}`)
 					: null,
 		),
 	);
@@ -252,7 +252,7 @@ function renderFamilyHeaderActions(
 					color: '#f59e0b',
 					border: '1px solid rgba(245, 158, 11, 0.4)',
 					gap: '3px',
-					fontSize: '10px',
+					fontSize: '11px',
 					padding: '1px 5px',
 					fontWeight: 700,
 					whiteSpace: 'nowrap',
@@ -268,7 +268,7 @@ function renderFamilyHeaderActions(
 					border: '1px solid var(--agy-warn-btn-border)',
 					background: 'var(--agy-warn-btn-bg)',
 					gap: '3px',
-					fontSize: '10.5px',
+					fontSize: '11px',
 					padding: '1px 6px',
 					height: '20px',
 				},
@@ -295,7 +295,7 @@ function renderFamilyHeaderActions(
 				color: tone ? tone.color : 'var(--agy-text-secondary)',
 				border: tone ? tone.border : '1px solid var(--agy-border-box)',
 				gap: '3px',
-				fontSize: '10px',
+				fontSize: '11px',
 				padding: '1px 5px',
 				fontWeight: 700,
 				whiteSpace: 'nowrap',
@@ -324,7 +324,7 @@ function setActiveButton(
 		variant: 'default',
 		size: 'sm',
 		className: 'agy-btn',
-		style: { gap: '3px', fontSize: '10.5px', padding: '1px 6px', height: '20px', flexShrink: 0 },
+		style: { gap: '3px', fontSize: '11px', padding: '1px 6px', height: '20px', flexShrink: 0 },
 		title: t('account.setActive'),
 		disabled: familyActions.settingActive,
 		onClick: familyActions.onSetActive,
@@ -436,7 +436,7 @@ function renderModelPauses(
 	const label = paused
 		.map(([model, cd]) => `${model} → ${new Date(cd.cooldownUntil).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' })}`)
 		.join(' · ');
-	return h('div', { style: { marginTop: '2px', fontSize: '10px', fontWeight: 600, color: '#f59e0b', wordBreak: 'break-word' } },
+	return h('div', { style: { marginTop: '2px', fontSize: '11px', fontWeight: 600, color: '#f59e0b', wordBreak: 'break-word' } },
 		`${t('quota.modelPaused')}: ${label}`);
 }
 

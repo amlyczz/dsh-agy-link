@@ -375,13 +375,13 @@ function renderGeminiAppMeta(
 	const accountHint = acc.driverKind !== 'remote-worker' ? capabilities?.detectedAccountHint : undefined;
 	return h('div', { className: 'agy-card-meta', style: { display: 'flex', alignItems: 'center', gap: '5px', flexWrap: 'wrap', minWidth: 0, paddingLeft: '1px' } },
 		h('span', {
-			style: { ...S.badgeTag!, background: 'rgba(14, 165, 233, 0.14)', color: '#0284c7', border: '1px solid rgba(14, 165, 233, 0.4)', fontSize: '10px', fontWeight: 700, padding: '1px 6px' },
+			style: { ...S.badgeTag!, background: 'rgba(14, 165, 233, 0.14)', color: '#0284c7', border: '1px solid transparent', fontSize: '11px', fontWeight: 700, padding: '1px 6px' },
 		}, t('geminiApp.typeBadge')),
-		acc.driverKind === 'local-windows' ? h('span', { style: { ...S.badgeTag!, fontSize: '10px', padding: '1px 5px' }, title: acc.profileDir || undefined }, acc.profileDir ? t('geminiApp.profileIsolatedBadge') : t('geminiApp.profileDefaultBadge')) : null,
+		acc.driverKind === 'local-windows' ? h('span', { style: { ...S.badgeTag!, background: 'var(--agy-bg-subbox)', color: 'var(--agy-text-secondary)', border: '1px solid transparent', fontSize: '11px', padding: '1px 5px' }, title: acc.profileDir || undefined }, acc.profileDir ? t('geminiApp.profileIsolatedBadge') : t('geminiApp.profileDefaultBadge')) : null,
 		acc.driverKind === 'local-windows' && capabilities?.desktop === 'background'
-			? h('span', { style: { ...S.badgeTag!, background: 'rgba(16, 185, 129, 0.14)', color: '#059669', border: '1px solid rgba(16, 185, 129, 0.4)', fontSize: '10px', fontWeight: 700, padding: '1px 6px' }, title: t('geminiApp.desktopBgTitle') }, t('geminiApp.desktopBgBadge'))
+			? h('span', { style: { ...S.badgeTag!, background: 'rgba(16, 185, 129, 0.14)', color: '#059669', border: '1px solid transparent', fontSize: '11px', fontWeight: 700, padding: '1px 6px' }, title: t('geminiApp.desktopBgTitle') }, t('geminiApp.desktopBgBadge'))
 			: (acc.driverKind === 'local-windows' && capabilities?.desktop === 'default'
-				? h('span', { style: { ...S.badgeTag!, background: 'rgba(245, 158, 11, 0.14)', color: '#d97706', border: '1px solid rgba(245, 158, 11, 0.4)', fontSize: '10px', padding: '1px 6px' }, title: t('geminiApp.desktopDefaultTitle') }, t('geminiApp.desktopDefaultBadge'))
+				? h('span', { style: { ...S.badgeTag!, background: 'rgba(245, 158, 11, 0.14)', color: '#d97706', border: '1px solid transparent', fontSize: '11px', padding: '1px 6px' }, title: t('geminiApp.desktopDefaultTitle') }, t('geminiApp.desktopDefaultBadge'))
 				: null),
 		renderPlanTierBadge(t, normalizePlanTier(capabilities?.usageLimits?.tier)),
 		acc.email ? h('span', {
@@ -402,15 +402,15 @@ function renderGeminiAppMeta(
 		acc.proxyUrl ? h('span', {
 			style: {
 				...S.badgeTag!, background: 'var(--agy-badge-proxy-bg)', color: 'var(--agy-badge-proxy-text)',
-				border: '1px solid var(--agy-badge-proxy-border)', gap: '4px', fontSize: '10px', padding: '1px 5px',
+				border: '1px solid transparent', gap: '4px', fontSize: '11px', padding: '1px 5px',
 			},
 			title: acc.proxyUrl,
 		}, uiIcon('globe', 10, 'var(--agy-badge-proxy-text)'), t('status.proxy')) : null,
 		acc.workerEndpoint ? h('span', { style: S.badgeTag, title: acc.workerEndpoint }, acc.workerEndpoint) : null,
-		h('span', { style: { fontSize: '10.5px', fontWeight: 600, color: meta.color }, title: acc.cooldownReason }, meta.label),
+		h('span', { style: { fontSize: '11px', fontWeight: 600, color: meta.color }, title: acc.cooldownReason }, meta.label),
 		(isActiveCard && !hasGeminiAppUsageLimits(capabilities)) ? h('span', { style: (() => { const tone = familyBadgeTone(familyAccentColor('google')); return { ...S.badgeReady!, background: tone.background, color: tone.color, border: tone.border }; })() }, t('status.inUse')) : null,
-		!channelEnabled ? h('span', { style: { ...S.badgeTag!, fontSize: '10px', padding: '1px 5px' } }, t('geminiApp.channelDisabled')) : null,
-		(channelEnabled && inactiveInStrategy) ? h('span', { style: { ...S.badgeTag!, fontSize: '10px', padding: '1px 5px' } }, t('credential.inactiveInStrategy')) : null,
+		!channelEnabled ? h('span', { style: { ...S.badgeTag!, background: 'var(--agy-bg-subbox)', color: 'var(--agy-text-tertiary)', border: '1px solid transparent', fontSize: '11px', padding: '1px 5px' } }, t('geminiApp.channelDisabled')) : null,
+		(channelEnabled && inactiveInStrategy) ? h('span', { style: { ...S.badgeTag!, background: 'var(--agy-bg-subbox)', color: 'var(--agy-text-tertiary)', border: '1px solid transparent', fontSize: '11px', padding: '1px 5px' } }, t('credential.inactiveInStrategy')) : null,
 	);
 }
 
@@ -458,7 +458,7 @@ export function GeminiAppCard(props: GeminiAppCardProps): unknown {
 			h('div', { className: 'agy-card-head', style: { display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: '8px', flexWrap: 'wrap' } },
 				h('div', { className: 'agy-card-title-cluster', style: { display: 'flex', alignItems: 'center', gap: '6px', flexWrap: 'wrap', minWidth: 0 } },
 					h('span', {
-						style: { ...S.badgeTag!, fontWeight: 700, fontSize: '10.5px', padding: '1px 5px' },
+						style: { ...S.badgeTag!, border: '1px solid transparent', fontWeight: 700, fontSize: '11px', padding: '1px 5px' },
 						title: t('account.priorityTitle', { num: unifiedIndex + 1 }),
 					}, `#${unifiedIndex + 1}`),
 					h('span', {

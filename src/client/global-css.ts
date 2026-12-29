@@ -28,16 +28,16 @@ export const GLOBAL_CSS = `${MODAL_CSS}
 	--agy-bg-btn: var(--dsw-alias-bg-layer-3, #f1f5f9);
 	--agy-bg-btn-hover: var(--dsw-alias-interactive-bg-hover, #e2e8f0);
 	--agy-bg-btn-primary: var(--dsw-alias-state-business-primary, #2563eb);
-	--agy-bg-progress-track: #e2e8f0;
+	--agy-bg-progress-track: var(--dsw-alias-bg-layer-3, #e2e8f0);
 
 	--agy-border-card: var(--dsw-alias-border-l2, #e2e8f0);
-	--agy-border-card-primary: #3b82f6;
+	--agy-border-card-primary: var(--dsw-alias-state-business-primary, #2563eb);
 	--agy-border-box: var(--dsw-alias-border-l1, #e2e8f0);
 	--agy-border-subbox: var(--dsw-alias-border-l2, #cbd5e1);
 	--agy-border-input: var(--dsw-alias-border-l2, #cbd5e1);
 	--agy-border-input-focus: var(--dsw-alias-state-business-primary, #2563eb);
 	--agy-border-btn: var(--dsw-alias-border-l2, #cbd5e1);
-	--agy-border-btn-primary: #2563eb;
+	--agy-border-btn-primary: var(--dsw-alias-state-business-primary, #2563eb);
 	--agy-border-divider: var(--dsw-alias-border-l2, #e2e8f0);
 
 	--agy-text-primary: var(--dsw-alias-label-primary, #0f172a);
@@ -46,7 +46,7 @@ export const GLOBAL_CSS = `${MODAL_CSS}
 	--agy-text-muted: var(--dsw-alias-label-caption, #94a3b8);
 	--agy-text-btn: var(--dsw-alias-label-primary, #0f172a);
 	--agy-text-btn-primary: #ffffff;
-	--agy-text-window-label: #2563eb;
+	--agy-text-window-label: var(--dsw-alias-state-business-primary, #2563eb);
 
 	/* Account & indicator status tokens */
 	--agy-status-ok: #10b981;
@@ -61,7 +61,7 @@ export const GLOBAL_CSS = `${MODAL_CSS}
 
 	--agy-shadow-card: 0 1px 3px rgba(0, 0, 0, 0.05);
 	--agy-shadow-card-hover: 0 4px 12px rgba(0, 0, 0, 0.08);
-	--agy-shadow-card-primary: inset 0 0 0 1px #3b82f6, 0 4px 12px rgba(37, 99, 235, 0.12);
+	--agy-shadow-card-primary: inset 0 0 0 1px var(--agy-border-card-primary), var(--agy-shadow-card);
 	--agy-shadow-modal: 0 20px 50px rgba(0, 0, 0, 0.18);
 	--agy-modal-backdrop: rgba(15, 23, 42, 0.5);
 
@@ -70,9 +70,9 @@ export const GLOBAL_CSS = `${MODAL_CSS}
 	--agy-badge-primary-text: #1e40af;
 	--agy-badge-primary-border: #60a5fa;
 
-	--agy-badge-tag-bg: #f1f5f9;
-	--agy-badge-tag-text: #334155;
-	--agy-badge-tag-border: #cbd5e1;
+	--agy-badge-tag-bg: var(--dsw-alias-bg-layer-3, #f1f5f9);
+	--agy-badge-tag-text: var(--dsw-alias-label-secondary, #334155);
+	--agy-badge-tag-border: var(--dsw-alias-border-l2, #cbd5e1);
 
 	--agy-badge-email-bg: #eff6ff;
 	--agy-badge-email-text: #1d4ed8;
@@ -137,9 +137,9 @@ export const GLOBAL_CSS = `${MODAL_CSS}
 	--agy-auth-box-border: #3b82f6;
 
 	/* Segment control */
-	--agy-seg-group-bg: #e2e8f0;
-	--agy-seg-group-border: #cbd5e1;
-	--agy-seg-btn-text: #475569;
+	--agy-seg-group-bg: var(--dsw-alias-bg-layer-1, #f1f5f9);
+	--agy-seg-group-border: var(--dsw-alias-border-l2, #cbd5e1);
+	--agy-seg-btn-text: var(--dsw-alias-label-secondary, #475569);
 	--agy-seg-btn-active-bg: var(--dsw-alias-state-business-primary, #2563eb);
 	--agy-seg-btn-active-text: #ffffff;
 	--agy-seg-danger-bg: #dc2626;
@@ -160,16 +160,16 @@ body.dark,
 	--agy-bg-btn: var(--dsw-alias-bg-layer-3, #334155);
 	--agy-bg-btn-hover: var(--dsw-alias-interactive-bg-hover, #475569);
 	--agy-bg-btn-primary: var(--dsw-alias-state-business-primary, #2563eb);
-	--agy-bg-progress-track: #1e293b;
+	--agy-bg-progress-track: var(--dsw-alias-bg-layer-3, #1e293b);
 
 	--agy-border-card: var(--dsw-alias-border-l2, #334155);
-	--agy-border-card-primary: #3b82f6;
+	--agy-border-card-primary: var(--dsw-alias-state-business-primary, #3b82f6);
 	--agy-border-box: var(--dsw-alias-border-l1, #1e293b);
 	--agy-border-subbox: var(--dsw-alias-border-l2, #334155);
 	--agy-border-input: var(--dsw-alias-border-l2, #334155);
-	--agy-border-input-focus: #3b82f6;
+	--agy-border-input-focus: var(--dsw-alias-state-business-primary, #3b82f6);
 	--agy-border-btn: var(--dsw-alias-border-l2, #475569);
-	--agy-border-btn-primary: #3b82f6;
+	--agy-border-btn-primary: var(--dsw-alias-state-business-primary, #3b82f6);
 	--agy-border-divider: var(--dsw-alias-border-l2, #334155);
 
 	--agy-text-primary: var(--dsw-alias-label-primary, #f8fafc);
@@ -178,7 +178,7 @@ body.dark,
 	--agy-text-muted: var(--dsw-alias-label-caption, #64748b);
 	--agy-text-btn: var(--dsw-alias-label-primary, #ffffff);
 	--agy-text-btn-primary: #ffffff;
-	--agy-text-window-label: #93c5fd;
+	--agy-text-window-label: var(--dsw-alias-state-business-primary, #93c5fd);
 
 	/* Account & indicator status tokens */
 	--agy-status-ok: #34d399;
@@ -193,7 +193,7 @@ body.dark,
 
 	--agy-shadow-card: 0 2px 8px rgba(0, 0, 0, 0.3);
 	--agy-shadow-card-hover: 0 6px 16px rgba(0, 0, 0, 0.4);
-	--agy-shadow-card-primary: inset 0 0 0 1px #3b82f6, 0 0 14px rgba(59, 130, 246, 0.24);
+	--agy-shadow-card-primary: inset 0 0 0 1px var(--agy-border-card-primary), var(--agy-shadow-card);
 	--agy-shadow-modal: 0 25px 60px rgba(0, 0, 0, 0.8);
 	--agy-modal-backdrop: rgba(0, 0, 0, 0.75);
 
@@ -202,9 +202,9 @@ body.dark,
 	--agy-badge-primary-text: #93c5fd;
 	--agy-badge-primary-border: #3b82f6;
 
-	--agy-badge-tag-bg: #0f172a;
-	--agy-badge-tag-text: #cbd5e1;
-	--agy-badge-tag-border: #334155;
+	--agy-badge-tag-bg: var(--dsw-alias-bg-layer-3, #0f172a);
+	--agy-badge-tag-text: var(--dsw-alias-label-secondary, #cbd5e1);
+	--agy-badge-tag-border: var(--dsw-alias-border-l2, #334155);
 
 	--agy-badge-email-bg: #1e293b;
 	--agy-badge-email-text: #93c5fd;
@@ -269,9 +269,9 @@ body.dark,
 	--agy-auth-box-border: #3b82f6;
 
 	/* Segment control */
-	--agy-seg-group-bg: #090d16;
-	--agy-seg-group-border: #334155;
-	--agy-seg-btn-text: #94a3b8;
+	--agy-seg-group-bg: var(--dsw-alias-bg-layer-1, #0f172a);
+	--agy-seg-group-border: var(--dsw-alias-border-l2, #334155);
+	--agy-seg-btn-text: var(--dsw-alias-label-secondary, #94a3b8);
 	--agy-seg-btn-active-bg: var(--dsw-alias-state-business-primary, #2563eb);
 	--agy-seg-btn-active-text: #ffffff;
 	--agy-seg-danger-bg: #7f1d1d;

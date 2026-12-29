@@ -373,8 +373,8 @@ function renderStatusBadges(t: Translator, acc: ManagedAccount, ctx: CardHeaderC
 				...S.badgeTag!,
 				background: 'rgba(139, 92, 246, 0.12)',
 				color: '#8b5cf6',
-				border: '1px solid rgba(139, 92, 246, 0.35)',
-				fontSize: '10px',
+				border: '1px solid transparent',
+				fontSize: '11px',
 				padding: '1px 5px',
 				whiteSpace: 'nowrap',
 			},
@@ -388,7 +388,7 @@ function renderStatusBadges(t: Translator, acc: ManagedAccount, ctx: CardHeaderC
 				background: 'var(--agy-warn-bg)',
 				color: 'var(--agy-warn-text)',
 				border: '1px solid var(--agy-warn-border)',
-				fontSize: '10px',
+				fontSize: '11px',
 				padding: '1px 5px',
 				whiteSpace: 'nowrap',
 			},
@@ -396,7 +396,7 @@ function renderStatusBadges(t: Translator, acc: ManagedAccount, ctx: CardHeaderC
 		}, `${t('account.creditsCooling')} · ${formatRemainingDuration(t, acc.creditsCooldown.cooldownUntil - Date.now())}`) : null,
 		// Only render the dedicated-proxy pill when this account overrides the global proxy.
 		acc.proxyUrl ? h('span', {
-			style: { ...S.badgeTag!, background: 'var(--agy-badge-proxy-bg)', color: 'var(--agy-badge-proxy-text)', border: '1px solid var(--agy-badge-proxy-border)', gap: '4px', fontSize: '10px', padding: '1px 5px' },
+			style: { ...S.badgeTag!, background: 'var(--agy-badge-proxy-bg)', color: 'var(--agy-badge-proxy-text)', border: '1px solid transparent', gap: '4px', fontSize: '11px', padding: '1px 5px' },
 			title: acc.proxyUrl,
 		}, uiIcon('globe', 10, 'var(--agy-badge-proxy-text)'), t('status.proxy')) : null,
 		isAuthRequired ? h(actionUrl ? 'a' : 'span', {
@@ -404,16 +404,16 @@ function renderStatusBadges(t: Translator, acc: ManagedAccount, ctx: CardHeaderC
 			title: authTitle,
 			style: {
 				...S.badgeTag!, background: authColor.bg, color: authColor.color, border: `1px solid ${authColor.borderColor}`,
-				gap: '3px', fontSize: '10px', padding: '1px 5px', fontWeight: 700, whiteSpace: 'nowrap', flexShrink: 0,
+				gap: '3px', fontSize: '11px', padding: '1px 5px', fontWeight: 700, whiteSpace: 'nowrap', flexShrink: 0,
 				textDecoration: actionUrl ? 'underline' : 'none',
 			},
 		}, uiIcon('alert', 10, authColor.color), authLabel) : null,
 		!acc.enabled ? h('span', {
-			style: { ...S.badgeTag!, background: 'var(--agy-bg-subbox)', color: 'var(--agy-text-secondary)', border: '1px solid var(--agy-border-subbox)', gap: '3px', fontSize: '10px', padding: '1px 5px', fontWeight: 700 },
+			style: { ...S.badgeTag!, background: 'var(--agy-bg-subbox)', color: 'var(--agy-text-secondary)', border: '1px solid transparent', gap: '3px', fontSize: '11px', padding: '1px 5px', fontWeight: 700 },
 			title: t('status.disabled'),
 		}, uiIcon('power', 10, 'var(--agy-status-muted, #64748b)'), t('status.disabled')) : null,
 		ctx.inactiveInStrategy ? h('span', {
-			style: { ...S.badgeTag!, fontSize: '10px', padding: '1px 5px' },
+			style: { ...S.badgeTag!, background: 'var(--agy-bg-subbox)', color: 'var(--agy-text-tertiary)', border: '1px solid transparent', fontSize: '11px', padding: '1px 5px' },
 		}, t('credential.inactiveInStrategy')) : null,
 		renderDuplicateBadge(t, acc, ctx.accounts),
 	];
@@ -425,10 +425,10 @@ function renderHeaderBadges(t: Translator, acc: ManagedAccount, ctx: CardHeaderC
 	return h('div', { className: 'agy-card-title-cluster', style: { display: 'flex', alignItems: 'center', gap: '6px', flexWrap: 'wrap', minWidth: 0 } },
 		h('span', {
 			style: {
-				...S.badgeTag!, fontWeight: 700, fontSize: '10.5px', padding: '1px 5px',
+				...S.badgeTag!, fontWeight: 700, fontSize: '11px', padding: '1px 5px',
 				background: isPrimary ? 'var(--agy-badge-primary-bg)' : 'var(--agy-badge-tag-bg)',
 				color: isPrimary ? 'var(--agy-badge-primary-text)' : 'var(--agy-badge-tag-text)',
-				border: `1px solid ${isPrimary ? 'var(--agy-badge-primary-border)' : 'var(--agy-badge-tag-border)'}`,
+				border: `1px solid ${isPrimary ? 'var(--agy-badge-primary-border)' : 'transparent'}`,
 			},
 			title: t('account.priorityTitle', { num: priorityNum }),
 		}, `#${priorityNum}`),

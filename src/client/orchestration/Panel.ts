@@ -62,11 +62,11 @@ function chip(text: string, color: string, filled = false): unknown {
         alignItems: 'center',
         gap: '4px',
         padding: '0 6px',
-        height: '16px',
+        height: '18px',
         borderRadius: '8px',
-        fontSize: '10px',
+        fontSize: '11px',
         fontWeight: 600,
-        lineHeight: '16px',
+        lineHeight: '18px',
         whiteSpace: 'nowrap',
         color: filled ? '#fff' : color,
         background: filled ? color : 'transparent',
@@ -90,7 +90,6 @@ function seatRow(seat: OrchestrationSeat): unknown {
         borderRadius: '6px',
         background: CARD,
         border: '1px solid ' + BORDER,
-        borderLeft: '3px solid ' + color,
       }
   return h(
     'div',
@@ -199,9 +198,9 @@ function backgroundRow(task: BackgroundTaskItem): unknown {
       uiIcon('terminal', 11, MUTED),
       h('span', { style: { fontFamily: 'ui-monospace, monospace', fontSize: '11px', color: TEXT } }, task.taskId),
       task.skipped > 0
-        ? h('span', { style: { fontSize: '10px', color: MUTED } }, '（跳过 ' + task.skipped + ' 行）')
+        ? h('span', { style: { fontSize: '11px', color: MUTED } }, '（跳过 ' + task.skipped + ' 行）')
         : null,
-      h('span', { style: { marginLeft: 'auto', fontSize: '10px', color: MUTED } }, task.lines.length + ' 行'),
+      h('span', { style: { marginLeft: 'auto', fontSize: '11px', color: MUTED } }, task.lines.length + ' 行'),
     ),
     h(
       'div',
@@ -382,20 +381,20 @@ export function OrchestrationPanel(props: OrchestrationPanelProps): unknown {
     { style: { display: 'flex', flexDirection: 'column', height: '100%', overflowY: 'auto', fontFamily: 'var(--agy-font-family, inherit)' } },
     header,
     hasSeats
-      ? section('席位', h('span', { style: { fontSize: '10px' } }, snap.seats.length + ' 个'), snap.seats.map(seatRow))
+      ? section('席位', h('span', { style: { fontSize: '11px' } }, snap.seats.length + ' 个'), snap.seats.map(seatRow))
       : section('席位', undefined, [
           h('div', { style: { color: MUTED, fontSize: '12px', lineHeight: 1.6 } }, '当前是单模型会话（未启用 Orchestrator），因此没有席位切换。'),
         ]),
     snap.plan !== undefined ? section('计划', undefined, [h(PlanText, { plan: snap.plan.text })]) : null,
     snap.todos.length > 0
-      ? section('待办', h('span', { style: { fontSize: '10px' } }, snap.todos.filter((x) => x.state === 'done').length + '/' + snap.todos.length), snap.todos.map(todoRow))
+      ? section('待办', h('span', { style: { fontSize: '11px' } }, snap.todos.filter((x) => x.state === 'done').length + '/' + snap.todos.length), snap.todos.map(todoRow))
       : null,
-    snap.subagents.length > 0 ? section('子代理', h('span', { style: { fontSize: '10px' } }, String(snap.subagents.length)), snap.subagents.map((s) => subagentRow(s, now))) : null,
+    snap.subagents.length > 0 ? section('子代理', h('span', { style: { fontSize: '11px' } }, String(snap.subagents.length)), snap.subagents.map((s) => subagentRow(s, now))) : null,
     snap.background.length > 0
-      ? section('后台任务', h('span', { style: { fontSize: '10px' } }, String(snap.background.length)), snap.background.map((b) => backgroundRow(b)))
+      ? section('后台任务', h('span', { style: { fontSize: '11px' } }, String(snap.background.length)), snap.background.map((b) => backgroundRow(b)))
       : null,
     steps.length > 0
-      ? section('步骤流', h('span', { style: { fontSize: '10px' } }, String(steps.length)), steps.map((s, i) => stepRow(s, now, i === steps.length - 1)))
+      ? section('步骤流', h('span', { style: { fontSize: '11px' } }, String(steps.length)), steps.map((s, i) => stepRow(s, now, i === steps.length - 1)))
       : null,
     section('本轮用量', undefined, [
       contextBar(snap.context, snap.seats),
