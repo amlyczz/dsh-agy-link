@@ -38,7 +38,7 @@ import {
   setAccountUseG1CreditsInData,
   setActiveAccountInData,
   setPrimaryAccountInData,
-} from './pool-extra-ops.ts'
+} from './account-mutations.ts'
 
 /** State and capabilities AccountPoolManager lends to PoolAdmin. */
 export interface PoolAdminDeps {

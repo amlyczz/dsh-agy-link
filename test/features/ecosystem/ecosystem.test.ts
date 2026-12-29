@@ -9,7 +9,7 @@ import { EcosystemService } from '../../../src/features/ecosystem/index.ts'
 import { inspectEcosystem, parseMarkdownFrontmatter } from '../../../src/features/ecosystem/inventory.ts'
 import { syncEcosystemToPool, syncEcosystemToPoolAsync } from '../../../src/features/ecosystem/sync.ts'
 import { handleEcosystem } from '../../../src/host/commands/ecosystem.ts'
-import type { CommandDeps } from '../../../src/host/commands/shared.ts'
+import type { CommandDeps } from '../../../src/host/commands/command-context.ts'
 
 function makeAccount(dir: string, id: string, extra: Partial<ManagedAccount> = {}): ManagedAccount {
   return {

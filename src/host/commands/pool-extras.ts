@@ -2,7 +2,7 @@
 import type { CommandResult } from '@deepseek-ai/dsh-commands'
 import type { ManagedAccount } from '../../common/pool-types.ts'
 import { resolvePoolAccountId } from './pool.ts'
-import { err, ok, type CommandContext, type CommandDeps } from './shared.ts'
+import { err, ok, type CommandContext, type CommandDeps } from './command-context.ts'
 
 function resolveTargetAccount(
   deps: CommandDeps,

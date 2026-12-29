@@ -1,6 +1,6 @@
 // /agy models — refresh and list discovered Antigravity models.
 import type { CommandResult } from '@deepseek-ai/dsh-commands'
-import { ok, type CommandDeps } from './shared.ts'
+import { ok, type CommandDeps } from './command-context.ts'
 
 export async function handleModels(deps: CommandDeps): Promise<CommandResult> {
   const cat = await deps.catalog().forceRefresh()

@@ -11,7 +11,7 @@ import {
 import { defaultMediaDir, stageImages, type ImageReader, type ImageRefLike } from '../media.ts'
 import { formatMediaArtifactMarkdown } from '../media-tools.ts'
 import { tokenizeImageArgs } from './image.ts'
-import { err, ok, type CommandContext, type CommandDeps } from './shared.ts'
+import { err, ok, type CommandContext, type CommandDeps } from './command-context.ts'
 import { resolveSessionWorkspace } from './slash-context.ts'
 
 const USAGE: Readonly<Record<string, string>> = {

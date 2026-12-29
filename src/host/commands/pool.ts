@@ -8,7 +8,7 @@ import {
   normalizeModelFamily,
 } from '../../common/quota-bench.ts'
 import { redactProxyUrl } from '../diagnostics.ts'
-import { err, ok, type CommandContext, type CommandDeps } from './shared.ts'
+import { err, ok, type CommandContext, type CommandDeps } from './command-context.ts'
 
 const FAMILY_LABELS: Record<string, string> = {
   google: 'Gemini',

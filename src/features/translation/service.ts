@@ -20,7 +20,7 @@ import {
   turnOfMessage,
 } from './session.ts'
 import { resolveTranslateTarget } from './target.ts'
-import { emptyResult, failureText, mapCode, sameModel } from './helpers.ts'
+import { emptyResult, failureText, mapCode, sameModel } from './result-format.ts'
 import {
   MAX_CACHE_ENTRIES,
   TRANSLATION_RECORD_TYPE,

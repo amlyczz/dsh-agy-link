@@ -3,7 +3,7 @@ import { isAbsolute } from 'node:path'
 import type { CommandResult } from '@deepseek-ai/dsh-commands'
 import { isEffortId, REASONING_EFFORTS } from '../../common/reasoning.ts'
 import { credentialSlotMutex, fastPathRunCount } from '../credential-slot.ts'
-import { err, ok, type CommandContext, type CommandDeps } from './shared.ts'
+import { err, ok, type CommandContext, type CommandDeps } from './command-context.ts'
 
 export function handleConfig(deps: CommandDeps, ctx: CommandContext): CommandResult {
   const { sub, arg, raw } = ctx

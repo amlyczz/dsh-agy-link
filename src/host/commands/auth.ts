@@ -1,6 +1,6 @@
 // /agy auth, auth-status and auth-code — OAuth login orchestration.
 import type { CommandResult } from '@deepseek-ai/dsh-commands'
-import { err, ok, type CommandContext, type CommandDeps } from './shared.ts'
+import { err, ok, type CommandContext, type CommandDeps } from './command-context.ts'
 
 export async function handleAuth(deps: CommandDeps, ctx: CommandContext): Promise<CommandResult> {
   const { sub, arg, parts, raw } = ctx

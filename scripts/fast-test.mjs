@@ -108,7 +108,7 @@ const COMPONENT_TEST_MAP = {
   'src/common/routing-bus.ts': ['test/provider/waterfall-runtime-closed-loop.test.ts'],
   'src/domain/accounts/waterfall.ts': ['test/domain/waterfall-scheduler.test.ts', 'test/provider/waterfall-runtime-closed-loop.test.ts'],
   'src/domain/accounts/unified-waterfall.ts': ['test/domain/waterfall-scheduler.test.ts', 'test/provider/waterfall-runtime-closed-loop.test.ts'],
-  'src/domain/accounts/pool-extra-ops.ts': ['test/domain/waterfall-scheduler.test.ts', 'test/features/quota/banked-resets-and-credits.test.ts'],
+  'src/domain/accounts/account-mutations.ts': ['test/domain/waterfall-scheduler.test.ts', 'test/features/quota/banked-resets-and-credits.test.ts'],
   'src/provider/waterfall-diagnostics.ts': ['test/provider/waterfall-runtime-closed-loop.test.ts'],
   'src/provider/attempt-settings.ts': ['test/provider/waterfall-runtime-closed-loop.test.ts'],
   'src/common/pool-types.ts': ['test/host/models.test.ts', 'test/domain/model-support-ineligibility.test.ts', 'test/domain/pool.test.ts'],

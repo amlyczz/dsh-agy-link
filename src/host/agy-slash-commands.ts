@@ -5,7 +5,7 @@ import type { CommandDefinition, CommandInvocation, CommandResult } from '@deeps
 import { DIRECT_AGY_SLASH_COMMANDS } from '../common/agy-slash-list.ts'
 import { PROVIDER_ID } from '../common/types.ts'
 import { handleGoal } from './commands/session.ts'
-import { err, ok, type CommandContext, type CommandDeps } from './commands/shared.ts'
+import { err, ok, type CommandContext, type CommandDeps } from './commands/command-context.ts'
 import { handleCompact, handleFork, handleLearn } from './commands/slash-bridge.ts'
 
 export { DIRECT_AGY_SLASH_COMMANDS }

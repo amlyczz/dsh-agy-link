@@ -10,7 +10,7 @@ import {
   maskGeminiApiKey,
   writeGeminiApiKey,
 } from '../gemini-key-store.ts'
-import { err, ok, type CommandContext, type CommandDeps } from './shared.ts'
+import { err, ok, type CommandContext, type CommandDeps } from './command-context.ts'
 
 function resolveKeyEntryId(deps: CommandDeps, selector: string): string | undefined {
   const mgr = deps.geminiKeys?.()

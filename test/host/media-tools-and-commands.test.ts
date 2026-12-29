@@ -9,7 +9,7 @@ import { MediaCapabilityService, MediaJobStore } from '../../src/features/media/
 import { parseImageCommandInput } from '../../src/host/commands/image.ts'
 import { parseMediaCommandTokens, parseResearchCommandTokens } from '../../src/host/commands/media.ts'
 import { dispatchCommand } from '../../src/host/commands/registry.ts'
-import type { CommandDeps } from '../../src/host/commands/shared.ts'
+import type { CommandDeps } from '../../src/host/commands/command-context.ts'
 import { defineAgyMediaTool, defineAgyResearchTool, formatMediaArtifactMarkdown } from '../../src/host/media-tools.ts'
 import { mountHostTools } from '../../src/host/plugin-wiring.ts'
 import { mkdtempSync, rmSync } from 'node:fs'

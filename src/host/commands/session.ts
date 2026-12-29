@@ -1,7 +1,7 @@
 // /agy session, /agy goal and /agy clear — DSH session binding and goal state.
 import { randomUUID } from 'node:crypto'
 import type { CommandResult } from '@deepseek-ai/dsh-commands'
-import { err, ok, type CommandContext, type CommandDeps, type GoalServiceLike, type GoalViewLike } from './shared.ts'
+import { err, ok, type CommandContext, type CommandDeps, type GoalServiceLike, type GoalViewLike } from './command-context.ts'
 
 type GoalSession = {
   log?: readonly { type: string; data?: unknown }[]

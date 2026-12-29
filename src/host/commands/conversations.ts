@@ -6,7 +6,7 @@ import {
   listAgyConversations,
   type ConversationsRunnerDeps,
 } from '../../features/conversations/service.ts'
-import { err, ok, type CommandContext, type CommandDeps } from './shared.ts'
+import { err, ok, type CommandContext, type CommandDeps } from './command-context.ts'
 
 const USAGE = [
   '**/agy conversations** — 管理 `agy` 本地保存的历史会话与磁盘占用',

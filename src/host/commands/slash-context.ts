@@ -1,7 +1,7 @@
 // Pure session history, live-run progress, workspace resolution, and JSON payload
 // extraction helpers shared by `/agy` slash-command bridges.
 import { resolveDirectoryChain } from '../oneshot-files.ts'
-import type { CommandContext, CommandDeps } from './shared.ts'
+import type { CommandContext, CommandDeps } from './command-context.ts'
 
 export interface SessionEventLike {
   type?: string

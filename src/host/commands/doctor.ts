@@ -1,6 +1,6 @@
 // /agy doctor — write a diagnostic report and return its path.
 import type { CommandResult } from '@deepseek-ai/dsh-commands'
-import { ok, type CommandDeps } from './shared.ts'
+import { ok, type CommandDeps } from './command-context.ts'
 
 export async function handleDoctor(deps: CommandDeps): Promise<CommandResult> {
   const path = await deps.runDoctor()

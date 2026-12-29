@@ -12,7 +12,7 @@ import {
 } from '../../src/host/oneshot-files.ts'
 import { runAgyOnce } from '../../src/host/oneshot.ts'
 import { resolveSessionContext, resolveSessionWorkspace } from '../../src/host/commands/slash-context.ts'
-import type { CommandContext, CommandDeps } from '../../src/host/commands/shared.ts'
+import type { CommandContext, CommandDeps } from '../../src/host/commands/command-context.ts'
 
 function createFakeAgyBinary(dir: string): string {
   const binPath = join(dir, 'fake-agy.mjs')

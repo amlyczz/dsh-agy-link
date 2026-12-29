@@ -13,7 +13,7 @@ import { resolveAccountPlanTier } from '../../src/common/plan-tier.ts'
 import type { AccountPlanTier, ManagedAccount } from '../../src/common/pool-types.ts'
 import { PoolAdmin } from '../../src/domain/accounts/admin.ts'
 import { handlePool } from '../../src/host/commands/pool.ts'
-import type { CommandContext, CommandDeps } from '../../src/host/commands/shared.ts'
+import type { CommandContext, CommandDeps } from '../../src/host/commands/command-context.ts'
 
 const paidShape = {
   google: { remainingFraction: 0.9, weeklyFraction: 0.8, description: 'Models within this group: Gemini 4 Neon, Gemini 4 Argon' },

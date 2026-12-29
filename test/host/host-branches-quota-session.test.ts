@@ -39,7 +39,7 @@ import { extractStepThoughts, extractToolInfo } from '../../src/runtime/agy/db/e
 import { fetchQuotaSummary, fetchUserQuota, type QuotaHttpDeps } from '../../src/features/quota/http.ts'
 import { AGY_ENDPOINTS } from '../../src/host/oauth.ts'
 import { handleGoal, handleSession, handleClear } from '../../src/host/commands/session.ts'
-import type { CommandDeps, CommandContext } from '../../src/host/commands/shared.ts'
+import type { CommandDeps, CommandContext } from '../../src/host/commands/command-context.ts'
 import { ensureIsolatedKeychain, purgeStaleIsolatedKeychain } from '../../src/runtime/agy/keychain.ts'
 
 // ---- small helpers --------------------------------------------------------

@@ -6,11 +6,11 @@ import type { CommandDefinition, CommandInvocation, CommandResult } from '@deeps
 import type { PluginConfig } from '../common/types.ts'
 import type { HostServices } from './services.ts'
 import { dispatchCommand } from './commands/registry.ts'
-import { err, type CommandDeps, type GoalServiceLike } from './commands/shared.ts'
+import { err, type CommandDeps, type GoalServiceLike } from './commands/command-context.ts'
 import { writeDoctorReport } from './diagnostics.ts'
 import { runAgyOnce } from './oneshot.ts'
 
-export type { CommandDeps } from './commands/shared.ts'
+export type { CommandDeps } from './commands/command-context.ts'
 
 export function buildAgyCommandDeps(opts: {
   services: HostServices

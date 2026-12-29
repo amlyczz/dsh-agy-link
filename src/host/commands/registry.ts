@@ -1,7 +1,7 @@
 // Command registry: maps each /agy subcommand to its group handler. The
 // dispatcher is order-independent because every subcommand appears once.
 import type { CommandResult } from '@deepseek-ai/dsh-commands'
-import { err, HELP, ok, type CommandContext, type CommandDeps, type CommandHandler } from './shared.ts'
+import { err, HELP, ok, type CommandContext, type CommandDeps, type CommandHandler } from './command-context.ts'
 import { handleStatus } from './status.ts'
 import { handlePool } from './pool.ts'
 import { handlePoolExtras } from './pool-extras.ts'

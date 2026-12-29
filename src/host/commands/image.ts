@@ -6,7 +6,7 @@ import { isMediaBackendId, type MediaBackendPreference } from '../../common/medi
 import { formatImageResultMarkdown } from '../image-tool.ts'
 import type { ImageRequest } from '../image.ts'
 import { defaultMediaDir, stageImages, type ImageReader, type ImageRefLike } from '../media.ts'
-import { err, ok, type CommandContext, type CommandDeps } from './shared.ts'
+import { err, ok, type CommandContext, type CommandDeps } from './command-context.ts'
 import { resolveSessionWorkspace } from './slash-context.ts'
 
 const IMAGE_USAGE = [

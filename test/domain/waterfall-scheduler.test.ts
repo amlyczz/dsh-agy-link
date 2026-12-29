@@ -12,7 +12,7 @@ import {
   recordCreditsFailureInData,
   recordCreditsSuccessInData,
   resetActivePointersInData,
-} from '../../src/domain/accounts/pool-extra-ops.ts'
+} from '../../src/domain/accounts/account-mutations.ts'
 import {
   collectBankedResetHints,
   isAccountCreditsEligible,

@@ -1,7 +1,7 @@
 // /agy status — binary, version, auth, mode, catalog and binding overview.
 import type { CommandResult } from '@deepseek-ai/dsh-commands'
 import { classifyToolError } from '../recording.ts'
-import { ok, type AcpStatusView, type CommandDeps } from './shared.ts'
+import { ok, type AcpStatusView, type CommandDeps } from './command-context.ts'
 import { cacheMetrics, formatCacheBucket } from '../cache-metrics.ts'
 import { buildOrchestratorSettingsObject } from '../../common/orchestrator.ts'
 

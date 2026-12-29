@@ -6,7 +6,7 @@ import type { CommandResult } from '@deepseek-ai/dsh-commands'
 import { writeFileAtomicSync } from '../../common/atomic-write.ts'
 import { stateDir } from '../../common/config.ts'
 import { isGeminiFamilyModel, pickPreferredGemini, PREFERRED_GEMINI_FLASH, PREFERRED_GEMINI_HELIUM } from '../../common/model-lineup.ts'
-import { err, ok, type CommandContext, type CommandDeps } from './shared.ts'
+import { err, ok, type CommandContext, type CommandDeps } from './command-context.ts'
 import { extractLiveRunProgress, parseJsonPayload, resolveSessionContext } from './slash-context.ts'
 
 export interface ForkCheckpoint {

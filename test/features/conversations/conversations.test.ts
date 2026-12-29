@@ -17,7 +17,7 @@ import {
   type ConversationsRunnerDeps,
 } from '../../../src/features/conversations/service.ts'
 import { dispatchCommand } from '../../../src/host/commands/registry.ts'
-import type { CommandDeps } from '../../../src/host/commands/shared.ts'
+import type { CommandDeps } from '../../../src/host/commands/command-context.ts'
 import { fakeReq, invoke, setup } from '../../transport/http-contract-helpers.ts'
 
 function fakeDeps(

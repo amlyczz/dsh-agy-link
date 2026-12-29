@@ -21,6 +21,7 @@
 | [btw.md](btw.md) | 旁路提问：`/atw` 顶级快捷命令、非阻塞只读问答流、工具步骤、追问线程与输入框上方 `BtwDock` 卡片 | 修改 `/atw` 服务、命令、HTTP 流路由或 `BtwDock` UI 时 |
 | [image.md](image.md) | 生图：`generate_image` 桥接、`dsh-agy-image` CLI、产物魔数/比例校验、跨池溢出与失败分类 | 修改生图服务或 `dsh-agy-image` CLI 时 |
 | [media-capabilities.md](media-capabilities.md) | 多模态媒体与深度研究：`agy_media` / `agy_research`、Cost Gate、能力桶冷却、出口×实例并发、Gemini App Chat 驱动与 Gemini API `v1beta` 后端 | 修改视频/音乐/TTS/Deep Research、媒体作业存储或跨池溢出策略时 |
+| [gemini-app-architecture.md](gemini-app-architecture.md) | Gemini App（Task Mode）跨平台通道架构、租约槽位、桌面 UIA 与代理网关 | 修改 Gemini App 通道驱动、隔离实例或桌面端适配时 |
 | [subagent-activity.md](subagent-activity.md) | 子代理活动镜像：`transcript.jsonl` 增量 tail、去重与看门狗保活 | 修改 `SubagentTracker` 或子代理思考流展示时 |
 | [client-scanner.md](client-scanner.md) | 客户端 DOM 扫描预算、流式指纹可恢复性与全屏控制台浮层防闪屏契约 | 修改前端 DOM 扫描器、图片增强、样式或控制台弹层时 |
 | [ui-visibility.md](ui-visibility.md) | UI 可见性开关：会话头徽标与单条翻译按钮的 opt-out 语义及窄屏降级 | 修改顶栏状态胶囊或设置页界面开关时 |

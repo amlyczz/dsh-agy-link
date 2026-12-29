@@ -2,7 +2,7 @@ import { test } from 'node:test'
 import assert from 'node:assert/strict'
 import { agyCommandDefinition } from '../../src/host/commands.ts'
 import { COMMAND_REGISTRY } from '../../src/host/commands/registry.ts'
-import { HELP } from '../../src/host/commands/shared.ts'
+import { HELP } from '../../src/host/commands/command-context.ts'
 import { defaultConfig } from '../../src/common/types.ts'
 
 const baseDeps = {

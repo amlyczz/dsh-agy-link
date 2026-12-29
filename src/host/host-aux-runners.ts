@@ -10,7 +10,7 @@ import { BtwService, type BtwContextSnapshot, type BtwOneShotRequest, type BtwOn
 import type { TranslationRunnerRequest, TranslationRunnerResult } from '../features/translation/types.ts'
 import type { TranslationWorkerPool } from '../features/translation/worker.ts'
 import { findBrainDir } from '../runtime/agy/db/paths.ts'
-import type { CommandDeps } from './commands/shared.ts'
+import type { CommandDeps } from './commands/command-context.ts'
 import { extractLiveRunProgress, extractRecentHistory, type SessionLike } from './commands/slash-context.ts'
 import type { GeminiKeyPoolManager } from './gemini-key-pool.ts'
 import type { ModelCatalog } from './models.ts'

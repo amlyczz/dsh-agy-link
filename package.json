@@ -104,7 +104,6 @@
     "README.md",
     "LICENSE",
     "CLAUDE.md",
-    "CHANGELOG.md",
     "docs"
   ],
   "scripts": {

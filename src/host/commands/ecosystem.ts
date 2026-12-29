@@ -1,6 +1,6 @@
 // /agy ecosystem commands: plugins, mcp, agents, skills, and sync-ecosystem.
 import type { CommandResult } from '@deepseek-ai/dsh-commands'
-import { err, ok, type CommandContext, type CommandDeps } from './shared.ts'
+import { err, ok, type CommandContext, type CommandDeps } from './command-context.ts'
 import { resolveSessionWorkspace } from './slash-context.ts'
 
 function formatSourceTag(source: string, pluginName?: string): string {
