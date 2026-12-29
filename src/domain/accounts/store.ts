@@ -1,286 +1,145 @@
 // Durable persistence for the multi-account pool: load (with JSON validation,
 // legacy-record normalization and last-good recovery) and persist (atomic write
-// plus a cross-process merge of accounts this process has never seen).
+// plus a cross-process 3-way merge of accounts and scalar state under a shared
+// advisory file lock).
 //
-// AccountPoolManager keeps the in-memory `data` cache and its public methods;
-// it delegates every read/write of `pool.json` to this store. The only state
-// that must survive between calls — the set of account ids this process has
-// seen and the last snapshot it wrote — lives here.
-import { copyFileSync, existsSync, mkdirSync, readFileSync } from 'node:fs'
+// Invariants:
+// - `writeEpoch` is bumped synchronously on every sync persist and captured
+//   synchronously before any `await` in `persistAsync()`.
+// - Final `epoch === writeEpoch` check + `renameWithRetrySync` (main + backup)
+//   + snapshot update run inside a single synchronous non-awaiting section.
+// - `pendingSource` is never cleared until commit succeeds for `pendingVersion`.
+// - Non-ENOENT read/parse errors abort persist rather than overwriting disk.
+import { copyFileSync, existsSync, mkdirSync, readFileSync, statSync } from 'node:fs'
+import { readFile } from 'node:fs/promises'
 import { dirname, join } from 'node:path'
+import { PersistRetry } from '../../common/persist-retry.ts'
+import {
+  renameWithRetrySync,
+  safeUnlinkAsync,
+  withStoreLockAsync,
+  withStoreLockSync,
+} from '../../common/file-lock.ts'
 import {
   defaultPoolData,
-  isTerminalAuthError,
   type AccountPoolData,
   type ManagedAccount,
   type ModelFamily,
 } from '../../common/pool-types.ts'
-import { writeJsonAtomic } from './paths.ts'
-import { reconcileCooldownsFromQuota } from './cooldown-reconcile.ts'
+import { writeJsonAtomic, writeJsonTempAsync } from './paths.ts'
+import { mergePoolDataWithDisk, stripLegacyFamilyState } from './store-merge.ts'
 
 export interface PoolStoreLoadResult {
   data: AccountPoolData
-  /** True when load() had to fall back to pool.json.last-good. */
   recoveredFromLastGood: boolean
-  /**
-   * True only when NO pool file existed at all: a genuinely fresh install.
-   * A pool whose accounts the user deleted still HAS a file, so it is not a
-   * first run (and must not resurrect the primary slot).
-   */
   firstRun: boolean
 }
 
-function isPrimarySlotAccount(acc: ManagedAccount): boolean {
-  return Boolean(acc.systemHome || acc.id === 'acc_primary')
+export interface PoolStoreScheduleOptions {
+  debounceMs?: number
+  maxWaitMs?: number
 }
 
-function applyPrimaryDismissalMerge(
-  baseMerged: AccountPoolData,
-  combinedAccounts: ManagedAccount[],
-): AccountPoolData {
-  const hasNonPrimary = combinedAccounts.some((a) => !isPrimarySlotAccount(a))
-  const droppedIds = new Set(
-    hasNonPrimary ? combinedAccounts.filter(isPrimarySlotAccount).map((a) => a.id) : [],
-  )
-  const accounts = droppedIds.size > 0
-    ? combinedAccounts.filter((a) => !droppedIds.has(a.id))
-    : combinedAccounts
-  let activeAccountIds = baseMerged.activeAccountIds
-  if (activeAccountIds && droppedIds.size > 0) {
-    const nextActive = { ...activeAccountIds }
-    for (const [fam, accId] of Object.entries(nextActive)) {
-      if (accId && droppedIds.has(accId)) delete nextActive[fam as ModelFamily]
-    }
-    activeAccountIds = nextActive
-  }
-  return {
-    ...baseMerged,
-    accounts,
-    primaryDismissed: true,
-    ...(baseMerged.primaryAccountId && droppedIds.has(baseMerged.primaryAccountId)
-      ? { primaryAccountId: undefined }
-      : {}),
-    ...(baseMerged.lastActiveAccountId && droppedIds.has(baseMerged.lastActiveAccountId)
-      ? { lastActiveAccountId: undefined }
-      : {}),
-    ...(baseMerged.activeCreditsAccountId && droppedIds.has(baseMerged.activeCreditsAccountId)
-      ? { activeCreditsAccountId: undefined }
-      : {}),
-    ...(activeAccountIds ? { activeAccountIds } : {}),
-  }
+interface PendingSource {
+  getData: () => AccountPoolData
+  applyMerged: (m: AccountPoolData) => void
+  onFlushed?: () => void
 }
 
-function sameJson(a: unknown, b: unknown): boolean {
-  return JSON.stringify(a) === JSON.stringify(b)
-}
+const DEFAULT_DEBOUNCE_MS = 300
+const DEFAULT_MAX_WAIT_MS = 1000
 
-function applyScalarDiskAdoptions(
-  clone: ManagedAccount,
-  ourAcc: ManagedAccount,
-  diskAcc: ManagedAccount,
-  baseAcc: ManagedAccount | undefined,
-): boolean {
-  let touched = false
-  const diskTos = Boolean((diskAcc.authRequired && isTerminalAuthError(diskAcc.authError)) || diskAcc.quotaUnavailable?.reason === 'tos_violation')
-  const baseTos = Boolean((baseAcc?.authRequired && isTerminalAuthError(baseAcc.authError)) || baseAcc?.quotaUnavailable?.reason === 'tos_violation')
-  const ourTos = Boolean((ourAcc.authRequired && isTerminalAuthError(ourAcc.authError)) || ourAcc.quotaUnavailable?.reason === 'tos_violation')
-  if (diskTos && !baseTos && !ourTos) {
-    clone.authRequired = true
-    clone.authError = diskAcc.authError
-    clone.authMarkedAt = diskAcc.authMarkedAt
-    touched = true
-  }
-  const adoptAcpTier =
-    diskAcc.planTierSource === 'acp' && diskAcc.planTier !== undefined
-    && (diskAcc.planTier !== baseAcc?.planTier || baseAcc?.planTierSource !== 'acp')
-    && ourAcc.planTier === baseAcc?.planTier && ourAcc.planTierSource === baseAcc?.planTierSource
-  if (adoptAcpTier) {
-    clone.planTier = diskAcc.planTier
-    clone.planTierSource = diskAcc.planTierSource
-    if (diskAcc.planTierVerifiedAt !== undefined) clone.planTierVerifiedAt = diskAcc.planTierVerifiedAt
-    touched = true
-  }
-  if (baseAcc !== undefined && typeof diskAcc.enabled === 'boolean' && diskAcc.enabled !== baseAcc.enabled && ourAcc.enabled === baseAcc.enabled) {
-    clone.enabled = diskAcc.enabled
-    touched = true
-  }
-  if (baseAcc !== undefined && !sameJson(diskAcc.quotaUnavailable, baseAcc.quotaUnavailable) && sameJson(ourAcc.quotaUnavailable, baseAcc.quotaUnavailable)) {
-    if (diskAcc.quotaUnavailable === undefined) delete clone.quotaUnavailable
-    else clone.quotaUnavailable = diskAcc.quotaUnavailable
-    touched = true
-  }
-  if (baseAcc !== undefined && !sameJson(diskAcc.dedicatedGroups, baseAcc.dedicatedGroups) && sameJson(ourAcc.dedicatedGroups, baseAcc.dedicatedGroups)) {
-    if (diskAcc.dedicatedGroups === undefined) delete clone.dedicatedGroups
-    else clone.dedicatedGroups = [...diskAcc.dedicatedGroups]
-    touched = true
-  }
-  if (baseAcc !== undefined && diskAcc.useG1Credits !== baseAcc.useG1Credits && ourAcc.useG1Credits === baseAcc.useG1Credits) {
-    if (diskAcc.useG1Credits === undefined) delete clone.useG1Credits
-    else clone.useG1Credits = diskAcc.useG1Credits
-    touched = true
-  }
-  if ((diskAcc.aiCreditsUpdatedAt ?? 0) > (ourAcc.aiCreditsUpdatedAt ?? 0) && (diskAcc.aiCreditsUpdatedAt ?? 0) > (baseAcc?.aiCreditsUpdatedAt ?? 0)) {
-    clone.aiCreditsBalance = diskAcc.aiCreditsBalance
-    clone.aiCreditsUpdatedAt = diskAcc.aiCreditsUpdatedAt
-    touched = true
-  }
-  const dCredCd = diskAcc.creditsCooldown
-  const oCredCd = ourAcc.creditsCooldown
-  const bCredCd = baseAcc?.creditsCooldown
-  if (dCredCd && dCredCd.cooldownUntil > Date.now() && dCredCd.cooldownUntil > (oCredCd?.cooldownUntil ?? 0) && dCredCd.cooldownUntil !== (bCredCd?.cooldownUntil ?? 0)) {
-    clone.creditsCooldown = dCredCd
-    touched = true
-  }
-  if (baseAcc !== undefined && !sameJson(diskAcc.bankedResets, baseAcc.bankedResets) && sameJson(ourAcc.bankedResets, baseAcc.bankedResets)) {
-    if (diskAcc.bankedResets === undefined) delete clone.bankedResets
-    else clone.bankedResets = diskAcc.bankedResets
-    touched = true
-  }
-  return touched
-}
-
-function mergeAccountFromDisk(
-  ourAcc: ManagedAccount,
-  diskAcc: ManagedAccount,
-  baseAcc: ManagedAccount | undefined,
-  now: number,
-): { acc: ManagedAccount; changed: boolean } {
-  let changed = false
-  let nextQuot = ourAcc.quotas
-  const adoptedForReconcile: Partial<Record<ModelFamily, NonNullable<ManagedAccount['quotas'][ModelFamily]>>> = {}
-  for (const [fam, dq] of Object.entries(diskAcc.quotas ?? {}) as [ModelFamily, ManagedAccount['quotas'][ModelFamily]][]) {
-    if (!dq) continue
-    const oq = ourAcc.quotas?.[fam]
-    const bq = baseAcc?.quotas?.[fam]
-    if ((dq.updatedAt ?? 0) > (oq?.updatedAt ?? 0) && (dq.updatedAt ?? 0) > (bq?.updatedAt ?? 0)) {
-      nextQuot = { ...nextQuot, [fam]: dq }
-      const dcd = diskAcc.cooldowns?.[fam]
-      if (!dcd || dcd.cooldownUntil <= now) adoptedForReconcile[fam] = dq
-      changed = true
-    }
-  }
-  let nextCd = ourAcc.cooldowns
-  for (const [fam, dcd] of Object.entries(diskAcc.cooldowns ?? {}) as [ModelFamily, ManagedAccount['cooldowns'][ModelFamily]][]) {
-    if (!dcd || dcd.cooldownUntil <= now) continue
-    const ocd = ourAcc.cooldowns?.[fam]
-    const bcd = baseAcc?.cooldowns?.[fam]
-    if (dcd.cooldownUntil > (ocd?.cooldownUntil ?? 0) && dcd.cooldownUntil !== (bcd?.cooldownUntil ?? 0)) {
-      nextCd = { ...nextCd, [fam]: dcd }
-      changed = true
-    }
-  }
-  let nextModelCd = ourAcc.modelCooldowns
-  for (const [slug, dcd] of Object.entries(diskAcc.modelCooldowns ?? {})) {
-    if (!dcd || dcd.cooldownUntil <= now) continue
-    const ocd = ourAcc.modelCooldowns?.[slug]
-    const bcd = baseAcc?.modelCooldowns?.[slug]
-    if (dcd.cooldownUntil > (ocd?.cooldownUntil ?? 0) && dcd.cooldownUntil !== (bcd?.cooldownUntil ?? 0)) {
-      nextModelCd = { ...(nextModelCd ?? {}), [slug]: dcd }
-      changed = true
-    }
-  }
-  let nextGateCleared = ourAcc.quotaGateClearedAt
-  for (const [fam, dt] of Object.entries(diskAcc.quotaGateClearedAt ?? {}) as [ModelFamily, number | undefined][]) {
-    if (typeof dt !== 'number') continue
-    const ot = ourAcc.quotaGateClearedAt?.[fam] ?? 0
-    const bt = baseAcc?.quotaGateClearedAt?.[fam] ?? 0
-    if (dt > ot && dt > bt) {
-      nextGateCleared = { ...(nextGateCleared ?? {}), [fam]: dt }
-      changed = true
-    }
-  }
-  const clone: ManagedAccount = {
-    ...ourAcc,
-    quotas: { ...nextQuot },
-    cooldowns: { ...nextCd },
-    ...(nextModelCd ? { modelCooldowns: { ...nextModelCd } } : {}),
-    ...(nextGateCleared ? { quotaGateClearedAt: { ...nextGateCleared } } : {}),
-  }
-  const scalarTouched = applyScalarDiskAdoptions(clone, ourAcc, diskAcc, baseAcc)
-  if (!changed && !scalarTouched) return { acc: ourAcc, changed: false }
-  if (Object.keys(adoptedForReconcile).length > 0) {
-    reconcileCooldownsFromQuota(clone, ourAcc.quotas, adoptedForReconcile, now)
-  }
-  return { acc: clone, changed: true }
-}
-
-const RETIRED_FAMILIES = new Set<string>(['argon', 'openai'])
-
-function stripLegacyFamilyKeys(obj: Record<string, unknown> | undefined): void {
-  if (!obj || typeof obj !== 'object') return
-  for (const key of RETIRED_FAMILIES) {
-    if (key in obj) delete obj[key]
-  }
-}
-
-function stripLegacyFamilyState(parsed: AccountPoolData): void {
-  // Migration: Argon and GPT-OSS (`openai`) were retired upstream — silently
-  // strip legacy keys from persisted pool.json files so old snapshots load
-  // cleanly with no phantom rows or dangling pointers.
-  stripLegacyFamilyKeys(parsed.activeAccountIds as Record<string, unknown> | undefined)
-  stripLegacyFamilyKeys(parsed.manualPinAtByFamily as Record<string, unknown> | undefined)
-  stripLegacyFamilyKeys(parsed.resolvedActiveAccountIds as Record<string, unknown> | undefined)
-  for (const acc of parsed.accounts) {
-    if (!acc || typeof acc !== 'object') continue
-    stripLegacyFamilyKeys(acc.quotas as Record<string, unknown> | undefined)
-    stripLegacyFamilyKeys(acc.cooldowns as Record<string, unknown> | undefined)
-    stripLegacyFamilyKeys(acc.quotaGateClearedAt as Record<string, unknown> | undefined)
-    if (acc.quotaGateClearedAt && Object.keys(acc.quotaGateClearedAt).length === 0) {
-      delete acc.quotaGateClearedAt
-    }
-    if (Array.isArray(acc.dedicatedGroups)) {
-      const filtered = acc.dedicatedGroups.filter((f) => !RETIRED_FAMILIES.has(f as string))
-      if (filtered.length === 0) delete acc.dedicatedGroups
-      else acc.dedicatedGroups = filtered
-    }
-  }
+function isEnoent(err: unknown): boolean {
+  return (err as NodeJS.ErrnoException)?.code === 'ENOENT'
 }
 
 export class PoolStore {
   private readonly baseDir: string
   private readonly file: string
-  /**
-   * Account ids this process has seen (loaded from disk + created here). On
-   * persist, disk ids OUTSIDE this set were added by another host process and
-   * are preserved instead of being clobbered (same merge contract as
-   * sessions.json: web + headless share this file).
-   */
   private readonly knownIds = new Set<string>()
-  /** Serialized snapshot of the last successful persist/load; skips no-op writes. */
   private persistedJson = ''
+  private persistedData: AccountPoolData | null = null
+  private persistedMtimeMs = 0
+  private writeChain: Promise<void> = Promise.resolve()
+  private writeEpoch = 0
+  private pendingVersion = 0
+  private committedVersion = 0
+  private debounceTimer: ReturnType<typeof setTimeout> | null = null
+  private maxWaitTimer: ReturnType<typeof setTimeout> | null = null
+  private pendingSource: PendingSource | null = null
+  private readonly retry = new PersistRetry()
+  private exitHookBound = false
+  private readonly onBeforeExit = (): void => { void this.flush() }
+  private readonly onProcessExit = (): void => { this.flushSync() }
 
   constructor(baseDir: string) {
     this.baseDir = baseDir
     this.file = join(baseDir, 'pool.json')
   }
 
-  /** Record an account id this process created (or loaded) so persist won't treat it as foreign. */
   markKnown(id: string): void {
     this.knownIds.add(id)
   }
 
-  /**
-   * Remember the current snapshot as the last cleanly-persisted one. Called
-   * once after construction so the first steady-state persist is a no-op.
-   */
   snapshot(data: AccountPoolData): void {
-    this.persistedJson = JSON.stringify(data)
+    const serialized = JSON.stringify(data)
+    this.recordCommitted(data, serialized)
+  }
+
+  private updateMtime(): void {
+    try {
+      this.persistedMtimeMs = statSync(this.file).mtimeMs
+    } catch {
+      this.persistedMtimeMs = 0
+    }
+  }
+
+  private bindExitHooks(): void {
+    if (this.exitHookBound || typeof process === 'undefined') return
+    this.exitHookBound = true
+    process.once('beforeExit', this.onBeforeExit)
+    process.once('exit', this.onProcessExit)
+  }
+
+  private unbindExitHooks(): void {
+    if (!this.exitHookBound || typeof process === 'undefined') return
+    this.exitHookBound = false
+    process.removeListener('beforeExit', this.onBeforeExit)
+    process.removeListener('exit', this.onProcessExit)
+  }
+
+  private clearTimers(): void {
+    if (this.debounceTimer !== null) {
+      clearTimeout(this.debounceTimer)
+      this.debounceTimer = null
+    }
+    if (this.maxWaitTimer !== null) {
+      clearTimeout(this.maxWaitTimer)
+      this.maxWaitTimer = null
+    }
+  }
+
+  private recordCommitted(merged: AccountPoolData, serialized: string): void {
+    this.knownIds.clear()
+    for (const acc of merged.accounts) this.knownIds.add(acc.id)
+    this.persistedJson = serialized
+    this.persistedData = JSON.parse(serialized) as AccountPoolData
+    this.updateMtime()
   }
 
   load(): PoolStoreLoadResult {
     const primary = this.readPoolFile(this.file)
-    if (primary) return { data: primary, recoveredFromLastGood: false, firstRun: false }
-    // Torn or corrupt file (concurrent hosts, truncated download, manual edit):
-    // keep a forensic copy, then prefer the last snapshot this process wrote
-    // cleanly instead of presenting the user with an empty pool.
+    if (primary) {
+      this.snapshot(primary)
+      return { data: primary, recoveredFromLastGood: false, firstRun: false }
+    }
     try {
       if (existsSync(this.file)) copyFileSync(this.file, this.file + '.corrupt-' + Date.now())
     } catch {
-      // best effort
+      // best effort forensic copy
     }
     const lastGood = this.readPoolFile(this.file + '.last-good')
     if (lastGood) return { data: lastGood, recoveredFromLastGood: true, firstRun: false }
-    // No pool file anywhere: nothing has ever been installed here.
     const firstRun = !existsSync(this.file) && !existsSync(this.file + '.last-good')
     return { data: defaultPoolData(), recoveredFromLastGood: false, firstRun }
   }
@@ -291,9 +150,6 @@ export class PoolStore {
         const raw = readFileSync(file, 'utf8')
         const parsed = JSON.parse(raw) as AccountPoolData
         if (parsed && Array.isArray(parsed.accounts)) {
-          // Migration: the Gemini Web login feature was removed — drop any
-          // legacy web-session accounts entirely (and purge dangling active
-          // pointers to them) on next persist.
           parsed.accounts = parsed.accounts.filter((acc) => acc && typeof acc === 'object' && (acc as { type?: string }).type !== 'gemini-web')
           const liveIds = new Set(parsed.accounts.map((a) => a.id))
           if (parsed.lastActiveAccountId && !liveIds.has(parsed.lastActiveAccountId)) parsed.lastActiveAccountId = undefined
@@ -306,16 +162,10 @@ export class PoolStore {
             }
           }
           for (const acc of parsed.accounts) {
-            // Normalize PARTIAL records: a hand-edited or older pool.json whose
-            // account lacks cooldowns/quotas used to throw a TypeError inside
-            // isAccountEligible -> selectAccount, so EVERY turn failed with an
-            // opaque internal error and no failover at all.
             if (!acc || typeof acc !== 'object') continue
             if (acc.cooldowns === undefined || acc.cooldowns === null) acc.cooldowns = {}
             if (acc.quotas === undefined || acc.quotas === null) acc.quotas = {}
             if (acc.enabled === undefined) acc.enabled = true
-            // A hand-edited record may have written a non-object here; the
-            // eligibility checks index into it per family.
             if (
               acc.quotaGateClearedAt !== undefined
               && (typeof acc.quotaGateClearedAt !== 'object' || acc.quotaGateClearedAt === null)
@@ -336,171 +186,280 @@ export class PoolStore {
         }
       }
     } catch {
-      // Unparsable: the caller decides whether a last-good snapshot exists.
+      // unparsable: caller decides whether last-good backup exists
     }
     return null
   }
 
-  /**
-   * Write `data` to pool.json, merging in accounts another host process added
-   * since our last look. Returns the data the manager should hold afterwards;
-   * on a write failure it returns the ORIGINAL `data` (unchanged), matching the
-   * old in-class persist.
-   */
+  /** Synchronously write `data` to pool.json with 3-way merge under lock. */
   persist(data: AccountPoolData): AccountPoolData {
-    const serialized = JSON.stringify(data)
-    // Merge with whatever another host process wrote since our last look so
-    // web + headless stop erasing each other's accounts/cooldowns: disk
-    // accounts this process has never seen are appended; everything else
-    // (including deletions of ids we know) stays as this process wrote it.
-    let merged: AccountPoolData = data
-    try {
-      if (existsSync(this.file)) {
-        const onDisk = JSON.parse(readFileSync(this.file, 'utf8')) as AccountPoolData
-        const base = this.persistedJson
-          ? (JSON.parse(this.persistedJson) as AccountPoolData)
-          : null
-        const baseMap = new Map((base?.accounts ?? []).map((a) => [a.id, a]))
-        if (onDisk && Array.isArray(onDisk.accounts)) {
-          stripLegacyFamilyState(onDisk)
-          const onDiskMap = new Map(
-            onDisk.accounts
-              .filter((a): a is ManagedAccount => Boolean(a && typeof a === 'object' && a.id !== undefined))
-              .map((a) => [a.id, a]),
-          )
-          // 3-way merge for shared accounts (non-mutating until writeJsonAtomic succeeds).
-          let accountMerged = false
-          const now = Date.now()
-          const nextAccounts = data.accounts.map((ourAcc) => {
-            const diskAcc = onDiskMap.get(ourAcc.id)
-            if (!diskAcc || !this.knownIds.has(ourAcc.id)) return ourAcc
-            const res = mergeAccountFromDisk(ourAcc, diskAcc, baseMap.get(ourAcc.id), now)
-            if (res.changed) accountMerged = true
-            return res.acc
-          })
-          const adoptPrimaryDismissed =
-            onDisk.primaryDismissed === true && base?.primaryDismissed !== true && data.primaryDismissed !== true
-          const adoptPrimaryCleared =
-            base?.primaryDismissed === true && data.primaryDismissed === true && onDisk.primaryDismissed !== true
-          const dismissPrimary = (data.primaryDismissed === true && !adoptPrimaryCleared) || adoptPrimaryDismissed
-          const ours = new Set(data.accounts.map((a) => a.id))
-          const foreign = onDisk.accounts.filter(
-            (a) => a && typeof a === 'object' && a.id !== undefined && !ours.has(a.id) && !this.knownIds.has(a.id)
-              && !(dismissPrimary && isPrimarySlotAccount(a)),
-          )
-          const combinedIds = new Set([...nextAccounts, ...foreign].map((a) => a.id))
-          let nextActiveIds = data.activeAccountIds
-          if (base && onDisk.activeAccountIds) {
-            for (const [fam, diskId] of Object.entries(onDisk.activeAccountIds) as [ModelFamily, string | undefined][]) {
-              const baseId = base.activeAccountIds?.[fam]
-              const ourId = data.activeAccountIds?.[fam]
-              if (diskId && diskId !== baseId && ourId === baseId && combinedIds.has(diskId)) {
-                nextActiveIds = { ...(nextActiveIds ?? {}), [fam]: diskId }
-                accountMerged = true
-              }
-            }
-          }
-          let nextCreditsActiveId = data.activeCreditsAccountId
-          if (base && onDisk.activeCreditsAccountId !== base.activeCreditsAccountId && data.activeCreditsAccountId === base.activeCreditsAccountId) {
-            nextCreditsActiveId = onDisk.activeCreditsAccountId && combinedIds.has(onDisk.activeCreditsAccountId)
-              ? onDisk.activeCreditsAccountId
-              : undefined
-            accountMerged = true
-          }
-          if (foreign.length > 0 || accountMerged || adoptPrimaryDismissed || adoptPrimaryCleared) {
-            const combined = adoptPrimaryCleared
-              ? [
-                  ...foreign.filter(isPrimarySlotAccount),
-                  ...nextAccounts,
-                  ...foreign.filter((a) => !isPrimarySlotAccount(a)),
-                ]
-              : [...nextAccounts, ...foreign]
-            merged = {
-              ...data,
-              accounts: combined,
-              ...(nextActiveIds !== data.activeAccountIds ? { activeAccountIds: nextActiveIds } : {}),
-              ...(nextCreditsActiveId !== data.activeCreditsAccountId ? { activeCreditsAccountId: nextCreditsActiveId } : {}),
-            }
-            if (adoptPrimaryCleared) {
-              delete merged.primaryDismissed
-              if (!merged.primaryAccountId) merged.primaryAccountId = foreign.find(isPrimarySlotAccount)?.id
-            }
-            if (adoptPrimaryDismissed) merged = applyPrimaryDismissalMerge(merged, combined)
-          }
+    this.retry.reset()
+    const result = this.persistNow(data)
+    if (result) return result
+    this.pendingVersion++
+    const pending = this.pendingSource
+    this.pendingSource = pending && pending.getData() === data ? pending : {
+      getData: () => data,
+      applyMerged: (merged) => {
+        for (const key of Object.keys(data) as (keyof AccountPoolData)[]) if (!(key in merged)) delete data[key]
+        Object.assign(data, merged)
+      },
+    }
+    this.retryPending()
+    return data
+  }
+
+  private retryPending(): void {
+    if (!this.pendingSource || this.committedVersion >= this.pendingVersion) return
+    this.bindExitHooks()
+    this.retry.schedule(() => this.flush())
+  }
+
+  private persistNow(data: AccountPoolData): AccountPoolData | null {
+    this.writeEpoch++
+    this.clearTimers()
+    const run = (): AccountPoolData | null => {
+      const serialized = JSON.stringify(data)
+      let merged: AccountPoolData = data
+      let raw: string | null = null
+      try {
+        raw = readFileSync(this.file, 'utf8')
+      } catch (err) {
+        if (!isEnoent(err)) {
+          console.error('[dsh-agy-link] pool read failed (aborting persist to protect file): ' + String(err))
+          return null
         }
       }
-    } catch {
-      // unreadable/partial file: this process's view wins
-    }
-    try {
+      if (raw !== null) {
+        try {
+          const onDisk = JSON.parse(raw) as AccountPoolData
+          if (!Array.isArray(onDisk?.accounts)) throw new Error('invalid pool accounts')
+          merged = mergePoolDataWithDisk(data, onDisk, this.persistedData, this.knownIds)
+        } catch (err) {
+          console.error('[dsh-agy-link] pool JSON corrupt (aborting persist to protect file): ' + String(err))
+          return null
+        }
+      }
       mkdirSync(dirname(this.file), { recursive: true })
-      if (serialized === this.persistedJson && merged === data) return merged
+      if (raw !== null && serialized === this.persistedJson && merged === data) {
+        this.committedVersion = this.pendingVersion
+        this.pendingSource = null
+        this.unbindExitHooks()
+        return merged
+      }
+      const compact = merged === data ? serialized : JSON.stringify(merged)
       const body = JSON.stringify(merged, null, 2)
-      writeJsonAtomic(this.file, body)
-      for (const acc of merged.accounts) this.knownIds.add(acc.id)
-      this.persistedJson = JSON.stringify(merged)
-      // Keep a clean snapshot beside the pool so a torn write elsewhere can be
-      // recovered on the next start (#90). Best effort: the primary write won.
+      writeJsonAtomic(this.file, body, { prevalidated: true })
+      this.recordCommitted(merged, compact)
+      this.committedVersion = this.pendingVersion
+      this.pendingSource = null
+      this.unbindExitHooks()
       try {
-        writeJsonAtomic(this.file + '.last-good', body)
-      } catch {
-        // recovery copy is optional
+        writeJsonAtomic(this.file + '.last-good', body, { prevalidated: true })
+      } catch (err) {
+        console.error('[dsh-agy-link] pool backup write failed: ' + String(err))
       }
       return merged
+    }
+    try {
+      return withStoreLockSync(this.file, run)
     } catch (e) {
-      // Persistence failure used to be fully silent: cooldowns/quota state
-      // quietly evaporated on restart. Surface it once per failure instead.
-      try {
-        // No logger reaches this class; stderr is the honest channel.
-        console.error('[dsh-agy-link] pool persist failed: ' + String(e))
-      } catch {
-        // ignore
-      }
-      return data
+      console.error('[dsh-agy-link] pool persist failed: ' + String(e))
+      return null
     }
   }
 
-  /**
-   * Seeds the primary (system-HOME) account on FIRST INSTALL ONLY.
-   *
-   * The primary account rides the REAL system HOME with no directory
-   * isolation: agy 1.1.15+ persists credentials in the macOS Keychain
-   * ("Antigravity Safe Storage"), not in a ~/.gemini token file, so copying
-   * files cannot migrate sign-in state. Injecting HOME would log the
-   * primary account out of agy entirely (observed: "Please sign in").
-   * Only SECONDARY pool accounts get isolated HOME directories, created
-   * and signed in via /agy add-account.
-   *
-   * Deleting the primary slot is a deliberate user decision and is FINAL:
-   * re-creating it on every boot resurrected a row the user had removed. The
-   * decision is recorded as `primarySeeded` (persisted), so it survives
-   * restarts, upgrades and multi-process boots. `/agy auth` (or a fresh
-   * `pool.json`) is the explicit way back.
-   *
-   * `getSysProxy` is called only when a primary actually has to be created
-   * (the caller owns the host dependency), so the system-proxy probe keeps its
-   * old lazy timing.
-   */
+  /** Asynchronously write `data` to pool.json with non-awaiting commit section. */
+  persistAsync(
+    data: AccountPoolData,
+    commitGuard?: { targetVersion: number; pending: { applyMerged: (merged: AccountPoolData) => void; onFlushed?: () => void } },
+  ): Promise<{ committed: boolean; stale?: boolean; data: AccountPoolData }> {
+    const capturedEpoch = this.writeEpoch
+    const capturedData = structuredClone(data)
+    let outcome: { committed: boolean; stale?: boolean; data: AccountPoolData } = { committed: false, data }
+    const run = async (): Promise<void> => {
+      if (capturedEpoch !== this.writeEpoch) return
+      if (commitGuard && (commitGuard.targetVersion !== this.pendingVersion || commitGuard.targetVersion <= this.committedVersion)) {
+        outcome = { committed: false, stale: true, data: capturedData }
+        return
+      }
+      try {
+        await withStoreLockAsync(this.file, async (beginCommit) => {
+          let mainTmp: string | null = null
+          let backupTmp: string | null = null
+          let mainRenamed = false
+          let backupRenamed = false
+          try {
+            if (capturedEpoch !== this.writeEpoch) return
+            if (commitGuard && commitGuard.targetVersion !== this.pendingVersion) {
+              outcome = { committed: false, stale: true, data: capturedData }
+              return
+            }
+            const serialized = JSON.stringify(capturedData)
+            let merged: AccountPoolData = capturedData
+            let raw: string | null = null
+            try {
+              raw = await readFile(this.file, 'utf8')
+            } catch (err) {
+              if (!isEnoent(err)) {
+                console.error('[dsh-agy-link] pool read failed (aborting persist to protect file): ' + String(err))
+                return
+              }
+            }
+            if (raw !== null) {
+              try {
+                const onDisk = JSON.parse(raw) as AccountPoolData
+                if (!Array.isArray(onDisk?.accounts)) throw new Error('invalid pool accounts')
+                merged = mergePoolDataWithDisk(capturedData, onDisk, this.persistedData, this.knownIds)
+              } catch (err) {
+                console.error('[dsh-agy-link] pool JSON corrupt (aborting persist to protect file): ' + String(err))
+                return
+              }
+            }
+            if (capturedEpoch !== this.writeEpoch) return
+            if (commitGuard && commitGuard.targetVersion !== this.pendingVersion) {
+              outcome = { committed: false, stale: true, data: capturedData }
+              return
+            }
+            if (raw !== null && serialized === this.persistedJson && merged === capturedData) {
+              if (!beginCommit()) return
+              if (commitGuard) {
+                this.committedVersion = commitGuard.targetVersion
+                this.pendingSource = null
+                this.unbindExitHooks()
+                this.retry.reset()
+                commitGuard.pending.applyMerged(merged)
+                commitGuard.pending.onFlushed?.()
+              }
+              outcome = { committed: true, data: merged }
+              return
+            }
+            const compact = merged === capturedData ? serialized : JSON.stringify(merged)
+            const body = JSON.stringify(merged, null, 2)
+            mainTmp = await writeJsonTempAsync(this.file, body, { prevalidated: true })
+            backupTmp = await writeJsonTempAsync(this.file + '.last-good', body, { prevalidated: true })
+
+            // Single synchronous non-awaiting commit critical section:
+            if (capturedEpoch !== this.writeEpoch) return
+            if (commitGuard && commitGuard.targetVersion !== this.pendingVersion) {
+              outcome = { committed: false, stale: true, data: capturedData }
+              return
+            }
+            if (!beginCommit()) return
+            renameWithRetrySync(mainTmp, this.file)
+            mainRenamed = true
+            try {
+              renameWithRetrySync(backupTmp, this.file + '.last-good')
+              backupRenamed = true
+            } catch (err) {
+              console.error('[dsh-agy-link] pool backup rename failed: ' + String(err))
+            }
+            this.recordCommitted(merged, compact)
+            if (commitGuard) {
+              this.committedVersion = commitGuard.targetVersion
+              this.pendingSource = null
+              this.unbindExitHooks()
+              this.retry.reset()
+              commitGuard.pending.applyMerged(merged)
+              commitGuard.pending.onFlushed?.()
+            }
+            outcome = { committed: true, data: merged }
+          } finally {
+            if (mainTmp !== null && !mainRenamed) await safeUnlinkAsync(mainTmp)
+            if (backupTmp !== null && !backupRenamed) await safeUnlinkAsync(backupTmp)
+          }
+        })
+      } catch (e) {
+        console.error('[dsh-agy-link] pool persist failed: ' + String(e))
+      }
+    }
+    const next = this.writeChain.then(run, run)
+    this.writeChain = next
+    return next.then(() => outcome)
+  }
+
+  /** Coalesce rapid updates with debounce + maxWait using async persistence. */
+  schedulePersist(
+    getData: () => AccountPoolData,
+    applyMerged: (merged: AccountPoolData) => void,
+    onFlushed?: () => void,
+    opts?: PoolStoreScheduleOptions,
+  ): void {
+    const debounceMs = opts?.debounceMs ?? DEFAULT_DEBOUNCE_MS
+    const maxWaitMs = opts?.maxWaitMs ?? DEFAULT_MAX_WAIT_MS
+    this.retry.reset()
+    this.pendingVersion++
+    this.pendingSource = { getData, applyMerged, ...(onFlushed ? { onFlushed } : {}) }
+    this.bindExitHooks()
+    if (this.debounceTimer !== null) clearTimeout(this.debounceTimer)
+    this.debounceTimer = setTimeout(() => { void this.flush() }, debounceMs)
+    this.debounceTimer.unref?.()
+    if (this.maxWaitTimer === null && maxWaitMs > 0) {
+      this.maxWaitTimer = setTimeout(() => { void this.flush() }, maxWaitMs)
+      this.maxWaitTimer.unref?.()
+    }
+  }
+
+  /** Flush any pending write asynchronously; never overwrites newer in-memory state. */
+  async flush(): Promise<void> {
+    for (let attempt = 0; attempt < 5; attempt++) {
+      this.clearTimers()
+      const pending = this.pendingSource
+      const targetVersion = this.pendingVersion
+      if (!pending || this.committedVersion >= targetVersion) {
+        await this.writeChain
+        if (this.committedVersion >= this.pendingVersion) this.unbindExitHooks()
+        return
+      }
+      const res = await this.persistAsync(pending.getData(), { targetVersion, pending })
+      if (res.committed || !res.stale) {
+        if (!res.committed) this.retryPending()
+        if (this.committedVersion >= this.pendingVersion) {
+          this.pendingSource = null
+          this.unbindExitHooks()
+        }
+        return
+      }
+    }
+    // Still superseded after bounded retries: guarantee a follow-up flush timer is armed.
+    if (this.pendingSource && this.committedVersion < this.pendingVersion && this.debounceTimer === null) {
+      this.bindExitHooks()
+      this.debounceTimer = setTimeout(() => { void this.flush() }, DEFAULT_DEBOUNCE_MS)
+      this.debounceTimer.unref?.()
+    }
+  }
+
+  /** Synchronously flush any unconfirmed pending write (for `exit` / `dispose`). */
+  flushSync(): void {
+    this.clearTimers()
+    this.unbindExitHooks()
+    const pending = this.pendingSource
+    if (!pending || this.committedVersion >= this.pendingVersion) {
+      // Invalidate any stale async prepare even when nothing new is pending.
+      this.writeEpoch++
+      return
+    }
+    const merged = this.persistNow(pending.getData())
+    if (!merged) { this.retryPending(); return }
+    this.retry.reset()
+    pending.applyMerged(merged)
+    pending.onFlushed?.()
+  }
+
+  dispose(): void {
+    this.flushSync()
+    this.retry.reset()
+    this.unbindExitHooks()
+  }
+
   bootstrapDefaultAccount(
     data: AccountPoolData,
     getSysProxy: (() => string | undefined) | undefined,
     opts: { firstRun: boolean },
   ): AccountPoolData {
-    if (data.accounts.some((a) => a.systemHome)) {
-      // A live primary exists: the seed already happened. Nothing to write —
-      // loading an existing pool must never rewrite account data (locale
-      // changes are display-only).
-      return data
-    }
-    // The marker is the authority: once seeded, a missing primary means the
-    // user deleted it. `primaryDismissed` is honoured too: it is the flag an
-    // older build wrote for exactly this decision, and a pool written by that
-    // build must not resurrect the row either.
+    if (data.accounts.some((a) => a.systemHome)) return data
     if (data.primarySeeded === true) return data
     if (data.primaryDismissed === true && data.accounts.length > 0) return data
-    // Pre-marker installs (pool.json written before this flag existed): the
-    // installation already happened, so a missing primary slot is an existing
-    // decision, not a first run. Adopt it and back-fill the marker.
     if (!opts.firstRun) {
       data.primarySeeded = true
       return this.persist(data)
@@ -526,17 +485,10 @@ export class PoolStore {
     return this.persist(data)
   }
 
-  /**
-   * Migrates pool files created before Keychain-aware primaries: an
-   * acc_primary that carries an isolated dir (and likely a broken token
-   * copy) is converted back to the system HOME so agy stays signed in.
-   * The stale directory is left untouched (never deletes user data).
-   */
   normalizeLegacyPrimary(data: AccountPoolData): AccountPoolData {
     const primary = data.accounts.find((a) => a.id === 'acc_primary' || a.systemHome)
     if (!primary) return data
     let changed = false
-    // Locale changes must not rewrite existing account data.
     if (!primary.systemHome || primary.dir) {
       primary.dir = ''
       primary.systemHome = true
@@ -545,7 +497,6 @@ export class PoolStore {
       data.primaryAccountId = primary.id
       changed = true
     }
-    // On Windows, self-heal primary email from durable .primary-credential.json if present
     if (process.platform === 'win32') {
       try {
         const credFile = join(this.baseDir, '.primary-credential.json')
@@ -557,7 +508,7 @@ export class PoolStore {
           }
         }
       } catch {
-        // best-effort
+        // best-effort credential email heal
       }
     }
     if (changed) return this.persist(data)

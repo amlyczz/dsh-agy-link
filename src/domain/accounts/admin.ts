@@ -49,6 +49,8 @@ export interface PoolAdminDeps {
   getData(): AccountPoolData
   /** Persist the manager's current cache (may merge accounts from other hosts). */
   persist(): void
+  /** Coalesced async persist for high-frequency, non-critical updates (e.g. lastUsedAt). */
+  persistDeferred?(): void
   /** Record an account id the pool created, so persist won't treat it as foreign. */
   markKnown(id: string): void
   /** Host keychain hook (macOS isolated accounts), injected to stay host-free. */
@@ -506,7 +508,8 @@ export class PoolAdmin {
     }
     if (acc.cooldowns?.[family]) delete acc.cooldowns[family]
     this.deps.authStrikes.delete(id)
-    this.deps.persist()
+    if (this.deps.persistDeferred) this.deps.persistDeferred()
+    else this.deps.persist()
   }
 
   /** Move the active pointer past `fromId` without setting cooldown (used on silent timeout). */

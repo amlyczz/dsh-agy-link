@@ -1,118 +1,90 @@
 // Session binding store (spec ADR-4): DSH session id -> agy conversation.
-// Atomic tmp+rename writes with dirty-key merge on reload keep concurrent
-// host processes (web + headless) from clobbering each other — the
-// pi-bridge-proven JSON layout, adapted to the DSH state directory.
+// Atomic tmp+rename writes with dirty-key merge, cross-process advisory file
+// locking, per-key monotonic version tracking, and a synchronous non-awaiting
+// commit critical section keep concurrent writers and sync flushes safe.
 import { existsSync, mkdirSync, readFileSync, statSync } from 'node:fs'
+import { readFile } from 'node:fs/promises'
+import { isDeepStrictEqual } from 'node:util'
+import { PersistRetry } from '../common/persist-retry.ts'
 import { dirname } from 'node:path'
-import { writeFileAtomicSync } from '../common/atomic-write.ts'
+import { writeFileAtomicSync, writeTempFileAsync } from '../common/atomic-write.ts'
+import {
+  renameWithRetrySync,
+  safeUnlinkAsync,
+  withStoreLockAsync,
+  withStoreLockSync,
+} from '../common/file-lock.ts'
 import { SENT_IMAGE_IDS_MAX } from '../common/media-types.ts'
 import { baseSessionKey, type SessionBinding } from '../common/session-binding.ts'
 export { SENT_IMAGE_IDS_MAX, type SessionBinding }
 export { baseSessionKey }
 
-/** True when `binding` beats `other` for the same conversation: newest write wins, ties broken by key order. */
-function supersedes(
-  key: string,
-  binding: SessionBinding,
-  otherKey: string,
-  other: SessionBinding | undefined,
-): boolean {
-  const mine = binding.updatedAt ?? 0
-  const theirs = other?.updatedAt ?? 0
-  return mine > theirs || (mine === theirs && key < otherKey)
+import {
+  buildConversationIndex,
+  findConflictingOwner,
+  isEnoent,
+  isSupersededByCollision,
+  warnCollision,
+  type ConversationIndex,
+} from './sessions-collision.ts'
+
+export interface SessionStoreOptions {
+  /** Debounce window for async persistence (0 = immediate synchronous writes). */
+  debounceMs?: number
+  /** Upper bound before a continuous burst of dirty updates flushes anyway. */
+  maxWaitMs?: number
 }
 
-/** Binding keys bucketed by conversationId, each bucket in `Object.entries(map)` order. */
-type ConversationIndex = Map<string, string[]>
-
-/**
- * Collision detection only ever compares bindings that share a conversationId,
- * so bucket once instead of scanning the whole table per binding (O(B^2) on
- * `all()`/`persist()`/`get()`). Bucket order follows map insertion order so the
- * first conflicting owner — and therefore the warning text — stays identical.
- */
-function buildConversationIndex(
-  map: Readonly<Record<string, SessionBinding>>,
-): ConversationIndex {
-  const index: ConversationIndex = new Map()
-  for (const [key, binding] of Object.entries(map)) {
-    const conversationId = binding?.conversationId
-    if (!conversationId) continue
-    const bucket = index.get(conversationId)
-    if (bucket === undefined) index.set(conversationId, [key])
-    else bucket.push(key)
-  }
-  return index
+interface DirtyEntrySnapshot {
+  binding: SessionBinding
+  version: number
 }
 
-/** Return another key that already owns `conversationId` under a different DSH base session. */
-function findConflictingOwner(
-  index: ConversationIndex,
-  map: Readonly<Record<string, SessionBinding>>,
-  key: string,
-  conversationId: string | undefined,
-): string | undefined {
-  if (!conversationId) return undefined
-  const bucket = index.get(conversationId)
-  if (bucket === undefined) return undefined
-  const base = baseSessionKey(key)
-  const current = map[key]
-  for (const other of bucket) {
-    if (other === key) continue
-    const binding = map[other]
-    if (binding?.conversationId !== conversationId) continue
-    if (baseSessionKey(other) === base) continue
-    // A pre-existing on-disk loser must not block the key's current winner from
-    // updating: when `key` already wins this collision, the loser is ignored.
-    if (current !== undefined && supersedes(key, current, other, binding)) continue
-    return other
-  }
-  return undefined
-}
-
-/** For pre-existing on-disk collisions, keep only the newest writer so two sessions never ping-pong. */
-function isSupersededByCollision(
-  index: ConversationIndex,
-  map: Readonly<Record<string, SessionBinding>>,
-  key: string,
-  binding: SessionBinding,
-): string | undefined {
-  if (!binding.conversationId) return undefined
-  const bucket = index.get(binding.conversationId)
-  if (bucket === undefined) return undefined
-  const base = baseSessionKey(key)
-  for (const other of bucket) {
-    if (other === key) continue
-    const otherBinding = map[other]
-    if (otherBinding?.conversationId !== binding.conversationId) continue
-    if (baseSessionKey(other) === base) continue
-    if (!supersedes(key, binding, other, otherBinding)) return other
-  }
-  return undefined
-}
-
-function warnCollision(message: string): void {
-  if (typeof console?.warn === 'function') {
-    console.warn('[dsh-agy-link] ' + message)
-  }
+interface StoreSnapshot {
+  epoch: number
+  dirty: Map<string, DirtyEntrySnapshot>
+  removed: Map<string, { version: number; baseline: SessionBinding | undefined }>
 }
 
 export class SessionStore {
-  private data: Record<string, SessionBinding> = {};
-  /** Keys written by THIS process since the last persist. */
-  private readonly dirty = new Set<string>();
-  /** Keys deleted by THIS process since the last persist. */
-  private readonly removed = new Set<string>();
-  private lastMtimeMs = 0;
-  /** Built on demand from `data`; every mutation of `data` drops it. */
-  private conversationIndex: ConversationIndex | null = null;
+  private data: Record<string, SessionBinding> = {}
+  /** Keys written by THIS process since the last committed persist. */
+  private readonly dirty = new Set<string>()
+  /** Keys deleted by THIS process since the last committed persist. */
+  private readonly removed = new Set<string>()
+  private readonly baseline = new Map<string, SessionBinding | undefined>()
+  private readonly retry = new PersistRetry()
+  /** Monotonic per-key mutation version (prevents same-object ref aliasing bugs). */
+  private readonly keyVersions = new Map<string, number>()
+  private nextKeyVersion = 1
+  private lastMtimeMs = 0
+  private conversationIndex: ConversationIndex | null = null
+  private readonly debounceMs: number
+  private readonly maxWaitMs: number
+  private writeChain: Promise<void> = Promise.resolve()
+  private writeEpoch = 0
+  private debounceTimer: ReturnType<typeof setTimeout> | null = null
+  private maxWaitTimer: ReturnType<typeof setTimeout> | null = null
+  private exitHookBound = false
+  private readonly onBeforeExit = (): void => { void this.flush() }
+  private readonly onProcessExit = (): void => { this.flushSync() }
 
-  constructor(private readonly file: string) {
-    this.load();
+  constructor(private readonly file: string, opts?: SessionStoreOptions) {
+    this.debounceMs = opts?.debounceMs ?? 0
+    this.maxWaitMs = opts?.maxWaitMs ?? 1000
+    this.load()
+  }
+
+  private bumpKey(key: string): void {
+    this.keyVersions.set(key, this.nextKeyVersion++)
+  }
+
+  private rememberOriginal(key: string): void {
+    if (!this.baseline.has(key)) this.baseline.set(key, structuredClone(this.data[key]))
   }
 
   private invalidateConversationIndex(): void {
-    this.conversationIndex = null;
+    this.conversationIndex = null
   }
 
   private conversationIndexForData(): ConversationIndex {
@@ -130,7 +102,7 @@ export class SessionStore {
         return v as Record<string, SessionBinding>
       }
     } catch {
-      // ignore corrupt/unreadable JSON
+      // corrupt/unreadable JSON on load: caller checks .last-good backup
     }
     return null
   }
@@ -159,7 +131,6 @@ export class SessionStore {
     this.updateStatMtime()
   }
 
-  /** Lazily merge bindings written by another host process when mtime advances. */
   private reloadIfChanged(): void {
     try {
       const mtime = statSync(this.file).mtimeMs
@@ -167,9 +138,6 @@ export class SessionStore {
       const onDisk = this.readParsed(this.file)
       this.lastMtimeMs = mtime
       if (!onDisk) return
-      // Rebuild from the on-disk baseline (so deletions/replacements by another
-      // host are visible immediately), then overlay this process's unpersisted
-      // local edits and drop superseded collision losers.
       const next: Record<string, SessionBinding> = {}
       const onDiskIndex = buildConversationIndex(onDisk)
       for (const [k, diskVal] of Object.entries(onDisk)) {
@@ -188,7 +156,7 @@ export class SessionStore {
       this.data = next
       this.invalidateConversationIndex()
     } catch {
-      // best effort
+      // best effort stat/reload when file does not exist yet
     }
   }
 
@@ -211,28 +179,38 @@ export class SessionStore {
       warnCollision(`refusing to bind ${key} to ${b.conversationId}: already owned by ${conflict}`)
       return
     }
-    this.data[key] = b;
-    this.dirty.add(key);
-    this.removed.delete(key);
+    this.rememberOriginal(key)
+    this.data[key] = structuredClone(b)
+    this.dirty.add(key)
+    this.removed.delete(key)
+    this.bumpKey(key)
     this.invalidateConversationIndex()
-    this.persist();
+    this.requestPersist()
   }
 
   delete(key: string): void {
-    delete this.data[key];
+    this.rememberOriginal(key)
+    delete this.data[key]
+    this.dirty.delete(key)
+    this.removed.add(key)
+    this.bumpKey(key)
+    this.writeEpoch++
     this.invalidateConversationIndex()
-    this.dirty.delete(key);
-    this.removed.add(key);
-    this.persist();
+    this.requestPersist()
   }
 
   clear(): void {
     this.reloadIfChanged()
-    for (const key of Object.keys(this.data)) this.removed.add(key);
-    this.data = {};
+    for (const key of Object.keys(this.data)) {
+      this.rememberOriginal(key)
+      this.removed.add(key)
+      this.bumpKey(key)
+    }
+    this.data = {}
+    this.dirty.clear()
+    this.writeEpoch++
     this.invalidateConversationIndex()
-    this.dirty.clear();
-    this.persist();
+    this.requestPersist()
   }
 
   all(): Readonly<Record<string, SessionBinding>> {
@@ -250,10 +228,6 @@ export class SessionStore {
     return visible
   }
 
-  /**
-   * Prune bindings older than `cutoffMs` and cap total entries at `maxEntries`
-   * (keeping newest `updatedAt` first) so `sessions.json` never grows unboundedly.
-   */
   pruneStaleBindings(
     cutoffMs = Date.now() - 30 * 86_400_000,
     maxEntries = 2_000,
@@ -262,9 +236,11 @@ export class SessionStore {
     let pruned = 0
     for (const [key, b] of Object.entries(this.data)) {
       if ((b?.updatedAt ?? 0) < cutoffMs) {
+        this.rememberOriginal(key)
         delete this.data[key]
         this.dirty.delete(key)
         this.removed.add(key)
+        this.bumpKey(key)
         pruned++
       }
     }
@@ -273,123 +249,307 @@ export class SessionStore {
       entries.sort((a, b) => (b[1]?.updatedAt ?? 0) - (a[1]?.updatedAt ?? 0))
       for (let i = maxEntries; i < entries.length; i++) {
         const key = entries[i]![0]
+        this.rememberOriginal(key)
         delete this.data[key]
         this.dirty.delete(key)
         this.removed.add(key)
+        this.bumpKey(key)
         pruned++
       }
     }
     if (pruned > 0) {
+      this.writeEpoch++
       this.invalidateConversationIndex()
-      this.persist()
+      this.requestPersist()
     }
     return pruned
   }
 
-  /**
-   * Purge bindings associated with accounts that no longer exist in the pool.
-   * Prevents deleted account ids from lingering in sessions.json.
-   */
   cleanupStaleAccounts(validAccountIds: Set<string>): void {
     this.reloadIfChanged()
-    let changed = false;
+    let changed = false
     for (const key of Object.keys(this.data)) {
-      // Session ids may themselves contain ':' (composite keys produced by
-      // other plugins). The account id is the LAST segment and always has the
-      // pool shape `acc_<...>`; split on the last ':' and require that shape so
-      // a colon-containing session key is never mistaken for an account id and
-      // a LIVE binding is never wrongly purged.
-      const colon = key.lastIndexOf(':');
+      const colon = key.lastIndexOf(':')
       if (colon >= 0) {
-        const accId = key.slice(colon + 1);
+        const accId = key.slice(colon + 1)
         if (/^acc_[A-Za-z0-9_]+$/.test(accId) && !validAccountIds.has(accId)) {
-          delete this.data[key];
-          this.dirty.delete(key);
-          this.removed.add(key);
-          changed = true;
+          this.rememberOriginal(key)
+          delete this.data[key]
+          this.dirty.delete(key)
+          this.removed.add(key)
+          this.bumpKey(key)
+          changed = true
         }
       }
     }
     if (changed) {
+      this.writeEpoch++
       this.invalidateConversationIndex()
-      this.persist();
+      this.requestPersist()
     }
   }
 
-  /**
-   * Atomic write: tmp file + rename, MERGING with whatever another host
-   * process wrote in the meantime (web + headless share this file). Only the
-   * keys this process touched are overwritten and only the keys it deleted are
-   * dropped, so a concurrent writer's bindings survive instead of being
-   * clobbered — which used to cost a session its agy conversation (fresh
-   * digest-only prompt, or a binding pointing at the wrong conversation).
-   */
-  private persist(): void {
-    try {
-      mkdirSync(dirname(this.file), { recursive: true });
-      let merged: Record<string, SessionBinding> = {};
-      if (this.dirty.size > 0 || this.removed.size > 0) {
-        try {
-          if (existsSync(this.file)) {
-            const onDisk = JSON.parse(readFileSync(this.file, 'utf8'))
-            if (onDisk && typeof onDisk === 'object') merged = onDisk as Record<string, SessionBinding>
+  private bindExitHooks(): void {
+    if (this.exitHookBound || typeof process === 'undefined') return
+    this.exitHookBound = true
+    process.once('beforeExit', this.onBeforeExit)
+    process.once('exit', this.onProcessExit)
+  }
+
+  private unbindExitHooks(): void {
+    if (!this.exitHookBound || typeof process === 'undefined') return
+    this.exitHookBound = false
+    process.removeListener('beforeExit', this.onBeforeExit)
+    process.removeListener('exit', this.onProcessExit)
+  }
+
+  private clearTimers(): void {
+    if (this.debounceTimer !== null) { clearTimeout(this.debounceTimer); this.debounceTimer = null }
+    if (this.maxWaitTimer !== null) { clearTimeout(this.maxWaitTimer); this.maxWaitTimer = null }
+  }
+
+  private captureSnapshot(): StoreSnapshot {
+    const dirty = new Map<string, DirtyEntrySnapshot>()
+    for (const key of this.dirty) {
+      const b = this.data[key]
+      if (b !== undefined) dirty.set(key, { binding: structuredClone(b), version: this.keyVersions.get(key) ?? 0 })
+    }
+    const removed: StoreSnapshot['removed'] = new Map()
+    for (const key of this.removed) removed.set(key, { version: this.keyVersions.get(key) ?? 0, baseline: this.baseline.get(key) })
+    return { epoch: this.writeEpoch, dirty, removed }
+  }
+
+  private mergeIntoDiskMap(
+    merged: Record<string, SessionBinding>,
+    dirtySnapshot: ReadonlyMap<string, DirtyEntrySnapshot>,
+    removedSnapshot: StoreSnapshot['removed'],
+  ): void {
+    for (const [key, entry] of removedSnapshot) {
+      if (isDeepStrictEqual(merged[key], entry.baseline)) delete merged[key]
+    }
+    let index = buildConversationIndex(merged)
+    for (const [key, entry] of dirtySnapshot) {
+      const b = entry.binding
+      const conflict = findConflictingOwner(index, merged, key, b.conversationId)
+      if (conflict !== undefined) {
+        warnCollision(`refusing to persist ${key} -> ${b.conversationId}: already owned by ${conflict}`)
+        continue
+      }
+      const existing = merged[key]
+      if (!existing || (b.updatedAt ?? 0) >= (existing.updatedAt ?? 0)) {
+        const hadKey = Object.prototype.hasOwnProperty.call(merged, key)
+        const previousConversationId = existing?.conversationId
+        merged[key] = b
+        if (!hadKey) {
+          if (b.conversationId) {
+            const bucket = index.get(b.conversationId)
+            if (bucket === undefined) index.set(b.conversationId, [key])
+            else bucket.push(key)
           }
-        } catch {
-          // unreadable/partial file: fall back to this process's view
+        } else if (previousConversationId !== b.conversationId) {
+          index = buildConversationIndex(merged)
         }
-      }
-      for (const key of this.removed) delete merged[key];
-      let index = buildConversationIndex(merged)
-      for (const key of this.dirty) {
-        const b = this.data[key]
-        if (b !== undefined) {
-          const conflict = findConflictingOwner(index, merged, key, b.conversationId)
-          if (conflict !== undefined) {
-            warnCollision(`refusing to persist ${key} -> ${b.conversationId}: already owned by ${conflict}`)
-            continue
-          }
-          const existing = merged[key]
-          if (!existing || (b.updatedAt ?? 0) >= (existing.updatedAt ?? 0)) {
-            const hadKey = Object.prototype.hasOwnProperty.call(merged, key)
-            const previousConversationId = existing?.conversationId
-            merged[key] = b
-            // Keep the bucket index in step with the merge so later keys in
-            // this batch see the same map a per-key full scan would have seen.
-            if (!hadKey) {
-              if (b.conversationId) {
-                const bucket = index.get(b.conversationId)
-                if (bucket === undefined) index.set(b.conversationId, [key])
-                else bucket.push(key)
-              }
-            } else if (previousConversationId !== b.conversationId) {
-              // A key that moved to another conversation keeps its map position;
-              // rebuild to preserve the exact scan order. Rare path.
-              index = buildConversationIndex(merged)
-            }
-          }
-        }
-      }
-      // Unique temp name + rename: concurrent host processes never share a
-      // temp file (see common/atomic-write.ts).
-      const body = JSON.stringify(merged, null, 2)
-      writeFileAtomicSync(this.file, body);
-      try {
-        writeFileAtomicSync(this.file + '.last-good', body);
-      } catch {
-        // best-effort recovery copy
-      }
-      this.updateStatMtime()
-      // Adopt the merge so this process sees keys other hosts contributed.
-      this.data = merged;
-      this.invalidateConversationIndex()
-      this.dirty.clear();
-      this.removed.clear();
-    } catch (err) {
-      try {
-        console.error('[dsh-agy-link] sessions persist failed: ' + String(err))
-      } catch {
-        // ignore
       }
     }
+  }
+
+  private applyPostCommit(merged: Record<string, SessionBinding>, snap: StoreSnapshot): void {
+    this.retry.reset()
+    this.updateStatMtime()
+    for (const [key, entry] of snap.dirty) {
+      if ((this.keyVersions.get(key) ?? 0) === entry.version) {
+        this.dirty.delete(key)
+        this.baseline.delete(key)
+      } else if (merged[key] === entry.binding) this.baseline.set(key, structuredClone(entry.binding))
+    }
+    for (const [key, entry] of snap.removed) {
+      if ((this.keyVersions.get(key) ?? 0) === entry.version) {
+        this.removed.delete(key)
+        this.baseline.delete(key)
+      }
+    }
+    for (const key of this.dirty) {
+      const b = this.data[key]
+      if (b !== undefined) merged[key] = b
+    }
+    for (const key of this.removed) delete merged[key]
+    this.data = merged
+    this.invalidateConversationIndex()
+  }
+
+  private requestPersist(): void {
+    this.retry.reset()
+    if (this.debounceMs <= 0) {
+      this.persist()
+      return
+    }
+    this.bindExitHooks()
+    if (this.debounceTimer !== null) clearTimeout(this.debounceTimer)
+    this.debounceTimer = setTimeout(() => { void this.flush() }, this.debounceMs)
+    this.debounceTimer.unref?.()
+    if (this.maxWaitTimer === null && this.maxWaitMs > 0) {
+      this.maxWaitTimer = setTimeout(() => { void this.flush() }, this.maxWaitMs)
+      this.maxWaitTimer.unref?.()
+    }
+  }
+
+  /** Await any pending debounced async writes. */
+  async flush(): Promise<void> {
+    this.clearTimers()
+    if (this.dirty.size > 0 || this.removed.size > 0) {
+      await this.persistAsync()
+    } else {
+      await this.writeChain
+    }
+    if (this.dirty.size === 0 && this.removed.size === 0) {
+      this.unbindExitHooks()
+    }
+  }
+
+  /** Synchronously flush any pending writes (for process `exit` / `dispose`). */
+  flushSync(): void {
+    this.clearTimers()
+    this.unbindExitHooks()
+    if (this.dirty.size > 0 || this.removed.size > 0) {
+      this.persist()
+    } else {
+      // Still invalidate any stale async prepare still finishing.
+      this.writeEpoch++
+    }
+  }
+
+  dispose(): void {
+    this.flushSync()
+    this.retry.reset()
+    this.unbindExitHooks()
+  }
+
+  private retryDirty(): void {
+    if (!this.dirty.size && !this.removed.size) return
+    this.bindExitHooks()
+    this.retry.schedule(() => this.flush())
+  }
+
+  private persistAsync(): Promise<void> {
+    // Capture epoch and deep-cloned versioned snapshot SYNCHRONOUSLY before queueing.
+    const snap = this.captureSnapshot()
+    if (snap.dirty.size === 0 && snap.removed.size === 0) return this.writeChain
+    const run = async (): Promise<void> => {
+      if (snap.epoch !== this.writeEpoch) return
+      let committed = false
+      try {
+        await withStoreLockAsync(this.file, async (beginCommit) => {
+          let mainTmp: string | null = null
+          let backupTmp: string | null = null
+          let mainRenamed = false
+          let backupRenamed = false
+          try {
+            if (snap.epoch !== this.writeEpoch) return
+            let merged: Record<string, SessionBinding> = {}
+            let raw: string | null = null
+            try {
+              raw = await readFile(this.file, 'utf8')
+            } catch (err) {
+              if (!isEnoent(err)) {
+                console.error('[dsh-agy-link] sessions read failed (aborting persist to protect file): ' + String(err))
+                return
+              }
+            }
+            if (raw !== null) {
+              try {
+                const onDisk = JSON.parse(raw)
+                if (!onDisk || typeof onDisk !== 'object' || Array.isArray(onDisk)) {
+                  console.error('[dsh-agy-link] sessions file is not a JSON object (aborting persist)')
+                  return
+                }
+                merged = onDisk as Record<string, SessionBinding>
+              } catch (err) {
+                console.error('[dsh-agy-link] sessions JSON corrupt (aborting persist to protect file): ' + String(err))
+                return
+              }
+            }
+            if (snap.epoch !== this.writeEpoch) return
+            this.mergeIntoDiskMap(merged, snap.dirty, snap.removed)
+            const body = JSON.stringify(merged, null, 2)
+            mainTmp = await writeTempFileAsync(this.file, body)
+            backupTmp = await writeTempFileAsync(this.file + '.last-good', body)
+
+            // Synchronous non-awaiting commit critical section:
+            if (snap.epoch !== this.writeEpoch || !beginCommit()) return
+            renameWithRetrySync(mainTmp, this.file)
+            mainRenamed = true
+            try {
+              renameWithRetrySync(backupTmp, this.file + '.last-good')
+              backupRenamed = true
+            } catch (err) {
+              console.error('[dsh-agy-link] sessions backup rename failed: ' + String(err))
+            }
+            this.applyPostCommit(merged, snap)
+            committed = true
+          } finally {
+            if (mainTmp !== null && !mainRenamed) await safeUnlinkAsync(mainTmp)
+            if (backupTmp !== null && !backupRenamed) await safeUnlinkAsync(backupTmp)
+          }
+        })
+      } catch (err) {
+        console.error('[dsh-agy-link] sessions persist failed: ' + String(err))
+      }
+      if (!committed && snap.epoch === this.writeEpoch) this.retryDirty()
+    }
+    const next = this.writeChain.then(run, run)
+    this.writeChain = next
+    return next
+  }
+
+  private persist(): void {
+    // Bump epoch FIRST so any in-flight async prepare aborts before renaming.
+    this.writeEpoch++
+    this.clearTimers()
+    this.unbindExitHooks()
+    const snap = this.captureSnapshot()
+    if (snap.dirty.size === 0 && snap.removed.size === 0) return
+    const commit = (): void => {
+      mkdirSync(dirname(this.file), { recursive: true })
+      let merged: Record<string, SessionBinding> = {}
+      if (snap.dirty.size > 0 || snap.removed.size > 0) {
+        let raw: string | null = null
+        try {
+          raw = readFileSync(this.file, 'utf8')
+        } catch (err) {
+          if (!isEnoent(err)) {
+            console.error('[dsh-agy-link] sessions read failed (aborting persist to protect file): ' + String(err))
+            return
+          }
+        }
+        if (raw !== null) {
+          try {
+            const onDisk = JSON.parse(raw)
+            if (!onDisk || typeof onDisk !== 'object' || Array.isArray(onDisk)) {
+              console.error('[dsh-agy-link] sessions file is not a JSON object (aborting persist)')
+              return
+            }
+            merged = onDisk as Record<string, SessionBinding>
+          } catch (err) {
+            console.error('[dsh-agy-link] sessions JSON corrupt (aborting persist to protect file): ' + String(err))
+            return
+          }
+        }
+      }
+      this.mergeIntoDiskMap(merged, snap.dirty, snap.removed)
+      const body = JSON.stringify(merged, null, 2)
+      writeFileAtomicSync(this.file, body)
+      try {
+        writeFileAtomicSync(this.file + '.last-good', body)
+      } catch (err) {
+        console.error('[dsh-agy-link] sessions backup write failed: ' + String(err))
+      }
+      this.applyPostCommit(merged, snap)
+    }
+    try {
+      withStoreLockSync(this.file, commit)
+    } catch (err) {
+      console.error('[dsh-agy-link] sessions persist failed: ' + String(err))
+    }
+    this.retryDirty()
   }
 }

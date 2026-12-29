@@ -188,7 +188,7 @@ function wirePoolAndAccountRuntime(opts: {
   notifyPicker: () => void
 }) {
   const { ctx, getConfig, invalidateConfig, bin, version, log, notifyPicker } = opts
-  const store = new SessionStore(join(stateDir(), 'sessions.json'))
+  const store = new SessionStore(join(stateDir(), 'sessions.json'), { debounceMs: 300, maxWaitMs: 1000 })
   const routingBus = new RoutingChangeBus()
   const pool = new AccountPoolManager()
   const geminiKeys = new GeminiKeyPoolManager()

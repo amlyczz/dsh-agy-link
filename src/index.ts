@@ -138,6 +138,8 @@ export function apply(ctx: Context, entryConfig: Record<string, unknown> = {}): 
     services.translationWorkers?.dispose()
     services.btw.dispose()
     void services.geminiApp.dispose()
+    services.pool.dispose()
+    services.store.dispose()
     acpPool.dispose()
     auth.dispose()
     void poolAuth.cancel()
