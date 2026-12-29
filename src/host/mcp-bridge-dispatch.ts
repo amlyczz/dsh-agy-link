@@ -112,6 +112,18 @@ function staleDispatch(
     || (name === 'run_code' && isStalePtcToolError(attempt.settled, text))
 }
 
+/** Surface an actionable preset hint when DSH auto-review rejects a synthetic bridge callId (#462). */
+function formatBridgeToolError(dshName: string, text: string): string {
+  if (!/auto-review:\s*the pending root call is missing or ambiguous in the session log/i.test(text)) {
+    return text
+  }
+  return (
+    `${text}\n` +
+    `[dsh-agy-link] DSH Auto review preset cannot verify reverse-bridged MCP call "${dshName}" because synthetic bridge call IDs are not written to the session log. ` +
+    'Switch the session permission preset to Workspace Write (/permission workspace-write) to execute bridged host tools, or avoid Auto review on agy-link sessions.'
+  )
+}
+
 function bridgeSuccess(
   opts: BridgeCallDispatchInput,
   step: BridgeStep | undefined,
@@ -279,7 +291,7 @@ export async function executeBridgeToolCall(
       if (retryFailed) {
         const retryErr = retried.settled !== undefined ? resultText(retried.settled) : String(retried.err)
         audit('deferred-retry-failed: ' + retryErr.slice(0, 200))
-        return { status: 422, body: { ok: false, error: retryErr } }
+        return { status: 422, body: { ok: false, error: formatBridgeToolError(dshName, retryErr) } }
       }
       audit('deferred-retried caller=' + (agent === undefined ? 'none' : 'agent'))
       const rawContent = await extractBridgeContentBlocks(retried.settled, readImage)
@@ -288,7 +300,7 @@ export async function executeBridgeToolCall(
     }
 
     audit((first.settled !== undefined ? 'tool returned error' : 'failed: ' + failText).slice(0, 200))
-    return { status: 422, body: { ok: false, error: failText } }
+    return { status: 422, body: { ok: false, error: formatBridgeToolError(dshName, failText) } }
   }
 
   audit('ok caller=' + (agent === undefined ? 'none' : 'agent'))

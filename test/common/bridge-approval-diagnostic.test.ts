@@ -26,7 +26,40 @@ test('relay-ready step with subagent tools reports the approval-preset trap', ()
   assert.equal(logs.length, 1)
   assert.match(logs[0]!, /Full access/)
   assert.match(logs[0]!, /approval: never/)
+  assert.match(logs[0]!, /Auto review/)
   assert.match(logs[0]!, /workspace-write/)
+})
+
+test('issue #462: auto-review missing root call error is annotated with workspace-write guidance', async () => {
+  const { executeBridgeToolCall } = await import('../../src/host/mcp-bridge-dispatch.ts')
+  const { ToolChangeHub } = await import('../../src/host/tool-change-hub.ts')
+  const out = await executeBridgeToolCall({
+    svc: {
+      execute: async () => ({
+        isError: true,
+        content: [{
+          type: 'text',
+          text: 'Error: Auto review of tool "subagent" failed; its body was not executed: auto-review: the pending root call is missing or ambiguous in the session log',
+        }],
+      }),
+    },
+    dshName: 'subagent',
+    args: { prompt: 'hi' },
+    callId: 'agy-mcp-test-1',
+    initialStep: undefined,
+    agent: undefined,
+    isPtc: false,
+    allows: () => true,
+    res: { on() {}, off() {}, removeListener() {} } as never,
+    clientSignal: new AbortController().signal,
+    toolChanges: new ToolChangeHub(),
+    callRebindWaitMs: 0,
+    audit: () => {},
+  })
+  assert.equal(out.status, 422)
+  assert.equal(out.body.ok, false)
+  assert.match(String(out.body.error), /Auto review preset/)
+  assert.match(String(out.body.error), /\/permission workspace-write/)
 })
 
 test('no approval-preset hint without subagent tools or without host tool policy', () => {

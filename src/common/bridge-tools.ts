@@ -149,7 +149,7 @@ export function diagnoseBridge(cfg: PluginConfig, tools: readonly Tool[] | undef
   if (!cfg.mcpBridge) issues.push('To call these tools (mcpBridge=false), enable Reverse MCP bridge in Settings → Runtime.')
   if (!cfg.forwardSystemPrompt) issues.push('To forward DSH instructions (forwardSystemPrompt=false), enable forwardSystemPrompt in the plugin configuration.')
   if (approvalPresetHint) {
-    issues.push('DSH subagent tools are bridged, but the Full access preset (approval: never) auto-denies approval-requiring bridged calls without a prompt; select an approval-enabled preset such as Workspace Write (/permission workspace-write) to use them.')
+    issues.push('DSH subagent tools are bridged, but the Full access preset (approval: never) auto-denies approval-requiring bridged calls without a prompt, and Auto review (auto) rejects synthetic bridge call IDs with "pending root call is missing or ambiguous in the session log"; select Workspace Write (/permission workspace-write) to use them.')
   }
   const level = !cfg.mcpBridge && !cfg.forwardSystemPrompt ? 'info' : 'warn'
   logOnce('bridge:' + JSON.stringify(diagnostic), 'DSH host tools [' + hostTools.join(', ') + ']: ' + issues.join(' '), level)
