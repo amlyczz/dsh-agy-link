@@ -1,5 +1,21 @@
 # Changelog
 
+## 0.6.205 (2026-12-29)
+
+### English
+
+- **Fix(acp,client): guard `document` teardown on hosts without a DOM and restore `sendSteerablePrompt` execution in `runAcpTurn` when `onSteerReady` is omitted.** Restore the `typeof document !== 'undefined'` guard in `src/client/index.ts` so VM/SSR environments no longer throw `ReferenceError` on teardown, and avoid short-circuiting `sendSteerablePrompt(...)` behind optional chaining.
+- **Style(client,i18n): align console theme tokens to DSH `--dsw-alias-*`, remove decorative chrome, raise micro-text floors to `11px`/`12px`, and simplify setting copy across `zh`, `en`, `es`, and `pt-BR`.** Remove decorative blue drop shadows and colored left-edge seat bars, keep passive pills borderless, and rewrite technical descriptions into plain language.
+- **Refactor(arch,budgets,hygiene): tighten architecture, size, and error-handling ratchets across the codebase.** Promote 9 shared helpers into `src/runtime/` and `src/provider/` (cutting cross-layer runtime edges from `36` to `14` with `0` cycles and `0` hard violations), decompose all `32` oversized functions (`>120` lines) down to `0` (extracting `src/features/acp/run-prompt.ts`, `src/common/config-layers.ts`, and `src/host/oneshot-attempt.ts`), rename all `4` grab-bag modules (`4 -> 0`), and replace swallowed errors across all `>= 4`-hotspot files (`293 -> 148`, max `3`/file) with explicit error handling.
+- **Chore(docs,packaging): move internal Gemini App architecture spec into `.spec/gemini-app-architecture.md` and exclude `CHANGELOG.md` from the published npm tarball.**
+
+### 中文
+
+- **修复(acp,client)：补齐无 `document` 宿主的卸载守卫，并修复 `runAcpTurn` 在未传 `onSteerReady` 时跳过 `sendSteerablePrompt` 的问题。** 恢复 `src/client/index.ts` 中的 `typeof document !== 'undefined'` 判断以避免 VM/SSR 环境下抛出 `ReferenceError`，并消除可选链对 `sendSteerablePrompt(...)` 的短路。
+- **样式(client,i18n)：控制台样式变量对齐 DSH `--dsw-alias-*` 主题 token、移除装饰性蓝光与左彩边、最小字号抬升至 `11px`/`12px`，并同步完成 `zh`/`en`/`es`/`pt-BR` 四语言设置文案人话化。**
+- **重构(arch,budgets,hygiene)：全面收紧架构分层、体积预算与错误处理棘轮。** 将 9 个共享模块上移至 `src/runtime/` 与 `src/provider/`（运行时跨层依赖 `36 -> 14`，0 循环 / 0 硬违规），拆分全部 `32` 个超过 120 行的函数至 **`0`**（抽出 `src/features/acp/run-prompt.ts`、`src/common/config-layers.ts`、`src/host/oneshot-attempt.ts`），重命名全部 `4` 个杂物文件名（`4 -> 0`），并清理全部 `>= 4` 静默吞错热点文件（`293 -> 148`，单文件最高 `3`）。
+- **杂项(docs,packaging)：将内部 Gemini App 架构文档迁至 `.spec/gemini-app-architecture.md`，并将 `CHANGELOG.md` 移出 npm 发布包。**
+
 ## 0.6.204 (2026-12-29)
 
 ### English
