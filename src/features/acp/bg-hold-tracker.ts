@@ -129,6 +129,111 @@ export class AcpAsyncHoldTracker {
     return out
   }
 
+  private noteLifecycleTool(
+    ev: Extract<AgyEvent, { kind: 'step' }>,
+    name: string,
+    input: Record<string, unknown>,
+    output: string,
+    failed: boolean,
+    active: boolean,
+  ): boolean {
+    if (name === 'manage_task') {
+      const action = (pick(input, 'Action', 'action') ?? '').toLowerCase()
+      const taskToken = extractTaskToken(pick(input, 'TaskId', 'task_id') ?? '')
+      if (action === 'kill' && !failed && taskToken) {
+        this.killedTasks.add(taskToken); this.pendingTasks.delete(taskToken)
+        resolveScheduleByToken(this.pendingSchedules, this.resolvedSchedules, this.resolvedScheduleTokens, taskToken)
+      }
+      return true
+    }
+    if (name === 'manage_subagents') {
+      if (failed) return true
+      const action = (pick(input, 'Action', 'action') ?? '').toLowerCase()
+      if (action === 'kill_all') {
+        for (const id of this.pendingSubagents) this.killedSubagents.add(id)
+        this.pendingSubagents.clear()
+      } else if (action === 'kill') {
+        for (const id of stringListArg(input, 'ConversationIds', 'conversation_ids', 'conversationIds')) {
+          this.pendingSubagents.delete(id); this.killedSubagents.add(id)
+        }
+      }
+      return true
+    }
+    if (name === 'swarm') {
+      if (failed || active) return true
+      const action = (pick(input, 'Action', 'action') ?? '').toLowerCase()
+      if (action === 'add') {
+        this.swarmWaitCalledInWave = true
+        for (const w of swarmSpawnedNames(input, ev.stepKey)) {
+          this.pendingSwarmWorkers.add(w); this.completedSwarmWorkers.delete(`swarm:${w.toLowerCase()}`)
+        }
+      } else if (action === 'kill') {
+        const target = pick(input, 'name', 'Name')?.trim()
+        if (target) {
+          for (const w of [...this.pendingSwarmWorkers]) {
+            if (w === target || w.startsWith(`${target}-`)) { this.pendingSwarmWorkers.delete(w); this.completedSwarmWorkers.add(`swarm:${w.toLowerCase()}`) }
+          }
+          if (this.pendingSwarmWorkers.size === 0 && this.pendingSwarmWait) { this.pendingSwarmWait = false; this.completedSwarmWait = true }
+        }
+      }
+      return true
+    }
+    if (name === 'swarm_wait') {
+      if (failed) { this.openAsyncTools.delete(ev.stepKey); return true }
+      if (active) { this.openAsyncTools.set(ev.stepKey, ''); return true }
+      this.openAsyncTools.delete(ev.stepKey); this.pendingSwarmWait = true; this.completedSwarmWait = false; this.swarmWaitCalledInWave = true
+      return true
+    }
+    if (name === 'invoke_subagent') {
+      if (failed) { this.openAsyncTools.delete(ev.stepKey); return true }
+      if (active) { this.openAsyncTools.set(ev.stepKey, ''); return true }
+      this.openAsyncTools.delete(ev.stepKey); this.sawSubagentSpawnInTurn = true
+      const subId = extractSubagentIdFromText(output)
+      if (subId && !this.killedSubagents.has(subId) && !this.completedSubagents.has(subId)) this.pendingSubagents.add(subId)
+      return true
+    }
+    if (name === 'send_message') {
+      if (failed || active) return true
+      const recipient = pick(input, 'Recipient', 'recipient')?.trim()
+      if (recipient && !this.killedSubagents.has(recipient) && this.knownSubagentIds().has(recipient)) {
+        this.completedSubagents.delete(recipient); this.pendingSubagents.add(recipient)
+      }
+      return true
+    }
+    return false
+  }
+
+  private noteScheduleTool(
+    ev: Extract<AgyEvent, { kind: 'step' }>,
+    input: Record<string, unknown>,
+    output: string,
+    failed: boolean,
+    active: boolean,
+  ): void {
+    if (failed) {
+      for (const [k, s] of [...this.pendingSchedules.entries()]) if (k === ev.stepKey || s.stepKey === ev.stepKey) this.pendingSchedules.delete(k)
+      return
+    }
+    if (active) return
+    if (!this.scheduleReleaseArmed && !isDaemonInput(input) && !hasCronInput(input)) {
+      const duration = scheduleDurationSeconds(input)
+      if (duration <= 0) return
+      const prompt = normalizeCommandText(pick(input, 'Prompt', 'prompt') ?? '')
+      const schedToken = parseBackgroundHandoff(output, this.sid)?.taskToken ?? extractTaskToken(output)
+      this.resolvedSchedules.delete(ev.stepKey)
+      this.pendingSchedules.set(schedToken ?? ev.stepKey, {
+        stepKey: ev.stepKey, ...(schedToken ? { taskToken: schedToken } : {}), ...(prompt !== '' ? { prompt } : {}),
+        deadlineMs: this.now() + duration * 1000, condition: pick(input, 'TimerCondition', 'timer_condition') ?? 'never',
+      })
+      return
+    }
+    for (const v of [pick(input, 'Prompt', 'prompt'), pick(input, 'CronExpression', 'cron_expression')]) {
+      const norm = normalizeCommandText(v ?? '')
+      if (norm !== '') this.daemonCommands.add(norm)
+    }
+    this.markDaemonTask(parseBackgroundHandoff(output, this.sid)?.taskToken ?? extractTaskToken(output))
+  }
+
   /** Record normalized tool steps from the live ACP turn stream. */
   noteEvent(ev: AgyEvent): void {
     if (ev.kind !== 'step' || ev.stepKind !== 'tool' || !ev.tool) return
@@ -137,127 +242,8 @@ export class AcpAsyncHoldTracker {
     const output = typeof ev.tool.output === 'string' ? ev.tool.output : ev.text
     const failed = isFailedToolEvent(ev)
     const active = ev.state === 'ACTIVE'
-
-    if (name === 'manage_task') {
-      const action = (pick(input, 'Action', 'action') ?? '').toLowerCase()
-      const taskToken = extractTaskToken(pick(input, 'TaskId', 'task_id') ?? '')
-      if (action === 'kill' && !failed && taskToken) {
-        this.killedTasks.add(taskToken)
-        this.pendingTasks.delete(taskToken)
-        resolveScheduleByToken(this.pendingSchedules, this.resolvedSchedules, this.resolvedScheduleTokens, taskToken)
-      }
-      return
-    }
-
-    if (name === 'manage_subagents') {
-      if (failed) return
-      const action = (pick(input, 'Action', 'action') ?? '').toLowerCase()
-      if (action === 'kill_all') {
-        for (const id of this.pendingSubagents) this.killedSubagents.add(id)
-        this.pendingSubagents.clear()
-      } else if (action === 'kill') {
-        for (const id of stringListArg(input, 'ConversationIds', 'conversation_ids', 'conversationIds')) {
-          this.pendingSubagents.delete(id)
-          this.killedSubagents.add(id)
-        }
-      }
-      return
-    }
-
-    if (name === 'swarm') {
-      if (failed || active) return
-      const action = (pick(input, 'Action', 'action') ?? '').toLowerCase()
-      if (action === 'add') {
-        this.swarmWaitCalledInWave = true
-        for (const w of swarmSpawnedNames(input, ev.stepKey)) {
-          this.pendingSwarmWorkers.add(w)
-          this.completedSwarmWorkers.delete(`swarm:${w.toLowerCase()}`)
-        }
-      } else if (action === 'kill') {
-        const target = pick(input, 'name', 'Name')?.trim()
-        if (target) {
-          for (const w of [...this.pendingSwarmWorkers]) {
-            if (w === target || w.startsWith(`${target}-`)) {
-              this.pendingSwarmWorkers.delete(w)
-              this.completedSwarmWorkers.add(`swarm:${w.toLowerCase()}`)
-            }
-          }
-          if (this.pendingSwarmWorkers.size === 0 && this.pendingSwarmWait) {
-            this.pendingSwarmWait = false
-            this.completedSwarmWait = true
-          }
-        }
-      }
-      return
-    }
-
-    if (name === 'swarm_wait') {
-      if (failed) { this.openAsyncTools.delete(ev.stepKey); return }
-      if (active) { this.openAsyncTools.set(ev.stepKey, ''); return }
-      this.openAsyncTools.delete(ev.stepKey)
-      this.pendingSwarmWait = true
-      this.completedSwarmWait = false
-      this.swarmWaitCalledInWave = true
-      return
-    }
-
-    if (name === 'invoke_subagent') {
-      if (failed) { this.openAsyncTools.delete(ev.stepKey); return }
-      if (active) { this.openAsyncTools.set(ev.stepKey, ''); return }
-      this.openAsyncTools.delete(ev.stepKey)
-      this.sawSubagentSpawnInTurn = true
-      const subId = extractSubagentIdFromText(output)
-      if (subId && !this.killedSubagents.has(subId) && !this.completedSubagents.has(subId)) {
-        this.pendingSubagents.add(subId)
-      }
-      return
-    }
-
-    if (name === 'send_message') {
-      if (failed || active) return
-      const recipient = pick(input, 'Recipient', 'recipient')?.trim()
-      if (recipient && !this.killedSubagents.has(recipient) && this.knownSubagentIds().has(recipient)) {
-        this.completedSubagents.delete(recipient)
-        this.pendingSubagents.add(recipient)
-      }
-      return
-    }
-
-    if (isScheduleToolName(name)) {
-      if (failed) {
-        for (const [k, s] of [...this.pendingSchedules.entries()]) {
-          if (k === ev.stepKey || s.stepKey === ev.stepKey) this.pendingSchedules.delete(k)
-        }
-        return
-      }
-      if (!active) {
-        if (!this.scheduleReleaseArmed && !isDaemonInput(input) && !hasCronInput(input)) {
-          const duration = scheduleDurationSeconds(input)
-          if (duration > 0) {
-            const cond = pick(input, 'TimerCondition', 'timer_condition') ?? 'never'
-            const prompt = normalizeCommandText(pick(input, 'Prompt', 'prompt') ?? '')
-            const schedToken = parseBackgroundHandoff(output, this.sid)?.taskToken ?? extractTaskToken(output)
-            const key = schedToken ?? ev.stepKey
-            this.resolvedSchedules.delete(ev.stepKey)
-            this.pendingSchedules.set(key, {
-              stepKey: ev.stepKey,
-              ...(schedToken ? { taskToken: schedToken } : {}),
-              ...(prompt !== '' ? { prompt } : {}),
-              deadlineMs: this.now() + duration * 1000,
-              condition: cond,
-            })
-          }
-        } else {
-          for (const v of [pick(input, 'Prompt', 'prompt'), pick(input, 'CronExpression', 'cron_expression')]) {
-            const norm = normalizeCommandText(v ?? '')
-            if (norm !== '') this.daemonCommands.add(norm)
-          }
-          this.markDaemonTask(parseBackgroundHandoff(output, this.sid)?.taskToken ?? extractTaskToken(output))
-        }
-      }
-      return
-    }
-
+    if (this.noteLifecycleTool(ev, name, input, output, failed, active)) return
+    if (isScheduleToolName(name)) { this.noteScheduleTool(ev, input, output, failed, active); return }
     const daemon = isDaemonInput(input) || this.daemonStepKeys.has(ev.stepKey)
     const cmd = normalizeCommandText(pick(input, 'CommandLine', 'command_line', 'command', 'cmd') ?? '')
     const handoff = parseBackgroundHandoff(output, this.sid)
@@ -271,11 +257,7 @@ export class AcpAsyncHoldTracker {
     }
     if (failed) { this.openAsyncTools.delete(ev.stepKey); return }
     if (!CMD_OR_WORKFLOW_TOOLS.has(name) && bgArgToken === undefined) return
-    if (active) {
-      if (cmd !== '') this.daemonCommands.delete(cmd)
-      this.openAsyncTools.set(ev.stepKey, cmd)
-      return
-    }
+    if (active) { if (cmd !== '') this.daemonCommands.delete(cmd); this.openAsyncTools.set(ev.stepKey, cmd); return }
     this.openAsyncTools.delete(ev.stepKey)
     const taskToken = handoff?.taskToken ?? (ev.state === 'RUNNING' ? bgArgToken : undefined)
     if (taskToken && !this.daemonTasks.has(taskToken) && !this.killedTasks.has(taskToken) && !this.completedTasks.has(taskToken)) {

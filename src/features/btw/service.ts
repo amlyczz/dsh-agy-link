@@ -312,6 +312,43 @@ export class BtwService {
     return this.start(opts).promise
   }
 
+  private applyBtwEvent(
+    ev: AgyEvent,
+    entry: BtwEntry,
+    thread: BtwThread,
+    state: { prevWasStepText: boolean },
+  ): boolean {
+    if (ev.kind === 'init' && ev.conversationId) {
+      entry.conversationId = ev.conversationId; thread.conversationId = ev.conversationId; return true
+    }
+    if (ev.kind === 'step') {
+      if (ev.stepKind === 'thinking' && ev.text.trim() !== '') {
+        entry.thinking = ev.fragment ? entry.thinking + ev.text : ev.text; return true
+      }
+      if (ev.stepKind === 'text' && ev.text !== '') {
+        if (ev.fragment) { entry.answer += ev.text; state.prevWasStepText = false }
+        else {
+          if (entry.answer !== '' && state.prevWasStepText && !entry.answer.endsWith('\n')) entry.answer += '\n'
+          entry.answer += ev.text; state.prevWasStepText = true
+        }
+        return true
+      }
+      if (ev.stepKind === 'tool' && ev.tool) {
+        const target = summarizeToolTarget(ev.tool.args)
+        const existing = entry.tools.find((t) => t.stepKey === ev.stepKey)
+        const step: BtwToolStep = { stepKey: ev.stepKey, name: ev.tool.name, ...(target !== undefined ? { target } : {}), state: mapToolState(ev), ...(ev.tool.error ? { error: ev.tool.error } : {}) }
+        if (existing) Object.assign(existing, step)
+        else entry.tools.push(step)
+        return true
+      }
+      return false
+    }
+    if (ev.kind === 'result' && ev.conversationId) {
+      entry.conversationId = ev.conversationId; thread.conversationId = ev.conversationId
+    }
+    return false
+  }
+
   private async runEntry(
     sessionId: string,
     bucket: SessionBucket,
@@ -322,125 +359,42 @@ export class BtwService {
     followUpCid: string | undefined,
     ac: AbortController,
   ): Promise<BtwEntry> {
-    let prevWasStepText = false
-    const resetPartial = () => {
-      entry.answer = ''
-      entry.thinking = ''
-      entry.tools = []
-      prevWasStepText = false
-    }
-
-    const onEvent = (ev: AgyEvent): void => {
-      if (ac.signal.aborted || entry.status !== 'running') return
-      if (ev.kind === 'init' && ev.conversationId) {
-        entry.conversationId = ev.conversationId
-        thread.conversationId = ev.conversationId
-        this.notify(sessionId, bucket)
-        return
-      }
-      if (ev.kind === 'step') {
-        if (ev.stepKind === 'thinking') {
-          if (ev.text.trim() !== '') {
-            entry.thinking = ev.fragment ? entry.thinking + ev.text : ev.text
-            this.notify(sessionId, bucket)
-          }
-          return
-        }
-        if (ev.stepKind === 'text' && ev.text !== '') {
-          if (ev.fragment) {
-            entry.answer += ev.text
-            prevWasStepText = false
-          } else {
-            if (entry.answer !== '' && prevWasStepText && !entry.answer.endsWith('\n')) {
-              entry.answer += '\n'
-            }
-            entry.answer += ev.text
-            prevWasStepText = true
-          }
-          this.notify(sessionId, bucket)
-          return
-        }
-        if (ev.stepKind === 'tool' && ev.tool) {
-          const target = summarizeToolTarget(ev.tool.args)
-          const state = mapToolState(ev)
-          const existing = entry.tools.find((t) => t.stepKey === ev.stepKey)
-          const step: BtwToolStep = {
-            stepKey: ev.stepKey,
-            name: ev.tool.name,
-            ...(target !== undefined ? { target } : {}),
-            state,
-            ...(ev.tool.error ? { error: ev.tool.error } : {}),
-          }
-          if (existing) Object.assign(existing, step)
-          else entry.tools.push(step)
-          this.notify(sessionId, bucket)
-        }
-        return
-      }
-      if (ev.kind === 'result' && ev.conversationId) {
-        entry.conversationId = ev.conversationId
-        thread.conversationId = ev.conversationId
-      }
-    }
-
+    const state = { prevWasStepText: false }
+    const clearAbort = () => { if (bucket.activeAbort === ac) { bucket.activeAbort = null; bucket.activeEntryId = null } }
     try {
       const res = await this.deps.runOnce({
-        prompt,
-        mode: 'default',
-        disableSlashCommands: true,
-        agySettings: buildBtwAgySettings(this.deps.cfg().agySettings),
-        cwd,
-        model: entry.model,
-        effort: entry.effort,
-        signal: ac.signal,
+        prompt, mode: 'default', disableSlashCommands: true,
+        agySettings: buildBtwAgySettings(this.deps.cfg().agySettings), cwd,
+        model: entry.model, effort: entry.effort, signal: ac.signal,
         ...(followUpCid !== undefined ? { conversationId: followUpCid } : {}),
         onAttemptStart: () => {
           if (entry.answer !== '' || entry.tools.length > 0 || entry.thinking !== '') {
-            resetPartial()
+            entry.answer = ''; entry.thinking = ''; entry.tools = []; state.prevWasStepText = false
             this.notify(sessionId, bucket)
           }
         },
-        onEvent,
+        onEvent: (ev) => {
+          if (!ac.signal.aborted && entry.status === 'running' && this.applyBtwEvent(ev, entry, thread, state)) {
+            this.notify(sessionId, bucket)
+          }
+        },
       })
-
-      if (bucket.activeAbort === ac) {
-        bucket.activeAbort = null
-        bucket.activeEntryId = null
-      }
+      clearAbort()
       entry.finishedAt = this.now()
       entry.durationMs = res.durationMs > 0 ? res.durationMs : Math.max(0, entry.finishedAt - entry.startedAt)
-      if (res.conversationId) {
-        entry.conversationId = res.conversationId
-        thread.conversationId = res.conversationId
-      }
+      if (res.conversationId) { entry.conversationId = res.conversationId; thread.conversationId = res.conversationId }
       if (res.accountId) entry.accountId = res.accountId
-
-      if (ac.signal.aborted || entry.status === 'aborted') {
-        entry.status = 'aborted'
-      } else if (res.ok) {
-        if (entry.answer.trim() === '' && res.text.trim() !== '') {
-          entry.answer = res.text
-        }
-        entry.status = 'done'
-      } else {
-        entry.status = 'error'
-        entry.error = res.error ?? 'unknown error'
-      }
+      if (ac.signal.aborted || entry.status === 'aborted') entry.status = 'aborted'
+      else if (res.ok) { if (entry.answer.trim() === '' && res.text.trim() !== '') entry.answer = res.text; entry.status = 'done' }
+      else { entry.status = 'error'; entry.error = res.error ?? 'unknown error' }
       this.notify(sessionId, bucket)
       return cloneEntry(entry)
     } catch (err) {
-      if (bucket.activeAbort === ac) {
-        bucket.activeAbort = null
-        bucket.activeEntryId = null
-      }
+      clearAbort()
       entry.finishedAt = this.now()
       entry.durationMs = Math.max(0, entry.finishedAt - entry.startedAt)
-      if (ac.signal.aborted || entry.status === 'aborted') {
-        entry.status = 'aborted'
-      } else {
-        entry.status = 'error'
-        entry.error = err instanceof Error ? err.message : String(err)
-      }
+      if (ac.signal.aborted || entry.status === 'aborted') entry.status = 'aborted'
+      else { entry.status = 'error'; entry.error = err instanceof Error ? err.message : String(err) }
       this.notify(sessionId, bucket)
       return cloneEntry(entry)
     }

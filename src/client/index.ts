@@ -72,240 +72,96 @@ function mountDecisionChips(): () => void {
 	};
 }
 
+function registerLocaleDictionaries(locale: ClientContext['locale']): () => void {
+	const safeAddLanguage = (lang: { id: string; label: string; fallback: string }) => {
+		try {
+			const snapshotLocales = typeof locale?.getSnapshot === 'function' ? locale.getSnapshot()?.locales : undefined;
+			const list = Array.isArray(snapshotLocales)
+				? snapshotLocales
+				: typeof (locale as any)?.localeList === 'function' ? (locale as any).localeList() : [];
+			if (Array.isArray(list) && list.some((l: { id?: string }) => l?.id?.toLowerCase() === lang.id.toLowerCase())) return () => {};
+			return locale.addLanguage(lang);
+		} catch (err: unknown) {
+			if (/already registered/i.test(String((err as any)?.message || err))) return () => {};
+			throw err;
+		}
+	};
+	const safeRegister = (ns: string, langOrDicts: string | Record<string, Record<string, string>>, dict?: Record<string, string>) => {
+		try { return locale.register(ns, langOrDicts as any, dict as any); } catch (err: unknown) {
+			if (/already has locale/i.test(String((err as any)?.message || err))) return () => {};
+			throw err;
+		}
+	};
+	const disposePtBR = safeAddLanguage({ id: 'pt-BR', label: 'Português (Brasil)', fallback: 'en' });
+	const disposeEs = safeAddLanguage({ id: 'es', label: 'Español', fallback: 'en' });
+	const disposeZh = safeRegister(NS, 'zh', zh);
+	const disposeEn = safeRegister(NS, 'en', en);
+	const disposePtBRDictionary = safeRegister(NS, 'pt-BR', ptBR);
+	const disposeEsDictionary = safeRegister(NS, 'es', es);
+	return () => { disposeEsDictionary(); disposePtBRDictionary(); disposeEn(); disposeZh(); disposeEs(); disposePtBR(); };
+}
+
+function registerConsoleSlots(ctx: ClientContext, locale: ClientContext['locale']): void {
+	const AgySettingsSection = createSettingsSection(locale as unknown as LocaleLike);
+	const AgySettingsPanel = createSettingsSection(locale as unknown as LocaleLike, { stacked: true });
+	const AgySessionStatus = createSessionStatus(locale as unknown as LocaleLike, AgySettingsSection as never);
+	ctx.slots.inject('conversation.session.header.actions', () => ctx.slots.register(
+		{ name: 'conversation.session.header.actions', id: 'agy-link-status', order: 10, label: () => locale.bind(NS)('section.label'), locale: NS, ...({ inject: (sessionId: string) => ({ sessionId }) } as Record<string, unknown>) },
+		AgySessionStatus,
+	));
+	ctx.slots.inject('settings.section', () => ctx.slots.register(
+		{ name: 'settings.section', id: 'agy-link', order: 20, label: () => locale.bind(NS)('section.label'), locale: NS },
+		AgySettingsPanel as (props?: unknown) => unknown,
+	));
+	const renderFullConsole = (ownerProps?: unknown) => (ownerProps as { view?: string } | undefined)?.view === 'summary' ? null : h(AgySettingsSection, { isModal: false });
+	ctx.slots.inject('plugins.bundle.config', () => ctx.slots.register({ name: 'plugins.bundle.config', key: 'dsh-agy-link', locale: NS }, renderFullConsole));
+	ctx.slots.inject('plugins.row.config', () => ctx.slots.register({ name: 'plugins.row.config', key: 'dsh-agy-link#agy-link', locale: NS }, renderFullConsole));
+}
+
+function mountConversationCards(ctx: ClientContext): () => void {
+	try {
+		const dispose = installTranslationUi(ctx as never, NS);
+		let disposeAcp = () => {};
+		try { disposeAcp = installAcpCards(ctx as never, NS); } catch (e) { console.warn('[dsh-agy-link] ACP cards unavailable:', e); }
+		let disposeBtw = () => {};
+		try { disposeBtw = installBtwUi(ctx as never, NS); } catch (e) { console.warn('[dsh-agy-link] btw UI unavailable:', e); }
+		let disposeSlash = () => {};
+		try { disposeSlash = installAgySlashUi(ctx as never, NS); } catch (e) { console.warn('[dsh-agy-link] slash UI unavailable:', e); }
+		return () => { disposeSlash(); disposeBtw(); disposeAcp(); dispose(); };
+	} catch (e) {
+		console.warn('[dsh-agy-link] translation UI unavailable:', e);
+		return () => {};
+	}
+}
+
 export function apply(ctx: ClientContext): void {
 	setClientContext(ctx);
 	setServicesContext(ctx);
 	injectGlobalStyles();
-	ctx.effect(() => {
-		ensureStatusPolling();
-		return () => {
-			disposeStatusPolling();
-		};
-	}, 'agy-link: status polling');
-	// locale is declared in inject — cordis guarantees ctx.locale (issue #24).
+	ctx.effect(() => { ensureStatusPolling(); return () => disposeStatusPolling(); }, 'agy-link: status polling');
 	const locale = ctx.locale;
-	// One translator binding for the whole client surface: the DOM enhancers
-	// (image scanner, lightbox, decision chips, mermaid, compaction, toolview
-	// cards) are not React components and several have no ctx of their own
-	// (issue #153).
 	bindTranslator(ctx);
-	ctx.effect(() => {
-		const safeAddLanguage = (lang: { id: string; label: string; fallback: string }) => {
-			try {
-				const snapshotLocales = typeof locale?.getSnapshot === 'function' ? locale.getSnapshot()?.locales : undefined;
-				const list = Array.isArray(snapshotLocales)
-					? snapshotLocales
-					: typeof (locale as any)?.localeList === 'function'
-						? (locale as any).localeList()
-						: [];
-				if (Array.isArray(list) && list.some((l: { id?: string }) => l?.id?.toLowerCase() === lang.id.toLowerCase())) {
-					return () => {};
-				}
-				return locale.addLanguage(lang);
-			} catch (err: unknown) {
-				const message = String((err as any)?.message || err);
-				if (/already registered/i.test(message)) {
-					return () => {};
-				}
-				throw err;
-			}
-		};
-
-		const safeRegister = (ns: string, langOrDicts: string | Record<string, Record<string, string>>, dict?: Record<string, string>) => {
-			try {
-				return locale.register(ns, langOrDicts as any, dict as any);
-			} catch (err: unknown) {
-				const message = String((err as any)?.message || err);
-				if (/already has locale/i.test(message)) {
-					return () => {};
-				}
-				throw err;
-			}
-		};
-
-		const disposePtBR = safeAddLanguage({ id: 'pt-BR', label: 'Português (Brasil)', fallback: 'en' });
-		const disposeEs = safeAddLanguage({ id: 'es', label: 'Español', fallback: 'en' });
-		// Untyped single-locale form: 'agy-link' is not in the host LocaleNamespaceMap merge table.
-		const disposeZh = safeRegister(NS, 'zh', zh);
-		const disposeEn = safeRegister(NS, 'en', en);
-		const disposePtBRDictionary = safeRegister(NS, 'pt-BR', ptBR);
-		const disposeEsDictionary = safeRegister(NS, 'es', es);
-		return () => { disposeEsDictionary(); disposePtBRDictionary(); disposeEn(); disposeZh(); disposeEs(); disposePtBR(); };
-	}, 'agy-link: locale dictionaries');
-
-	const AgySettingsSection = createSettingsSection(locale as unknown as LocaleLike);
-	const AgySettingsPanel = createSettingsSection(locale as unknown as LocaleLike, { stacked: true });
-	const AgySessionStatus = createSessionStatus(locale as unknown as LocaleLike, AgySettingsSection as never);
-
-	// Register in header session toolbar
-	ctx.slots.inject('conversation.session.header.actions', () => {
-		const dispose = ctx.slots.register(
-			{
-				name: 'conversation.session.header.actions',
-				id: 'agy-link-status',
-				order: 10,
-				label: () => locale.bind(NS)('section.label'),
-				locale: NS,
-				// The header component needs the session id to scope subagents.
-				// `inject` is supported by the slot runtime but missing from this
-				// bundle's TS surface, so spread it past the excess-property check.
-				...({ inject: (sessionId: string) => ({ sessionId }) } as Record<string, unknown>),
-			},
-			AgySessionStatus,
-		);
-		return dispose;
-	});
-
-	// Register in settings section (under Gear icon -> Antigravity).
-	// DSH's Settings dialog renders a narrower right pane alongside its left nav,
-	// so stack account cards vertically instead of forcing a 2-column grid (issue #331).
-	ctx.slots.inject('settings.section', () => {
-		const dispose = ctx.slots.register(
-			{
-				name: 'settings.section',
-				id: 'agy-link',
-				order: 20,
-				label: () => locale.bind(NS)('section.label'),
-				locale: NS,
-			},
-			AgySettingsPanel as (props?: unknown) => unknown,
-		);
-		return dispose;
-	});
-
-	// Plugins page (sidebar → 插件 → dsh-agy-link): the bundle's detail panel.
-	// Directly reuses the identical Antigravity management console (AgySettingsSection),
-	// providing 100% feature parity and zero redundancy.
-	// When view === "summary", returns null to keep plugin list cards compact and clean.
-	ctx.slots.inject('plugins.bundle.config', () => {
-		const dispose = ctx.slots.register(
-			{ name: 'plugins.bundle.config', key: 'dsh-agy-link', locale: NS },
-			(ownerProps?: unknown) => {
-				const view = (ownerProps as { view?: string } | undefined)?.view;
-				if (view === 'summary') return null;
-				return h(AgySettingsSection, { isModal: false });
-			},
-		);
-		return dispose;
-	});
-
-	// Also register row config for the agy-link row, so clicking through row
-	// items renders the identical Antigravity management console.
-	ctx.slots.inject('plugins.row.config', () => {
-		const dispose = ctx.slots.register(
-			{ name: 'plugins.row.config', key: 'dsh-agy-link#agy-link', locale: NS },
-			(ownerProps?: unknown) => {
-				const view = (ownerProps as { view?: string } | undefined)?.view;
-				if (view === 'summary') return null;
-				return h(AgySettingsSection, { isModal: false });
-			},
-		);
-		return dispose;
-	});
-
-	// Global scroll activity coordinator: suppresses layout-shifting DOM mutations during scrolling,
-	// and (via the same guard) while the console overlay owns the screen.
+	ctx.effect(() => registerLocaleDictionaries(locale), 'agy-link: locale dictionaries');
+	registerConsoleSlots(ctx, locale);
 	ctx.effect(() => {
 		ensureScrollListener();
 		return () => {
 			disposeScrollListener();
-			// A plugin reload while the console was open must not leave the page
-			// permanently scroll-locked (setOpen(false) never runs on teardown).
 			agyModalStore.open = false;
-			closeActiveLightbox(); setOverlaySuspended(false);
-			if (typeof document !== 'undefined' && document.documentElement) {
-				document.documentElement.classList.remove('agy-modal-open');
-			}
+			closeActiveLightbox();
+			setOverlaySuspended(false);
+			document?.documentElement?.classList.remove('agy-modal-open');
 		};
 	});
-
-	// Native tool-card rendering for the agy_tool mirror (DSH >= 0.1.5):
-	// the browser conversation UI keys tool cards by wire name; registering
-	// `tool.call.toolview` for `agy_tool` makes every mirrored agy step render
-	// as a terminal / diff / read / search card instead of a generic text row.
-	try {
-		installAgyToolView(ctx);
-	} catch (err) {
-		console.warn('[dsh-agy-link] agy tool view registration failed:', err);
-	}
-
-	// 编排 page in the right Sidebar (Orchestrator visibility): a tab type plus its
-// body/title seats. Hosts without the sidebar packages keep everything else —
-// the header chip and the panel simply stay absent.
-	try {
-		installOrchestrationTab(ctx);
-	} catch (err) {
-		console.warn('[dsh-agy-link] orchestration tab registration failed:', err);
-	}
-
-	// Auto-expand reasoning blocks containing full model thought prose.
-	// Installed through ctx.effect so a plugin reload DISCONNECTS the old
-	// MutationObserver instead of stacking one observer per reload.
+	try { installAgyToolView(ctx); } catch (err) { console.warn('[dsh-agy-link] agy tool view registration failed:', err); }
+	try { installOrchestrationTab(ctx); } catch (err) { console.warn('[dsh-agy-link] orchestration tab registration failed:', err); }
 	ctx.effect(() => installAutoExpandReasoning());
-
-	// Draw ```mermaid fences (DSH's shiki pass has no mermaid grammar and
-	// leaves them as plain code blocks). Same lifecycle contract as above.
 	ctx.effect(() => installMermaidRendering());
-
-	// Local image display + fullscreen lightbox + native right-sidebar file opener.
 	ctx.effect(() => installImageEnhancer(ctx));
-
-	// Generative UI (<agent-embed>) sandboxed HTML widget renderer.
 	ctx.effect(() => installAgentEmbedRenderer());
-
-	// Interactive user decision & choice chips, opt-out via showDecisionChips (#404).
 	ctx.effect(() => mountDecisionChips());
-
-	// Interactive compaction card (DeepSeek Flash native visual parity + token delta metrics).
 	ctx.effect(() => installCompactionCard());
-
-	// Gemini plain-language translation: the persisted record card plus the
-	// per-reply "译成人话" action. Contained: a host that lacks uiConversation
-	// or the chat slots must keep every other plugin contribution (header badge,
-	// settings, toolviews) alive instead of failing the whole client apply.
-	// ACP channel cards: the transport keeps narrating after a turn ends, so the
-	// host persists those frames as plugin records and these Definitions project
-	// them into the conversation without spending a model turn. They live inside
-	// the translation effect because both project persisted records into the chat:
-	// a host that registers conversation Definitions once must not be asked twice.
-	// (Splitting them into a second effect doubled the registered chat-node slots
-	// and the locale lifecycle test rightly caught it.)
-	ctx.effect(() => {
-		try {
-			const dispose = installTranslationUi(ctx as never, NS);
-			let disposeAcp = () => {};
-			try {
-				disposeAcp = installAcpCards(ctx as never, NS);
-			} catch (e) {
-				console.warn('[dsh-agy-link] ACP cards unavailable:', e);
-			}
-			let disposeBtw = () => {};
-			try {
-				disposeBtw = installBtwUi(ctx as never, NS);
-			} catch (e) {
-				console.warn('[dsh-agy-link] btw UI unavailable:', e);
-			}
-			let disposeSlash = () => {};
-			try {
-				disposeSlash = installAgySlashUi(ctx as never, NS);
-			} catch (e) {
-				console.warn('[dsh-agy-link] slash UI unavailable:', e);
-			}
-			return () => {
-				disposeSlash();
-				disposeBtw();
-				disposeAcp();
-				dispose();
-			};
-		} catch (e) {
-			console.warn('[dsh-agy-link] translation UI unavailable:', e);
-			return () => {};
-		}
-	});
-
-	// Native DSH right-sidebar media previewers (video, audio, TIFF/HEIC).
+	ctx.effect(() => mountConversationCards(ctx));
 	ctx.effect(() => installSidebarMediaPreviews(ctx as never), 'agy-link: sidebar media previews');
-
-	// Custom Antigravity brand icon inside Settings dialog nav list
 	ctx.effect(() => installSettingsNavIcon(ctx, () => locale.bind(NS)('section.label')));
 }

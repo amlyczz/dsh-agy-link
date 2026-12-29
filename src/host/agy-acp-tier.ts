@@ -45,39 +45,22 @@ function serverSupportsAcpTier(initResult: Record<string, unknown>): boolean {
   return agy?.tier === true
 }
 
-/**
- * Spawn one short-lived `agy acp` process and read `_meta.antigravity.tier`
- * via `initialize` → `session/list` → `session/resume` (or `session/new`) →
- * `session/close`. Never calls `authenticate`, never throws, never rejects.
- */
-export async function readAgyAcpPlanTier(opts: ReadAgyAcpPlanTierOptions): Promise<AccountPlanTier | null> {
-  if (opts.signal?.aborted) return null
-  const cwd = tmpdir()
-  const env = withAgyQuietEnv(prepareZeroMcpProbeEnv(opts.env))
-  const isNode = /\.(?:m?js|cjs)$/i.test(opts.bin)
-  if (opts.preemptAutoUpdate !== false && !isNode) preemptAgyAutoUpdate(env)
-
-  let child: ChildProcess
-  try {
-    child = spawnAcpProbeChild(opts.bin, cwd, env)
-  } catch {
-    return null
-  }
-
+function attachAcpProbeIo(child: ChildProcess): {
+  rpc: (method: string, params: Record<string, unknown>) => Promise<Record<string, unknown>>
+  failAll: (err: Error) => void
+} {
   let nextId = 1
   let lineBuf = ''
   let closed = false
   const pending = new Map<number, { resolve: (v: Record<string, unknown>) => void; reject: (err: Error) => void }>()
-
   const failAll = (err: Error): void => {
     closed = true
     for (const entry of pending.values()) entry.reject(err)
     pending.clear()
   }
-
   const dec = makeLineDecoder(consoleOutputEncoding())
-  child.stdin?.on('error', () => {})
-  child.stderr?.on('data', () => {})
+  child.stdin?.on('error', () => { return })
+  child.stderr?.on('data', () => { return })
   child.stdout?.on('data', (chunk: Buffer) => {
     const text = dec.push(chunk)
     if (text === '') return
@@ -88,38 +71,18 @@ export async function readAgyAcpPlanTier(opts: ReadAgyAcpPlanTierOptions): Promi
       lineBuf = lineBuf.slice(nl + 1)
       if (!line.startsWith('{')) continue
       let msg: Record<string, unknown>
-      try {
-        msg = JSON.parse(line) as Record<string, unknown>
-      } catch {
-        continue
-      }
+      try { msg = JSON.parse(line) as Record<string, unknown> } catch { continue }
       if (typeof msg.id !== 'number') continue
       const wait = pending.get(msg.id)
       if (!wait) continue
       pending.delete(msg.id)
       const errObj = msg.error as { message?: string; code?: number } | undefined
-      if (errObj && typeof errObj === 'object') {
-        wait.reject(new Error(errObj.message || `ACP error ${String(errObj.code ?? '')}`))
-      } else {
-        wait.resolve((msg.result as Record<string, unknown> | undefined) ?? {})
-      }
+      if (errObj && typeof errObj === 'object') wait.reject(new Error(errObj.message || `ACP error ${String(errObj.code ?? '')}`))
+      else wait.resolve((msg.result as Record<string, unknown> | undefined) ?? {})
     }
   })
   child.on('error', (err) => failAll(err instanceof Error ? err : new Error(String(err))))
   child.on('close', () => failAll(new Error('agy acp closed')))
-
-  const onAbort = (): void => {
-    failAll(new Error('aborted'))
-    killTree(child)
-  }
-  opts.signal?.addEventListener('abort', onAbort, { once: true })
-  const timeoutMs = opts.timeoutMs ?? 12_000
-  const timer = setTimeout(() => {
-    failAll(new Error('timeout'))
-    killTree(child)
-  }, timeoutMs)
-  timer.unref?.()
-
   const rpc = (method: string, params: Record<string, unknown>): Promise<Record<string, unknown>> => {
     if (closed || !child.stdin) return Promise.reject(new Error('agy acp closed'))
     const id = nextId++
@@ -133,14 +96,34 @@ export async function readAgyAcpPlanTier(opts: ReadAgyAcpPlanTierOptions): Promi
       }
     })
   }
+  return { rpc, failAll }
+}
 
+/**
+ * Spawn one short-lived `agy acp` process and read `_meta.antigravity.tier`
+ * via `initialize` → `session/list` → `session/resume` (or `session/new`) →
+ * `session/close`. Never calls `authenticate`, never throws, never rejects.
+ */
+export async function readAgyAcpPlanTier(opts: ReadAgyAcpPlanTierOptions): Promise<AccountPlanTier | null> {
+  if (opts.signal?.aborted) return null
+  const cwd = tmpdir()
+  const env = withAgyQuietEnv(prepareZeroMcpProbeEnv(opts.env))
+  const isNode = /\.(?:m?js|cjs)$/i.test(opts.bin)
+  if (opts.preemptAutoUpdate !== false && !isNode) preemptAgyAutoUpdate(env)
+  let child: ChildProcess
+  try {
+    child = spawnAcpProbeChild(opts.bin, cwd, env)
+  } catch {
+    return null
+  }
+  const { rpc, failAll } = attachAcpProbeIo(child)
+  const onAbort = (): void => { failAll(new Error('aborted')); killTree(child) }
+  opts.signal?.addEventListener('abort', onAbort, { once: true })
+  const timer = setTimeout(() => { failAll(new Error('timeout')); killTree(child) }, opts.timeoutMs ?? 12_000)
+  timer.unref?.()
   try {
     const initRes = await rpc('initialize', { protocolVersion: 1, clientCapabilities: {} })
-    if (!serverSupportsAcpTier(initRes)) {
-      opts.onUnsupported?.()
-      return null
-    }
-
+    if (!serverSupportsAcpTier(initRes)) { opts.onUnsupported?.(); return null }
     const listRes = await rpc('session/list', { cwd }).catch(() => null)
     const sessions = Array.isArray(listRes?.sessions) ? listRes.sessions : []
     const first = sessions.find(
@@ -159,13 +142,10 @@ export async function readAgyAcpPlanTier(opts: ReadAgyAcpPlanTierOptions): Promi
         if (tier !== undefined) return tier
       }
     }
-
     const created = await rpc('session/new', { cwd, mcpServers: [] })
     const createdSid = typeof created.sessionId === 'string' ? created.sessionId : ''
     const tier = parseAcpPlanTier(created)
-    if (createdSid !== '') {
-      await rpc('session/close', { sessionId: createdSid }).catch(() => undefined)
-    }
+    if (createdSid !== '') await rpc('session/close', { sessionId: createdSid }).catch(() => undefined)
     return tier ?? null
   } catch {
     return null
@@ -173,7 +153,7 @@ export async function readAgyAcpPlanTier(opts: ReadAgyAcpPlanTierOptions): Promi
     clearTimeout(timer)
     opts.signal?.removeEventListener('abort', onAbort)
     failAll(new Error('closed'))
-    try { child.stdin?.end() } catch { /* ignore */ }
+    try { child.stdin?.end() } catch { killTree(child); return null }
     killTree(child)
   }
 }

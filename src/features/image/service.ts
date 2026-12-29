@@ -248,15 +248,52 @@ export class ImageService {
     return primary
   }
 
+  private async acceptImageArtifact(
+    ctx: AttemptContext,
+    res: ImageAgentResult,
+    last: ImageResult,
+    startedAt: number,
+    effort: string,
+    quotaModel: string,
+  ): Promise<{ ok: true; result: ImageResult } | { ok: false; result: ImageResult; retry: boolean }> {
+    const list = await candidateArtifacts(res, startedAt)
+    let validated: ValidatedImage | null = null
+    let firstFailure: ImageResult | null = null
+    for (const candidate of list) {
+      const v = await validateArtifact(candidate, ctx.maxBytes, ctx.aspectRatio)
+      if (v.ok) { validated = v.image; break }
+      if (firstFailure === null && v.code !== 'IMAGE_NOT_FOUND') firstFailure = { ...last, ok: false, code: v.code, error: v.error }
+    }
+    if (validated === null) {
+      const failure = firstFailure ?? {
+        ...last, ok: false, code: 'IMAGE_NOT_FOUND',
+        error: list.length === 0 ? 'the agent finished but no generated image was found (did it call generate_image?)' : 'no valid image artifact among: ' + list.join(', '),
+      }
+      return { ok: false, result: failure, retry: this.retryable(failure.code) }
+    }
+    if (quotaModel !== '' && res.accountId !== undefined && res.accountId !== '') this.deps.onModelSuccess?.(res.accountId, quotaModel)
+    let finalPath = validated.path
+    if (ctx.req.outPath !== undefined && ctx.req.outPath.trim() !== '') {
+      try { finalPath = await copyArtifact(validated.path, ctx.req.outPath) } catch (e) {
+        return { ok: false, retry: false, result: { ...last, ok: false, code: 'HOST_UNAVAILABLE', error: 'failed to copy the image to ' + ctx.req.outPath + ': ' + (e instanceof Error ? e.message : String(e)) } }
+      }
+    }
+    const result = await this.successResult({
+      req: ctx.req, cfg: ctx.cfg, validated, finalPath,
+      ...(ctx.aspectRatio === undefined ? {} : { aspectRatio: ctx.aspectRatio }),
+      name: ctx.name, prompt: ctx.prompt, model: ctx.target.model, effort,
+      durationMs: last.durationMs, attempt: last.attempts,
+      ...(res.conversationId === undefined ? {} : { conversationId: res.conversationId }),
+      ...(res.accountId === undefined ? {} : { accountId: res.accountId }),
+    })
+    this.remember(ctx.cacheKey, { ...result })
+    return { ok: true, result }
+  }
+
   private async runAttempts(ctx: AttemptContext, signal?: AbortSignal): Promise<ImageResult> {
-    const { req, cfg, target, prompt, aspectRatio, name, refs, maxBytes, maxAttempts, cacheKey, bridgePrompt } = ctx
+    const { req, cfg, target, refs, maxAttempts, bridgePrompt } = ctx
     let last = ctx.last
-    // Some models reject `--effort` outright; the adapter learns that, but this
-    // standalone path must fall back once too (otherwise a Claude 4.6 image
-    // request dies on a flag instead of generating).
-    let effort = target.effort
-    let effortFallbackUsed = false
-    let quotaHopsUsed = 0
+    let effort = target.effort, effortFallbackUsed = false, quotaHopsUsed = 0
     const quotaModel = (this.deps.imageQuotaModel?.() ?? '').trim()
     const failedAccounts: string[] = []
     const maxQuotaHops = Math.min(Math.max(0, Math.round(this.deps.poolQuotaHops?.() ?? 0)), 16)
@@ -264,67 +301,37 @@ export class ImageService {
       const startedAt = this.now()
       last.effort = effort
       const res = await this.deps.run({
-        prompt: bridgePrompt,
-        model: target.model,
-        effort,
-        permissionMode: req.permissionMode ?? cfg.permissionMode,
-        timeoutMs: req.timeoutMs ?? cfg.imageTimeoutMs,
-        imagePaths: refs,
-        ...(quotaModel === '' ? {} : { quotaModel }),
+        prompt: bridgePrompt, model: target.model, effort,
+        permissionMode: req.permissionMode ?? cfg.permissionMode, timeoutMs: req.timeoutMs ?? cfg.imageTimeoutMs,
+        imagePaths: refs, ...(quotaModel === '' ? {} : { quotaModel }),
         ...(failedAccounts.length === 0 ? {} : { excludeAccountIds: [...failedAccounts] }),
         ...(signal === undefined ? {} : { signal }),
       })
       last.attempts = attempt + quotaHopsUsed
       last.durationMs = this.now() - startedAt
       if (res.conversationId !== undefined) last.conversationId = res.conversationId
-
-      if (!res.ok && looksLikeTosViolation(res.error)) {
-        return { ...last, ok: false, code: 'AGY_ERROR', error: res.error ?? 'account suspended (TOS_VIOLATION)' }
-      }
-
+      if (!res.ok && looksLikeTosViolation(res.error)) return { ...last, ok: false, code: 'AGY_ERROR', error: res.error ?? 'account suspended (TOS_VIOLATION)' }
       const reply = res.ok ? parseImageReply(res.text) : { error: undefined }
       const quotaErr = detectHardQuotaError(res, reply.error)
       if (quotaErr !== null) {
         last = { ...last, ok: false, code: 'NO_ACCOUNT', error: quotaErr }
         const errModel = extractQuotaErrorModel(quotaErr) ?? target.model
-        // Remember WHO failed so this request rotates locally; the global sticky
-        // pointer is never moved for a model-scoped bucket.
-        if (res.accountId !== undefined && res.accountId !== '' && !failedAccounts.includes(res.accountId)) {
-          failedAccounts.push(res.accountId)
-        }
-        const canSwitch = this.deps.onQuotaExhausted
-          ? this.deps.onQuotaExhausted(res.accountId, errModel, quotaErr, quotaModel === '' ? undefined : quotaModel)
-          : true
-        if (canSwitch && quotaHopsUsed < maxQuotaHops) {
-          quotaHopsUsed++
-          attempt--
-          continue
-        }
+        if (res.accountId && !failedAccounts.includes(res.accountId)) failedAccounts.push(res.accountId)
+        const canSwitch = this.deps.onQuotaExhausted ? this.deps.onQuotaExhausted(res.accountId, errModel, quotaErr, quotaModel === '' ? undefined : quotaModel) : true
+        if (canSwitch && quotaHopsUsed < maxQuotaHops) { quotaHopsUsed++; attempt--; continue }
         if (canSwitch && attempt < maxAttempts) continue
         return last
       }
-
       if (!res.ok) {
         const failure = res.error ?? ''
         if (!effortFallbackUsed && effort !== '' && /--effort/i.test(failure) && /not supported/i.test(failure)) {
-          // One free retry without the flag; it does not consume an attempt.
-          effortFallbackUsed = true
-          effort = ''
-          attempt--
-          continue
+          effortFallbackUsed = true; effort = ''; attempt--; continue
         }
         const code = mapAgentCode(res.code)
-        last = {
-          ...last,
-          ok: false,
-          code,
-          error: res.error ?? 'image generation failed',
-        }
+        last = { ...last, ok: false, code, error: res.error ?? 'image generation failed' }
         if (this.retryable(code) && attempt < maxAttempts) continue
         return last
       }
-
-      // A tool-level failure can still arrive as a normal stop.
       const toolError = res.toolCalls.find((t) => t.name === 'generate_image' && t.error !== undefined && t.error !== '')
       if (toolError !== undefined) {
         last = { ...last, ok: false, code: 'IMAGE_TOOL_ERROR', error: toolError.error ?? 'generate_image failed' }
@@ -336,63 +343,11 @@ export class ImageService {
         if (attempt < maxAttempts) continue
         return last
       }
-
-      const list = await candidateArtifacts(res, startedAt)
-      let validated: ValidatedImage | null = null
-      let firstFailure: ImageResult | null = null
-      for (const candidate of list) {
-        const v = await validateArtifact(candidate, maxBytes, aspectRatio)
-        if (v.ok) {
-          validated = v.image
-          break
-        }
-        if (firstFailure === null && v.code !== 'IMAGE_NOT_FOUND') {
-          firstFailure = { ...last, ok: false, code: v.code, error: v.error }
-        }
-      }
-      if (validated === null) {
-        last = firstFailure ?? {
-          ...last,
-          ok: false,
-          code: 'IMAGE_NOT_FOUND',
-          error: list.length === 0
-            ? 'the agent finished but no generated image was found (did it call generate_image?)'
-            : 'no valid image artifact among: ' + list.join(', '),
-        }
-        if (this.retryable(last.code) && attempt < maxAttempts) continue
-        return last
-      }
-
-      if (quotaModel !== '' && res.accountId !== undefined && res.accountId !== '') {
-        this.deps.onModelSuccess?.(res.accountId, quotaModel)
-      }
-
-      let finalPath = validated.path
-      if (req.outPath !== undefined && req.outPath.trim() !== '') {
-        try {
-          finalPath = await copyArtifact(validated.path, req.outPath)
-        } catch (e) {
-          last = { ...last, ok: false, code: 'HOST_UNAVAILABLE', error: 'failed to copy the image to ' + req.outPath + ': ' + (e instanceof Error ? e.message : String(e)) }
-          return last
-        }
-      }
-      const result = await this.successResult({
-        req,
-        cfg,
-        validated,
-        finalPath,
-        ...(aspectRatio === undefined ? {} : { aspectRatio }),
-        name,
-        prompt,
-        model: target.model,
-        effort,
-        durationMs: last.durationMs,
-        attempt: last.attempts,
-        ...(res.conversationId === undefined ? {} : { conversationId: res.conversationId }),
-        ...(res.accountId === undefined ? {} : { accountId: res.accountId }),
-      })
-      this.remember(cacheKey, { ...result })
-      return result
+      const accepted = await this.acceptImageArtifact(ctx, res, last, startedAt, effort, quotaModel)
+      if (accepted.ok) return accepted.result
+      last = accepted.result
+      if (accepted.retry && attempt < maxAttempts) continue
+      return last
     }
     return last
   }

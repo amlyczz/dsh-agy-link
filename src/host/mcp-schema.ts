@@ -102,15 +102,13 @@ function mergeObjects(base: Record<string, unknown>, extra: Record<string, unkno
   return out
 }
 
-function sanitizeNode(
+function flattenSchemaUnions(
   node: Record<string, unknown>,
   rootDefs: Record<string, unknown>,
   seenRefs: ReadonlySet<string>,
   depth: number,
 ): Record<string, unknown> {
-  if (depth > 16) return { type: 'object' }
   let current: Record<string, unknown> = { ...node }
-
   if (typeof current.$ref === 'string') {
     const ref = current.$ref
     const resolved = resolveRef(ref, rootDefs, seenRefs)
@@ -121,80 +119,59 @@ function sanitizeNode(
       current = mergeObjects(sanitizeNode(resolved, rootDefs, nextSeen, depth + 1), current)
     }
   }
-
   if (Array.isArray(current.allOf)) {
     const branches = current.allOf
     delete current.allOf
     for (const b of branches) {
-      if (isPlainObj(b)) {
-        current = mergeObjects(current, sanitizeNode(b, rootDefs, seenRefs, depth + 1))
-      }
+      if (isPlainObj(b)) current = mergeObjects(current, sanitizeNode(b, rootDefs, seenRefs, depth + 1))
     }
   }
-
   for (const unionKey of ['anyOf', 'oneOf'] as const) {
-    if (Array.isArray(current[unionKey])) {
-      const branches = (current[unionKey] as unknown[]).filter(isPlainObj)
-      delete current[unionKey]
-      const nonNull = branches.filter((b) => b.type !== 'null')
-      if (nonNull.length === 1) {
-        current = mergeObjects(sanitizeNode(nonNull[0]!, rootDefs, seenRefs, depth + 1), current)
-      } else if (nonNull.length > 1) {
-        let merged: Record<string, unknown> = {}
-        const enumVals: unknown[] = []
-        let allEnum = true
-        for (const b of nonNull) {
-          const clean = sanitizeNode(b, rootDefs, seenRefs, depth + 1)
-          if (Array.isArray(clean.enum)) enumVals.push(...clean.enum)
-          else allEnum = false
-          merged = mergeObjects(merged, clean)
-        }
-        if (allEnum && enumVals.length > 0) merged.enum = [...new Set(enumVals)]
-        current = mergeObjects(merged, current)
+    if (!Array.isArray(current[unionKey])) continue
+    const branches = (current[unionKey] as unknown[]).filter(isPlainObj)
+    delete current[unionKey]
+    const nonNull = branches.filter((b) => b.type !== 'null')
+    if (nonNull.length === 1) {
+      current = mergeObjects(sanitizeNode(nonNull[0]!, rootDefs, seenRefs, depth + 1), current)
+    } else if (nonNull.length > 1) {
+      let merged: Record<string, unknown> = {}
+      const enumVals: unknown[] = []
+      let allEnum = true
+      for (const b of nonNull) {
+        const clean = sanitizeNode(b, rootDefs, seenRefs, depth + 1)
+        if (Array.isArray(clean.enum)) enumVals.push(...clean.enum)
+        else allEnum = false
+        merged = mergeObjects(merged, clean)
       }
+      if (allEnum && enumVals.length > 0) merged.enum = [...new Set(enumVals)]
+      current = mergeObjects(merged, current)
     }
   }
+  return current
+}
 
-  // Strip JSON Schema meta-keywords that waste token budget or confuse Go validators
+function normalizeSchemaKeywords(current: Record<string, unknown>): void {
   delete current.$schema
   delete current.$id
   delete current.$comment
   delete current.examples
   delete current.$defs
   delete current.definitions
-
-  // Nullable/union type array: preserve `array` when paired with `items`, `object`
-  // when paired with `properties`, otherwise fall back to the first non-null type.
   if (Array.isArray(current.type)) {
     const nonNull = current.type.filter((t): t is string => typeof t === 'string' && t !== 'null')
-    if (current.items !== undefined && nonNull.includes('array')) {
-      current.type = 'array'
-    } else if (current.properties !== undefined && nonNull.includes('object')) {
-      current.type = 'object'
-    } else {
-      current.type = nonNull[0] ?? 'string'
-    }
+    if (current.items !== undefined && nonNull.includes('array')) current.type = 'array'
+    else if (current.properties !== undefined && nonNull.includes('object')) current.type = 'object'
+    else current.type = nonNull[0] ?? 'string'
   }
-
-  // `const` -> single-value `enum`
   if ('const' in current) {
     if (current.enum === undefined) current.enum = [current.const]
     delete current.const
   }
-
-  // Gemini rejects empty-string (and null) enum members with
-  // `400 INVALID_ARGUMENT ... enum[N]: cannot be empty`, failing the whole
-  // GenerateContentRequest even when the tool is never called. Drop them.
   if (Array.isArray(current.enum)) {
-    current.enum = current.enum.filter((v) => v !== '' && v !== null)
+    const filtered = current.enum.filter((v) => v !== '' && v !== null)
+    if (filtered.length === 0) delete current.enum
+    else current.enum = filtered
   }
-
-  // Drop empty `enum: []`
-  if (Array.isArray(current.enum) && current.enum.length === 0) {
-    delete current.enum
-  }
-
-  // Go RE2 pattern sanitization
   if (typeof current.pattern === 'string') {
     const checked = sanitizeRe2Pattern(current.pattern)
     if (checked.pattern !== undefined) {
@@ -207,8 +184,17 @@ function sanitizeNode(
       }
     }
   }
+}
 
-  // Recurse into object properties
+function sanitizeNode(
+  node: Record<string, unknown>,
+  rootDefs: Record<string, unknown>,
+  seenRefs: ReadonlySet<string>,
+  depth: number,
+): Record<string, unknown> {
+  if (depth > 16) return { type: 'object' }
+  const current = flattenSchemaUnions(node, rootDefs, seenRefs, depth)
+  normalizeSchemaKeywords(current)
   if (isPlainObj(current.properties)) {
     const nextProps: Record<string, unknown> = {}
     for (const [k, v] of Object.entries(current.properties)) {
@@ -216,10 +202,6 @@ function sanitizeNode(
     }
     current.properties = nextProps
   }
-
-  // Ensure arrays always define a non-empty `items` schema, and coerce
-  // schema nodes carrying `items` onto `type: "array"` so Gemini never sees
-  // `{"type":"boolean","items":{}}` (issue #192).
   if (current.type === 'array' || current.items !== undefined) {
     if (current.type !== 'array') current.type = 'array'
     if (isPlainObj(current.items)) {
@@ -229,11 +211,9 @@ function sanitizeNode(
       current.items = { type: 'string' }
     }
   }
-
   if (isPlainObj(current.additionalProperties)) {
     current.additionalProperties = sanitizeNode(current.additionalProperties, rootDefs, seenRefs, depth + 1)
   }
-
   return current
 }
 

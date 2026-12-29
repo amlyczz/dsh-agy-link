@@ -149,135 +149,91 @@ function applyScheduleToolUpdate(
   return isOneShotSchedule
 }
 
+function applyTurnUpdate(
+  update: Record<string, unknown>,
+  activeTools: Set<string>,
+  schedules: Map<string, ScheduleCall>,
+): boolean {
+  const kind = typeof update.sessionUpdate === 'string' ? update.sessionUpdate : ''
+  if (kind === 'agent_message_chunk' || kind === 'agent_thought_chunk') {
+    activeTools.clear()
+    for (const s of schedules.values()) {
+      if (!s.failed && !s.pending) s.done = true
+    }
+    return false
+  }
+  if (kind !== 'tool_call' && kind !== 'tool_call_update') return false
+  const tcId = typeof update.toolCallId === 'string' && update.toolCallId !== '' ? update.toolCallId : ''
+  if (tcId === '') return false
+  const status = typeof update.status === 'string' ? update.status.toLowerCase() : ''
+  const name = typeof update.name === 'string' && update.name !== '' ? update.name : update.title
+  const input = update.rawInput ?? update.args
+  const isOneShotSchedule = applyScheduleToolUpdate(schedules, tcId, name, input, status, update)
+  if (TERMINAL_TOOL_STATUS.has(status)) activeTools.delete(tcId)
+  else activeTools.add(tcId)
+  return !FAILED_TOOL_STATUS.has(status) && isBackgroundWorkUpdate(name, input, update, isOneShotSchedule)
+}
+
 /** Stream one prompt to completion, enforcing the per-turn idle / wall-clock budgets. */
 export async function runAcpTurn(host: AcpTurnHost, opts: AcpPromptOptions): Promise<Record<string, unknown>> {
-  if (opts.signal?.aborted) {
-    throw new Error('ACP session/prompt aborted')
-  }
+  if (opts.signal?.aborted) throw new Error('ACP session/prompt aborted')
   const idleMs = Math.max(0, opts.idleTimeoutMs ?? opts.timeoutMs)
   const longToolIdleMs = Math.max(0, opts.longToolIdleMs ?? 0)
   const maxTurnMs = Math.max(0, opts.maxTurnMs ?? 0)
   const scheduleReleaseMs = Math.max(0, opts.scheduleReleaseMs ?? 0)
   const activeTools = new Set<string>()
-  // One-shot `schedule` calls by toolCallId, so a turn that only waits on such
-  // a timer can be released instead of holding the session open (issue #225).
   const schedules = new Map<string, ScheduleCall>()
   let hasBackgroundWork = opts.hasBackgroundWork === true
   let lastActivityAt = Date.now()
-  let releaseTimer: NodeJS.Timeout | null = null
   let settled = false
   let idleTimer: NodeJS.Timeout | null = null
   let turnTimer: NodeJS.Timeout | null = null
+  let releaseTimer: NodeJS.Timeout | null = null
   let rejectPrompt: ((err: Error) => void) | null = null
   let resolvePrompt: ((res: Record<string, unknown>) => void) | null = null
-
   const clearTimers = () => {
-    if (idleTimer !== null) {
-      clearTimeout(idleTimer)
-      idleTimer = null
-    }
-    if (turnTimer !== null) {
-      clearTimeout(turnTimer)
-      turnTimer = null
-    }
-    if (releaseTimer !== null) {
-      clearTimeout(releaseTimer)
-      releaseTimer = null
-    }
+    if (idleTimer !== null) { clearTimeout(idleTimer); idleTimer = null }
+    if (turnTimer !== null) { clearTimeout(turnTimer); turnTimer = null }
+    if (releaseTimer !== null) { clearTimeout(releaseTimer); releaseTimer = null }
   }
-
   const failWith = (err: Error, cancel = true) => {
     if (settled) return
-    settled = true
-    clearTimers()
+    settled = true; clearTimers()
     if (cancel) host.cancelSession(opts.sessionId)
     rejectPrompt?.(err)
   }
-
   const armIdle = () => {
     if (settled || idleMs <= 0) return
     if (idleTimer !== null) clearTimeout(idleTimer)
     const budget = activeTools.size > 0 && longToolIdleMs > 0 ? Math.max(idleMs, longToolIdleMs) : idleMs
-    idleTimer = setTimeout(() => {
-      failWith(new Error(`ACP session/prompt timed out after ${budget}ms (idle)`))
-    }, budget)
+    idleTimer = setTimeout(() => failWith(new Error(`ACP session/prompt timed out after ${budget}ms (idle)`)), budget)
     idleTimer.unref?.()
   }
-
-  /**
-   * Release the turn when it is ONLY waiting on a one-shot schedule timer: the
-   * timer is set (its call completed), no foreground tool is open, and the
-   * model has been quiet for `scheduleReleaseMs`. agy would otherwise park the
-   * cascade until the timer fires — the DSH turn never ended, new user messages
-   * queued behind it, and the wake-up landed inside the same turn (issue #225).
-   */
   const armScheduleRelease = () => {
-    if (releaseTimer !== null) {
-      clearTimeout(releaseTimer)
-      releaseTimer = null
-    }
+    if (releaseTimer !== null) { clearTimeout(releaseTimer); releaseTimer = null }
     if (settled || scheduleReleaseMs <= 0 || hasBackgroundWork) return
     const armedSchedules = [...schedules.values()].filter((s) => s.durationSeconds > 0 && s.done && !s.failed)
     if (armedSchedules.length === 0) return
-    // A real foreground tool still running means real work: never release then.
     for (const id of activeTools) if (!schedules.has(id)) return
     const quiet = Date.now() - lastActivityAt
     if (quiet < scheduleReleaseMs) {
-      releaseTimer = setTimeout(() => {
-        releaseTimer = null
-        armScheduleRelease()
-      }, scheduleReleaseMs - quiet)
+      releaseTimer = setTimeout(() => { releaseTimer = null; armScheduleRelease() }, scheduleReleaseMs - quiet)
       releaseTimer.unref?.()
       return
     }
     if (settled || resolvePrompt === null) return
-    settled = true
-    clearTimers()
+    settled = true; clearTimers()
     const delayMs = Math.max(500, Math.round(Math.max(...armedSchedules.map((s) => s.durationSeconds)) * 1000))
-    // Cancelling kills the timer inside agy; the host re-arms it from the
-    // recording and wakes the session itself (backgroundWakeup).
     host.cancelSession(opts.sessionId)
     opts.onScheduleRelease?.({ delayMs })
     resolvePrompt({ stopReason: 'end_turn', _agyScheduleRelease: true, _agyScheduleDelayMs: delayMs })
   }
-
-  const onUpdate = (update: Record<string, unknown>) => {
+  const unsubscribe = host.subscribeSession(opts.sessionId, (update) => {
     lastActivityAt = Date.now()
-    const kind = typeof update.sessionUpdate === 'string' ? update.sessionUpdate : ''
-    if (kind === 'agent_message_chunk' || kind === 'agent_thought_chunk') {
-      // Model resumed generating text/thought: clear stale open tool markers (aligned with CLI watchdog)
-      // and treat any already-started one-shot schedule as armed (agy keeps `schedule` in_progress).
-      activeTools.clear()
-      for (const s of schedules.values()) {
-        if (!s.failed && !s.pending) s.done = true
-      }
-    } else if (kind === 'tool_call' || kind === 'tool_call_update') {
-      const tcId = typeof update.toolCallId === 'string' && update.toolCallId !== '' ? update.toolCallId : ''
-      const status = typeof update.status === 'string' ? update.status.toLowerCase() : ''
-      if (tcId !== '') {
-        // The first `tool_call` names the tool and carries its input; later
-        // `tool_call_update`s for the same call may only carry status, output, or a display title.
-        const name = typeof update.name === 'string' && update.name !== '' ? update.name : update.title
-        const input = update.rawInput ?? update.args
-        const isOneShotSchedule = applyScheduleToolUpdate(schedules, tcId, name, input, status, update)
-        if (!FAILED_TOOL_STATUS.has(status) && isBackgroundWorkUpdate(name, input, update, isOneShotSchedule)) {
-          hasBackgroundWork = true
-        }
-        if (TERMINAL_TOOL_STATUS.has(status)) activeTools.delete(tcId)
-        else activeTools.add(tcId)
-      }
-    }
-    armIdle()
-    armScheduleRelease()
-    opts.onUpdate(update)
-  }
-
-  const unsubscribe = host.subscribeSession(opts.sessionId, onUpdate)
-  opts.onKeepaliveReady?.(() => {
-    if (settled) return
-    lastActivityAt = Date.now()
-    armIdle()
+    if (applyTurnUpdate(update, activeTools, schedules)) hasBackgroundWork = true
+    armIdle(); armScheduleRelease(); opts.onUpdate(update)
   })
+  opts.onKeepaliveReady?.(() => { if (!settled) { lastActivityAt = Date.now(); armIdle() } })
   const armTurn = () => {
     if (settled || maxTurnMs <= 0) return
     if (turnTimer !== null) clearTimeout(turnTimer)
@@ -286,26 +242,14 @@ export async function runAcpTurn(host: AcpTurnHost, opts: AcpPromptOptions): Pro
   }
   const onAbort = () => failWith(new Error('ACP session/prompt aborted'))
   opts.signal?.addEventListener('abort', onAbort, { once: true })
-
   try {
-    armIdle()
-    armTurn()
+    armIdle(); armTurn()
     return await new Promise<Record<string, unknown>>((resolve, reject) => {
-      rejectPrompt = reject
-      resolvePrompt = resolve
-      const promptBlocks: Array<Record<string, unknown>> =
-        opts.images && opts.images.length > 0
-          ? [
-              ...opts.images.map((img) => ({ type: 'image', data: img.data, mimeType: img.mimeType })),
-              { type: 'text', text: opts.text },
-            ]
-          : [{ type: 'text', text: opts.text }]
-      const settleWith = (deliver: () => void) => {
-        if (settled) return
-        settled = true
-        clearTimers()
-        deliver()
-      }
+      rejectPrompt = reject; resolvePrompt = resolve
+      const promptBlocks: Array<Record<string, unknown>> = opts.images && opts.images.length > 0
+        ? [...opts.images.map((img) => ({ type: 'image', data: img.data, mimeType: img.mimeType })), { type: 'text', text: opts.text }]
+        : [{ type: 'text', text: opts.text }]
+      const settleWith = (deliver: () => void) => { if (!settled) { settled = true; clearTimers(); deliver() } }
       const steer = sendSteerablePrompt({
         request: (prompt) => host.request('session/prompt', { sessionId: opts.sessionId, prompt }, 0),
         prompt: promptBlocks,
@@ -316,9 +260,6 @@ export async function runAcpTurn(host: AcpTurnHost, opts: AcpPromptOptions): Pro
       opts.onSteerReady?.(steer)
     })
   } finally {
-    clearTimers()
-    opts.onSteerReady?.(null)
-    opts.signal?.removeEventListener('abort', onAbort)
-    unsubscribe()
+    clearTimers(); opts.onSteerReady?.(null); opts.signal?.removeEventListener('abort', onAbort); unsubscribe()
   }
 }

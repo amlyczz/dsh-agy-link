@@ -262,116 +262,54 @@ export function buildCompactionRow(notice: {
   return row;
 }
 
-/**
- * Scan DOM for compaction markers and transform them into
- * the interactive DeepSeek-like Compaction Card.
- */
-export function scanAndEnhanceCompactionCards(root: ParentNode = document): void {
-  if (typeof document === 'undefined') return;
-  if (isInteractionLocked()) return;
-
-  // 1. Modern markdown links: a[href*="#agy-compaction"]
+function enhanceCompactionAnchors(root: ParentNode): void {
   const anchors = root.querySelectorAll<HTMLAnchorElement>('a[href*="#agy-compaction"]:not([data-agy-compaction-rendered="true"])');
   for (const anchor of Array.from(anchors)) {
     anchor.setAttribute('data-agy-compaction-rendered', 'true');
     const href = anchor.getAttribute('href') || '';
     const qIdx = href.indexOf('?');
-    const queryStr = qIdx >= 0 ? href.slice(qIdx + 1) : '';
-    const params = new URLSearchParams(queryStr);
-    const beforeTokens = parseInt(params.get('before') || '0', 10);
-    const afterTokens = parseInt(params.get('after') || '0', 10);
-    const items = parseInt(params.get('items') || '0', 10);
+    const params = new URLSearchParams(qIdx >= 0 ? href.slice(qIdx + 1) : '');
     let summary = '';
     const rawSummary = params.get('summary');
-    if (rawSummary) {
-      try {
-        summary = decodeURIComponent(rawSummary);
-      } catch {
-        summary = '';
-      }
-    }
-
+    if (rawSummary) { try { summary = decodeURIComponent(rawSummary); } catch { summary = ''; } }
     const container = document.createElement('div');
     container.className = 'agy-compaction-card';
     container.setAttribute('data-agy-compaction-rendered', 'true');
-    const row = buildCompactionRow({ beforeTokens, afterTokens, items, summary });
-    container.appendChild(row);
-
+    container.appendChild(buildCompactionRow({
+      beforeTokens: parseInt(params.get('before') || '0', 10),
+      afterTokens: parseInt(params.get('after') || '0', 10),
+      items: parseInt(params.get('items') || '0', 10),
+      summary,
+    }));
     let targetNode: Element = anchor;
-    if (targetNode.parentElement && targetNode.parentElement.tagName.toLowerCase() === 'p') {
-      targetNode = targetNode.parentElement;
-    }
-    if (targetNode.parentElement && targetNode.parentElement.tagName.toLowerCase() === 'blockquote') {
-      targetNode = targetNode.parentElement;
-    }
-
-    if (typeof targetNode.replaceWith === 'function') {
-      targetNode.replaceWith(container);
-    } else if (targetNode.parentNode) {
-      targetNode.parentNode.replaceChild(container, targetNode);
-    }
+    if (targetNode.parentElement?.tagName.toLowerCase() === 'p') targetNode = targetNode.parentElement;
+    if (targetNode.parentElement?.tagName.toLowerCase() === 'blockquote') targetNode = targetNode.parentElement;
+    if (typeof targetNode.replaceWith === 'function') targetNode.replaceWith(container);
+    else targetNode.parentNode?.replaceChild(container, targetNode);
   }
+}
 
-  // 2. Legacy elements: .agy-compaction-card
-  const cards = root.querySelectorAll<HTMLElement>('.agy-compaction-card:not([data-agy-compaction-rendered="true"])');
-  for (const card of Array.from(cards)) {
-    card.setAttribute('data-agy-compaction-rendered', 'true');
-
-    const beforeTokens = parseInt(card.dataset.before || '0', 10);
-    const afterTokens = parseInt(card.dataset.after || '0', 10);
-    const items = parseInt(card.dataset.items || '0', 10);
-    let summary = '';
-    if (card.dataset.summary) {
-      try {
-        summary = decodeURIComponent(card.dataset.summary);
-      } catch {
-        summary = '';
-      }
-    }
-
-    const row = buildCompactionRow({ beforeTokens, afterTokens, items, summary });
-    card.replaceChildren(row);
-  }
-
-  // 3. Legacy escaped <p> containing <div class="agy-compaction-card"...>
-  const paragraphs = root.querySelectorAll<HTMLElement>(
-    'p:not([data-agy-compaction-scanned="true"]):not([data-agy-compaction-rendered="true"])',
-  );
+function enhanceLegacyCompactionParagraphs(root: ParentNode): void {
+  const paragraphs = root.querySelectorAll<HTMLElement>('p:not([data-agy-compaction-scanned="true"]):not([data-agy-compaction-rendered="true"])');
   for (const p of Array.from(paragraphs)) {
     if (typeof p.closest === 'function' && p.closest('.agy-modal-backdrop, .agy-console, .agy-compaction-card') !== null) {
-      p.setAttribute('data-agy-compaction-scanned', 'true');
-      continue;
+      p.setAttribute('data-agy-compaction-scanned', 'true'); continue;
     }
     const text = p.textContent || '';
-    if (!text.includes('class="agy-compaction-card"') && !text.includes('agy-compaction-card')) {
-      p.setAttribute('data-agy-compaction-scanned', 'true');
-      continue;
-    }
+    if (!text.includes('agy-compaction-card')) { p.setAttribute('data-agy-compaction-scanned', 'true'); continue; }
     p.setAttribute('data-agy-compaction-rendered', 'true');
-
-    const beforeMatch = /data-before="(\d+)"/.exec(text);
-    const afterMatch = /data-after="(\d+)"/.exec(text);
-    const itemsMatch = /data-items="(\d+)"/.exec(text);
     const summaryMatch = /data-summary="([^"]*)"/.exec(text);
-
-    const beforeTokens = beforeMatch ? parseInt(beforeMatch[1] || '0', 10) : 0;
-    const afterTokens = afterMatch ? parseInt(afterMatch[1] || '0', 10) : 0;
-    const items = itemsMatch ? parseInt(itemsMatch[1] || '0', 10) : 0;
     let summary = '';
-    if (summaryMatch && summaryMatch[1]) {
-      try {
-        summary = decodeURIComponent(summaryMatch[1]);
-      } catch {
-        summary = '';
-      }
-    }
-
+    if (summaryMatch?.[1]) { try { summary = decodeURIComponent(summaryMatch[1]); } catch { summary = ''; } }
     const container = document.createElement('div');
     container.className = 'agy-compaction-card';
     container.setAttribute('data-agy-compaction-rendered', 'true');
-    const row = buildCompactionRow({ beforeTokens, afterTokens, items, summary });
-    container.appendChild(row);
-
+    container.appendChild(buildCompactionRow({
+      beforeTokens: parseInt(/data-before="(\d+)"/.exec(text)?.[1] || '0', 10),
+      afterTokens: parseInt(/data-after="(\d+)"/.exec(text)?.[1] || '0', 10),
+      items: parseInt(/data-items="(\d+)"/.exec(text)?.[1] || '0', 10),
+      summary,
+    }));
     let next = p.nextElementSibling;
     while (next) {
       const sib = next;
@@ -379,22 +317,35 @@ export function scanAndEnhanceCompactionCards(root: ParentNode = document): void
       const sibText = (sib.textContent || '').trim();
       if (sibTag === 'blockquote' || (sibTag === 'p' && (sibText === '</div>' || sibText === ''))) {
         next = sib.nextElementSibling;
-        if (typeof sib.remove === 'function') {
-          sib.remove();
-        } else if (sib.parentNode) {
-          sib.parentNode.removeChild(sib);
-        }
-      } else {
-        break;
-      }
+        if (typeof sib.remove === 'function') sib.remove();
+        else sib.parentNode?.removeChild(sib);
+      } else break;
     }
-
-    if (typeof p.replaceWith === 'function') {
-      p.replaceWith(container);
-    } else if (p.parentNode) {
-      p.parentNode.replaceChild(container, p);
-    }
+    if (typeof p.replaceWith === 'function') p.replaceWith(container);
+    else p.parentNode?.replaceChild(container, p);
   }
+}
+
+/**
+ * Scan DOM for compaction markers and transform them into
+ * the interactive DeepSeek-like Compaction Card.
+ */
+export function scanAndEnhanceCompactionCards(root: ParentNode = document): void {
+  if (typeof document === 'undefined' || isInteractionLocked()) return;
+  enhanceCompactionAnchors(root);
+  const cards = root.querySelectorAll<HTMLElement>('.agy-compaction-card:not([data-agy-compaction-rendered="true"])');
+  for (const card of Array.from(cards)) {
+    card.setAttribute('data-agy-compaction-rendered', 'true');
+    let summary = '';
+    if (card.dataset.summary) { try { summary = decodeURIComponent(card.dataset.summary); } catch { summary = ''; } }
+    card.replaceChildren(buildCompactionRow({
+      beforeTokens: parseInt(card.dataset.before || '0', 10),
+      afterTokens: parseInt(card.dataset.after || '0', 10),
+      items: parseInt(card.dataset.items || '0', 10),
+      summary,
+    }));
+  }
+  enhanceLegacyCompactionParagraphs(root);
 }
 
 let compactionDispose: (() => void) | null = null;

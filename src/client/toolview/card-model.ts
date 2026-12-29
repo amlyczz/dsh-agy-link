@@ -53,90 +53,34 @@ function parseCardQuestions(raw: unknown): Array<{ question?: string; options?: 
 }
 const IMAGE_TOOLS = new Set(['generate_image', 'create_image', 'render_image']);
 
-function buildCardModel(block: ToolBlock, info: ReturnType<typeof mirrorInfo>, payload: ToolPayload, cwd?: string, home?: string): MirrorCardModel {
-	if (info === null) {
-		return { kind: 'generic', title: 'agy_tool', output: payload.text, raw: parsedArgsRaw(block) };
-	}
-	const { tool, input } = info;
-	// agy wraps every result in a status envelope (Created At / Completed At /
-	// Command exited with code N / Command output:) and numbers file reads. The
-	// card must show the payload, not the envelope: the collapsed preview used
-	// to read "Created At: …" instead of the command's first real output line.
-	const out = payload.text;
-	const desc = pick(input, 'Description', 'description', 'toolAction', 'toolSummary', 'Instruction', 'instruction');
-
-	if (tool === 'invoke_subagent') {
-		const directRole = pick(input, 'Role', 'role');
-		const directTypeName = pick(input, 'TypeName', 'typeName');
-		const prompt = pick(input, 'Prompt', 'prompt') ?? '';
-		if ((directTypeName && /image[-_\s]?gen/i.test(directTypeName)) || (directRole && /image[-_\s]?gen/i.test(directRole))) {
-			const paths = extractImagePathsFromText(out);
-			const imageName = pick(input, 'ImageName', 'image_name', 'name') ?? (paths[0]?.split(/[/\\]/).pop() || 'image');
-			const ratio = pick(input, 'AspectRatio', 'aspect_ratio') ?? '1:1';
-			return {
-				kind: 'image',
-				tool,
-				server: info.server,
-				title: desc ?? `Generate Image · ${imageName}`,
-				prompt,
-				imageName,
-				aspectRatio: ratio,
-				...(paths[0] ? { imagePath: paths[0], imagePaths: paths } : {}),
-				output: out,
-				raw: parsedArgsRaw(block),
-			};
-		}
-	}
-	const extended = classifyExtendedCard(tool, input, desc, out, parsedArgsRaw(block), info.server);
-	if (extended !== null) return extended;
+function buildBasicToolCard(
+	block: ToolBlock,
+	tool: string,
+	server: string | undefined,
+	input: Record<string, unknown>,
+	desc: string | undefined,
+	out: string,
+	cwd?: string,
+	home?: string,
+): MirrorCardModel | null {
 	if (QUESTION_TOOLS.has(tool)) {
-		const questionsRaw = (input as Record<string, unknown>).questions ?? (input as Record<string, unknown>).Questions;
+		const questionsRaw = input.questions ?? input.Questions;
 		const questions = parseCardQuestions(questionsRaw);
-		const firstQ = questions[0];
-		const qTitle = firstQ?.question ?? desc ?? 'Ask Question';
-		return {
-			kind: 'question',
-			tool,
-			server: info.server,
-			title: qTitle,
-			output: out,
-			questions,
-			raw: parsedArgsRaw(block),
-		};
+		return { kind: 'question', tool, server, title: questions[0]?.question ?? desc ?? 'Ask Question', output: out, questions, raw: parsedArgsRaw(block) };
 	}
 	if (IMAGE_TOOLS.has(tool)) {
 		const prompt = pick(input, 'Prompt', 'prompt') ?? '';
 		const name = pick(input, 'ImageName', 'image_name', 'name') ?? 'image';
 		const ratio = pick(input, 'AspectRatio', 'aspect_ratio') ?? '1:1';
 		const paths = extractImagePathsFromText(out);
-		return {
-			kind: 'image',
-			tool,
-			server: info.server,
-			title: desc ?? `Generate Image · ${name}`,
-			prompt,
-			imageName: name,
-			aspectRatio: ratio,
-			...(paths[0] ? { imagePath: paths[0], imagePaths: paths } : {}),
-			output: out,
-			raw: parsedArgsRaw(block),
-		};
+		return { kind: 'image', tool, server, title: desc ?? `Generate Image · ${name}`, prompt, imageName: name, aspectRatio: ratio, ...(paths[0] ? { imagePath: paths[0], imagePaths: paths } : {}), output: out, raw: parsedArgsRaw(block) };
 	}
 	if (TERMINAL_TOOLS.has(tool)) {
 		const command = pick(input, 'CommandLine', 'command_line', 'command', 'cmd', 'Cmd')
 			?? (desc && desc.startsWith('$ ') ? desc.replace(/\s*·\s*.*$/, '').replace(/^\$\s*/, '') : undefined)
 			?? JSON.stringify(input);
 		const cwdVal = pick(input, 'Cwd', 'cwd', 'WorkingDirectory', 'working_directory', 'workdir', 'WorkDir') ?? cwd;
-		const rowTitle = desc !== undefined && !desc.startsWith('$ ') && desc !== command ? desc + ' · ' + command : command;
-		return {
-			kind: 'terminal',
-			tool,
-			server: info.server,
-			title: rowTitle,
-			command,
-			...(cwdVal !== undefined ? { cwd: cwdVal } : {}),
-			output: out,
-		};
+		return { kind: 'terminal', tool, server, title: desc !== undefined && !desc.startsWith('$ ') && desc !== command ? desc + ' · ' + command : command, command, ...(cwdVal !== undefined ? { cwd: cwdVal } : {}), output: out };
 	}
 	if (DIFF_TOOLS.has(tool)) {
 		const rawPath = pick(input, 'TargetFile', 'target_file', 'path', 'file_path', 'Path', 'FilePath', 'AbsolutePath', 'targetFile', 'filename', 'FileName') ?? 'file';
@@ -145,30 +89,36 @@ function buildCardModel(block: ToolBlock, info: ReturnType<typeof mirrorInfo>, p
 		const newText = pick(input, 'ReplacementContent', 'replacement_content', 'new_string', 'newText', 'content', 'NewString', 'NewText', 'Content', 'replacementContent', 'CodeContent', 'code_content', 'contents', 'FileContents', 'codeContent') ?? '';
 		const action = (tool === 'write_to_file' || tool === 'write_file' || tool === 'create_file') ? 'Write' : 'Edit';
 		const isGenericDesc = desc !== undefined && /^(file edit|editing file|write file|writing file|file write|edit file|editing|writing|file create|creating file)$/i.test(desc.trim());
-		const title = desc !== undefined && !isGenericDesc && !desc.includes(path)
-			? `${action} ${path} · ${desc}`
-			: `${action} ${path}`;
-		return { kind: 'diff', tool, server: info.server, title, path: rawPath, oldText, newText, output: out };
+		return { kind: 'diff', tool, server, title: desc !== undefined && !isGenericDesc && !desc.includes(path) ? `${action} ${path} · ${desc}` : `${action} ${path}`, path: rawPath, oldText, newText, output: out };
 	}
 	if (READ_TOOLS.has(tool)) {
 		const path = pick(input, 'AbsolutePath', 'absolute_path', 'TargetFile', 'target_file', 'path', 'file_path', 'filename', 'Path', 'FilePath', 'FileName', 'targetFile') ?? '';
 		const offset = num(input, 'offset', 'Offset') ?? num(input, 'StartLine', 'start_line');
 		const line = offset !== undefined ? (offset > 0 && (tool === 'view_file' || tool === 'read_file') ? offset : offset + 1) : undefined;
 		const isImg = isImageFile(path);
-		return {
-			kind: isImg ? 'image' : 'read',
-			tool,
-			server: info.server,
-			title: desc ? `${desc} · ${path}` : path !== '' ? 'Read ' + path : 'Read',
-			path,
-			output: out,
-			isImage: isImg,
-			imagePath: isImg ? path : undefined,
-			prompt: desc,
-			imageName: path.split(/[/\\]/).pop() || 'image',
-			...(path !== '' ? { location: { path, ...(line !== undefined ? { line } : {}) } } : {}),
-		};
+		return { kind: isImg ? 'image' : 'read', tool, server, title: desc ? `${desc} · ${path}` : path !== '' ? 'Read ' + path : 'Read', path, output: out, isImage: isImg, imagePath: isImg ? path : undefined, prompt: desc, imageName: path.split(/[/\\]/).pop() || 'image', ...(path !== '' ? { location: { path, ...(line !== undefined ? { line } : {}) } } : {}) };
 	}
+	return null;
+}
+
+function buildCardModel(block: ToolBlock, info: ReturnType<typeof mirrorInfo>, payload: ToolPayload, cwd?: string, home?: string): MirrorCardModel {
+	if (info === null) return { kind: 'generic', title: 'agy_tool', output: payload.text, raw: parsedArgsRaw(block) };
+	const { tool, input } = info;
+	const out = payload.text;
+	const desc = pick(input, 'Description', 'description', 'toolAction', 'toolSummary', 'Instruction', 'instruction');
+	if (tool === 'invoke_subagent') {
+		const directRole = pick(input, 'Role', 'role');
+		const directTypeName = pick(input, 'TypeName', 'typeName');
+		if ((directTypeName && /image[-_\s]?gen/i.test(directTypeName)) || (directRole && /image[-_\s]?gen/i.test(directRole))) {
+			const paths = extractImagePathsFromText(out);
+			const imageName = pick(input, 'ImageName', 'image_name', 'name') ?? (paths[0]?.split(/[/\\]/).pop() || 'image');
+			return { kind: 'image', tool, server: info.server, title: desc ?? `Generate Image · ${imageName}`, prompt: pick(input, 'Prompt', 'prompt') ?? '', imageName, aspectRatio: pick(input, 'AspectRatio', 'aspect_ratio') ?? '1:1', ...(paths[0] ? { imagePath: paths[0], imagePaths: paths } : {}), output: out, raw: parsedArgsRaw(block) };
+		}
+	}
+	const extended = classifyExtendedCard(tool, input, desc, out, parsedArgsRaw(block), info.server);
+	if (extended !== null) return extended;
+	const basic = buildBasicToolCard(block, tool, info.server, input, desc, out, cwd, home);
+	if (basic !== null) return basic;
 	if (SEARCH_TOOLS.has(tool)) {
 		const rawPat = input.query ?? input.Query ?? input.pattern ?? input.Pattern ?? input.regex ?? input.Regex ?? input.QueryString;
 		const q = Array.isArray(rawPat) ? rawPat.join(', ') : (typeof rawPat === 'string' ? rawPat : (pick(input, 'query', 'Query', 'pattern', 'Pattern', 'regex', 'Regex', 'QueryString') ?? ''));
@@ -182,9 +132,7 @@ function buildCardModel(block: ToolBlock, info: ReturnType<typeof mirrorInfo>, p
 		const path = pick(input, 'TargetFile', 'target_file', 'path', 'file_path', 'Path', 'FilePath', 'AbsolutePath') ?? '';
 		return { kind: 'delete', tool, server: info.server, title: desc ?? 'Delete ' + path, output: out };
 	}
-	const defaultTitle = info.server ? `${info.server}: ${tool}` : (tool !== '' ? tool : 'agy_tool');
-	const title = desc ?? defaultTitle;
-	return { kind: 'generic', tool, server: info.server, title, output: out, raw: parsedArgsRaw(block) };
+	return { kind: 'generic', tool, server: info.server, title: desc ?? (info.server ? `${info.server}: ${tool}` : (tool !== '' ? tool : 'agy_tool')), output: out, raw: parsedArgsRaw(block) };
 }
 
 /**

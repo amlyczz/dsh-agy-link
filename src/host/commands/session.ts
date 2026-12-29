@@ -213,46 +213,29 @@ function appendGoalSnapshot(
   return true
 }
 
-export function handleGoal(deps: CommandDeps, ctx: CommandContext): CommandResult {
-  const action = (ctx.arg || 'status').toLowerCase()
-
-  const goals = deps.goals?.()
-  if (goals) {
-    const liveAgent = resolveLiveAgent(deps, ctx.invocation)
-    if (liveAgent) {
-      return handleGoalViaService(goals, liveAgent, action, ctx)
-    }
-  }
-
-  const session = resolveGoalSession(deps, ctx.invocation)
-  if (!session) {
-    return err('No active DSH session available for goal command.')
-  }
-
-  const { latest, roundsStarted } = latestGoalState(readSessionEvents(session))
+function applyGoalFallbackTransition(
+  session: GoalSession,
+  action: string,
+  ctx: CommandContext,
+  latest: GoalChangeData | null,
+  roundsStarted: number,
+): CommandResult {
   const activeGoal = latest && latest.operation !== 'clear' ? latest.goal : null
-
+  const createdAt = latest?.createdAt ?? Date.now()
+  const updatedAt = latest?.updatedAt ?? createdAt
   if (action === 'status') {
-    if (!activeGoal || !latest) {
-      return ok('**DSH Goal Status**: No active goal in this session.')
-    }
-    return renderGoalStatus(activeGoal, roundsStarted)
+    return activeGoal && latest ? renderGoalStatus(activeGoal, roundsStarted) : ok('**DSH Goal Status**: No active goal in this session.')
   }
-
   if (action === 'set' || action === 'create') {
     const objective = extractGoalRest(ctx, action)
     if (!objective) return err(`Goal objective is required. ${GOAL_USAGE}`)
-    if (activeGoal && activeGoal.phase !== 'complete') {
-      return err(`A goal is already \`${activeGoal.phase}\`. Use \`/agy goal edit <objective>\` or \`/agy goal clear\` first.`)
-    }
+    if (activeGoal && activeGoal.phase !== 'complete') return err(`A goal is already \`${activeGoal.phase}\`. Use \`/agy goal edit <objective>\` or \`/agy goal clear\` first.`)
     const id = `goal-${randomUUID()}`
     const now = Date.now()
-    if (!appendGoalSnapshot(session, 'create', { id, revision: 1, objective, phase: 'active', maxGoalRounds: 256 }, 0, now, now)) {
-      return err('Session cannot append events.')
-    }
-    return ok(`🟢 Created goal \`${id}\`: ${objective}`)
+    return appendGoalSnapshot(session, 'create', { id, revision: 1, objective, phase: 'active', maxGoalRounds: 256 }, 0, now, now)
+      ? ok(`🟢 Created goal \`${id}\`: ${objective}`)
+      : err('Session cannot append events.')
   }
-
   if (action === 'edit') {
     const objective = extractGoalRest(ctx, 'edit')
     if (!objective) return err(`Goal editing requires a replacement objective. ${GOAL_USAGE}`)
@@ -260,106 +243,58 @@ export function handleGoal(deps: CommandDeps, ctx: CommandContext): CommandResul
     if (activeGoal.phase === 'complete') {
       const id = `goal-${randomUUID()}`
       const now = Date.now()
-      if (!appendGoalSnapshot(session, 'create', { id, revision: 1, objective, phase: 'active', maxGoalRounds: 256 }, 0, now, now)) {
-        return err('Session cannot append events.')
-      }
-      return ok(`🟢 Created goal \`${id}\`: ${objective}`)
+      return appendGoalSnapshot(session, 'create', { id, revision: 1, objective, phase: 'active', maxGoalRounds: 256 }, 0, now, now)
+        ? ok(`🟢 Created goal \`${id}\`: ${objective}`)
+        : err('Session cannot append events.')
     }
-    if (!appendGoalSnapshot(
-      session,
-      'edit',
-      {
-        id: activeGoal.id,
-        revision: activeGoal.revision + 1,
-        objective,
-        phase: activeGoal.phase,
-        maxGoalRounds: activeGoal.maxGoalRounds ?? 256,
-        ...(activeGoal.blockedReason ? { blockedReason: activeGoal.blockedReason } : {}),
-      },
-      roundsStarted,
-      latest.createdAt ?? Date.now(),
-      latest.updatedAt ?? latest.createdAt ?? Date.now(),
-    )) {
-      return err('Session cannot append events.')
-    }
-    return ok(`✏️ Updated goal \`${activeGoal.id}\` (rev ${activeGoal.revision + 1}): ${objective}`)
+    const okEdit = appendGoalSnapshot(session, 'edit', {
+      id: activeGoal.id, revision: activeGoal.revision + 1, objective, phase: activeGoal.phase,
+      maxGoalRounds: activeGoal.maxGoalRounds ?? 256, ...(activeGoal.blockedReason ? { blockedReason: activeGoal.blockedReason } : {}),
+    }, roundsStarted, createdAt, updatedAt)
+    return okEdit ? ok(`✏️ Updated goal \`${activeGoal.id}\` (rev ${activeGoal.revision + 1}): ${objective}`) : err('Session cannot append events.')
   }
-
   if (action === 'complete') {
     if (!activeGoal || !latest) return err('No active goal to complete.')
     if (activeGoal.phase === 'complete') return ok(`✅ Goal \`${activeGoal.id}\` is already complete.`)
-    if (!appendGoalSnapshot(
-      session,
-      'complete',
-      { id: activeGoal.id, revision: activeGoal.revision + 1, objective: activeGoal.objective, phase: 'complete', maxGoalRounds: activeGoal.maxGoalRounds ?? 256 },
-      roundsStarted,
-      latest.createdAt ?? Date.now(),
-      latest.updatedAt ?? latest.createdAt ?? Date.now(),
-    )) {
-      return err('Session cannot append events.')
-    }
-    return ok(`✅ Marked goal \`${activeGoal.id}\` as complete. Automatic continuation rounds stopped.`)
+    const okDone = appendGoalSnapshot(session, 'complete', { id: activeGoal.id, revision: activeGoal.revision + 1, objective: activeGoal.objective, phase: 'complete', maxGoalRounds: activeGoal.maxGoalRounds ?? 256 }, roundsStarted, createdAt, updatedAt)
+    return okDone ? ok(`✅ Marked goal \`${activeGoal.id}\` as complete. Automatic continuation rounds stopped.`) : err('Session cannot append events.')
   }
-
   if (action === 'pause') {
     if (!activeGoal || !latest) return err('No active goal to pause.')
     if (activeGoal.phase === 'paused') return ok(`⏸️ Goal \`${activeGoal.id}\` is already paused.`)
     if (activeGoal.phase !== 'active') return err(`Cannot pause goal \`${activeGoal.id}\` from phase \`${activeGoal.phase}\`; expected \`active\`.`)
-    if (!appendGoalSnapshot(
-      session,
-      'pause',
-      { id: activeGoal.id, revision: activeGoal.revision + 1, objective: activeGoal.objective, phase: 'paused', maxGoalRounds: activeGoal.maxGoalRounds ?? 256 },
-      roundsStarted,
-      latest.createdAt ?? Date.now(),
-      latest.updatedAt ?? latest.createdAt ?? Date.now(),
-    )) {
-      return err('Session cannot append events.')
-    }
-    return ok(`⏸️ Paused goal \`${activeGoal.id}\`.`)
+    const okPause = appendGoalSnapshot(session, 'pause', { id: activeGoal.id, revision: activeGoal.revision + 1, objective: activeGoal.objective, phase: 'paused', maxGoalRounds: activeGoal.maxGoalRounds ?? 256 }, roundsStarted, createdAt, updatedAt)
+    return okPause ? ok(`⏸️ Paused goal \`${activeGoal.id}\`.`) : err('Session cannot append events.')
   }
-
   if (action === 'resume') {
     if (!activeGoal || !latest) return err('No active goal to resume.')
-    if (activeGoal.phase === 'complete') {
-      return err(`Cannot resume completed goal \`${activeGoal.id}\`. Create a new goal instead.`)
-    }
-    if (activeGoal.phase === 'active') {
-      return ok(`▶️ Goal \`${activeGoal.id}\` is already active.`)
-    }
+    if (activeGoal.phase === 'complete') return err(`Cannot resume completed goal \`${activeGoal.id}\`. Create a new goal instead.`)
+    if (activeGoal.phase === 'active') return ok(`▶️ Goal \`${activeGoal.id}\` is already active.`)
     const maxRounds = activeGoal.maxGoalRounds ?? 256
-    if (roundsStarted >= maxRounds) {
-      return err(`Goal \`${activeGoal.id}\` exhausted ${maxRounds} goal rounds.`)
-    }
-    if (!appendGoalSnapshot(
-      session,
-      'resume',
-      { id: activeGoal.id, revision: activeGoal.revision + 1, objective: activeGoal.objective, phase: 'active', maxGoalRounds: maxRounds },
-      roundsStarted,
-      latest.createdAt ?? Date.now(),
-      latest.updatedAt ?? latest.createdAt ?? Date.now(),
-    )) {
-      return err('Session cannot append events.')
-    }
-    return ok(`▶️ Resumed goal \`${activeGoal.id}\`.`)
+    if (roundsStarted >= maxRounds) return err(`Goal \`${activeGoal.id}\` exhausted ${maxRounds} goal rounds.`)
+    const okResume = appendGoalSnapshot(session, 'resume', { id: activeGoal.id, revision: activeGoal.revision + 1, objective: activeGoal.objective, phase: 'active', maxGoalRounds: maxRounds }, roundsStarted, createdAt, updatedAt)
+    return okResume ? ok(`▶️ Resumed goal \`${activeGoal.id}\`.`) : err('Session cannot append events.')
   }
-
   if (action === 'clear') {
     if (!activeGoal) return ok('No active goal to clear.')
     if (typeof session.append !== 'function') return err('Session cannot append events.')
-    session.append('goal/change', {
-      kind: 'goal/change',
-      version: 1,
-      operation: 'clear',
-      cleared: {
-        id: activeGoal.id,
-        revision: activeGoal.revision + 1,
-      },
-      clearedAt: Math.max(Date.now(), latest?.updatedAt ?? latest?.createdAt ?? 0),
-    })
+    session.append('goal/change', { kind: 'goal/change', version: 1, operation: 'clear', cleared: { id: activeGoal.id, revision: activeGoal.revision + 1 }, clearedAt: Math.max(Date.now(), updatedAt) })
     return ok(`Cleared goal \`${activeGoal.id}\`.`)
   }
-
   return err(`Unknown goal action \`${action}\`. ${GOAL_USAGE}`)
+}
+
+export function handleGoal(deps: CommandDeps, ctx: CommandContext): CommandResult {
+  const action = (ctx.arg || 'status').toLowerCase()
+  const goals = deps.goals?.()
+  if (goals) {
+    const liveAgent = resolveLiveAgent(deps, ctx.invocation)
+    if (liveAgent) return handleGoalViaService(goals, liveAgent, action, ctx)
+  }
+  const session = resolveGoalSession(deps, ctx.invocation)
+  if (!session) return err('No active DSH session available for goal command.')
+  const { latest, roundsStarted } = latestGoalState(readSessionEvents(session))
+  return applyGoalFallbackTransition(session, action, ctx, latest, roundsStarted)
 }
 
 function dropMostRecentBinding(store: ReturnType<CommandDeps['store']>): { key: string; conversationId: string } | null {

@@ -171,6 +171,83 @@ export function isBackgroundWakeupNotice(msg: Message | undefined): boolean {
   return isAgyLinkNoticeSource((msg as unknown as { source?: { kind?: unknown; form?: unknown } }).source)
 }
 
+type RecordedToolCall = {
+  index: number
+  toolName: string
+  name: string
+  input: Record<string, unknown>
+  event: Extract<AgyEvent, { kind: 'step' }>
+}
+
+function recordScheduleEvent(
+  ev: Extract<AgyEvent, { kind: 'step' }>,
+  i: number,
+  evTs: number,
+  input: Record<string, unknown>,
+  scheduleCandidates: Array<{ index: number; ts: number; item: PendingScheduleSignal }>,
+  cronCandidates: Map<string, { index: number; item: PendingCronScheduleSignal }>,
+): boolean {
+  const cron = pick(input, 'CronExpression', 'cron_expression')
+  const duration = numArg(input, 'DurationSeconds', 'duration_seconds')
+  const prompt = pick(input, 'Prompt', 'prompt') ?? 'Check scheduled task progress and continue.'
+  const cond = pick(input, 'TimerCondition', 'timer_condition') ?? 'never'
+  const isDaemon = boolArg(input, 'IsDaemon', 'is_daemon')
+  const output = typeof ev.tool?.output === 'string' ? ev.tool.output : ev.text
+  if (cron && (!duration || duration <= 0)) {
+    if (isFailedState(ev.state, ev.rawStatus)) cronCandidates.delete(ev.stepKey)
+    else {
+      const prev = cronCandidates.get(ev.stepKey)
+      const taskId = /\b(task-\d+)\b/i.exec(output)?.[1] ?? prev?.item.taskId
+      cronCandidates.set(ev.stepKey, { index: prev?.index ?? i, item: { stepKey: ev.stepKey, cronExpression: cron, prompt: clipText(prompt, 500), isDaemon, ...(taskId ? { taskId } : {}) } })
+    }
+    return true
+  }
+  if (isFailedState(ev.state, ev.rawStatus)) {
+    for (let k = scheduleCandidates.length - 1; k >= 0; k--) {
+      if (scheduleCandidates[k]?.item.stepKey === ev.stepKey) scheduleCandidates.splice(k, 1)
+    }
+  } else if (duration !== undefined && duration > 0) {
+    const entry = { index: i, ts: evTs, item: { stepKey: ev.stepKey, delayMs: Math.max(500, Math.min(MAX_SCHEDULE_DELAY_MS, Math.round(duration * 1000))), durationSeconds: duration, prompt: clipText(prompt, 500), timerCondition: cond, ...(cron ? { cronExpression: cron } : {}) } }
+    const existingIdx = scheduleCandidates.findIndex((c) => c.item.stepKey === ev.stepKey)
+    if (existingIdx >= 0) scheduleCandidates[existingIdx] = entry
+    else scheduleCandidates.push(entry)
+  }
+  return false
+}
+
+function resolvePendingBackgroundTools(
+  toolCalls: Map<string, RecordedToolCall>,
+  finishedInTurn: (taskId: string, afterIndex: number) => boolean,
+  resolved: ResolvedBackgroundWork | undefined,
+  conversationId: string | undefined,
+): PendingBackgroundToolSignal[] {
+  const out: PendingBackgroundToolSignal[] = []
+  for (const call of toolCalls.values()) {
+    if (isFailedState(call.event.state, call.event.rawStatus)) continue
+    const output = typeof call.event.tool?.output === 'string' ? call.event.tool.output : call.event.text
+    const stillLive = isStillLive(call.event.state, call.event.rawStatus)
+    const detached = !stillLive && isDetachedBackgroundCall(call.name, call.input, output, conversationId)
+    if (!stillLive && !detached) continue
+    const handoff = parseBackgroundHandoff(output, conversationId)
+    const fallbackTaskMatch = stillLive || boolArg(call.input, 'IsDaemon', 'is_daemon', 'run_in_background', 'background')
+      ? (/\b(task-\d+)\b/i.exec(output) ?? /\b(task-\d+)\b/i.exec(JSON.stringify(call.input)))
+      : undefined
+    const swarmWorker = call.name === 'swarm' && (pick(call.input, 'action', 'Action') ?? '').toLowerCase() === 'add' ? pick(call.input, 'name', 'Name') : undefined
+    const taskId = handoff?.taskToken ?? fallbackTaskMatch?.[1] ?? (typeof call.input.bgTaskId === 'string' ? call.input.bgTaskId : swarmWorker ? `swarm:${swarmWorker.trim().toLowerCase()}` : undefined)
+    if (!BACKGROUND_TOOL_NAMES.has(call.name) && taskId === undefined && !detached) continue
+    if (taskId !== undefined && finishedInTurn(taskId, call.index)) continue
+    if (call.name === 'swarm_wait' && resolved?.swarms?.has('swarm_wait')) continue
+    if (taskId !== undefined && taskId.toLowerCase().startsWith('swarm:') && resolved?.swarms?.has(taskId.toLowerCase())) continue
+    if (call.name === 'invoke_subagent' && resolved?.subagents) {
+      const m = /["']?conversation(?:Id|_id)["']?\s*[:=]\s*["']([A-Za-z0-9_-]{4,64})["']/i.exec(output) ?? /\bconversationId:\s*([A-Za-z0-9_-]{4,64})/i.exec(output)
+      if (m?.[1] && resolved.subagents.has(m[1])) continue
+    }
+    const cmd = pick(call.input, 'CommandLine', 'command_line', 'command', 'cmd', 'Role', 'role', 'Description', 'description')
+    out.push({ stepKey: call.event.stepKey, toolName: call.toolName, ...(taskId ? { taskId } : {}), ...(detached ? { detached: true } : {}), summary: cmd ? clipText(cmd, 120) : (taskId ?? call.toolName) })
+  }
+  return out
+}
+
 export function extractAttemptBackgroundSignals(
   rec: ReadableRecordingLike,
   now = Date.now(),
@@ -178,118 +255,39 @@ export function extractAttemptBackgroundSignals(
   conversationId?: string,
 ): ExtractedBackgroundSignals {
   const schedules: PendingScheduleSignal[] = []
-  const backgroundTools: PendingBackgroundToolSignal[] = []
   const recurringCrons: PendingCronScheduleSignal[] = []
   const killedAt = new Map<string, number>()
-  let ignoredRecurringCron = false
-
-  // Track which tool steps had later substantial assistant/tool progress
-  // well after the schedule call (indicating in-turn self-wakeup).
   const scheduleCandidates: Array<{ index: number; ts: number; item: PendingScheduleSignal }> = []
   const cronCandidates = new Map<string, { index: number; item: PendingCronScheduleSignal }>()
-  // Last event seen per tool call, filled in the first pass and judged in the
-  // second one (see the comment there).
-  const toolCalls = new Map<string, {
-    index: number
-    toolName: string
-    name: string
-    input: Record<string, unknown>
-    event: Extract<AgyEvent, { kind: 'step' }>
-  }>()
-
+  const toolCalls = new Map<string, RecordedToolCall>()
+  let ignoredRecurringCron = false
   for (let i = 0; i < rec.length; i++) {
     const ev = rec.eventAt(i)
     if (!ev || ev.kind !== 'step' || ev.stepKind !== 'tool' || !ev.tool) continue
     const unwrapped = unwrapMcpTool(ev.tool.name, ev.tool.args)
     const name = unwrapped.tool.toLowerCase()
     const input = unwrapped.input
-    const evTs = rec.eventTimestampAt?.(i) ?? now
-
     if (name === 'manage_task') {
-      const action = (pick(input, 'Action', 'action') ?? '').toLowerCase()
       const taskId = pick(input, 'TaskId', 'task_id')
-      if (action === 'kill' && taskId && !isFailedState(ev.state, ev.rawStatus)) {
-        killedAt.set(normalizeTaskToken(taskId), i)
+      if ((pick(input, 'Action', 'action') ?? '').toLowerCase() === 'kill' && taskId && !isFailedState(ev.state, ev.rawStatus)) killedAt.set(normalizeTaskToken(taskId), i)
+      continue
+    }
+    if (name === 'swarm' && (pick(input, 'action', 'Action') ?? '').toLowerCase() === 'kill') {
+      const workerName = pick(input, 'name', 'Name')
+      if (workerName && !isFailedState(ev.state, ev.rawStatus)) {
+        const lower = normalizeTaskToken(workerName)
+        if (lower !== '') { killedAt.set(lower, i); if (!lower.startsWith('swarm:')) killedAt.set(`swarm:${lower}`, i) }
       }
       continue
     }
-
-    if (name === 'swarm') {
-      const action = (pick(input, 'action', 'Action') ?? '').toLowerCase()
-      if (action === 'kill') {
-        const workerName = pick(input, 'name', 'Name')
-        if (workerName && !isFailedState(ev.state, ev.rawStatus)) {
-          const lower = normalizeTaskToken(workerName)
-          if (lower !== '') {
-            killedAt.set(lower, i)
-            if (!lower.startsWith('swarm:')) killedAt.set(`swarm:${lower}`, i)
-          }
-        }
-        continue
-      }
-    }
-
     if (isScheduleToolName(name)) {
-      const cron = pick(input, 'CronExpression', 'cron_expression')
-      const duration = numArg(input, 'DurationSeconds', 'duration_seconds')
-      const prompt = pick(input, 'Prompt', 'prompt') ?? 'Check scheduled task progress and continue.'
-      const cond = pick(input, 'TimerCondition', 'timer_condition') ?? 'never'
-      const isDaemon = boolArg(input, 'IsDaemon', 'is_daemon')
-      const output = typeof ev.tool.output === 'string' ? ev.tool.output : ev.text
-      const taskMatch = /\b(task-\d+)\b/i.exec(output)
-      if (cron && (!duration || duration <= 0)) {
-        ignoredRecurringCron = true
-        if (isFailedState(ev.state, ev.rawStatus)) {
-          cronCandidates.delete(ev.stepKey)
-        } else {
-          const prev = cronCandidates.get(ev.stepKey)
-          const taskId = taskMatch?.[1] ?? prev?.item.taskId
-          cronCandidates.set(ev.stepKey, {
-            index: prev?.index ?? i,
-            item: {
-              stepKey: ev.stepKey,
-              cronExpression: cron,
-              prompt: clipText(prompt, 500),
-              isDaemon,
-              ...(taskId ? { taskId } : {}),
-            },
-          })
-        }
-        continue
-      }
-      if (isFailedState(ev.state, ev.rawStatus)) {
-        // Collapse by stepKey: a failed/canceled update retracts any earlier ACTIVE schedule entry.
-        for (let k = scheduleCandidates.length - 1; k >= 0; k--) {
-          if (scheduleCandidates[k]?.item.stepKey === ev.stepKey) scheduleCandidates.splice(k, 1)
-        }
-      } else if (duration !== undefined && duration > 0) {
-        const entry = {
-          index: i,
-          ts: evTs,
-          item: {
-            stepKey: ev.stepKey,
-            delayMs: Math.max(500, Math.min(MAX_SCHEDULE_DELAY_MS, Math.round(duration * 1000))),
-            durationSeconds: duration,
-            prompt: clipText(prompt, 500),
-            timerCondition: cond,
-            ...(cron ? { cronExpression: cron } : {}),
-          },
-        }
-        const existingIdx = scheduleCandidates.findIndex((c) => c.item.stepKey === ev.stepKey)
-        if (existingIdx >= 0) scheduleCandidates[existingIdx] = entry
-        else scheduleCandidates.push(entry)
-      }
+      if (recordScheduleEvent(ev, i, rec.eventTimestampAt?.(i) ?? now, input, scheduleCandidates, cronCandidates)) ignoredRecurringCron = true
       continue
     }
-
-    // Remember the LAST event of every tool call: its final state decides
-    // whether the call was a background job still running when the turn ended.
     if (BACKGROUND_TOOL_NAMES.has(name) || hasBackgroundTaskHint(input, ev, conversationId)) {
-      const prev = toolCalls.get(ev.stepKey)
-      toolCalls.set(ev.stepKey, { index: prev?.index ?? i, toolName: unwrapped.tool, name, input, event: ev })
+      toolCalls.set(ev.stepKey, { index: toolCalls.get(ev.stepKey)?.index ?? i, toolName: unwrapped.tool, name, input, event: ev })
     }
   }
-
   const finishedInTurn = (taskId: string, afterIndex: number): boolean => {
     const token = normalizeTaskToken(taskId)
     if (resolved?.tasks?.has(token)) return true
@@ -303,85 +301,22 @@ export function extractAttemptBackgroundSignals(
     }
     return false
   }
-
-  for (const cand of cronCandidates.values()) {
-    if (cand.item.taskId && finishedInTurn(cand.item.taskId, cand.index)) continue
-    recurringCrons.push(cand.item)
-  }
-
-  for (const call of toolCalls.values()) {
-    if (isFailedState(call.event.state, call.event.rawStatus)) continue
-    const output = typeof call.event.tool?.output === 'string' ? call.event.tool.output : call.event.text
-    const stillLive = isStillLive(call.event.state, call.event.rawStatus)
-    const detached = !stillLive && isDetachedBackgroundCall(call.name, call.input, output, conversationId)
-    if (!stillLive && !detached) continue
-    const handoff = parseBackgroundHandoff(output, conversationId)
-    const fallbackTaskMatch =
-      stillLive || boolArg(call.input, 'IsDaemon', 'is_daemon', 'run_in_background', 'background')
-        ? (/\b(task-\d+)\b/i.exec(output) ?? /\b(task-\d+)\b/i.exec(JSON.stringify(call.input)))
-        : undefined
-    const swarmWorker =
-      call.name === 'swarm' && (pick(call.input, 'action', 'Action') ?? '').toLowerCase() === 'add'
-        ? pick(call.input, 'name', 'Name')
-        : undefined
-    const taskId =
-      handoff?.taskToken ??
-      fallbackTaskMatch?.[1] ??
-      (typeof call.input.bgTaskId === 'string'
-        ? call.input.bgTaskId
-        : swarmWorker ? `swarm:${swarmWorker.trim().toLowerCase()}` : undefined)
-    if (!BACKGROUND_TOOL_NAMES.has(call.name) && taskId === undefined && !detached) continue
-    if (taskId !== undefined && finishedInTurn(taskId, call.index)) continue
-    if (call.name === 'swarm_wait' && resolved?.swarms?.has('swarm_wait')) continue
-    if (taskId !== undefined && taskId.toLowerCase().startsWith('swarm:') && resolved?.swarms?.has(taskId.toLowerCase())) continue
-    if (call.name === 'invoke_subagent' && resolved?.subagents) {
-      const m =
-        /["']?conversation(?:Id|_id)["']?\s*[:=]\s*["']([A-Za-z0-9_-]{4,64})["']/i.exec(output) ??
-        /\bconversationId:\s*([A-Za-z0-9_-]{4,64})/i.exec(output)
-      const subId = m?.[1]
-      if (subId && resolved.subagents.has(subId)) continue
-    }
-    const cmd = pick(call.input, 'CommandLine', 'command_line', 'command', 'cmd', 'Role', 'role', 'Description', 'description')
-    backgroundTools.push({
-      stepKey: call.event.stepKey,
-      toolName: call.toolName,
-      ...(taskId ? { taskId } : {}),
-      ...(detached ? { detached: true } : {}),
-      summary: cmd ? clipText(cmd, 120) : (taskId ?? call.toolName),
-    })
-  }
-
+  for (const cand of cronCandidates.values()) if (!cand.item.taskId || !finishedInTurn(cand.item.taskId, cand.index)) recurringCrons.push(cand.item)
+  const backgroundTools = resolvePendingBackgroundTools(toolCalls, finishedInTurn, resolved, conversationId)
   for (const cand of scheduleCandidates) {
     if (resolved?.schedules?.has(cand.item.stepKey)) continue
     const elapsed = Math.max(0, now - cand.ts)
-    let sawSubstantialLaterWork = false
+    let sawLater = false
     for (let j = cand.index + 1; j < rec.length; j++) {
       const later = rec.eventAt(j)
       if (!later || later.kind !== 'step') continue
-      if (later.stepKind === 'tool' && !isScheduleToolName(later.tool?.name)) {
-        sawSubstantialLaterWork = true
-        break
-      }
-      const laterText = later.stepKind === 'subagent' ? later.text : ''
-      if (laterText.includes('[后台通知') && laterText.toLowerCase().includes(cand.item.stepKey.toLowerCase())) {
-        sawSubstantialLaterWork = true
-        break
-      }
+      if (later.stepKind === 'tool' && !isScheduleToolName(later.tool?.name)) { sawLater = true; break }
+      if (later.stepKind === 'subagent' && later.text.includes('[后台通知') && later.text.toLowerCase().includes(cand.item.stepKey.toLowerCase())) { sawLater = true; break }
     }
-    if (sawSubstantialLaterWork && elapsed >= cand.item.delayMs) {
-      continue
-    }
-    const remainingMs = Math.max(500, cand.item.delayMs - elapsed)
-    schedules.push({ ...cand.item, delayMs: remainingMs })
+    if (sawLater && elapsed >= cand.item.delayMs) continue
+    schedules.push({ ...cand.item, delayMs: Math.max(500, cand.item.delayMs - elapsed) })
   }
-
-  return {
-    schedules,
-    backgroundTools,
-    recurringCrons,
-    killedTaskIds: Array.from(killedAt.keys()),
-    ignoredRecurringCron,
-  }
+  return { schedules, backgroundTools, recurringCrons, killedTaskIds: Array.from(killedAt.keys()), ignoredRecurringCron }
 }
 
 export function matchesTimerCondition(condition: string, sender: string | undefined): boolean {

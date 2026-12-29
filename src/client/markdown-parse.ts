@@ -112,6 +112,46 @@ function isBlockStart(line: string): boolean {
 	return FENCE.test(line) || HEADING.test(line) || RULE.test(line) || QUOTE.test(line) || LIST_ITEM.test(line);
 }
 
+function parseListBlock(lines: readonly string[], startIdx: number, baseIndent: number): { block: MdBlock; nextIdx: number } {
+	let i = startIdx
+	const firstHit = LIST_ITEM.exec(lines[i] ?? '')!
+	const listIndent = indentOf(firstHit[1] ?? '') + baseIndent
+	const ordered = /^\d/.test(firstHit[2] ?? '')
+	const start = ordered ? Number.parseInt(firstHit[2] ?? '1', 10) || 1 : 1
+	const items: MdListItem[] = []
+	while (i < lines.length) {
+		const cur = lines[i] ?? ''
+		const hit = LIST_ITEM.exec(cur)
+		const curIndent = indentOf(cur)
+		if (hit === null || curIndent + baseIndent !== listIndent || /^\d/.test(hit[2] ?? '') !== ordered) break
+		let rest = hit[3] ?? ''
+		let checked: boolean | null = null
+		const task = TASK.exec(rest)
+		if (task !== null) {
+			checked = (task[1] ?? ' ').toLowerCase() === 'x'
+			rest = task[2] ?? ''
+		}
+		const body: string[] = [rest]
+		i++
+		while (i < lines.length) {
+			const next = lines[i] ?? ''
+			if (next.trim() === '') {
+				const after = lines[i + 1] ?? ''
+				if (LIST_ITEM.test(after) || indentOf(after) + baseIndent > listIndent) { body.push(''); i++; continue }
+				break
+			}
+			if (indentOf(next) + baseIndent <= listIndent) break
+			body.push(next.slice(Math.min(next.length, listIndent + 2)))
+			i++
+		}
+		const [first, ...restLines] = body
+		const inline = parseInline(first ?? '')
+		const children = restLines.length > 0 && restLines.some((l) => l.trim() !== '') ? parseMarkdown(restLines.join('\n')) : []
+		items.push({ inline, checked, children })
+	}
+	return { block: { type: 'list', ordered, start, items }, nextIdx: i }
+}
+
 /**
  * Parse a whole Markdown document into blocks.
  *
@@ -124,126 +164,46 @@ export function parseMarkdown(text: string, baseIndent = 0): MdBlock[] {
 	let i = 0;
 	while (i < lines.length) {
 		const line = lines[i] ?? '';
-		if (line.trim() === '') {
-			i++;
-			continue;
-		}
-
+		if (line.trim() === '') { i++; continue; }
 		const fence = FENCE.exec(line);
 		if (fence !== null) {
 			const marker = fence[1] ?? '```';
 			const lang = fence[2] ?? '';
 			const body: string[] = [];
 			i++;
-			while (i < lines.length && !(lines[i] ?? '').trim().startsWith(marker)) {
-				body.push(lines[i] ?? '');
-				i++;
-			}
+			while (i < lines.length && !(lines[i] ?? '').trim().startsWith(marker)) { body.push(lines[i] ?? ''); i++; }
 			i++;
 			blocks.push({ type: 'code', lang, text: body.join('\n') });
 			continue;
 		}
-
 		const heading = HEADING.exec(line);
 		if (heading !== null) {
-			const level = Math.min(6, (heading[1] ?? '#').length);
-			blocks.push({ type: 'heading', level, inline: parseInline((heading[2] ?? '').trim()) });
-			i++;
-			continue;
+			blocks.push({ type: 'heading', level: Math.min(6, (heading[1] ?? '#').length), inline: parseInline((heading[2] ?? '').trim()) });
+			i++; continue;
 		}
-
-		if (RULE.test(line)) {
-			blocks.push({ type: 'rule' });
-			i++;
-			continue;
-		}
-
-		// A pipe table needs the divider row right under the header row.
+		if (RULE.test(line)) { blocks.push({ type: 'rule' }); i++; continue; }
 		if (line.includes('|') && TABLE_DIVIDER.test(lines[i + 1] ?? '')) {
 			const header = tableCells(line).map(parseInline);
 			const rows: MdInline[][][] = [];
 			i += 2;
-			while (i < lines.length && (lines[i] ?? '').includes('|') && (lines[i] ?? '').trim() !== '') {
-				rows.push(tableCells(lines[i] ?? '').map(parseInline));
-				i++;
-			}
+			while (i < lines.length && (lines[i] ?? '').includes('|') && (lines[i] ?? '').trim() !== '') { rows.push(tableCells(lines[i] ?? '').map(parseInline)); i++; }
 			blocks.push({ type: 'table', header, rows });
 			continue;
 		}
-
 		const quote = QUOTE.exec(line);
 		if (quote !== null) {
 			const body: string[] = [];
-			while (i < lines.length) {
-				const inner = QUOTE.exec(lines[i] ?? '');
-				if (inner === null) break;
-				body.push(inner[1] ?? '');
-				i++;
-			}
+			while (i < lines.length) { const inner = QUOTE.exec(lines[i] ?? ''); if (inner === null) break; body.push(inner[1] ?? ''); i++; }
 			blocks.push({ type: 'quote', blocks: parseMarkdown(body.join('\n'), baseIndent) });
 			continue;
 		}
-
-		const item = LIST_ITEM.exec(line);
-		if (item !== null) {
-			const listIndent = indentOf(item[1] ?? '') + baseIndent;
-			const ordered = /^\d/.test(item[2] ?? '');
-			const start = ordered ? Number.parseInt(item[2] ?? '1', 10) || 1 : 1;
-			const items: MdListItem[] = [];
-			while (i < lines.length) {
-				const cur = lines[i] ?? '';
-				const hit = LIST_ITEM.exec(cur);
-				const curIndent = indentOf(cur);
-				if (hit !== null && curIndent + baseIndent === listIndent && /^\d/.test(hit[2] ?? '') === ordered) {
-					let rest = hit[3] ?? '';
-					let checked: boolean | null = null;
-					const task = TASK.exec(rest);
-					if (task !== null) {
-						checked = (task[1] ?? ' ').toLowerCase() === 'x';
-						rest = task[2] ?? '';
-					}
-					const body: string[] = [rest];
-					i++;
-					// Continuation lines and nested items belong to this item.
-					while (i < lines.length) {
-						const next = lines[i] ?? '';
-						if (next.trim() === '') {
-							// A blank line ends the item unless the list continues.
-							const after = lines[i + 1] ?? '';
-							if (LIST_ITEM.test(after) || indentOf(after) + baseIndent > listIndent) {
-								body.push('');
-								i++;
-								continue;
-							}
-							break;
-						}
-						if (indentOf(next) + baseIndent <= listIndent && (LIST_ITEM.test(next) || isBlockStart(next))) break;
-						if (indentOf(next) + baseIndent <= listIndent) break;
-						body.push(next.slice(Math.min(next.length, listIndent + 2)));
-						i++;
-					}
-					const [first, ...restLines] = body;
-					const inline = parseInline(first ?? '');
-					const children = restLines.length > 0 && restLines.some((l) => l.trim() !== '')
-						? parseMarkdown(restLines.join('\n'))
-						: [];
-					items.push({ inline, checked, children });
-					continue;
-				}
-				break;
-			}
-			blocks.push({ type: 'list', ordered, start, items });
+		if (LIST_ITEM.test(line)) {
+			const parsed = parseListBlock(lines, i, baseIndent);
+			blocks.push(parsed.block); i = parsed.nextIdx;
 			continue;
 		}
-
-		// Paragraph: consume until a blank line or the next block start.
 		const para: string[] = [];
-		while (i < lines.length) {
-			const cur = lines[i] ?? '';
-			if (cur.trim() === '' || isBlockStart(cur)) break;
-			para.push(cur.trim());
-			i++;
-		}
+		while (i < lines.length) { const cur = lines[i] ?? ''; if (cur.trim() === '' || isBlockStart(cur)) break; para.push(cur.trim()); i++; }
 		blocks.push({ type: 'paragraph', inline: parseInline(para.join('\n')) });
 	}
 	return blocks;

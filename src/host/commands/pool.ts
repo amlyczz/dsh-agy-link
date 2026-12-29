@@ -110,72 +110,133 @@ function renderPool(deps: CommandDeps): CommandResult {
   return ok(lines.join('\n'))
 }
 
+function handleUseAccount(deps: CommandDeps, parts: readonly string[]): CommandResult {
+  const tailParts = parts.slice(1)
+  if (tailParts.length === 0) return err('usage: /agy use <id|alias> [family]')
+  const pool = deps.pool?.()
+  if (!pool) return err('Account pool not available')
+  const split = splitSelectorAndFamily(pool, tailParts)
+  if (split.invalidFamily) return err(`Unknown model family "${split.invalidFamily}". Expected: gemini, claude.`)
+  const resolved = resolveAccountId(pool, split.selector)
+  if ('error' in resolved) return err(resolved.error)
+  const family: ModelFamily = split.family ?? 'google'
+  const prev = pool.peekActiveAccountId?.(family) ?? pool.getActiveAccountId(family)
+  if (!pool.setActiveAccount(resolved.id, family)) {
+    return err(`Account ${resolved.id} not found or not eligible for ${FAMILY_LABELS[family] ?? family} (disabled / cooling / auth required)`)
+  }
+  if (resolved.id === prev) deps.notifyPicker?.()
+  if (!split.family) {
+    const activeIds = pool.getPoolData().activeAccountIds
+    const synced = QUOTA_FAMILIES.filter((fam) => activeIds?.[fam] === resolved.id).map((fam) => FAMILY_LABELS[fam] ?? fam)
+    return ok(`Active account set to **${resolved.id}**${synced.length > 0 ? ` (${synced.join(', ')})` : ''} — model picker synced.`)
+  }
+  return ok(`Active account for **${FAMILY_LABELS[family] ?? family}** set to **${resolved.id}** — model picker synced.`)
+}
+
+function handleToggleAccount(deps: CommandDeps, sub: string, arg: string, parts: readonly string[]): CommandResult {
+  const selector = parts.slice(1).join(' ').trim()
+  if (!selector) return err(`usage: /agy ${sub} <id|alias>`)
+  const pool = deps.pool?.()
+  if (!pool) return err('Account pool not available')
+  const resolved = resolveAccountId(pool, selector)
+  if ('error' in resolved) return err(resolved.error)
+  const enabled = sub === 'enable-account'
+  const prevActive = pool.peekActiveAccountId?.('google') ?? pool.getActiveAccountId('google')
+  const success = pool.setAccountEnabled(resolved.id, enabled)
+  if (success && !(typeof pool.onAccountSwitch === 'function' && (pool.peekActiveAccountId?.('google') ?? pool.getActiveAccountId('google')) !== prevActive)) {
+    deps.notifyPicker?.()
+  }
+  return success ? ok(`${enabled ? 'Enabled' : 'Disabled'} account ${resolved.id}`) : err(`Account ${arg} not found`)
+}
+
+function handleClearCooldown(deps: CommandDeps, parts: readonly string[]): CommandResult {
+  const pool = deps.pool?.()
+  if (!pool) return err('Account pool not available')
+  const tailParts = parts.slice(1)
+  let targetId: string | undefined
+  let targetFamily: ModelFamily | undefined
+  if (tailParts.length > 0) {
+    const full = tailParts.join(' ').trim()
+    const singleFamily = tailParts.length === 1 && !pool.getAccount(full) ? normalizeModelFamily(full) : undefined
+    if (singleFamily) {
+      targetFamily = singleFamily
+    } else {
+      const split = splitSelectorAndFamily(pool, tailParts)
+      if (split.invalidFamily) return err(`Unknown model family "${split.invalidFamily}". Expected: gemini, claude.`)
+      const resolved = resolveAccountId(pool, split.selector)
+      if ('error' in resolved) return err(resolved.error)
+      targetId = resolved.id
+      targetFamily = split.family
+    }
+  }
+  pool.clearCooldown(targetId, targetFamily, true)
+  deps.notifyPicker?.()
+  return ok('Cleared cooldown timers and any active low-quota bench (until the next quota refresh).')
+}
+
+function handleAddAccount(deps: CommandDeps, parts: readonly string[]): CommandResult {
+  const pool = deps.pool?.()
+  if (!pool) return err('Account pool not available')
+  const acc = pool.createAccountSlot(parts.slice(1).join(' ').trim() || undefined)
+  pool.markAuthRequired(acc.id, 'not signed in yet — complete the terminal login')
+  return ok([
+    `**Account slot created: [${acc.alias}]** (id: \`${acc.id}\`)`,
+    `- Isolated directory: \`${acc.dir}\``,
+    `- Run \`/agy auth ${acc.id}\` to authenticate this Google account.`,
+    `- The slot stays OUT of rotation (authRequired) until the login completes and a quota refresh verifies it.`,
+    `- Once logged in, run: \`/agy pool\` or click 🔄 刷新额度 in WebUI.`,
+  ].join('\n'))
+}
+
+function handleRemoveAccount(deps: CommandDeps, parts: readonly string[]): CommandResult {
+  const selector = parts.slice(1).join(' ').trim()
+  if (!selector) return err('usage: /agy remove-account <id|alias>')
+  const pool = deps.pool?.()
+  if (!pool) return err('Account pool not available')
+  const resolved = resolveAccountId(pool, selector)
+  if ('error' in resolved) return err(resolved.error)
+  const prevActive = pool.peekActiveAccountId?.('google') ?? pool.getActiveAccountId('google')
+  const success = pool.deleteAccount(resolved.id)
+  if (success) {
+    deps.store().cleanupStaleAccounts?.(new Set(pool.getAccounts().map((a) => a.id)))
+    if (!(typeof pool.onAccountSwitch === 'function' && (pool.peekActiveAccountId?.('google') ?? pool.getActiveAccountId('google')) !== prevActive)) {
+      deps.notifyPicker?.()
+    }
+  }
+  return success ? ok(`Removed account ${resolved.id}`) : err(`Account ${resolved.id} not found`)
+}
+
+function handlePlanOverride(deps: CommandDeps, parts: readonly string[]): CommandResult {
+  const pool = deps.pool?.()
+  if (!pool) return err('Account pool not available')
+  const tail = parts.slice(1)
+  if (tail.length < 2) return err('usage: /agy plan <id|alias> <pro|pro-trial|plus|ultra|free|enterprise|auto>')
+  const selector = tail.slice(0, -1).join(' ').trim()
+  const token = (tail.at(-1) ?? '').toLowerCase()
+  const resolved = resolveAccountId(pool, selector)
+  if ('error' in resolved) return err(resolved.error)
+  if (token === 'auto' || token === 'reset') {
+    pool.setPlanTierOverride(resolved.id, undefined)
+    return ok(`Plan badge for **${resolved.id}** follows the inferred tier again (pin cleared).`)
+  }
+  const tiers: readonly AccountPlanTier[] = ['pro', 'pro-trial', 'plus', 'ultra', 'free', 'enterprise']
+  const tier = tiers.find((t) => t === (token === 'trial' || token === 'pro_trial' ? 'pro-trial' : token))
+  if (tier === undefined) return err(`Unknown plan "${token}". Expected: pro, pro-trial, plus, ultra, free, enterprise, auto.`)
+  if (!pool.setPlanTierOverride(resolved.id, tier)) return err(`Account ${selector} not found`)
+  deps.notifyPicker?.()
+  return ok([
+    `Plan badge for **${resolved.id}** pinned to **${tier}**.`,
+    `- Overrides both ACP-detected and inferred plan tiers until you clear it.`,
+    `- Clear it with \`/agy plan ${selector} auto\`.`,
+  ].join('\n'))
+}
+
 export async function handlePool(deps: CommandDeps, ctx: CommandContext): Promise<CommandResult> {
   const { sub, arg, parts } = ctx
   if (sub === 'pool' || sub === 'accounts') return renderPool(deps)
-
-  if (sub === 'use' || sub === 'set-active') {
-    const tailParts = parts.slice(1)
-    if (tailParts.length === 0) return err('usage: /agy use <id|alias> [family]')
-    const pool = deps.pool?.()
-    if (!pool) return err('Account pool not available')
-    const split = splitSelectorAndFamily(pool, tailParts)
-    if (split.invalidFamily) {
-      return err(`Unknown model family "${split.invalidFamily}". Expected: gemini, claude.`)
-    }
-    const resolved = resolveAccountId(pool, split.selector)
-    if ('error' in resolved) return err(resolved.error)
-    const family: ModelFamily = split.family ?? 'google'
-    const prev = pool.peekActiveAccountId?.(family) ?? pool.getActiveAccountId(family)
-    const success = pool.setActiveAccount(resolved.id, family)
-    if (!success) return err(`Account ${resolved.id} not found or not eligible for ${FAMILY_LABELS[family] ?? family} (disabled / cooling / auth required)`)
-    if (resolved.id === prev) deps.notifyPicker?.()
-    if (!split.family) {
-      const activeIds = pool.getPoolData().activeAccountIds
-      const synced = QUOTA_FAMILIES
-        .filter((fam) => activeIds?.[fam] === resolved.id)
-        .map((fam) => FAMILY_LABELS[fam] ?? fam)
-      const scope = synced.length > 0 ? ` (${synced.join(', ')})` : ''
-      return ok(`Active account set to **${resolved.id}**${scope} — model picker synced.`)
-    }
-    return ok(`Active account for **${FAMILY_LABELS[family] ?? family}** set to **${resolved.id}** — model picker synced.`)
-  }
-
-  if (sub === 'enable-account' || sub === 'disable-account') {
-    const selector = parts.slice(1).join(' ').trim()
-    if (!selector) return err(`usage: /agy ${sub} <id|alias>`)
-    const pool = deps.pool?.()
-    if (!pool) return err('Account pool not available')
-    const resolved = resolveAccountId(pool, selector)
-    if ('error' in resolved) return err(resolved.error)
-    const enabled = sub === 'enable-account'
-    const prevActive = pool.peekActiveAccountId?.('google') ?? pool.getActiveAccountId('google')
-    const success = pool.setAccountEnabled(resolved.id, enabled)
-    if (success && !(typeof pool.onAccountSwitch === 'function' && (pool.peekActiveAccountId?.('google') ?? pool.getActiveAccountId('google')) !== prevActive)) {
-      deps.notifyPicker?.()
-    }
-    return success ? ok(`${enabled ? 'Enabled' : 'Disabled'} account ${resolved.id}`) : err(`Account ${arg} not found`)
-  }
-
-  if (sub === 'add-account') {
-    const pool = deps.pool?.()
-    if (!pool) return err('Account pool not available')
-    const alias = parts.slice(1).join(' ').trim()
-    const acc = pool.createAccountSlot(alias || undefined)
-    // Quarantine until the terminal login completes: without the flag the
-    // scheduler immediately routed real runs to the empty slot — a
-    // guaranteed failure plus cooldown noise. The first successful run or
-    // quota refresh clears it (recordSuccess / clearAuthRequired).
-    pool.markAuthRequired(acc.id, 'not signed in yet — complete the terminal login')
-    return ok([
-      `**Account slot created: [${acc.alias}]** (id: \`${acc.id}\`)`,
-      `- Isolated directory: \`${acc.dir}\``,
-      `- Run \`/agy auth ${acc.id}\` to authenticate this Google account.`,
-      `- The slot stays OUT of rotation (authRequired) until the login completes and a quota refresh verifies it.`,
-      `- Once logged in, run: \`/agy pool\` or click 🔄 刷新额度 in WebUI.`,
-    ].join('\n'))
-  }
-
+  if (sub === 'use' || sub === 'set-active') return handleUseAccount(deps, parts)
+  if (sub === 'enable-account' || sub === 'disable-account') return handleToggleAccount(deps, sub, arg, parts)
+  if (sub === 'add-account') return handleAddAccount(deps, parts)
   if (sub === 'refresh-quota') {
     const quota = deps.quota?.()
     if (!quota) return err('Quota service not available')
@@ -184,84 +245,9 @@ export async function handlePool(deps: CommandDeps, ctx: CommandContext): Promis
     deps.notifyPicker?.()
     return ok('Refreshed quota statistics and model catalog for all accounts in pool.')
   }
-
-  if (sub === 'clear-cooldown') {
-    const pool = deps.pool?.()
-    if (!pool) return err('Account pool not available')
-    const tailParts = parts.slice(1)
-    let targetId: string | undefined
-    let targetFamily: ModelFamily | undefined
-    if (tailParts.length > 0) {
-      const full = tailParts.join(' ').trim()
-      const singleFamily = tailParts.length === 1 && !pool.getAccount(full)
-        ? normalizeModelFamily(full)
-        : undefined
-      if (singleFamily) {
-        targetFamily = singleFamily
-      } else {
-        const split = splitSelectorAndFamily(pool, tailParts)
-        if (split.invalidFamily) {
-          return err(`Unknown model family "${split.invalidFamily}". Expected: gemini, claude.`)
-        }
-        const resolved = resolveAccountId(pool, split.selector)
-        if ('error' in resolved) return err(resolved.error)
-        targetId = resolved.id
-        targetFamily = split.family
-      }
-    }
-    // includeQuotaBench: also lift the proactive low-quota rotation for the
-    // cached snapshot until the next quota refresh.
-    pool.clearCooldown(targetId, targetFamily, true)
-    deps.notifyPicker?.()
-    return ok('Cleared cooldown timers and any active low-quota bench (until the next quota refresh).')
-  }
-
-  if (sub === 'remove-account') {
-    const selector = parts.slice(1).join(' ').trim()
-    if (!selector) return err('usage: /agy remove-account <id|alias>')
-    const pool = deps.pool?.()
-    if (!pool) return err('Account pool not available')
-    const resolved = resolveAccountId(pool, selector)
-    if ('error' in resolved) return err(resolved.error)
-    const prevActive = pool.peekActiveAccountId?.('google') ?? pool.getActiveAccountId('google')
-    const success = pool.deleteAccount(resolved.id)
-    if (success) {
-      deps.store().cleanupStaleAccounts?.(new Set(pool.getAccounts().map((a) => a.id)))
-      if (!(typeof pool.onAccountSwitch === 'function' && (pool.peekActiveAccountId?.('google') ?? pool.getActiveAccountId('google')) !== prevActive)) {
-        deps.notifyPicker?.()
-      }
-    }
-    return success ? ok(`Removed account ${resolved.id}`) : err(`Account ${resolved.id} not found`)
-  }
-
-  if (sub === 'plan') {
-    const pool = deps.pool?.()
-    if (!pool) return err('Account pool not available')
-    const tail = parts.slice(1)
-    if (tail.length < 2) return err('usage: /agy plan <id|alias> <pro|pro-trial|plus|ultra|free|enterprise|auto>')
-    const selector = tail.slice(0, -1).join(' ').trim()
-    const token = (tail.at(-1) ?? '').toLowerCase()
-    const resolved = resolveAccountId(pool, selector)
-    if ('error' in resolved) return err(resolved.error)
-    if (token === 'auto' || token === 'reset') {
-      pool.setPlanTierOverride(resolved.id, undefined)
-      return ok(`Plan badge for **${resolved.id}** follows the inferred tier again (pin cleared).`)
-    }
-    const tiers: readonly AccountPlanTier[] = ['pro', 'pro-trial', 'plus', 'ultra', 'free', 'enterprise']
-    const normalizedToken = token === 'trial' || token === 'pro_trial' ? 'pro-trial' : token
-    const tier = tiers.find((t) => t === normalizedToken)
-    if (tier === undefined) {
-      return err(`Unknown plan "${token}". Expected: pro, pro-trial, plus, ultra, free, enterprise, auto.`)
-    }
-    if (!pool.setPlanTierOverride(resolved.id, tier)) return err(`Account ${selector} not found`)
-    deps.notifyPicker?.()
-    return ok([
-      `Plan badge for **${resolved.id}** pinned to **${tier}**.`,
-      `- Overrides both ACP-detected and inferred plan tiers until you clear it.`,
-      `- Clear it with \`/agy plan ${selector} auto\`.`,
-    ].join('\n'))
-  }
-
+  if (sub === 'clear-cooldown') return handleClearCooldown(deps, parts)
+  if (sub === 'remove-account') return handleRemoveAccount(deps, parts)
+  if (sub === 'plan') return handlePlanOverride(deps, parts)
   return err(`Unknown pool command \`${sub}\`.`)
 }
 

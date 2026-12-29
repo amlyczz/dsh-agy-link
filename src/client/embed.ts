@@ -170,6 +170,56 @@ export function hasRelevantEmbedMutation(mutations: readonly MutationRecord[]): 
 	return false;
 }
 
+function mountEmbedCard(link: HTMLAnchorElement, origin: string, frameMap: Map<string, HTMLIFrameElement>): void {
+	const href = link.getAttribute('href') || link.href || '';
+	let rawPath = '';
+	try { rawPath = new URL(href, 'http://localhost').searchParams.get('path') ?? ''; } catch { return; }
+	if (!rawPath) return;
+	const embedId = `agy-embed-${++seq}`;
+	const titleText = (link.textContent || 'Widget').replace(/^Widget:\s*/i, '').trim() || 'Widget';
+	const card = document.createElement('div');
+	card.className = 'agy-embed-card';
+	const header = document.createElement('div');
+	header.className = 'agy-embed-header';
+	const title = document.createElement('span');
+	title.className = 'agy-embed-title';
+	title.textContent = titleText;
+	title.title = rawPath;
+	const actions = document.createElement('div');
+	actions.className = 'agy-embed-actions';
+	const iframe = document.createElement('iframe');
+	iframe.className = 'agy-embed-frame';
+	iframe.setAttribute('sandbox', 'allow-scripts');
+	iframe.loading = 'lazy';
+	iframe.src = `${origin}/plugins/agy-link/embed?path=${encodeURIComponent(rawPath)}&id=${encodeURIComponent(embedId)}`;
+	frameMap.set(embedId, iframe);
+	iframe.addEventListener('load', () => {
+		try { iframe.contentWindow?.postMessage(readThemePayload(), '*'); } catch { return; }
+	});
+	const toggleBtn = document.createElement('button');
+	toggleBtn.type = 'button';
+	toggleBtn.className = 'agy-embed-btn';
+	toggleBtn.textContent = translateOr('embed.collapse', 'Collapse');
+	toggleBtn.onclick = () => {
+		const collapsed = iframe.style.display === 'none';
+		iframe.style.display = collapsed ? 'block' : 'none';
+		toggleBtn.textContent = collapsed ? translateOr('embed.collapse', 'Collapse') : translateOr('embed.expand', 'Expand');
+	};
+	const openBtn = document.createElement('button');
+	openBtn.type = 'button';
+	openBtn.className = 'agy-embed-btn';
+	openBtn.textContent = translateOr('embed.source', 'Source');
+	openBtn.onclick = () => { openMediaInSidebarOrFallback(rawPath, titleText); };
+	actions.appendChild(toggleBtn);
+	actions.appendChild(openBtn);
+	header.appendChild(title);
+	header.appendChild(actions);
+	card.appendChild(header);
+	card.appendChild(iframe);
+	link.style.display = 'none';
+	link.insertAdjacentElement('afterend', card);
+}
+
 export function installAgentEmbedRenderer(): () => void {
 	if (typeof window === 'undefined' || typeof document === 'undefined' || typeof window.addEventListener !== 'function') {
 		return () => {};
@@ -179,36 +229,19 @@ export function installAgentEmbedRenderer(): () => void {
 	let scanTimer: ReturnType<typeof setTimeout> | null = null;
 	let themePostHandle: { kind: 'raf' | 'timer'; id: number } | null = null;
 	let lastThemeSig = document.documentElement ? themeAttrSignature(document.documentElement) : '';
-
-	const pruneDisconnected = () => {
-		for (const [id, frame] of frameMap) {
-			if (!frame.isConnected) frameMap.delete(id);
-		}
-	};
-
+	const pruneDisconnected = () => { for (const [id, frame] of frameMap) if (!frame.isConnected) frameMap.delete(id); };
 	const cancelThemePost = () => {
 		if (themePostHandle === null) return;
-		if (themePostHandle.kind === 'raf' && typeof cancelAnimationFrame === 'function') {
-			cancelAnimationFrame(themePostHandle.id);
-		} else {
-			clearTimeout(themePostHandle.id);
-		}
+		if (themePostHandle.kind === 'raf' && typeof cancelAnimationFrame === 'function') cancelAnimationFrame(themePostHandle.id);
+		else clearTimeout(themePostHandle.id);
 		themePostHandle = null;
 	};
-
 	const postThemeToAll = () => {
 		pruneDisconnected();
 		if (frameMap.size === 0) return;
 		const payload = readThemePayload();
-		for (const frame of frameMap.values()) {
-			try {
-				frame.contentWindow?.postMessage(payload, '*');
-			} catch {
-				// ignore detached frame
-			}
-		}
+		for (const frame of frameMap.values()) { try { frame.contentWindow?.postMessage(payload, '*'); } catch { continue; } }
 	};
-
 	const onThemeMutation = () => {
 		pruneDisconnected();
 		if (!document.documentElement) return;
@@ -218,146 +251,41 @@ export function installAgentEmbedRenderer(): () => void {
 		if (frameMap.size === 0) return;
 		cancelThemePost();
 		if (typeof requestAnimationFrame === 'function') {
-			const id = requestAnimationFrame(() => {
-				themePostHandle = null;
-				postThemeToAll();
-			});
-			themePostHandle = { kind: 'raf', id };
+			themePostHandle = { kind: 'raf', id: requestAnimationFrame(() => { themePostHandle = null; postThemeToAll(); }) };
 		} else {
-			const id = setTimeout(() => {
-				themePostHandle = null;
-				postThemeToAll();
-			}, 0) as unknown as number;
-			themePostHandle = { kind: 'timer', id };
+			themePostHandle = { kind: 'timer', id: setTimeout(() => { themePostHandle = null; postThemeToAll(); }, 0) as unknown as number };
 		}
 	};
-
 	const scan = () => {
 		if (isInteractionLocked()) return;
 		pruneDisconnected();
-		const links = document.querySelectorAll<HTMLAnchorElement>(EMBED_LINK_SELECTOR);
 		const origin = getOrigin();
-		for (let i = 0; i < links.length; i++) {
-			const link = links[i];
-			if (!link) continue;
+		for (const link of Array.from(document.querySelectorAll<HTMLAnchorElement>(EMBED_LINK_SELECTOR))) {
 			link.dataset.agyEmbedScanned = 'true';
-			const href = link.getAttribute('href') || link.href || '';
-			let rawPath = '';
-			try {
-				const u = new URL(href, 'http://localhost');
-				rawPath = u.searchParams.get('path') ?? '';
-			} catch {
-				continue;
-			}
-			if (!rawPath) continue;
-			const embedId = `agy-embed-${++seq}`;
-			const iframeSrc = `${origin}/plugins/agy-link/embed?path=${encodeURIComponent(rawPath)}&id=${encodeURIComponent(embedId)}`;
-			const titleText = (link.textContent || 'Widget').replace(/^Widget:\s*/i, '').trim() || 'Widget';
-
-			const card = document.createElement('div');
-			card.className = 'agy-embed-card';
-
-			const header = document.createElement('div');
-			header.className = 'agy-embed-header';
-			const title = document.createElement('span');
-			title.className = 'agy-embed-title';
-			title.textContent = titleText;
-			title.title = rawPath;
-
-			const actions = document.createElement('div');
-			actions.className = 'agy-embed-actions';
-
-			const iframe = document.createElement('iframe');
-			iframe.className = 'agy-embed-frame';
-			iframe.setAttribute('sandbox', 'allow-scripts');
-			iframe.loading = 'lazy';
-			iframe.src = iframeSrc;
-			frameMap.set(embedId, iframe);
-
-			iframe.addEventListener('load', () => {
-				try {
-					iframe.contentWindow?.postMessage(readThemePayload(), '*');
-				} catch {
-					// ignore
-				}
-			});
-
-			const toggleBtn = document.createElement('button');
-			toggleBtn.type = 'button';
-			toggleBtn.className = 'agy-embed-btn';
-			toggleBtn.textContent = translateOr('embed.collapse', 'Collapse');
-			toggleBtn.onclick = () => {
-				const collapsed = iframe.style.display === 'none';
-				iframe.style.display = collapsed ? 'block' : 'none';
-				toggleBtn.textContent = collapsed
-					? translateOr('embed.collapse', 'Collapse')
-					: translateOr('embed.expand', 'Expand');
-			};
-
-			const openBtn = document.createElement('button');
-			openBtn.type = 'button';
-			openBtn.className = 'agy-embed-btn';
-			openBtn.textContent = translateOr('embed.source', 'Source');
-			openBtn.onclick = () => {
-				openMediaInSidebarOrFallback(rawPath, titleText);
-			};
-
-			actions.appendChild(toggleBtn);
-			actions.appendChild(openBtn);
-			header.appendChild(title);
-			header.appendChild(actions);
-			card.appendChild(header);
-			card.appendChild(iframe);
-
-			link.style.display = 'none';
-			link.insertAdjacentElement('afterend', card);
+			mountEmbedCard(link, origin, frameMap);
 		}
 	};
-
 	const onMessage = (ev: MessageEvent) => {
 		const data = ev.data as { type?: unknown; id?: unknown; height?: unknown } | null;
 		if (!data || data.type !== 'agy-embed-resize' || typeof data.id !== 'string') return;
 		const frame = frameMap.get(data.id);
-		if (!frame || !frame.isConnected) {
-			frameMap.delete(data.id);
-			return;
-		}
+		if (!frame || !frame.isConnected) { frameMap.delete(data.id); return; }
 		if (ev.source !== frame.contentWindow) return;
 		const h = Number(data.height);
-		if (Number.isFinite(h) && h > 0) {
-			frame.style.height = `${Math.max(80, Math.min(800, Math.ceil(h)))}px`;
-		}
+		if (Number.isFinite(h) && h > 0) frame.style.height = `${Math.max(80, Math.min(800, Math.ceil(h)))}px`;
 	};
-
 	const scheduleScan = (delayMs = 100) => {
 		if (isInteractionLocked() || scanTimer !== null) return;
-		scanTimer = setTimeout(() => {
-			scanTimer = null;
-			scan();
-		}, delayMs);
+		scanTimer = setTimeout(() => { scanTimer = null; scan(); }, delayMs);
 	};
-
 	const themeObserver = typeof MutationObserver === 'function' ? new MutationObserver(() => onThemeMutation()) : null;
-	const unbindBody = observeBodyMutations(
-		(mutations) => {
-			if (hasRelevantEmbedMutation(mutations)) scheduleScan(100);
-		},
-		() => scan(),
-		{ deferWhileLoading: false, childListOnly: true, observeHref: true },
-	);
+	const unbindBody = observeBodyMutations((m) => { if (hasRelevantEmbedMutation(m)) scheduleScan(100); }, () => scan(), { deferWhileLoading: false, childListOnly: true, observeHref: true });
 	const unbindSettle = onScrollSettle(() => scheduleScan(130));
-
 	window.addEventListener('message', onMessage);
-	if (document.documentElement) {
-		themeObserver?.observe(document.documentElement, { attributes: true, attributeFilter: ['class', 'data-theme', 'style'] });
-	}
-
+	if (document.documentElement) themeObserver?.observe(document.documentElement, { attributes: true, attributeFilter: ['class', 'data-theme', 'style'] });
 	return () => {
 		window.removeEventListener?.('message', onMessage);
-		unbindBody();
-		themeObserver?.disconnect();
-		unbindSettle();
-		cancelThemePost();
+		unbindBody(); themeObserver?.disconnect(); unbindSettle(); cancelThemePost();
 		if (scanTimer !== null) clearTimeout(scanTimer);
 		frameMap.clear();
 	};

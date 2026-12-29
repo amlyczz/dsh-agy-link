@@ -234,6 +234,95 @@ async function respondWithTools(
     ...(noStep ? { reason: 'no-step-binding' } : {}), ...(diagnostic !== undefined ? { diagnostic } : {}) })
 }
 
+async function handleBridgeCallRoute(
+  req: IncomingMessage,
+  res: ServerResponse,
+  opts: McpBridgeOptions,
+  ctx: {
+    resolveBoundStep: () => BridgeStep | undefined
+    setRequestedName: (name: string) => void
+    grant: (() => string | undefined) | undefined
+    waitForStep: () => Promise<void>
+    rawRoute: string
+    toolChanges: ToolChangeHub
+  },
+): Promise<void> {
+  const { resolveBoundStep, setRequestedName, grant, waitForStep, rawRoute, toolChanges } = ctx
+  const allows = requestPolicy(opts)
+  let step = resolveBoundStep()
+  const originalAgent = step?.agent
+  let noStep = !!opts.resolveStep && !step
+  const body = await readJsonBody(req, { maxBytes: opts.maxBodyBytes ?? MCP_MAX_BODY_BYTES })
+  if (body.tooLarge) return sendJson(res, 413, { error: 'request body too large' })
+  if (body.invalid) return sendJson(res, 400, { error: 'invalid JSON' })
+  const parsed = body.value as { dshName?: unknown; arguments?: unknown }
+  const dshName = typeof parsed.dshName === 'string' ? parsed.dshName : ''
+  setRequestedName(dshName)
+  if (opts.resolveStep) {
+    step = resolveBoundStep()
+    if (!step && (!grant || grant())) {
+      await waitForStep()
+      step = resolveBoundStep()
+    }
+    if (grant && !grant()) return sendJson(res, 403, { error: 'inactive ACP session route' })
+    noStep = !step
+  }
+  const svc = opts.tools()
+  if (!svc) return sendJson(res, 503, { error: 'tools service unavailable' })
+  if (dshName === '' || INTERNAL_TOOL_NAMES.has(dshName) || (dshName === 'run_code' && !step)) return sendJson(res, 400, { error: 'bad tool name' })
+  const directAsk = dshName === ASK_USER_QUESTION_TOOL_NAME && canDirectAsk(opts) ? opts.userQuestions?.() : undefined
+  const stepSchemas = step ? resolveStepSchemas(step, svc) : []
+  if (noStep || (originalAgent && originalAgent !== step?.agent) || (step && directAsk === undefined && !stepSchemas.some(tool => tool.name === dshName))) {
+    return sendJson(res, 403, { error: 'tool unavailable for this session step' })
+  }
+  const callId = 'agy-mcp-' + randomUUID()
+  const startedAt = Date.now()
+  const audit = (outcome: string): void => {
+    try { opts.log?.('mcp call ' + dshName + ' [' + outcome + '] ' + (Date.now() - startedAt) + 'ms') } catch { return }
+  }
+  if (!allows(dshName)) {
+    audit('denied: bridge scope or allowlist')
+    return sendJson(res, 403, { error: 'tool not allowed' })
+  }
+  try {
+    const agent = step?.agent ?? await resolveSessionAgent(req, opts.resolveAgent)
+    const controller = new AbortController()
+    const abortIfOpen = (): void => { if (!res.writableEnded) controller.abort() }
+    req.once('aborted', abortIfOpen)
+    res.once('close', abortIfOpen)
+    const isPtc = !step && hostToolSchemas(svc, agent).some((tool) => tool.name === 'run_code')
+    if (directAsk !== undefined) {
+      if (!allows(dshName)) return sendJson(res, 403, { error: 'tool not allowed' })
+      const execSignal = step ? AbortSignal.any([controller.signal, step.signal]) : controller.signal
+      const agentSessionId = (step?.agent as { session?: { id?: unknown } } | undefined)?.session?.id
+      const waitSessionId = String(req.headers['x-dsh-session'] ?? '') || (typeof agentSessionId === 'string' ? agentSessionId : '')
+      opts.onInteractiveWait?.(waitSessionId, true)
+      try {
+        const askRes = await executeDshAskUserTool(directAsk, agent, parsed.arguments ?? {}, execSignal)
+        audit('ok direct-userQuestions caller=' + (agent === undefined ? 'none' : 'agent'))
+        sendJson(res, 200, { ok: true, text: JSON.stringify(askRes) })
+      } finally {
+        opts.onInteractiveWait?.(waitSessionId, false)
+      }
+      return
+    }
+    const out = await executeBridgeToolCall({
+      svc, dshName, args: parsed.arguments ?? {}, callId, initialStep: step, agent, isPtc, allows, res,
+      clientSignal: controller.signal, toolChanges, route: rawRoute,
+      ...(opts.resolveStep ? { resolveBoundStep } : {}),
+      callRebindWaitMs: grantStepWaitMs(opts, grant !== undefined),
+      ...(grant && { grant, waitForStep }),
+      ...(opts.ptcConflictRetryDelaysMs ? { ptcConflictRetryDelaysMs: opts.ptcConflictRetryDelaysMs } : {}),
+      audit, ...(opts.readImage ? { readImage: opts.readImage } : {}),
+      ...(opts.onToolResultMeta ? { onToolResultMeta: opts.onToolResultMeta, sessionHeader: String(req.headers['x-dsh-session'] ?? '') } : {}),
+    })
+    sendJson(res, out.status, out.body)
+  } catch (e) {
+    audit('failed: ' + String(e).slice(0, 200))
+    sendJson(res, 422, { ok: false, error: String(e) })
+  }
+}
+
 /** Start the loopback endpoint. The tools service may arrive later: pass a thunk. */
 export function startMcpBridge(opts: McpBridgeOptions): Promise<McpBridge> {
   const token = randomBytes(24).toString('hex')
@@ -253,10 +342,8 @@ export function startMcpBridge(opts: McpBridgeOptions): Promise<McpBridge> {
       if (blockAnthropicClient(req, res)) return
       const parsedUrl = new URL(req.url ?? '/', 'http://127.0.0.1')
       const url = parsedUrl.pathname
-      const auth = String(req.headers['authorization'] ?? '')
-      if (!bearerMatches(auth, 'Bearer ' + token)) {
-        sendJson(res, 401, { error: 'unauthorized' })
-        return
+      if (!bearerMatches(String(req.headers['authorization'] ?? ''), 'Bearer ' + token)) {
+        return sendJson(res, 401, { error: 'unauthorized' })
       }
       if (await handleToolChangeRoute(toolChanges, req, res, parsedUrl, sendJson)) return
       const rawRoute = String(req.headers['x-dsh-route'] ?? '')
@@ -270,7 +357,6 @@ export function startMcpBridge(opts: McpBridgeOptions): Promise<McpBridge> {
         const svc = opts.tools()
         return svc && registryGap(step, svc, requestedName) ? undefined : step
       }
-      // Park on the host, where the original grant is pinned across the wait.
       const waitForStep = () => waitForToolChange(toolChanges, res, grantStepWaitMs(opts, grant !== undefined), rawRoute,
         grant && (() => !!grant() && !resolveBoundStep()))
       if ((req.method === 'GET' || req.method === 'POST') && (url === '/tools' || url === '/mcp/tools')) {
@@ -279,126 +365,11 @@ export function startMcpBridge(opts: McpBridgeOptions): Promise<McpBridge> {
         return respondWithTools(req, res, opts, { resolveBoundStep, ...(grant && { waitForStep }), rawRoute, toolChanges, publishReport: report => { lastToolReport = report } }, port, toolLog)
       }
       if (req.method === 'POST' && (url === '/call' || url === '/mcp/call')) {
-        const allows = requestPolicy(opts)
-        let step = resolveBoundStep()
-        const originalAgent = step?.agent
-        let noStep = !!opts.resolveStep && !step
-        const body = await readJsonBody(req, { maxBytes: opts.maxBodyBytes ?? MCP_MAX_BODY_BYTES })
-        if (body.tooLarge) {
-          sendJson(res, 413, { error: 'request body too large' })
-          return
-        }
-        if (body.invalid) {
-          sendJson(res, 400, { error: 'invalid JSON' })
-          return
-        }
-        const parsed = body.value as { dshName?: unknown; arguments?: unknown }
-        requestedName = typeof parsed.dshName === 'string' ? parsed.dshName : ''
-        if (opts.resolveStep) {
-          // Re-resolve AFTER the body: a large payload lets a sibling cut the span (issue #297).
-          step = resolveBoundStep()
-          if (!step && (!grant || grant())) {
-            await waitForStep()
-            step = resolveBoundStep()
-          }
-          if (grant && !grant()) return sendJson(res, 403, { error: 'inactive ACP session route' })
-          noStep = !step
-        }
-        const svc = opts.tools()
-        if (!svc) {
-          sendJson(res, 503, { error: 'tools service unavailable' })
-          return
-        }
-        const dshName = requestedName
-        if (dshName === '' || INTERNAL_TOOL_NAMES.has(dshName) || (dshName === 'run_code' && !step)) {
-          sendJson(res, 400, { error: 'bad tool name' })
-          return;
-        }
-        const directAsk = dshName === ASK_USER_QUESTION_TOOL_NAME && canDirectAsk(opts) ? opts.userQuestions?.() : undefined
-        const stepSchemas = step ? resolveStepSchemas(step, svc) : []
-        if (noStep || (originalAgent && originalAgent !== step?.agent) || (step && directAsk === undefined && !stepSchemas.some(tool => tool.name === dshName))) {
-          sendJson(res, 403, { error: 'tool unavailable for this session step' })
-          return
-        }
-        const callId = 'agy-mcp-' + randomUUID()
-        // Audit the tool, caller and outcome. Arguments can contain file contents or secrets.
-        const startedAt = Date.now()
-        const audit = (outcome: string): void => {
-          try {
-            opts.log?.('mcp call ' + dshName + ' [' + outcome + '] ' + (Date.now() - startedAt) + 'ms')
-          } catch {
-            /* logging must never break the call */
-          }
-        }
-        // Check the allowlist again because a child can call /call directly.
-        if (!allows(dshName)) {
-          audit('denied: bridge scope or allowlist')
-          sendJson(res, 403, { error: 'tool not allowed' })
-          return
-        }
-        try {
-          // Dispatch as the spawning agent (#55).
-          const agent = step?.agent ?? await resolveSessionAgent(req, opts.resolveAgent)
-          // Every DSH tool needs exec.signal, including on client disconnect.
-          const controller = new AbortController()
-          const abortIfOpen = (): void => {
-            if (!res.writableEnded) controller.abort()
-          }
-          req.once('aborted', abortIfOpen)
-          res.once('close', () => {
-            if (!res.writableEnded) controller.abort()
-          })
-          // PTC mode rejects model-direct tool calls. 0.2.1 gates that on a
-          // per-call `parent` token, 0.2.2 on the execution source, so keep the
-          // token only for a PTC surface: native calls must not carry it (a
-          // pre-execute hook treats any parent as a PTC dispatch and then looks
-          // for a session-log start that a native call does not have).
-          const isPtc = !step && hostToolSchemas(svc, agent).some((tool) => tool.name === 'run_code')
-          if (directAsk !== undefined) {
-            if (!allows(dshName)) return sendJson(res, 403, { error: 'tool not allowed' })
-            const execSignal = step ? AbortSignal.any([controller.signal, step.signal]) : controller.signal
-            const agentSessionId = (step?.agent as { session?: { id?: unknown } } | undefined)?.session?.id
-            const waitSessionId = String(req.headers['x-dsh-session'] ?? '') || (typeof agentSessionId === 'string' ? agentSessionId : '')
-            opts.onInteractiveWait?.(waitSessionId, true)
-            try {
-              const askRes = await executeDshAskUserTool(directAsk, agent, parsed.arguments ?? {}, execSignal)
-              audit('ok direct-userQuestions caller=' + (agent === undefined ? 'none' : 'agent'))
-              sendJson(res, 200, { ok: true, text: JSON.stringify(askRes) })
-            } finally {
-              opts.onInteractiveWait?.(waitSessionId, false)
-            }
-            return
-          }
-          const out = await executeBridgeToolCall({
-            svc,
-            dshName,
-            args: parsed.arguments ?? {},
-            callId,
-            initialStep: step,
-            agent,
-            isPtc,
-            allows,
-            res,
-            clientSignal: controller.signal,
-            toolChanges,
-            route: rawRoute,
-            ...(opts.resolveStep ? { resolveBoundStep } : {}),
-            callRebindWaitMs: grantStepWaitMs(opts, grant !== undefined),
-            ...(grant && { grant, waitForStep }),
-            ...(opts.ptcConflictRetryDelaysMs ? { ptcConflictRetryDelaysMs: opts.ptcConflictRetryDelaysMs } : {}),
-            audit, ...(opts.readImage ? { readImage: opts.readImage } : {}),
-            ...(opts.onToolResultMeta ? { onToolResultMeta: opts.onToolResultMeta, sessionHeader: String(req.headers['x-dsh-session'] ?? '') } : {}),
-          })
-          sendJson(res, out.status, out.body)
-        } catch (e) {
-          audit('failed: ' + String(e).slice(0, 200))
-          sendJson(res, 422, { ok: false, error: String(e) })
-        }
-        return;
+        return handleBridgeCallRoute(req, res, opts, { resolveBoundStep, setRequestedName: (n) => { requestedName = n }, grant, waitForStep, rawRoute, toolChanges })
       }
       sendJson(res, 404, { error: 'not found' })
     })().catch(() => {
-      try { sendJson(res, 500, { error: 'internal' }) } catch { /* closed */ }
+      try { sendJson(res, 500, { error: 'internal' }) } catch { return }
     })
   })
   return new Promise((resolve, reject) => {
@@ -409,14 +380,8 @@ export function startMcpBridge(opts: McpBridgeOptions): Promise<McpBridge> {
       const port = typeof addr === 'object' && addr !== null ? addr.port : 0
       opts.log?.('mcp bridge listening on 127.0.0.1:' + port)
       resolve({
-        bridgeScript: opts.bridgeScript,
-        token,
-        url: 'http://127.0.0.1:' + port,
-        port,
-        noteToolsChanged,
-        toolsEpoch: () => toolChanges.current(),
-        toolReport: () => lastToolReport,
-        bindProcessRoute,
+        bridgeScript: opts.bridgeScript, token, url: 'http://127.0.0.1:' + port, port, noteToolsChanged,
+        toolsEpoch: () => toolChanges.current(), toolReport: () => lastToolReport, bindProcessRoute,
         close: () => new Promise<void>((done) => {
           routeAliases.clear()
           toolChanges.releaseAll()

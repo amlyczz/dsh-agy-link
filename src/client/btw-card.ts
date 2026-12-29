@@ -144,251 +144,117 @@ function formatBtwStatus(lastEntry: BtwEntry | undefined, t: BtwCardProps['t']):
   return parts.join(' · ')
 }
 
+function renderBtwHeaderActions(opts: {
+  t: BtwCardProps['t']
+  threads: BtwThread[]
+  activeIdx: number
+  isDraftNew: boolean
+  isRunning: boolean
+  collapsed: boolean
+  visibleThread: BtwThread | undefined
+  latestWithAnswer: BtwEntry | undefined
+  copied: boolean
+  onBack: () => void
+  onNavigate: (index: number) => void
+  onToggleNew: () => void
+  onCopy: () => void
+  onToggleCollapse: () => void
+  onCancel: () => void
+  onDismiss: () => void
+}): unknown {
+  const { t, threads, activeIdx, isDraftNew, isRunning, collapsed, visibleThread, latestWithAnswer, copied } = opts
+  return h('span', { className: 'agy-btw-actions' },
+    isDraftNew && threads.length > 0 ? h('button', { type: 'button', className: 'agy-btw-btn', onClick: opts.onBack }, tr(t, 'btw.backToThreads', 'Back')) : null,
+    !isDraftNew && threads.length > 1 ? h('span', { className: 'agy-btw-pager' },
+      h('button', { type: 'button', className: 'agy-btw-btn', disabled: activeIdx <= 0, 'aria-label': tr(t, 'btw.prev', 'Previous'), onClick: () => opts.onNavigate(activeIdx - 1) }, '‹'),
+      h('span', null, `${activeIdx + 1}/${threads.length}`),
+      h('button', { type: 'button', className: 'agy-btw-btn', disabled: activeIdx >= threads.length - 1, 'aria-label': tr(t, 'btw.next', 'Next'), onClick: () => opts.onNavigate(activeIdx + 1) }, '›'),
+    ) : null,
+    threads.length > 0 && !isRunning ? h('button', { type: 'button', className: 'agy-btw-btn', 'data-active': isDraftNew ? 'true' : 'false', title: tr(t, 'btw.newThreadActive', 'Start a new side thread'), onClick: opts.onToggleNew }, '+ ' + tr(t, 'btw.newThread', 'New')) : null,
+    latestWithAnswer && !isDraftNew ? h('button', { type: 'button', className: 'agy-btw-btn', onClick: opts.onCopy }, copied ? tr(t, 'btw.copied', 'Copied') : tr(t, 'btw.copy', 'Copy')) : null,
+    visibleThread ? h('button', { type: 'button', className: 'agy-btw-btn', onClick: opts.onToggleCollapse }, collapsed ? tr(t, 'btw.expand', 'Expand') : tr(t, 'btw.collapse', 'Collapse')) : null,
+    isRunning
+      ? h('button', { type: 'button', className: 'agy-btw-btn agy-btw-btn-danger', onClick: opts.onCancel }, tr(t, 'btw.stop', 'Stop'))
+      : h('button', { type: 'button', className: 'agy-btw-btn', title: tr(t, 'btw.dismiss', 'Dismiss (Esc)'), 'aria-label': tr(t, 'btw.dismiss', 'Dismiss (Esc)'), onClick: opts.onDismiss }, '×'),
+  )
+}
+
 export function BtwCard(props: BtwCardProps): unknown {
   const { view, t, onAsk, onCancel, onDismiss, onNavigate } = props
   const [collapsed, setCollapsed] = useState(false)
   const [openTools, setOpenTools] = useState<Record<string, boolean>>({})
   const [copied, setCopied] = useState(false)
   const [draft, setDraft] = useState('')
-  const [draftNew, setDraftNew] = useState<{ active: boolean; atRev: number; atEpoch: string | undefined }>({
-    active: false,
-    atRev: 0,
-    atEpoch: undefined,
-  })
+  const [draftNew, setDraftNew] = useState<{ active: boolean; atRev: number; atEpoch: string | undefined }>({ active: false, atRev: 0, atEpoch: undefined })
   const bodyRef = useRef<{ scrollTop?: number; scrollHeight?: number } | null>(null)
   const copyTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null)
-
-  useEffect(() => () => {
-    if (copyTimerRef.current !== null) {
-      clearTimeout(copyTimerRef.current)
-      copyTimerRef.current = null
-    }
-  }, [])
-
+  useEffect(() => () => { if (copyTimerRef.current !== null) { clearTimeout(copyTimerRef.current); copyTimerRef.current = null } }, [])
   const threads = resolveThreads(view)
   const activeIdx = Math.max(0, Math.min(view.activeIndex, Math.max(0, threads.length - 1)))
-  const activeThread = threads[activeIdx]
   const isDraftNew = draftNew.active && draftNew.atRev === view.revision && draftNew.atEpoch === view.epoch
-  const visibleThread = isDraftNew ? undefined : activeThread
+  const visibleThread = isDraftNew ? undefined : threads[activeIdx]
   const entries = visibleThread?.entries ?? []
   const lastEntry = entries[entries.length - 1]
   const isRunning = lastEntry?.status === 'running'
-
   useEffect(() => {
     const el = bodyRef.current
-    if (el && typeof el.scrollHeight === 'number') {
-      el.scrollTop = el.scrollHeight
-    }
+    if (el && typeof el.scrollHeight === 'number') el.scrollTop = el.scrollHeight
   }, [view.open, isDraftNew, activeIdx, entries.length, lastEntry?.answer.length, lastEntry?.thinking.length])
-
   if (!view.open) return null
-
   const badge = tr(t, 'btw.badge', '/atw Side Question')
   const latestWithAnswer = [...entries].reverse().find((e) => e.answer.trim() !== '')
-
   const statusText = formatBtwStatus(lastEntry, t)
-
   const copyAnswer = (): void => {
     if (!latestWithAnswer) return
     void win.navigator?.clipboard?.writeText(latestWithAnswer.answer).then(() => {
       setCopied(true)
       if (copyTimerRef.current !== null) clearTimeout(copyTimerRef.current)
-      copyTimerRef.current = setTimeout(() => {
-        copyTimerRef.current = null
-        setCopied(false)
-      }, 1500)
+      copyTimerRef.current = setTimeout(() => { copyTimerRef.current = null; setCopied(false) }, 1500)
     }).catch(() => undefined)
   }
-
   const exitDraftNew = (): void => setDraftNew({ active: false, atRev: 0, atEpoch: undefined })
-
   const submitFollowUp = (): void => {
     const q = draft.trim()
     if (q === '' || isRunning) return
     const wantNew = isDraftNew || !visibleThread
-    setDraft('')
-    exitDraftNew()
-    onAsk(
-      q,
-      wantNew
-        ? { followUp: false, newThread: true }
-        : { followUp: true, newThread: false, threadId: visibleThread.id },
-    )
+    setDraft(''); exitDraftNew()
+    onAsk(q, wantNew ? { followUp: false, newThread: true } : { followUp: true, newThread: false, threadId: visibleThread.id })
   }
-
-  const headerTitle = isDraftNew
-    ? tr(t, 'btw.newThreadTitle', 'New side thread')
-    : (visibleThread?.title ?? '')
-
-  const spark = h(
-    'svg',
-    { viewBox: '0 0 24 24', className: 'agy-btw-mark', 'aria-hidden': 'true', focusable: 'false' },
-    h('path', { d: BRAND_PATHS.gemini, fill: 'currentColor' }),
-  )
-
-  return h(
-    'div',
-    { className: 'agy-btw-dock', 'data-btw-dock': view.sessionId },
-    h(
-      'div',
-      { className: 'agy-btw-card', 'data-collapsed': collapsed ? 'true' : 'false', role: 'region', 'aria-label': badge },
-      h(
-        'div',
-        { className: 'agy-btw-head' },
+  const headerTitle = isDraftNew ? tr(t, 'btw.newThreadTitle', 'New side thread') : (visibleThread?.title ?? '')
+  const spark = h('svg', { viewBox: '0 0 24 24', className: 'agy-btw-mark', 'aria-hidden': 'true', focusable: 'false' }, h('path', { d: BRAND_PATHS.gemini, fill: 'currentColor' }))
+  return h('div', { className: 'agy-btw-dock', 'data-btw-dock': view.sessionId },
+    h('div', { className: 'agy-btw-card', 'data-collapsed': collapsed ? 'true' : 'false', role: 'region', 'aria-label': badge },
+      h('div', { className: 'agy-btw-head' },
         h('span', { className: 'agy-btw-badge' }, spark, h('span', null, badge)),
         h('span', { className: 'agy-btw-question', ...(headerTitle ? { title: headerTitle } : {}) }, headerTitle),
-        statusText
-          ? h('span', { className: 'agy-btw-status', 'data-running': isRunning ? 'true' : 'false' }, statusText)
-          : null,
-        h(
-          'span',
-          { className: 'agy-btw-actions' },
-          isDraftNew && threads.length > 0
-            ? h(
-                'button',
-                {
-                  type: 'button',
-                  className: 'agy-btw-btn',
-                  onClick: () => { exitDraftNew(); setCollapsed(false) },
-                },
-                tr(t, 'btw.backToThreads', 'Back'),
-              )
-            : null,
-          !isDraftNew && threads.length > 1
-            ? h(
-                'span',
-                { className: 'agy-btw-pager' },
-                h(
-                  'button',
-                  {
-                    type: 'button',
-                    className: 'agy-btw-btn',
-                    disabled: activeIdx <= 0,
-                    'aria-label': tr(t, 'btw.prev', 'Previous'),
-                    onClick: () => onNavigate(activeIdx - 1),
-                  },
-                  '‹',
-                ),
-                h('span', null, `${activeIdx + 1}/${threads.length}`),
-                h(
-                  'button',
-                  {
-                    type: 'button',
-                    className: 'agy-btw-btn',
-                    disabled: activeIdx >= threads.length - 1,
-                    'aria-label': tr(t, 'btw.next', 'Next'),
-                    onClick: () => onNavigate(activeIdx + 1),
-                  },
-                  '›',
-                ),
-              )
-            : null,
-          threads.length > 0 && !isRunning
-            ? h(
-                'button',
-                {
-                  type: 'button',
-                  className: 'agy-btw-btn',
-                  'data-active': isDraftNew ? 'true' : 'false',
-                  title: tr(t, 'btw.newThreadActive', 'Start a new side thread'),
-                  onClick: () => {
-                    if (isDraftNew) exitDraftNew()
-                    else setDraftNew({ active: true, atRev: view.revision, atEpoch: view.epoch })
-                    if (collapsed) setCollapsed(false)
-                  },
-                },
-                '+ ' + tr(t, 'btw.newThread', 'New'),
-              )
-            : null,
-          latestWithAnswer && !isDraftNew
-            ? h(
-                'button',
-                { type: 'button', className: 'agy-btw-btn', onClick: copyAnswer },
-                copied ? tr(t, 'btw.copied', 'Copied') : tr(t, 'btw.copy', 'Copy'),
-              )
-            : null,
-          visibleThread
-            ? h(
-                'button',
-                { type: 'button', className: 'agy-btw-btn', onClick: () => setCollapsed(!collapsed) },
-                collapsed ? tr(t, 'btw.expand', 'Expand') : tr(t, 'btw.collapse', 'Collapse'),
-              )
-            : null,
-          isRunning
-            ? h(
-                'button',
-                { type: 'button', className: 'agy-btw-btn agy-btw-btn-danger', onClick: onCancel },
-                tr(t, 'btw.stop', 'Stop'),
-              )
-            : h(
-                'button',
-                {
-                  type: 'button',
-                  className: 'agy-btw-btn',
-                  title: tr(t, 'btw.dismiss', 'Dismiss (Esc)'),
-                  'aria-label': tr(t, 'btw.dismiss', 'Dismiss (Esc)'),
-                  onClick: onDismiss,
-                },
-                '×',
-              ),
-        ),
+        statusText ? h('span', { className: 'agy-btw-status', 'data-running': isRunning ? 'true' : 'false' }, statusText) : null,
+        renderBtwHeaderActions({
+          t, threads, activeIdx, isDraftNew, isRunning, collapsed, visibleThread, latestWithAnswer, copied,
+          onBack: () => { exitDraftNew(); setCollapsed(false) }, onNavigate,
+          onToggleNew: () => {
+            if (isDraftNew) exitDraftNew(); else setDraftNew({ active: true, atRev: view.revision, atEpoch: view.epoch })
+            if (collapsed) setCollapsed(false)
+          },
+          onCopy: copyAnswer, onToggleCollapse: () => setCollapsed(!collapsed), onCancel, onDismiss,
+        }),
       ),
-      collapsed
-        ? null
-        : h(
-            'div',
-            { className: 'agy-btw-body', ref: bodyRef },
-            !visibleThread || entries.length === 0
-              ? h('div', { className: 'agy-btw-empty' }, tr(t, 'btw.emptyHint', 'Ask a quick read-only side question without interrupting or altering the main conversation.'))
-              : h(
-                  'div',
-                  { className: 'agy-btw-turns' },
-                  ...entries.map((entry) =>
-                    renderTurn(
-                      entry,
-                      Boolean(openTools[entry.id]),
-                      () => setOpenTools((prev) => ({ ...prev, [entry.id]: !prev[entry.id] })),
-                      t,
-                    ),
-                  ),
-                ),
-          ),
-      collapsed || isRunning
-        ? null
-        : h(
-            'div',
-            { className: 'agy-btw-followup' },
-            h('input', {
-              type: 'text',
-              className: 'agy-btw-input',
-              value: draft,
-              placeholder: isDraftNew || !visibleThread
-                ? tr(t, 'btw.newPlaceholder', 'Ask a new side question…')
-                : tr(t, 'btw.followUpPlaceholder', 'Ask a follow-up in this side thread…'),
-              onChange: (e: { target?: { value?: string } }) => setDraft(e?.target?.value ?? ''),
-              onKeyDown: (e: { key?: string; isComposing?: boolean; preventDefault?: () => void; stopPropagation?: () => void }) => {
-                if (e.key === 'Enter' && !e.isComposing) {
-                  e.preventDefault?.()
-                  e.stopPropagation?.()
-                  submitFollowUp()
-                } else if (e.key === 'Escape') {
-                  e.preventDefault?.()
-                  e.stopPropagation?.()
-                  onDismiss()
-                }
-              },
-            }),
-            h(
-              'button',
-              {
-                type: 'button',
-                className: 'agy-btw-send',
-                disabled: draft.trim() === '',
-                onClick: submitFollowUp,
-              },
-              tr(t, 'btw.send', 'Send'),
-            ),
-          ),
+      collapsed ? null : h('div', { className: 'agy-btw-body', ref: bodyRef },
+        !visibleThread || entries.length === 0
+          ? h('div', { className: 'agy-btw-empty' }, tr(t, 'btw.emptyHint', 'Ask a quick read-only side question without interrupting or altering the main conversation.'))
+          : h('div', { className: 'agy-btw-turns' }, ...entries.map((entry) => renderTurn(entry, Boolean(openTools[entry.id]), () => setOpenTools((prev) => ({ ...prev, [entry.id]: !prev[entry.id] })), t))),
+      ),
+      collapsed || isRunning ? null : h('div', { className: 'agy-btw-followup' },
+        h('input', {
+          type: 'text', className: 'agy-btw-input', value: draft,
+          placeholder: isDraftNew || !visibleThread ? tr(t, 'btw.newPlaceholder', 'Ask a new side question…') : tr(t, 'btw.followUpPlaceholder', 'Ask a follow-up in this side thread…'),
+          onChange: (e: { target?: { value?: string } }) => setDraft(e?.target?.value ?? ''),
+          onKeyDown: (e: { key?: string; isComposing?: boolean; preventDefault?: () => void; stopPropagation?: () => void }) => {
+            if (e.key === 'Enter' && !e.isComposing) { e.preventDefault?.(); e.stopPropagation?.(); submitFollowUp() }
+            else if (e.key === 'Escape') { e.preventDefault?.(); e.stopPropagation?.(); onDismiss() }
+          },
+        }),
+        h('button', { type: 'button', className: 'agy-btw-send', disabled: draft.trim() === '', onClick: submitFollowUp }, tr(t, 'btw.send', 'Send')),
+      ),
     ),
   )
 }

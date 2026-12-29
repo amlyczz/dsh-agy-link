@@ -377,6 +377,92 @@ export class PoolAuthFlow {
    * wrote flow A's token file into the freshly cleaned A dir and committed a
    * ghost account. The identity check makes a stale settlement a no-op.
    */
+  private finalizeCompletedFlow(flow: ActiveFlow, alias: string | undefined, code: PoolAuthStatusCode, reauthedAccountId?: string): void {
+    this.flow = null
+    if (flow.listener) void flow.listener.close().catch(() => undefined)
+    this.setStatus({ phase: 'done', alias, code })
+    if (reauthedAccountId) this.onAccountReauthenticated?.(reauthedAccountId)
+    this.onUpdate?.()
+  }
+
+  private async commitReauthFlow(flow: ActiveFlow, tokens: Awaited<ReturnType<typeof exchangeCode>>): Promise<void> {
+    const email = await this.userEmail(tokens.access_token, flow.proxyUrl)
+    if (this.flow !== flow) return
+    const account = this.pool.getAccount(flow.accountId!)
+    if (!account || !account.dir || account.systemHome || !email || !tokens.refresh_token) {
+      this.fail('identity_unverified')
+      return
+    }
+    const normalized = email.toLowerCase()
+    if ((account.email && account.email.toLowerCase() !== normalized) ||
+        this.pool.getAccounts().some((other) => other.id !== account.id && other.email?.toLowerCase() === normalized)) {
+      this.fail('identity_mismatch')
+      return
+    }
+    const stagedFile = writeAgyTokenFile(flow.dir, tokens)
+    const targetDir = join(account.dir, '.gemini', 'antigravity-cli')
+    mkdirSync(targetDir, { recursive: true })
+    const targetFile = join(targetDir, 'antigravity-oauth-token')
+    renameSync(stagedFile, targetFile)
+    saveCredentialBackup(targetFile)
+    this.pool.updateAccountQuotas(account.id, {}, email)
+    this.pool.clearAuthRequired(account.id, true)
+    this.pool.clearCooldown(account.id, undefined, true)
+    this.pool.cleanupStagingSlot(flow.dir)
+    void this.quota.refreshAccountQuota(account, true).catch(() => undefined)
+    this.finalizeCompletedFlow(flow, account.alias, 'account_activated', account.id)
+  }
+
+  private commitPrimaryFlow(flow: ActiveFlow, tokenFile: string, email: string | undefined): void {
+    if (process.platform === 'win32') {
+      try {
+        writePrimaryCredential({ raw: readFileSync(tokenFile, 'utf8'), email, savedAt: Date.now() }, this.pool.dir)
+      } catch (err) {
+        this.log(`pool auth: failed to persist primary credential mirror: ${err instanceof Error ? err.message : String(err)}`)
+      }
+    }
+    const primary = this.pool.ensurePrimaryAccount(flow.proxyUrl)
+    if (flow.proxyUrl && !primary.proxyUrl) this.pool.setAccountProxy(primary.id, flow.proxyUrl)
+    const emailChanged = Boolean(email && primary.email && primary.email.toLowerCase() !== email.toLowerCase())
+    if (emailChanged && email) this.pool.resetAccountIdentity(primary.id, email, true)
+    this.pool.clearAuthRequired(primary.id, true)
+    this.pool.clearCooldown(primary.id, undefined, true)
+    this.pool.updateAccountQuotas(primary.id, emailChanged ? {} : primary.quotas, email)
+    void this.quota.refreshAccountQuota(primary, true).catch(() => undefined)
+    this.log(`primary account signed in${email ? ` <${email}>` : ''}`)
+    this.finalizeCompletedFlow(flow, email, 'primary_activated', primary.id)
+  }
+
+  private commitIsolatedFlow(flow: ActiveFlow, tokenFile: string, email: string | undefined): void {
+    const normalizedNewEmail = email?.toLowerCase()
+    const duplicateIso = normalizedNewEmail
+      ? this.pool.getAccounts().find((a) => !a.systemHome && Boolean(a.dir) && a.email?.toLowerCase() === normalizedNewEmail)
+      : undefined
+    if (duplicateIso) {
+      const targetDir = join(duplicateIso.dir, '.gemini', 'antigravity-cli')
+      mkdirSync(targetDir, { recursive: true })
+      const targetFile = join(targetDir, 'antigravity-oauth-token')
+      renameSync(tokenFile, targetFile)
+      saveCredentialBackup(targetFile)
+      if (flow.alias?.trim()) this.pool.setAccountAlias(duplicateIso.id, flow.alias.trim())
+      if (flow.proxyUrl?.trim()) this.pool.setAccountProxy(duplicateIso.id, flow.proxyUrl.trim())
+      this.pool.clearAuthRequired(duplicateIso.id, true)
+      this.pool.clearCooldown(duplicateIso.id, undefined, true)
+      this.pool.updateAccountQuotas(duplicateIso.id, duplicateIso.quotas ?? {}, email)
+      this.pool.cleanupStagingSlot(flow.dir)
+      void this.quota.refreshAccountQuota(duplicateIso, true).catch(() => undefined)
+      this.log(`pool auth refreshed existing account ${duplicateIso.id}${email ? ` <${email}>` : ''} (deduplicated)`)
+      this.finalizeCompletedFlow(flow, duplicateIso.alias || email, 'account_activated', duplicateIso.id)
+      return
+    }
+    const acc = this.pool.commitStagingAccount(flow.stagingId, flow.dir, flow.alias, email, flow.proxyUrl)
+    saveCredentialBackup(join(acc.dir, '.gemini', 'antigravity-cli', 'antigravity-oauth-token'))
+    this.onIsolatedAccountCommitted?.(acc)
+    this.log(`pool auth committed account ${acc.id}${email ? ` <${email}>` : ''}`)
+    void this.quota.refreshAccountQuota(acc, true).catch(() => undefined)
+    this.finalizeCompletedFlow(flow, acc.alias, 'account_activated')
+  }
+
   private async finishWithCode(code: string, returnedState: string, owner?: ActiveFlow): Promise<void> {
     const flow = this.flow
     if (!flow || this.statusValue.phase !== 'waiting') return
@@ -389,141 +475,22 @@ export class PoolAuthFlow {
     try {
       const tokens = await this.exchange(code, flow.verifier, flow.proxyUrl)
       if (this.flow !== flow) return
-      if (flow.accountId) {
-        const email = await this.userEmail(tokens.access_token, flow.proxyUrl)
-        if (this.flow !== flow) return
-        const account = this.pool.getAccount(flow.accountId)
-        if (!account || !account.dir || account.systemHome || !email || !tokens.refresh_token) {
-          this.fail('identity_unverified')
-          return
-        }
-        const normalized = email.toLowerCase()
-        if ((account.email && account.email.toLowerCase() !== normalized) ||
-            this.pool.getAccounts().some((other) => other.id !== account.id && other.email?.toLowerCase() === normalized)) {
-          this.fail('identity_mismatch')
-          return
-        }
-        const stagedFile = writeAgyTokenFile(flow.dir, tokens)
-        const targetDir = join(account.dir, '.gemini', 'antigravity-cli')
-        mkdirSync(targetDir, { recursive: true })
-        const targetFile = join(targetDir, 'antigravity-oauth-token')
-        renameSync(stagedFile, targetFile)
-        saveCredentialBackup(targetFile)
-        this.pool.updateAccountQuotas(account.id, {}, email)
-        // A completed OAuth login is an explicit user action (unlike an
-        // automatic quota refresh), so it may lift a terminal quarantine.
-        this.pool.clearAuthRequired(account.id, true)
-        this.pool.clearCooldown(account.id, undefined, true)
-        this.pool.cleanupStagingSlot(flow.dir)
-        void this.quota.refreshAccountQuota(account, true).catch(() => undefined)
-        this.flow = null
-        if (flow.listener) void flow.listener.close().catch(() => undefined)
-        this.setStatus({ phase: 'done', alias: account.alias, code: 'account_activated' })
-        this.onAccountReauthenticated?.(account.id)
-        this.onUpdate?.()
-        return
-      }
+      if (flow.accountId) return await this.commitReauthFlow(flow, tokens)
       const tokenFile = writeAgyTokenFile(flow.dir, tokens)
       if (flow.primary) {
         saveCredentialBackup(tokenFile)
-      }
-      if (flow.primary && process.platform === 'win32') {
         try {
           const raw = readFileSync(tokenFile, 'utf8')
-          this.writeSlot(raw)
-        } catch {
-          // best-effort
-        }
-      } else if (flow.primary) {
-        try {
-          this.writeKeyring(readFileSync(tokenFile, 'utf8'), flow.dir)
-        } catch {
-          // best-effort
+          if (process.platform === 'win32') this.writeSlot(raw)
+          else this.writeKeyring(raw, flow.dir)
+        } catch (err) {
+          this.log(`pool auth: best-effort primary slot sync failed: ${err instanceof Error ? err.message : String(err)}`)
         }
       }
       const email = await this.userEmail(tokens.access_token, flow.proxyUrl)
       if (this.flow !== flow) return
-      if (flow.primary && process.platform === 'win32') {
-        try {
-          // Record the freshly verified primary credential so every later slot
-          // handoff restores THIS login instead of "whatever the slot held".
-          const raw = readFileSync(tokenFile, 'utf8')
-          writePrimaryCredential({ raw, email, savedAt: Date.now() }, this.pool.dir)
-        } catch {
-          // best-effort
-        }
-      }
-      if (flow.primary) {
-        // System-HOME login: update the primary account in place, never
-        // stage/commit and NEVER delete the real home directory. A deleted
-        // primary slot is re-created here (and ONLY here): boot never does it,
-        // and this must never fall back to `accounts[0]` — that used to put the
-        // system account's identity onto a backup slot.
-        const primary = this.pool.ensurePrimaryAccount(flow.proxyUrl)
-        if (flow.proxyUrl && !primary.proxyUrl) {
-          this.pool.setAccountProxy(primary.id, flow.proxyUrl)
-        }
-        // Issue #152 part 2: when the primary slot is re-authenticated as a
-        // DIFFERENT Google account, reset identity-bound state and restore
-        // the default primary label so the previous account's custom alias
-        // never lingers next to the new email address.
-        const emailChanged = Boolean(
-          email && primary.email && primary.email.toLowerCase() !== email.toLowerCase(),
-        )
-        if (emailChanged && email) {
-          this.pool.resetAccountIdentity(primary.id, email, true)
-        }
-        this.pool.clearAuthRequired(primary.id, true)
-        this.pool.clearCooldown(primary.id, undefined, true)
-        this.pool.updateAccountQuotas(primary.id, emailChanged ? {} : primary.quotas, email)
-        void this.quota.refreshAccountQuota(primary, true).catch(() => undefined)
-        this.log(`primary account signed in${email ? ` <${email}>` : ''}`)
-        this.flow = null
-        if (flow.listener) void flow.listener.close().catch(() => undefined)
-        this.setStatus({ phase: 'done', alias: email, code: 'primary_activated' })
-        this.onAccountReauthenticated?.(primary.id)
-        this.onUpdate?.()
-        return
-      }
-      // Deduplicate by email when adding an isolated account: if this email already
-      // exists as an isolated account in the pool, update its credentials in place
-      // instead of creating a duplicate row that shares the same Google quota.
-      const normalizedNewEmail = email?.toLowerCase()
-      const duplicateIso = normalizedNewEmail
-        ? this.pool.getAccounts().find((a) => !a.systemHome && Boolean(a.dir) && a.email?.toLowerCase() === normalizedNewEmail)
-        : undefined
-      if (duplicateIso) {
-        const targetDir = join(duplicateIso.dir, '.gemini', 'antigravity-cli')
-        mkdirSync(targetDir, { recursive: true })
-        const targetFile = join(targetDir, 'antigravity-oauth-token')
-        renameSync(tokenFile, targetFile)
-        saveCredentialBackup(targetFile)
-        if (flow.alias?.trim()) this.pool.setAccountAlias(duplicateIso.id, flow.alias.trim())
-        if (flow.proxyUrl?.trim()) this.pool.setAccountProxy(duplicateIso.id, flow.proxyUrl.trim())
-        this.pool.clearAuthRequired(duplicateIso.id, true)
-        this.pool.clearCooldown(duplicateIso.id, undefined, true)
-        this.pool.updateAccountQuotas(duplicateIso.id, duplicateIso.quotas ?? {}, email)
-        this.pool.cleanupStagingSlot(flow.dir)
-        void this.quota.refreshAccountQuota(duplicateIso, true).catch(() => undefined)
-        this.log(`pool auth refreshed existing account ${duplicateIso.id}${email ? ` <${email}>` : ''} (deduplicated)`)
-        this.flow = null
-        if (flow.listener) void flow.listener.close().catch(() => undefined)
-        this.setStatus({ phase: 'done', alias: duplicateIso.alias || email, code: 'account_activated' })
-        this.onAccountReauthenticated?.(duplicateIso.id)
-        this.onUpdate?.()
-        return
-      }
-      const acc = this.pool.commitStagingAccount(flow.stagingId, flow.dir, flow.alias, email, flow.proxyUrl)
-      const accountFile = join(acc.dir, '.gemini', 'antigravity-cli', 'antigravity-oauth-token')
-      saveCredentialBackup(accountFile)
-      this.onIsolatedAccountCommitted?.(acc)
-      this.log(`pool auth committed account ${acc.id}${email ? ` <${email}>` : ''}`)
-      // Quota refresh is best-effort; the account is usable regardless.
-      void this.quota.refreshAccountQuota(acc, true).catch(() => undefined)
-      this.flow = null
-      if (flow.listener) void flow.listener.close().catch(() => undefined)
-      this.setStatus({ phase: 'done', alias: acc.alias, code: 'account_activated' })
-      this.onUpdate?.()
+      if (flow.primary) this.commitPrimaryFlow(flow, tokenFile, email)
+      else this.commitIsolatedFlow(flow, tokenFile, email)
     } catch (err) {
       if (this.flow === flow) this.fail('exchange_failed', err)
     }

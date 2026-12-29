@@ -337,6 +337,40 @@ export async function getStoredToken(
  * identity, so two snapshots of one account compared as different grants and
  * the corruption guards could not fire.
  */
+function buildRefreshedAgyDoc(
+  existingRaw: string | null,
+  grantMatchesDisk: boolean,
+  account: ManagedAccount,
+  tokens: RefreshedTokenInput,
+  expectedRefreshToken?: string,
+): Record<string, unknown> {
+  let existing: Record<string, unknown> = {}
+  if (existingRaw !== null && grantMatchesDisk) {
+    try { existing = JSON.parse(existingRaw) as Record<string, unknown> } catch { existing = {} }
+  }
+  const source = typeof existing.token === 'object' && existing.token !== null ? (existing.token as Record<string, unknown>) : existing
+  const refreshToken =
+    tokens.refresh_token
+    ?? (typeof source.refresh_token === 'string' ? source.refresh_token : undefined)
+    ?? (typeof source.refreshToken === 'string' ? source.refreshToken : undefined)
+    ?? (!grantMatchesDisk ? expectedRefreshToken : undefined)
+  const expiryIso = tokens.expiryMs ? formatLocalIso(tokens.expiryMs) : undefined
+  const idTokenEmail =
+    (typeof existing.id_token_email === 'string' && existing.id_token_email.trim() !== '' ? existing.id_token_email.trim() : undefined)
+    ?? (typeof source.id_token_email === 'string' && source.id_token_email.trim() !== '' ? source.id_token_email.trim() : undefined)
+    ?? (account.email?.trim() ? account.email.trim() : undefined)
+  return {
+    token: {
+      access_token: tokens.access_token,
+      token_type: typeof source.token_type === 'string' ? source.token_type : 'Bearer',
+      ...(refreshToken ? { refresh_token: refreshToken } : {}),
+      ...(expiryIso ? { expiry: expiryIso } : source.expiry !== undefined ? { expiry: source.expiry } : {}),
+    },
+    auth_method: typeof existing.auth_method === 'string' ? existing.auth_method : 'consumer',
+    ...(idTokenEmail ? { id_token_email: idTokenEmail } : {}),
+  }
+}
+
 export function persistRefreshedToken(
   deps: QuotaTokenDeps,
   account: ManagedAccount,
@@ -350,117 +384,43 @@ export function persistRefreshedToken(
     const existingRaw = existsSync(file) ? readFileSync(file, 'utf8') : null
     const existingRefresh = existingRaw !== null ? deps.parseCredentialDoc(existingRaw)?.refreshToken : undefined
     const grantMatchesDisk = !expectedRefreshToken || !existingRefresh || existingRefresh === expectedRefreshToken
-    if (!grantMatchesDisk && !isWinPrimary) {
-      return
-    }
-    if (!isWinPrimary && isPrimary && isNonConsumerCredential(existingRaw)) {
-      return
-    }
+    if (!grantMatchesDisk && !isWinPrimary) return
+    if (!isWinPrimary && isPrimary && isNonConsumerCredential(existingRaw)) return
     if (isWinPrimary && (isNonConsumerCredential(existingRaw) || !grantMatchesDisk)) {
-      // The disk file holds a non-consumer/GCP credential OR another grant while
-      // we refreshed the primary's own. Under WSL UNC `cwd` agy reads that file,
-      // so non-consumer credentials (always) and external standalone sign-ins
-      // (when respectExternalSignIn is enabled) are preserved (issue #232).
       const stored = deps.readPrimaryCredential(deps.pool.dir)
-      if (
-        isNonConsumerCredential(existingRaw) ||
-        (deps.respectExternalSignIn === true && isExternalDiskSignIn(existingRaw, stored?.raw, deps.pool.dir))
-      ) {
+      if (isNonConsumerCredential(existingRaw) || (deps.respectExternalSignIn === true && isExternalDiskSignIn(existingRaw, stored?.raw, deps.pool.dir))) {
         const refreshToken = tokens.refresh_token ?? expectedRefreshToken ?? deps.parseCredentialDoc(stored?.raw)?.refreshToken
         if (refreshToken) {
           const email = stored?.email ?? deps.parseCredentialDoc(stored?.raw)?.email ?? account.email
           const doc = {
-            token: {
-              access_token: tokens.access_token,
-              token_type: 'Bearer',
-              refresh_token: refreshToken,
-              ...(tokens.expiryMs ? { expiry: formatLocalIso(tokens.expiryMs) } : {}),
-            },
-            auth_method: 'consumer',
-            ...(email ? { id_token_email: email } : {}),
+            token: { access_token: tokens.access_token, token_type: 'Bearer', refresh_token: refreshToken, ...(tokens.expiryMs ? { expiry: formatLocalIso(tokens.expiryMs) } : {}) },
+            auth_method: 'consumer', ...(email ? { id_token_email: email } : {}),
           }
           deps.writePrimaryCredential({ raw: JSON.stringify(doc), email, savedAt: Date.now() }, deps.pool.dir)
         }
         return
       }
     }
-    // On macOS/Linux, systemHome (real HOME) primary accounts authenticate via
-    // OS Keychain (`service=gemini, account=antigravity`), shared with
-    // Antigravity.app and user-shell `agy`. Never create a new stale disk token
-    // file under real HOME on background REST refresh when none exists yet
-    // (Windows still re-adopts `.primary-credential.json` below).
-    if (
-      process.platform !== 'win32' &&
-      isPrimary &&
-      !existsSync(file) &&
-      expectedRefreshToken
-    ) {
-      return
-    }
+    if (process.platform !== 'win32' && isPrimary && !existsSync(file) && expectedRefreshToken) return
     mkdirSync(dirname(file), { recursive: true })
-    let existing: Record<string, unknown> = {}
-    if (existingRaw !== null && grantMatchesDisk) {
-      try {
-        existing = JSON.parse(existingRaw) as Record<string, unknown>
-      } catch {
-        existing = {}
-      }
-    }
-    // Accept either shape on input, always emit agy's nested shape.
-    const source =
-      typeof existing.token === 'object' && existing.token !== null
-        ? (existing.token as Record<string, unknown>)
-        : existing
-    const refreshToken =
-      tokens.refresh_token ??
-      (typeof source.refresh_token === 'string' ? source.refresh_token : undefined) ??
-      (typeof source.refreshToken === 'string' ? source.refreshToken : undefined) ??
-      (!grantMatchesDisk ? expectedRefreshToken : undefined)
-    const expiryIso = tokens.expiryMs ? formatLocalIso(tokens.expiryMs) : undefined
-    const idTokenEmail =
-      (typeof existing.id_token_email === 'string' && existing.id_token_email.trim() !== '' ? existing.id_token_email.trim() : undefined) ??
-      (typeof source.id_token_email === 'string' && source.id_token_email.trim() !== '' ? source.id_token_email.trim() : undefined) ??
-      (account.email?.trim() ? account.email.trim() : undefined)
-    const doc = {
-      token: {
-        access_token: tokens.access_token,
-        token_type: typeof source.token_type === 'string' ? source.token_type : 'Bearer',
-        ...(refreshToken ? { refresh_token: refreshToken } : {}),
-        ...(expiryIso ? { expiry: expiryIso } : source.expiry !== undefined ? { expiry: source.expiry } : {}),
-      },
-      auth_method: typeof existing.auth_method === 'string' ? existing.auth_method : 'consumer',
-      ...(idTokenEmail ? { id_token_email: idTokenEmail } : {}),
-    }
-    const raw = JSON.stringify(doc)
+    const raw = JSON.stringify(buildRefreshedAgyDoc(existingRaw, grantMatchesDisk, account, tokens, expectedRefreshToken))
     writeFileAtomicSync(file, raw, 0o600)
-    try {
-      chmodSync(file, 0o600)
-    } catch {
-      // Windows: mode bits unsupported — best effort
-    }
-    if ((account.dir && !account.systemHome) || isWinPrimary) {
-      saveCredentialBackup(file, raw)
+    if ((account.dir && !account.systemHome) || isWinPrimary) saveCredentialBackup(file, raw)
+    if (process.platform !== 'win32') {
+      try { chmodSync(file, 0o600) } catch { return }
     }
   } catch {
-    // Best-effort
+    return
   }
-
-  // On Windows the primary's authoritative copy is the durable slot store:
-  // agy authenticates from Credential Manager (and from this file under WSL UNC
-  // paths). Re-adopt the canonical file we just wrote when it carries a refresh
-  // token — the store must never be degraded back to an unidentifiable doc.
   if (isWinPrimary) {
     try {
       const fresh = readFileSync(file, 'utf8')
       if (deps.parseCredentialDoc(fresh)?.refreshToken) {
         const stored = deps.readPrimaryCredential(deps.pool.dir)
-        deps.writePrimaryCredential(
-          { raw: fresh, email: stored?.email, savedAt: Date.now() },
-          deps.pool.dir,
-        )
+        deps.writePrimaryCredential({ raw: fresh, email: stored?.email, savedAt: Date.now() }, deps.pool.dir)
       }
     } catch {
-      // best-effort
+      return
     }
   }
 }

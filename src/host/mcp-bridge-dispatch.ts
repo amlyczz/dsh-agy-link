@@ -144,165 +144,139 @@ function bridgeSuccess(
   return { status: 200, body: { ok: true, text, ...(content ? { content } : {}) } }
 }
 
-export async function executeBridgeToolCall(
+type DispatchOutcome = { settled?: unknown; err?: unknown; stepUnavailable?: boolean }
+
+async function runDispatchAttemptLoop(
   opts: BridgeCallDispatchInput,
-): Promise<{ status: number; body: Record<string, unknown> }> {
-  const { svc, dshName, args, callId, agent, isPtc, allows, res, clientSignal, toolChanges, resolveBoundStep, callRebindWaitMs, audit, readImage } = opts
+  state: { getStep: () => BridgeStep | undefined; setStep: (s: BridgeStep | undefined) => void },
+  targetName: string,
+  targetArgs: unknown,
+  cid: string,
+  waitForStep: () => Promise<void>,
+): Promise<DispatchOutcome> {
+  const { svc, dshName, agent, isPtc, allows, clientSignal, resolveBoundStep, audit } = opts
   const conflictDelays = opts.ptcConflictRetryDelaysMs ?? DEFAULT_PTC_CONFLICT_RETRY_DELAYS_MS
-  let step = opts.initialStep
-
-  const currentExecSignal = (): AbortSignal =>
-    step ? AbortSignal.any([clientSignal, step.signal]) : clientSignal
-
   const revoked = () => opts.grant !== undefined && !opts.grant()
-  const waitForStep = opts.waitForStep ?? (() => waitForToolChange(toolChanges, res, callRebindWaitMs, opts.route))
-
   const refreshStepForCall = (): boolean => {
-    if (!resolveBoundStep) return step ? isStepDispatchOpen(step) : true
-    if (!opts.grant && step && !svc.getAll && !step.toolStep && !step.signal.aborted && !isStepDisposed(step) && isStepDispatchOpen(step)) return true
-    step = resolveBoundStep()
-    return Boolean(step && !step.signal.aborted && !isStepDisposed(step) && isStepDispatchOpen(step))
+    const cur = state.getStep()
+    if (!resolveBoundStep) return cur ? isStepDispatchOpen(cur) : true
+    if (!opts.grant && cur && !svc.getAll && !cur.toolStep && !cur.signal.aborted && !isStepDisposed(cur) && isStepDispatchOpen(cur)) return true
+    const next = resolveBoundStep()
+    state.setStep(next)
+    return Boolean(next && !next.signal.aborted && !isStepDisposed(next) && isStepDispatchOpen(next))
   }
-
-  const runDispatch = async (
-    targetName: string,
-    targetArgs: unknown,
-    cid: string,
-  ): Promise<{ settled?: unknown; err?: unknown; stepUnavailable?: boolean }> => {
-    let retriedStale = false
-    let conflictIdx = 0
-    let attemptIdx = 0
-    for (;;) {
-      // DSH v4 records one `subCallId` per dispatched call; reusing the id
-      // across retries corrupts the session log ("PTC dispatch repeats
-      // subCallId"), so every attempt after the first gets a fresh one
-      // (issue #304).
-      const attemptCallId = attemptIdx === 0 ? cid : 'agy-mcp-' + randomUUID()
-      attemptIdx += 1
-      if (!refreshStepForCall()) {
+  let retriedStale = false
+  let conflictIdx = 0
+  let attemptIdx = 0
+  for (;;) {
+    const attemptCallId = attemptIdx === 0 ? cid : 'agy-mcp-' + randomUUID()
+    attemptIdx += 1
+    if (!refreshStepForCall()) {
+      if (revoked()) return { stepUnavailable: true }
+      await waitForStep()
+      if (!refreshStepForCall()) return { stepUnavailable: true }
+    }
+    const step = state.getStep()
+    if (!allows(dshName) || !allows(targetName) || !stillAdmitted(step, opts, targetName)) {
+      return { err: new Error('tool unavailable for this session step'), stepUnavailable: true }
+    }
+    const call = resolveBridgeCallTarget(step, targetName, targetArgs)
+    const execSignal = step ? AbortSignal.any([clientSignal, step.signal]) : clientSignal
+    let attempt: { settled?: unknown; err?: unknown }
+    try {
+      const invoke = () => svc.execute(bridgeExecutePayload({ callId: attemptCallId, name: call.name, args: call.args, signal: execSignal, step, agent: step?.agent ?? agent, isPtc, allows }))
+      const result = await (step?.runInInitiator ? step.runInInitiator(invoke) : invoke())
+      if (step && !Array.isArray((result as { results?: unknown } | null)?.results)) throw new Error('The host returned no tool batch for this step')
+      attempt = { settled: settledToolResult(result, attemptCallId) }
+    } catch (err) {
+      attempt = { err }
+    }
+    const errText = attempt.settled !== undefined ? resultText(attempt.settled) : (attempt.err instanceof Error ? attempt.err.message : String(attempt.err ?? ''))
+    if (call.name === 'run_code' && isPtcConflictError(attempt.err, attempt.settled, errText) && !clientSignal.aborted && conflictIdx < conflictDelays.length) {
+      if (revoked()) return { stepUnavailable: true }
+      const delayMs = conflictDelays[conflictIdx++] ?? 0
+      audit(`ptc-conflict: retry ${conflictIdx}/${conflictDelays.length}`)
+      await abortableSleep(delayMs, clientSignal)
+      continue
+    }
+    if (!retriedStale && !clientSignal.aborted && resolveBoundStep && staleDispatch(step, call.name, attempt, errText)) {
+      retriedStale = true
+      const next = resolveBoundStep()
+      if (next && next !== step && !next.signal.aborted && !isStepDisposed(next) && isStepDispatchOpen(next)) {
+        state.setStep(next)
+      } else {
         if (revoked()) return { stepUnavailable: true }
         await waitForStep()
-        if (!refreshStepForCall()) return { stepUnavailable: true }
+        state.setStep(resolveBoundStep())
       }
-      if (!allows(dshName) || !allows(targetName) || !stillAdmitted(step, opts, targetName)) {
-        return { err: new Error('tool unavailable for this session step'), stepUnavailable: true }
-      }
-      const call = resolveBridgeCallTarget(step, targetName, targetArgs)
-      const execSignal = currentExecSignal()
-      let attempt: { settled?: unknown; err?: unknown }
-      try {
-        const invoke = () => svc.execute(bridgeExecutePayload({
-          callId: attemptCallId,
-          name: call.name,
-          args: call.args,
-          signal: execSignal,
-          step,
-          agent: step?.agent ?? agent,
-          isPtc,
-          allows,
-        }))
-        const result = await (step?.runInInitiator ? step.runInInitiator(invoke) : invoke())
-        if (step && !Array.isArray((result as { results?: unknown } | null)?.results)) {
-          throw new Error('The host returned no tool batch for this step')
-        }
-        attempt = { settled: settledToolResult(result, attemptCallId) }
-      } catch (err) {
-        attempt = { err }
-      }
-      const errText = attempt.settled !== undefined
-        ? resultText(attempt.settled)
-        : (attempt.err instanceof Error ? attempt.err.message : String(attempt.err ?? ''))
-      if (
-        call.name === 'run_code'
-        && isPtcConflictError(attempt.err, attempt.settled, errText)
-        && !clientSignal.aborted
-        && conflictIdx < conflictDelays.length
-      ) {
-        if (revoked()) return { stepUnavailable: true }
-        const delayMs = conflictDelays[conflictIdx++] ?? 0
-        audit(`ptc-conflict: retry ${conflictIdx}/${conflictDelays.length}`)
-        await abortableSleep(delayMs, clientSignal)
-        continue
-      }
-      if (!retriedStale && !clientSignal.aborted && resolveBoundStep && staleDispatch(step, call.name, attempt, errText)) {
-        retriedStale = true
-        const next = resolveBoundStep()
-        if (next && next !== step && !next.signal.aborted && !isStepDisposed(next) && isStepDispatchOpen(next)) {
-          step = next
-        } else {
-          if (revoked()) return { stepUnavailable: true }
-          await waitForStep()
-          step = resolveBoundStep()
-        }
-        if (revoked()) return { stepUnavailable: true }
-        if (step) continue
-      }
-      return attempt
+      if (revoked()) return { stepUnavailable: true }
+      if (state.getStep()) continue
     }
+    return attempt
   }
+}
 
-  const executeOnce = (
-    targetName: string,
-    targetArgs: unknown,
-    cid: string,
-  ): Promise<{ settled?: unknown; err?: unknown; stepUnavailable?: boolean }> => {
-    const usesPtc = targetName === 'run_code' || Boolean(step && isPtcCollapsedSchemas(step.schemas)) || isPtc
-    const owner = step?.agent ?? agent
-    return usesPtc
-      ? runSerializedPtc(owner, clientSignal, () => runDispatch(targetName, targetArgs, cid))
-      : runDispatch(targetName, targetArgs, cid)
-  }
-
-  const first = await executeOnce(dshName, args, callId)
-  if (first.stepUnavailable) {
-    return { status: 403, body: { error: 'tool unavailable for this session step' } }
-  }
-  const firstFailed = first.err !== undefined || Boolean((first.settled as { isError?: boolean } | null)?.isError)
-  if (firstFailed) {
-    const failSignal = first.settled ?? first.err
-    const failText = first.settled !== undefined
-      ? resultText(first.settled)
-      : (first.err instanceof Error ? first.err.message : String(first.err))
-    const deferArgs = isDeferredToolSignal(failSignal, failText) && !currentExecSignal().aborted
-      ? resolveDeferActivationArgs({
-          targetToolName: dshName,
-          admittedSchemas: step ? resolveStepSchemas(step, svc) : hostToolSchemas(svc, agent),
-          allows,
-        })
-      : null
-
-    if (deferArgs !== null) {
-      audit('deferred: activating via ' + DEFER_EXECUTE_TOOL_NAME)
-      const activation = await executeOnce(DEFER_EXECUTE_TOOL_NAME, deferArgs, 'agy-mcp-' + randomUUID())
-      if (activation.stepUnavailable) {
-        return { status: 403, body: { error: 'tool unavailable for this session step' } }
-      }
-      const actFailed = activation.err !== undefined || Boolean((activation.settled as { isError?: boolean } | null)?.isError)
-      if (actFailed || currentExecSignal().aborted) {
-        const actErr = activation.settled !== undefined ? resultText(activation.settled) : String(activation.err ?? 'aborted')
-        audit('deferred-activate-failed: ' + actErr.slice(0, 160))
-        return { status: 422, body: { ok: false, error: `${failText} (${DEFER_EXECUTE_TOOL_NAME}: ${actErr})` } }
-      }
-      const retried = await executeOnce(dshName, args, 'agy-mcp-' + randomUUID())
-      if (retried.stepUnavailable) {
-        return { status: 403, body: { error: 'tool unavailable for this session step' } }
-      }
-      const retryFailed = retried.err !== undefined || Boolean((retried.settled as { isError?: boolean } | null)?.isError)
-      if (retryFailed) {
-        const retryErr = retried.settled !== undefined ? resultText(retried.settled) : String(retried.err)
-        audit('deferred-retry-failed: ' + retryErr.slice(0, 200))
-        return { status: 422, body: { ok: false, error: formatBridgeToolError(dshName, retryErr) } }
-      }
-      audit('deferred-retried caller=' + (agent === undefined ? 'none' : 'agent'))
-      const rawContent = await extractBridgeContentBlocks(retried.settled, readImage)
-      const annotated = annotateDeferredRetry(resultText(retried.settled), rawContent, dshName)
-      return bridgeSuccess(opts, step, retried.settled, annotated.text, annotated.content)
-    }
-
+async function handleFailedBridgeCall(
+  opts: BridgeCallDispatchInput,
+  step: BridgeStep | undefined,
+  first: DispatchOutcome,
+  execSignal: AbortSignal,
+  executeOnce: (targetName: string, targetArgs: unknown, cid: string) => Promise<DispatchOutcome>,
+): Promise<{ status: number; body: Record<string, unknown> }> {
+  const { svc, dshName, args, agent, allows, audit, readImage } = opts
+  const failSignal = first.settled ?? first.err
+  const failText = first.settled !== undefined ? resultText(first.settled) : (first.err instanceof Error ? first.err.message : String(first.err))
+  const deferArgs = isDeferredToolSignal(failSignal, failText) && !execSignal.aborted
+    ? resolveDeferActivationArgs({ targetToolName: dshName, admittedSchemas: step ? resolveStepSchemas(step, svc) : hostToolSchemas(svc, agent), allows })
+    : null
+  if (deferArgs === null) {
     audit((first.settled !== undefined ? 'tool returned error' : 'failed: ' + failText).slice(0, 200))
     return { status: 422, body: { ok: false, error: formatBridgeToolError(dshName, failText) } }
   }
+  audit('deferred: activating via ' + DEFER_EXECUTE_TOOL_NAME)
+  const activation = await executeOnce(DEFER_EXECUTE_TOOL_NAME, deferArgs, 'agy-mcp-' + randomUUID())
+  if (activation.stepUnavailable) return { status: 403, body: { error: 'tool unavailable for this session step' } }
+  const actFailed = activation.err !== undefined || Boolean((activation.settled as { isError?: boolean } | null)?.isError)
+  if (actFailed || execSignal.aborted) {
+    const actErr = activation.settled !== undefined ? resultText(activation.settled) : String(activation.err ?? 'aborted')
+    audit('deferred-activate-failed: ' + actErr.slice(0, 160))
+    return { status: 422, body: { ok: false, error: `${failText} (${DEFER_EXECUTE_TOOL_NAME}: ${actErr})` } }
+  }
+  const retried = await executeOnce(dshName, args, 'agy-mcp-' + randomUUID())
+  if (retried.stepUnavailable) return { status: 403, body: { error: 'tool unavailable for this session step' } }
+  const retryFailed = retried.err !== undefined || Boolean((retried.settled as { isError?: boolean } | null)?.isError)
+  if (retryFailed) {
+    const retryErr = retried.settled !== undefined ? resultText(retried.settled) : String(retried.err)
+    audit('deferred-retry-failed: ' + retryErr.slice(0, 200))
+    return { status: 422, body: { ok: false, error: formatBridgeToolError(dshName, retryErr) } }
+  }
+  audit('deferred-retried caller=' + (agent === undefined ? 'none' : 'agent'))
+  const rawContent = await extractBridgeContentBlocks(retried.settled, readImage)
+  const annotated = annotateDeferredRetry(resultText(retried.settled), rawContent, dshName)
+  return bridgeSuccess(opts, step, retried.settled, annotated.text, annotated.content)
+}
 
+export async function executeBridgeToolCall(
+  opts: BridgeCallDispatchInput,
+): Promise<{ status: number; body: Record<string, unknown> }> {
+  const { dshName, args, callId, agent, isPtc, res, clientSignal, toolChanges, callRebindWaitMs, audit, readImage } = opts
+  let step = opts.initialStep
+  const state = { getStep: () => step, setStep: (s: BridgeStep | undefined) => { step = s } }
+  const waitForStep = opts.waitForStep ?? (() => waitForToolChange(toolChanges, res, callRebindWaitMs, opts.route))
+  const executeOnce = (targetName: string, targetArgs: unknown, cid: string): Promise<DispatchOutcome> => {
+    const usesPtc = targetName === 'run_code' || Boolean(step && isPtcCollapsedSchemas(step.schemas)) || isPtc
+    const owner = step?.agent ?? agent
+    return usesPtc
+      ? runSerializedPtc(owner, clientSignal, () => runDispatchAttemptLoop(opts, state, targetName, targetArgs, cid, waitForStep))
+      : runDispatchAttemptLoop(opts, state, targetName, targetArgs, cid, waitForStep)
+  }
+  const first = await executeOnce(dshName, args, callId)
+  if (first.stepUnavailable) return { status: 403, body: { error: 'tool unavailable for this session step' } }
+  const firstFailed = first.err !== undefined || Boolean((first.settled as { isError?: boolean } | null)?.isError)
+  if (firstFailed) {
+    const execSignal = step ? AbortSignal.any([clientSignal, step.signal]) : clientSignal
+    return handleFailedBridgeCall(opts, step, first, execSignal, executeOnce)
+  }
   audit('ok caller=' + (agent === undefined ? 'none' : 'agent'))
   return bridgeSuccess(opts, step, first.settled, resultText(first.settled), await extractBridgeContentBlocks(first.settled, readImage))
 }
