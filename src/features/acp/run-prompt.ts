@@ -24,7 +24,7 @@ import {
 import { AcpAsyncHoldTracker, holdAcpAsyncTurnIfNeeded } from './bg-hold.ts'
 import { AcpTranscriptUsageTailer, flushTranscriptUsageSamples } from './transcript-usage.ts'
 import { reportAcpCacheTurn } from './cache-turn.ts'
-import { bindAcpPermissionBridge, bindInteractiveKeepalive, firstLine, formatScheduleReleaseNotice, loadInlineAcpImages, maybeWarnRestrictedSubagent, resolveAcpPromptBudgets } from './turn-format.ts'
+import { bindAcpPermissionBridge, bindInteractiveKeepalive, firstLine, formatScheduleReleaseNotice, loadInlineAcpImages, maybeWarnRestrictedStep, maybeWarnRestrictedSubagent, resolveAcpPromptBudgets } from './turn-format.ts'
 import { createBackgroundWaitMonitor } from './bg-wait-notice.ts'
 import { bindRunSteer } from './steer.ts'
 
@@ -62,6 +62,7 @@ interface AcpPromptContext {
   lastSampleModel: string | undefined
   flushedAfterContent: boolean
   warnedRestrictedSubagent: boolean
+  warnedRestrictedStep: boolean
   banners: TrailingBannerTracker
   bannerGate: AcpBannerGate
   roundStderr: () => string
@@ -107,6 +108,7 @@ function createAcpPromptContext(opts: RunAcpPromptOpts): AcpPromptContext {
     lastSampleModel: undefined,
     flushedAfterContent: false,
     warnedRestrictedSubagent: false,
+    warnedRestrictedStep: false,
     banners,
     bannerGate,
     roundStderr: () => proc.readStderrSince(stderrOffset),
@@ -230,6 +232,9 @@ function createPromptEventHandlers(
         ctx.sawTools = true; ctx.trailingSawText = false; ctx.trailingSawThinking = false
         if (!cfg.nativeSubagents && !input.isAux) {
           ctx.warnedRestrictedSubagent = maybeWarnRestrictedSubagent(ev.tool?.name, recorder.rec, ctx.warnedRestrictedSubagent, deps.log)
+        }
+        if (cfg.nativeUpdateSteps === false && !input.isAux) {
+          ctx.warnedRestrictedStep = maybeWarnRestrictedStep(ev.tool?.name, recorder.rec, ctx.warnedRestrictedStep, deps.log)
         }
       }
     }

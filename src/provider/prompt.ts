@@ -1,6 +1,6 @@
 import { sourceKindRulesOf, type SourceKindRules } from '../common/source-kinds.ts'
 import { projectStepTools } from '../common/bridge-tools.ts'
-import { NATIVE_SUBAGENTS_DISABLED_NOTICE } from '../common/subagent-policy.ts'
+import { NATIVE_SUBAGENTS_DISABLED_NOTICE, NATIVE_UPDATE_STEPS_DISABLED_NOTICE } from '../common/subagent-policy.ts'
 import { lastHistoryIndex } from './history-boundary.ts'
 import { transferReceipt } from './context-transfer-file.ts'
 // Prompt assembly (ADR-7): turn DSH messages into the single agy prompt for
@@ -242,8 +242,8 @@ export async function buildPromptPlan(input: PromptPlanInput, freshConversation 
     throw new LlmError(isAux ? 'request carries no user text to forward to agy' : 'request carries no user text or images to forward to agy', Err.AGY_ERROR)
   }
   const bridge = bridgeRouting(input)
-  const subagentHint = !cfg.nativeSubagents && !isAux ? `${NATIVE_SUBAGENTS_DISABLED_NOTICE}\n\n` : ''
-  const routing = (bridge?.hint ?? '') + subagentHint
+  const policyHint = (isAux || cfg.nativeSubagents ? '' : `${NATIVE_SUBAGENTS_DISABLED_NOTICE}\n\n`) + (isAux || cfg.nativeUpdateSteps !== false ? '' : `${NATIVE_UPDATE_STEPS_DISABLED_NOTICE}\n\n`)
+  const routing = (bridge?.hint ?? '') + policyHint
   // A host-declared auxiliary purpose (issue #262) gets its system slot only
   // when it explicitly supplied one: dsh-timeline's level-0 report forbids
   // tools and must not inherit the main prompt, while its level-1+ summaries

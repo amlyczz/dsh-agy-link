@@ -235,6 +235,7 @@ export const zh = {
   'config.showOrchestrationDesc': '显示会话头部「编排」按钮、右侧编排页签、编排模型设置与 Orchestrator 模型选项',
   'config.nativeSubagents': 'AGY 原生子代理',
   'config.nativeSubagentsDesc': '允许 AGY 调用内置 subagent / browser_subagent 工具并显示子代理计数；关闭后将强制改由 DSH 调度',
+  'config.nativeUpdateSteps': 'AGY 原生 update_steps', 'config.nativeUpdateStepsDesc': '允许 AGY 调用原生 update_steps；关闭后禁用该工具并优先使用桥接的 DSH Timeline（timeline_*）',
   'config.showDecisionChips': 'Markdown 决策快捷选项',
   'config.showDecisionChipsDesc': '默认关闭（已由 DSH 原生提问弹窗接管）。开启后在 Markdown 确认段落下方显示快捷选项条。',
   'config.translateDisplay': '译文显示方式',

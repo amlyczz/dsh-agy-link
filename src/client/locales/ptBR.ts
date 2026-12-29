@@ -235,6 +235,7 @@ export const ptBR: AgyDictionary = {
   'config.showOrchestrationDesc': 'Exibe o botão de Orquestração no cabeçalho, aba lateral, configurações de papéis e modelos Orchestrator',
   'config.nativeSubagents': 'Subagentes nativos do AGY',
   'config.nativeSubagentsDesc': 'Permite ferramentas nativas subagent / browser_subagent do AGY e o contador no cabeçalho; desative para manter a orquestração no DSH',
+  'config.nativeUpdateSteps': 'update_steps nativo do AGY', 'config.nativeUpdateStepsDesc': 'Permite o update_steps integrado do AGY; desative para priorizar as ferramentas DSH Timeline (timeline_*)',
   'config.showDecisionChips': 'Chips rápidos de decisão Markdown',
   'config.showDecisionChipsDesc': 'Desativado por padrão (gerenciado pelos diálogos nativos do DSH). Quando ativo, exibe chips rápidos abaixo de blocos Markdown de decisão.',
   'config.translateDisplay': 'Exibição da tradução',

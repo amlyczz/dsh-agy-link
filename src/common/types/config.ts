@@ -388,6 +388,8 @@ export interface PluginConfig extends MediaConfigFields {
    * `manage_subagents`, `browser_subagent`) and hide the header subagent pill (#258).
    */
   nativeSubagents: boolean
+  /** Allow AGY built-in update_steps (default true). Set false to prefer bridged DSH timeline_* tools (#468). */
+  nativeUpdateSteps: boolean
   /**
    * Markdown decision quick-fill chips & `[1][2][3]` bracket option cards (default: false).
    * Opt-in because DSH's native `ask_user_question` popup (`askQuestionBridge`) already

@@ -190,6 +190,7 @@ export function resolveBridgeAndFeatureLayers(
     showTranslateAction: asBool(get('showTranslateAction')) ?? base.showTranslateAction,
     showOrchestration: asBool(get('showOrchestration')) ?? base.showOrchestration,
     nativeSubagents: asBool(get('nativeSubagents')) ?? base.nativeSubagents,
+    nativeUpdateSteps: asBool(get('nativeUpdateSteps')) ?? base.nativeUpdateSteps,
     showDecisionChips: asBool(get('showDecisionChips')) ?? base.showDecisionChips,
     poolWideCatalog: asBool(get('poolWideCatalog')) ?? base.poolWideCatalog,
     imageModel: asString(get('imageModel')) ?? base.imageModel,
@@ -422,6 +423,7 @@ export function applyFeatureAndRoutingEnv(cfg: PluginConfig, env: NodeJS.Process
   if (env.DSH_AGY_SHOW_TRANSLATE_ACTION !== undefined) cfg.showTranslateAction = asBool(env.DSH_AGY_SHOW_TRANSLATE_ACTION) ?? cfg.showTranslateAction
   if (env.DSH_AGY_SHOW_ORCHESTRATION !== undefined) cfg.showOrchestration = asBool(env.DSH_AGY_SHOW_ORCHESTRATION) ?? cfg.showOrchestration
   if (env.DSH_AGY_NATIVE_SUBAGENTS !== undefined) cfg.nativeSubagents = asBool(env.DSH_AGY_NATIVE_SUBAGENTS) ?? cfg.nativeSubagents
+  if (env.DSH_AGY_NATIVE_UPDATE_STEPS !== undefined) cfg.nativeUpdateSteps = asBool(env.DSH_AGY_NATIVE_UPDATE_STEPS) ?? cfg.nativeUpdateSteps
   if (env.DSH_AGY_SHOW_DECISION_CHIPS !== undefined) cfg.showDecisionChips = asBool(env.DSH_AGY_SHOW_DECISION_CHIPS) ?? cfg.showDecisionChips
   if (env.DSH_AGY_POOL_WIDE_CATALOG !== undefined) cfg.poolWideCatalog = asBool(env.DSH_AGY_POOL_WIDE_CATALOG) ?? cfg.poolWideCatalog
   if (env.DSH_AGY_IMAGE_MODEL) cfg.imageModel = env.DSH_AGY_IMAGE_MODEL

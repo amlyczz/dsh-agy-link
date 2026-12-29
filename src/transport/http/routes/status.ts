@@ -19,6 +19,7 @@ function uiAndCommandFlags(cfg: ReturnType<HostServices['getConfig']>) {
     showTranslateAction: cfg.showTranslateAction,
     showOrchestration: cfg.showOrchestration,
     nativeSubagents: cfg.nativeSubagents,
+    nativeUpdateSteps: cfg.nativeUpdateSteps,
     showDecisionChips: cfg.showDecisionChips,
     builtInMediaPreviewOnly: cfg.builtInMediaPreviewOnly,
     enhanceMediaLinks: cfg.enhanceMediaLinks,

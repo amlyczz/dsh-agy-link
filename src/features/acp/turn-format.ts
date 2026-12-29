@@ -1,6 +1,11 @@
 // Small pure formatting and staging helpers for one ACP turn.
 import { readFile } from 'node:fs/promises'
-import { formatRestrictedSubagentWarning, isRestrictedNativeSubagentTool } from '../../common/subagent-policy.ts'
+import {
+  formatRestrictedStepWarning,
+  formatRestrictedSubagentWarning,
+  isRestrictedNativeStepTool,
+  isRestrictedNativeSubagentTool,
+} from '../../common/subagent-policy.ts'
 import type { AttemptDeps, AttemptInput } from '../../provider/attempt.ts'
 import type { RunRecording } from '../../host/recording.ts'
 import type { AcpProcess } from './client.ts'
@@ -59,13 +64,17 @@ export function mergeAddDirs(...lists: ReadonlyArray<readonly string[] | undefin
 export function bindAcpPermissionBridge(
   proc: Pick<AcpProcess, 'setPermissionHandler' | 'setPermissionDenier'>,
   sid: string,
-  input: Pick<AttemptInput, 'permissionMode' | 'sessionKey' | 'signal' | 'isAux'> & { cfg?: Pick<AttemptInput['cfg'], 'nativeSubagents'> },
+  input: Pick<AttemptInput, 'permissionMode' | 'sessionKey' | 'signal' | 'isAux'> & { cfg?: Partial<Pick<AttemptInput['cfg'], 'nativeSubagents' | 'nativeUpdateSteps'>> },
   deps: Pick<AttemptDeps, 'requestApproval' | 'hostOwnsMcpApproval' | 'log'>,
   rejections?: Set<string>,
 ): () => void {
   const cleanups: Array<() => void> = []
-  if (!input.isAux && input.cfg?.nativeSubagents === false && typeof proc.setPermissionDenier === 'function') {
-    cleanups.push(proc.setPermissionDenier(sid, (toolName) => isRestrictedNativeSubagentTool(toolName)))
+  // Combine both tool denials into ONE per-session predicate (permissionDeniers is a single-entry map per sid).
+  const denySubagents = input.cfg?.nativeSubagents === false
+  const denyUpdateSteps = input.cfg?.nativeUpdateSteps === false
+  if (!input.isAux && (denySubagents || denyUpdateSteps) && typeof proc.setPermissionDenier === 'function') {
+    cleanups.push(proc.setPermissionDenier(sid, (toolName) =>
+      (denySubagents && isRestrictedNativeSubagentTool(toolName)) || (denyUpdateSteps && isRestrictedNativeStepTool(toolName))))
   }
   if (
     !input.isAux
@@ -124,6 +133,27 @@ export function maybeWarnRestrictedSubagent(
   rec.append({
     kind: 'step',
     stepKey: 'acp-native-subagent-disabled',
+    stepKind: 'subagent',
+    text,
+    state: 'ERROR',
+    raw: { tool: toolName },
+  })
+  log?.(`acp: ${text}`)
+  return true
+}
+
+/** Record one visible warning if agy emits native update_steps while `nativeUpdateSteps` is off. */
+export function maybeWarnRestrictedStep(
+  toolName: string | undefined,
+  rec: Pick<RunRecording, 'append'>,
+  alreadyWarned: boolean,
+  log?: (msg: string) => void,
+): boolean {
+  if (alreadyWarned || !toolName || !isRestrictedNativeStepTool(toolName)) return alreadyWarned
+  const text = formatRestrictedStepWarning(toolName)
+  rec.append({
+    kind: 'step',
+    stepKey: 'acp-native-update-steps-disabled',
     stepKind: 'subagent',
     text,
     state: 'ERROR',

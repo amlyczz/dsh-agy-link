@@ -64,7 +64,7 @@ function defaultPoolAndFeatures(): Pick<PluginConfig,
   | 'autoTranslate' | 'translateDisplay' | 'translateModel' | 'translateEffort'
   | 'translateTargetLanguage' | 'translateMaxChars' | 'translateMaxTokens' | 'translateTimeoutMs'
   | 'translateRetries' | 'translateBindConversation' | 'translateSkipSameModel' | 'translateMinIntervalMs'
-  | 'showHeaderBadge' | 'showTranslateAction' | 'showOrchestration' | 'nativeSubagents'
+  | 'showHeaderBadge' | 'showTranslateAction' | 'showOrchestration' | 'nativeSubagents' | 'nativeUpdateSteps'
   | 'showDecisionChips' | 'poolWideCatalog'
   | 'imageModel' | 'imageEffort' | 'imageTimeoutMs' | 'imageMaxBytes' | 'imageOutputDir' | 'imageRetries'
   | 'btwEnabled' | 'btwModel' | 'btwEffort' | 'slashCommandsEnabled' | 'tslEnabled'
@@ -85,7 +85,7 @@ function defaultPoolAndFeatures(): Pick<PluginConfig,
     translateMaxTokens: 4_096, translateTimeoutMs: 120_000, translateRetries: 2,
     translateBindConversation: true, translateSkipSameModel: true, translateMinIntervalMs: 3_000,
     showHeaderBadge: true, showTranslateAction: true, showOrchestration: true,
-    nativeSubagents: true, showDecisionChips: false, poolWideCatalog: false,
+    nativeSubagents: true, nativeUpdateSteps: true, showDecisionChips: false, poolWideCatalog: false,
     imageModel: '', imageEffort: 'medium', imageTimeoutMs: 240_000, imageMaxBytes: 20 * 1024 * 1024,
     imageOutputDir: '', imageRetries: 1,
     btwEnabled: true, btwModel: '', btwEffort: 'medium', slashCommandsEnabled: true, tslEnabled: true,
