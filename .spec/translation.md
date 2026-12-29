@@ -91,7 +91,8 @@ GET  /plugins/agy-link/translate/state?session=<id>&message=<id>  # 该条回复
 ## 6. 持久化与渲染
 
 - 记录类型：`plugin:agy-link/translation`（`ignorable: true`），字段：`version/turn/sourceTurn?/anchorSeq/text/original?/model/effort/accountId?/sourceModel?/provider/durationMs/createdAt`。**新写入记录必须保持 `turn: null`、`sourceTurn: <原回合号>`**，客户端投影（`src/client/translate-record.ts`）必须返回 `location: { kind: 'session' }` 与 `groupTree: 'turn'`——否则当用户中途翻译较早回合时，DSH 的 `ConversationLocationIndex` 会按 `data.turn` 劫持 `currentTurn` 并把卡片吞进可折叠的 0-tool `ProcessGroup`，导致译文消失与后续回复布局错乱。
-- 落库顺序：优先动态 import 宿主提供的 `appendPluginRecord`（non-literal specifier，保持可选）；不可用时**回退到原生 `session.append(type, data)`**。两者都失败才返回 `null`（卡片不落地，其余功能不受影响）。
+- 落库顺序：优先动态 import `@deepseek-ai/dsh-session-store`（DSH 0.3+）提供的 `appendPluginRecord`，不可用时回退 `@deepseek-ai/dsh-session`（DSH 0.2.x）；两者在 `package.json` 中均声明为可选 `peerDependencies`。**严禁回退到不带 `ignorable: true` 的原生 `session.append(type, data)`**（issue #188，否则 DSH 会拒绝重载整条会话日志）；两者都不可用时返回 `null`。
+- `TranslateResult.persisted` 显式区分“生成成功且落库成功”（`true`）与“生成成功但落库失败”（`false` / `recordSeq: null`）。手动点击「译成人话」且 `persist: true` 时若落库失败，按钮进入 `unsaved` 状态（琥珀色警示图标，不显示为 `done` ✓），并立即弹出轻量只读预览对话框展示与复制本次译文；再次点击该按钮直接重开缓存译文，避免重复调用模型。
 - 会话事件读取（`sessionEvents`）：依次尝试 `session.snapshotEvents()`、`session.ownEvents()`，再回退 `.log` / `.events` 数组。**DSH 真实 Session 没有 `.log`**——只读 `.log` 的旧实现会拿到空数组并报 `SESSION_UNAVAILABLE`，这是"点了没反应"的根因之一。
 - **不得在 `session/event` 回调内同步 append**：`Session.append` 在 publication 边界内会拒绝重入；翻译是异步的，落库天然在后续栈。
 - 客户端（`src/client/translate.ts`）：注册 Conversation 事件 Definition（`kind = agy-translation`）+ `conversation.chat.node` keyed `agy-translation` 渲染卡片。Definition **必须经 `ctx.inject(['uiConversation'], …)` 注册（`registerConversationDefinitions`）**：客户端 boot 条目只等 `slots`/`locale`，插件可能先于 dsh-client-ui-conversation 应用；一次性 `ctx.get('uiConversation')` 拿到 `undefined` 就整页静默不注册——记录照常落库，但一张卡片都不会出现（ACP 卡片同理）；卡片 `anchorSeq = 被翻译消息 seq + 0.1`，因此**即使翻译几十秒后才落库，也会显示在所属回复下方**（按钮路径用的是被点的那条消息的 seq）。
@@ -143,7 +144,7 @@ GET  /plugins/agy-link/translate/state?session=<id>&message=<id>  # 该条回复
 
 ## 10. 已知取舍
 
-- 不把 `@deepseek-ai/dsh-session` 声明为 peer dependency（宿主注册表里没有它，声明会让 `pnpm install` 失败）：改为运行时动态 import，并用 `session.append` 兜底。
+- `@deepseek-ai/dsh-session-store`（DSH 0.3+）与 `@deepseek-ai/dsh-session`（DSH 0.2.x）在 `package.json` 中均声明为 **optional** `peerDependencies`（运行时按序动态 import `appendPluginRecord`）；两者都不可用时返回 `null`，绝不退回无 `ignorable: true` 的 `session.append`。
 - 译文与原文同存于会话日志（`original` 截断到 8000 字），用于"查看原文"对照，换取可读性。记录是 `ignorable` 的 plugin record：**不进模型可见历史**，未来会话格式迁移只做尽力保留。
 - 提示词极简是**取舍而非疏忽**：牺牲"必须保留文件名/命令清单"这类结构化保证，换取真正的口语化输出；需要结构化细节时看卡片里的"查看原文"。
 - 自动模式暂无"翻译中"占位卡片（可选增强）：卡片在完成后直接出现。medium 档实测首字约 30s，等待偏长；要更快就切 low。

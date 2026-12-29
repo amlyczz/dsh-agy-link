@@ -133,12 +133,19 @@ export class PoolStore {
       this.snapshot(primary)
       return { data: primary, recoveredFromLastGood: false, firstRun: false }
     }
-    try {
-      if (existsSync(this.file)) copyFileSync(this.file, this.file + '.corrupt-' + Date.now())
-    } catch {
-      // best effort forensic copy
-    }
     const lastGood = this.readPoolFile(this.file + '.last-good')
+    if (existsSync(this.file)) {
+      // Quarantine (not just copy) a torn pool.json once we have a last-good
+      // snapshot: persistNow refuses to write over corrupt JSON, so leaving the
+      // torn file in place would block all future recovery writes (#458 follow-up).
+      const corruptCopy = this.file + '.corrupt-' + Date.now()
+      try {
+        if (lastGood) renameWithRetrySync(this.file, corruptCopy)
+        else copyFileSync(this.file, corruptCopy)
+      } catch {
+        // best effort forensic copy
+      }
+    }
     if (lastGood) return { data: lastGood, recoveredFromLastGood: true, firstRun: false }
     const firstRun = !existsSync(this.file) && !existsSync(this.file + '.last-good')
     return { data: defaultPoolData(), recoveredFromLastGood: false, firstRun }

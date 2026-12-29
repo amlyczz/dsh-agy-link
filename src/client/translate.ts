@@ -19,6 +19,7 @@ import { STYLE_ID, win, TRANSLATION_KIND, registerConversationDefinitions, type 
 import { injectStyles, TranslationCard } from './translate-card.ts'
 import { TranslateAction, TIP_ID } from './translate-state.ts'
 import { translationDefinition } from './translate-record.ts'
+import { closeUnsavedTranslationModal, UNSAVED_MODAL_ID } from './translate-unsaved.ts'
 
 export { TRANSLATION_KIND, TRANSLATION_EVENT_TYPE, currentSessionId } from './translate-context.ts'
 export { renderMarkdown } from './translate-card.ts'
@@ -66,8 +67,10 @@ export function installTranslationUi(ctx: ClientContextLike, localeNs: string): 
 		// The hint node lives on <body> (outside this fiber's subtree), so drop it
 		// explicitly — and the style sheet with it.
 		try {
+			closeUnsavedTranslationModal()
 			const doc = win.document as unknown as { getElementById?: (id: string) => { remove?: () => void } | null } | null | undefined
 			doc?.getElementById?.(TIP_ID)?.remove?.()
+			doc?.getElementById?.(UNSAVED_MODAL_ID)?.remove?.()
 			doc?.getElementById?.(STYLE_ID)?.remove?.()
 		} catch {
 			// best-effort teardown

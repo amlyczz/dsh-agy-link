@@ -4,13 +4,20 @@
 export const ACP_REPORT_RECORD_TYPE = 'plugin:agy-link/acp-report'
 export const ACP_NOTICE_RECORD_TYPE = 'plugin:agy-link/acp-notice'
 
+const APPEND_PLUGIN_RECORD_SPECS = [
+  '@deepseek-ai/dsh-session-store',
+  '@deepseek-ai/dsh-session',
+] as const
+
 export interface SessionRecordsDeps {
   /** Resolve a DSH session by id; the host may expose it through ctx or ctx.sessions. */
   session(id: string): { append?: (type: string, data: unknown) => { seq?: number } | number } | undefined
   log(msg: string): void
+  /** Optional dynamic-import override for unit tests. */
+  importModule?: (specifier: string) => Promise<unknown>
 }
 
-type AppendPluginRecord = (session: unknown, type: string, data: unknown) => number
+type AppendPluginRecord = (session: unknown, type: string, data: unknown) => number | { seq?: number }
 
 export interface SessionRecords {
   /**
@@ -26,18 +33,23 @@ export interface SessionRecords {
 }
 
 export function createSessionRecords(deps: SessionRecordsDeps): SessionRecords {
+  const loader = deps.importModule ?? ((spec: string) => import(spec))
   let appendPluginRecordPromise: Promise<AppendPluginRecord | null> | null = null
   const loadAppendPluginRecord = (): Promise<AppendPluginRecord | null> => {
     if (appendPluginRecordPromise === null) {
       appendPluginRecordPromise = (async () => {
-        try {
-          const spec = '@deepseek-ai/dsh-session'
-          const mod = (await import(spec)) as { appendPluginRecord?: AppendPluginRecord }
-          return typeof mod.appendPluginRecord === 'function' ? mod.appendPluginRecord : null
-        } catch (e) {
-          deps.log('translation records unavailable: ' + String(e))
-          return null
+        const errors: string[] = []
+        for (const spec of APPEND_PLUGIN_RECORD_SPECS) {
+          try {
+            const mod = (await loader(spec)) as { appendPluginRecord?: AppendPluginRecord } | null | undefined
+            if (typeof mod?.appendPluginRecord === 'function') return mod.appendPluginRecord
+            errors.push(spec + ': missing appendPluginRecord')
+          } catch (e) {
+            errors.push(spec + ': ' + String(e))
+          }
         }
+        deps.log('plugin session records unavailable (' + errors.join('; ') + ')')
+        return null
       })()
     }
     return appendPluginRecordPromise
@@ -56,6 +68,7 @@ export function createSessionRecords(deps: SessionRecordsDeps): SessionRecords {
     try {
       const res = append(session, type, data)
       if (typeof res === 'number') return res
+      if (res !== null && typeof res === 'object' && typeof res.seq === 'number') return res.seq
     } catch (e) {
       deps.log('failed to ' + what + ' ' + type + ' via appendPluginRecord: ' + String(e))
     }

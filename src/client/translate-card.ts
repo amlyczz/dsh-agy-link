@@ -139,8 +139,33 @@ body.dark .agy-tsl-card,
 .agy-tsl-icon:disabled { cursor: default; }
 .agy-tsl-icon[data-state="working"] { color: var(--dsw-alias-state-business-primary, #2563eb); cursor: wait; }
 .agy-tsl-icon[data-state="done"] { color: var(--dsw-alias-state-success-primary, #22c55e); }
+.agy-tsl-icon[data-state="unsaved"] { color: var(--dsw-alias-state-warning-primary, #f59e0b); }
 .agy-tsl-icon[data-state="error"] { color: var(--dsw-alias-state-error-primary, #ef4444); }
 .agy-tsl-icon svg { width: 15px; height: 15px; display: block; }
+.agy-tsl-unsaved-backdrop {
+  position: fixed; inset: 0; z-index: 1200;
+  display: flex; align-items: center; justify-content: center;
+  padding: 20px; box-sizing: border-box;
+  background: rgba(15, 23, 42, 0.45);
+}
+.agy-tsl-unsaved-dialog {
+  width: min(640px, 100%); max-height: min(76vh, 680px);
+  margin: 0; display: flex; flex-direction: column;
+  border: 0.5px solid var(--dsw-alias-border-l1, rgba(127,127,127,.24));
+  border-radius: var(--dsw-radius-md, 12px);
+  background: var(--dsw-alias-markdown-code-block, #ffffff);
+  color: var(--dsw-alias-label-primary, #1a1c21);
+  overflow: hidden;
+}
+.agy-tsl-unsaved-notice {
+  padding: 8px 14px;
+  font-size: 12px; line-height: 18px;
+  color: var(--dsw-alias-state-warning-primary, #b45309);
+  border-bottom: 0.5px solid var(--dsw-alias-border-l1, rgba(127,127,127,.2));
+}
+.agy-tsl-unsaved-body {
+  overflow-y: auto; white-space: pre-wrap;
+}
 @keyframes agy-tsl-spin { 0% { transform: rotate(0deg); } 100% { transform: rotate(360deg); } }
 /* Own tooltip: the native title bubble never showed inside the desktop shell,
    and DSH's Tooltip primitive is not exposed to plugin bundles. It mirrors that

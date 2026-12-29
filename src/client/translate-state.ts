@@ -11,12 +11,18 @@ import { timedSignal, STATUS_TIMEOUT_MS } from './api.ts'
 import { isScrollActive, onScrollIdle } from './scroll-guard.ts'
 import { isUiVisible, useStatusSelector } from './status.ts'
 import { geminiMark } from './translate-card.ts'
+import {
+	clearUnsavedTranslation,
+	getUnsavedTranslation,
+	openUnsavedTranslationModal,
+	rememberUnsavedTranslation,
+} from './translate-unsaved.ts'
 
 const TRANSLATE_REQUEST_TIMEOUT_MS = 180_000
 /** Re-probe interval while the host reports a reply busy (auto-translate in flight). */
 const BUSY_POLL_MS = 3_000
 
-async function postTranslate(body: Record<string, unknown>): Promise<{ ok?: boolean; text?: string; error?: string; code?: string; model?: string; effort?: string } | null> {
+async function postTranslate(body: Record<string, unknown>): Promise<{ ok?: boolean; text?: string; error?: string; code?: string; model?: string; effort?: string; recordSeq?: number | null; persisted?: boolean } | null> {
 	try {
 		const signal = timedSignal(TRANSLATE_REQUEST_TIMEOUT_MS)
 		const res = await win.fetch?.(base + '/plugins/agy-link/translate', {
@@ -27,7 +33,7 @@ async function postTranslate(body: Record<string, unknown>): Promise<{ ok?: bool
 		})
 		if (!res) return null
 		const payload = (await res.json()) as Record<string, unknown>
-		return payload as { ok?: boolean; text?: string; error?: string; code?: string }
+		return payload as { ok?: boolean; text?: string; error?: string; code?: string; model?: string; effort?: string; recordSeq?: number | null; persisted?: boolean }
 	} catch {
 		return null
 	}
@@ -46,7 +52,7 @@ async function getMessageState(sessionId: string, messageId: string): Promise<{ 
 	}
 }
 
-type ActionState = 'idle' | 'working' | 'done' | 'error'
+type ActionState = 'idle' | 'working' | 'done' | 'unsaved' | 'error'
 
 function geminiGlyph(): unknown {
 	// The strip icon is the same spark, but it inherits the strip's own tint like
@@ -94,6 +100,23 @@ function checkGlyph(): unknown {
 		style: { width: '15px', height: '15px', display: 'block' },
 	},
 		h('polyline', { points: '20 6 9 17 4 12' }),
+	)
+}
+
+function unsavedGlyph(): unknown {
+	return h('svg', {
+		viewBox: '0 0 24 24',
+		fill: 'none',
+		stroke: 'currentColor',
+		strokeWidth: '2.2',
+		strokeLinecap: 'round',
+		strokeLinejoin: 'round',
+		'aria-hidden': 'true',
+		style: { width: '15px', height: '15px', display: 'block' },
+	},
+		h('path', { d: 'M10.29 3.86 1.82 18a2 2 0 0 0 1.71 3h16.94a2 2 0 0 0 1.71-3L13.71 3.86a2 2 0 0 0-3.42 0Z' }),
+		h('line', { x1: '12', y1: '9', x2: '12', y2: '13' }),
+		h('line', { x1: '12', y1: '17', x2: '12.01', y2: '17' }),
 	)
 }
 
@@ -311,9 +334,11 @@ function iconButtonStyle(state: ActionState): Record<string, unknown> {
 				? 'var(--dsw-alias-state-business-primary, #2563eb)'
 				: state === 'done'
 					? 'var(--dsw-alias-state-success-primary, #22c55e)'
-					: state === 'error'
-						? 'var(--dsw-alias-state-error-primary, #ef4444)'
-						: 'var(--dsw-alias-label-tertiary, #8a8f98)',
+					: state === 'unsaved'
+						? 'var(--dsw-alias-state-warning-primary, #f59e0b)'
+						: state === 'error'
+							? 'var(--dsw-alias-state-error-primary, #ef4444)'
+							: 'var(--dsw-alias-label-tertiary, #8a8f98)',
 		cursor: state === 'working' ? 'wait' : 'pointer',
 	}
 }
@@ -400,20 +425,51 @@ export const TranslateAction = (props?: Record<string, unknown>): unknown => {
 		setActionState(key, next)
 	}
 
+	const unsavedLabels = {
+		badge: tooltipText(props, 'tsl.badge', 'Gemini translation'),
+		notice: tooltipText(props, 'tsl.unsavedNotice', '译文已生成，但未能写入会话记录（刷新后不会保留）'),
+		copy: tooltipText(props, 'tsl.copy', '复制'),
+		copied: tooltipText(props, 'tsl.copied', '已复制'),
+		close: tooltipText(props, 'tsl.close', '关闭'),
+	}
+
 	const run = (e?: { stopPropagation?: () => void; preventDefault?: () => void }): void => {
 		e?.stopPropagation?.()
 		e?.preventDefault?.()
 		hideTip()
 		if (state === 'working') return
+		if (state === 'unsaved') {
+			const cached = getUnsavedTranslation(key)
+			if (cached !== undefined) {
+				openUnsavedTranslationModal(cached, unsavedLabels)
+				return
+			}
+		}
 		apply('working')
 		void postTranslate({ sessionId, messageId, persist: true })
 			.then((res) => {
 				if (res?.ok === true) {
-					// Stay "done": the card is now in the session and this state is
-					// re-derived from it on every remount, so reverting to idle would
-					// only make the affordance flicker back to looking un-translated.
-					apply('done')
-					return
+					const persistFailed = res.persisted === false || res.recordSeq === null
+					if (persistFailed) {
+						if (typeof res.text === 'string' && res.text.trim() !== '') {
+							const entry = {
+								text: res.text,
+								model: typeof res.model === 'string' ? res.model : '',
+								effort: typeof res.effort === 'string' ? res.effort : '',
+							}
+							rememberUnsavedTranslation(key, entry)
+							apply('unsaved')
+							openUnsavedTranslationModal(entry, unsavedLabels)
+							return
+						}
+					} else {
+						// Stay "done": the card is now in the session and this state is
+						// re-derived from it on every remount, so reverting to idle would
+						// only make the affordance flicker back to looking un-translated.
+						clearUnsavedTranslation(key)
+						apply('done')
+						return
+					}
 				}
 				apply('error')
 				setTimeout(() => {
@@ -431,20 +487,24 @@ export const TranslateAction = (props?: Record<string, unknown>): unknown => {
 	const title =
 		state === 'working'
 			? tooltipText(props, 'tsl.translating', '翻译中…')
-			: state === 'error'
-				? tooltipText(props, 'tsl.retry', '重试')
-				: state === 'done'
-					? tooltipText(props, 'tsl.done', '已生成译文')
-					: tooltipText(props, 'tsl.actionTip', '用 Gemini 把这条回复译成人话')
+			: state === 'unsaved'
+				? tooltipText(props, 'tsl.unsavedTip', '已生成译文但未保存，点击查看')
+				: state === 'error'
+					? tooltipText(props, 'tsl.retry', '重试')
+					: state === 'done'
+						? tooltipText(props, 'tsl.done', '已生成译文')
+						: tooltipText(props, 'tsl.actionTip', '用 Gemini 把这条回复译成人话')
 
 	const glyph =
 		state === 'working'
 			? spinnerGlyph()
 			: state === 'done'
 				? checkGlyph()
-				: state === 'error'
-					? errorGlyph()
-					: geminiGlyph()
+				: state === 'unsaved'
+					? unsavedGlyph()
+					: state === 'error'
+						? errorGlyph()
+						: geminiGlyph()
 
 	return h(
 		'span',

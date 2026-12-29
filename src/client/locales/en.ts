@@ -328,8 +328,8 @@ export const en: AgyDictionary = {
   'acp.drainText':
     'Background tasks on the previous account were stopped because the credential slot switched accounts.',
   'acp.noticeHint': 'agy channel notice',
-  'tsl.collapse': 'Collapse',
-  'tsl.expand': 'Expand',
+  'tsl.collapse': 'Collapse', 'tsl.expand': 'Expand', 'tsl.close': 'Close',
+  'tsl.unsavedTip': 'Translation ready (not saved) — click to view', 'tsl.unsavedNotice': 'Translation generated, but failed to save to the session log (will not survive reload).',
   'config.orchestratorPlanner': 'Orchestrator · Planner',
   'config.orchestratorPlannerDesc': 'Analyzes code, writes plans, and reviews progress; leave default to follow the selected Orchestrator.',
   'config.orchestratorExecutor': 'Orchestrator · Executor',

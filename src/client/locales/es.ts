@@ -328,8 +328,8 @@ export const es: AgyDictionary = {
   'acp.drainText':
     'Las tareas en segundo plano de la cuenta anterior se detuvieron porque la credencial compartida cambió de cuenta.',
   'acp.noticeHint': 'Aviso del canal de agy',
-  'tsl.collapse': 'Contraer',
-  'tsl.expand': 'Expandir',
+  'tsl.collapse': 'Contraer', 'tsl.expand': 'Expandir', 'tsl.close': 'Cerrar',
+  'tsl.unsavedTip': 'Traducción lista (sin guardar) — clic para ver', 'tsl.unsavedNotice': 'Traducción generada, pero no se pudo guardar en el historial de la sesión (no se conservará al recargar).',
   'config.orchestratorPlanner': 'Orquestador · Planificador',
   'config.orchestratorPlannerDesc': 'Analiza el código, crea planes y revisa el progreso; por defecto sigue al Orchestrator elegido.',
   'config.orchestratorExecutor': 'Orquestador · Ejecutor',

@@ -321,13 +321,14 @@ export class BridgeSteps {
       onChange?.(token)
       return token
     }
-    // Identity survives a disposed step, but never a new assembly signal or route.
+    // Identity survives a disposed or released step inside the same turn, but never
+    // turn abort, a new assembly signal or a replacement route token (issue #464).
     const owner = (): TurnOwner => {
       const route = token
       if (!route || released) throw new Error('Bridge lease is not bound')
       return Object.freeze({ agent: assembly.agent, turnSignal: assembly.signal, valid: () =>
         !assembly.signal.aborted && this.assemblies.get(agent)?.signal === assembly.signal &&
-        this.owners.get(agent)?.token === route && this.active.get(route)?.turnSignal === assembly.signal })
+        this.owners.get(agent)?.token === route })
     }
     return { bind, hold, close, owner, drain: () => drainPtcQueue(agent, 3_000), resume: () => {
       const owner = this.owners.get(agent)

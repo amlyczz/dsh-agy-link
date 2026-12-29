@@ -59,9 +59,22 @@ export function matchesSourceKindRule(kind: string, patterns?: readonly string[]
   return false
 }
 
+const SYNTHETIC_CONTEXT_FORMS = new Set([
+  'instructions',
+  'catalog',
+  'snapshot',
+  'notice',
+  'relay',
+  'recall',
+])
+
 /** True when a non-`user` source is explicitly declared as a real human channel input. */
 export function isDeclaredUserSource(source: SourceLike, rules?: SourceKindRules): boolean {
   if (!source || isAgyLinkNoticeSource(source)) return false
+  // Official DSH ContextForm context injections and skill catalogs never become
+  // human turns via a wildcard userSourceKinds rule (preserves turn/task semantics).
+  if (source.kind === 'skill-catalog') return false
+  if (typeof source.form === 'string' && SYNTHETIC_CONTEXT_FORMS.has(source.form)) return false
   if (source.form === 'user' || source.form === 'message') return true
   return typeof source.kind === 'string' && matchesSourceKindRule(source.kind, rules?.userSourceKinds)
 }

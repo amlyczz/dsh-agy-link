@@ -68,7 +68,7 @@ export function discoverAgyNativeSkillNames(dirs: readonly string[]): ReadonlySe
           continue
         }
         for (const entry of entries) {
-          if (!entry.isDirectory()) continue
+          if (!entry.isDirectory() && !entry.isSymbolicLink()) continue
           const skillMd = join(skillsDir, entry.name, 'SKILL.md')
           if (!existsSync(skillMd)) continue
           names.add(readSkillName(skillMd, entry.name))

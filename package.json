@@ -39,6 +39,7 @@
     "@deepseek-ai/dsh-commands": "*",
     "@deepseek-ai/dsh-llm": "*",
     "@deepseek-ai/dsh-session": "*",
+    "@deepseek-ai/dsh-session-store": "*",
     "@deepseek-ai/dsh-tools": "*",
     "react": "^18.0.0"
   },
@@ -59,6 +60,9 @@
       "optional": true
     },
     "@deepseek-ai/dsh-session": {
+      "optional": true
+    },
+    "@deepseek-ai/dsh-session-store": {
       "optional": true
     },
     "@deepseek-ai/dsh-tools": {

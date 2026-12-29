@@ -28,6 +28,14 @@ export const MIN_WARMUP_INTERVAL_HOURS = 3
 /** Host-side hard deadline for any plugin route; the last line of defence. */
 export const ROUTE_TIMEOUT_MS = 30_000
 
+/**
+ * Default grant-pinned rebind wait budget for session-scoped ACP (`acp:*`) bridge routes.
+ * Same-turn `agy_tool` / `read_file` / `run_command` replays routinely take 4–10 s while the
+ * ACP turn is still live; the wait is pinned to the original `grant()` and exits as soon as
+ * `grant()` expires, so it can never borrow a later turn (issue #464).
+ */
+export const ACP_GRANT_STEP_WAIT_MS = 30_000
+
 /** Slack above a job's own deadline before its route may give up. */
 export const ROUTE_DEADLINE_SLACK_MS = 15_000
 

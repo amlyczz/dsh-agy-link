@@ -41,6 +41,12 @@ describe('configurable source.kind rules (issue #454)', () => {
     assert.equal(isDeclaredUserSource(agyLinkNoticeSource('bg done'), { userSourceKinds: ['*'] }), false)
     assert.equal(isDeclaredSyntheticSource(agyLinkNoticeSource('bg done'), { syntheticSourceKinds: ['*'] }), false)
     assert.equal(isHumanSource(agyLinkNoticeSource('bg done'), { userSourceKinds: ['*'] }), false)
+    // Wildcard userSourceKinds must never promote skill-catalog or explicit DSH ContextForm synthetic entries
+    assert.equal(isDeclaredUserSource({ kind: 'skill-catalog' }, { userSourceKinds: ['*'] }), false)
+    assert.equal(isDeclaredUserSource({ kind: 'skill-catalog', form: 'user' }, { userSourceKinds: ['*'] }), false)
+    for (const form of ['instructions', 'catalog', 'snapshot', 'notice', 'relay', 'recall']) {
+      assert.equal(isDeclaredUserSource({ kind: 'plugin:memory', form }, { userSourceKinds: ['plugin:*'] }), false, `form=${form} stays synthetic`)
+    }
   })
 
   it('keeps legacy default plugin:* filtering when unconfigured, and unblocks configured channel kinds', () => {

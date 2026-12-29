@@ -151,9 +151,21 @@ export async function waitForToolChange(
       if (pending && !pending()) break
       const epoch = hub.current(route)
       const remaining = deadline - Date.now()
-      if (remaining <= 0 || res.destroyed) break
-      // Ignore intermediate release/config notifications during the same cut.
-      if (await hub.waitForChange(epoch, remaining, abort.signal, route) === epoch) break
+      if (remaining <= 0 || res.destroyed || abort.signal.aborted) break
+      // With a `pending` guard, re-check it on bounded slices so an expired grant()
+      // never parks the full timeout even if no epoch notification accompanies it.
+      const slice = pending ? Math.min(remaining, 500) : remaining
+      const started = Date.now()
+      if (await hub.waitForChange(epoch, slice, abort.signal, route) === epoch) {
+        if (!pending || abort.signal.aborted || Date.now() >= deadline) break
+        if (Date.now() - started < Math.max(0, slice - 20)) {
+          // Capacity-capped early return without a timer: back off to avoid a microtask spin.
+          await new Promise<void>((resolvePromise) => {
+            const timer = setTimeout(resolvePromise, 50)
+            timer.unref?.()
+          })
+        }
+      }
     } while (pending && !abort.signal.aborted)
   } finally {
     res.off('close', abortOnClose)

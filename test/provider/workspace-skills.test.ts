@@ -1,5 +1,5 @@
 import assert from 'node:assert/strict'
-import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs'
+import { mkdirSync, mkdtempSync, rmSync, symlinkSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { test } from 'node:test'
@@ -106,4 +106,25 @@ test('systemDelta drops native workspace skills from skillCatalog and skips empt
 
   const empty = systemDelta('', [], false, false, undefined, cat, undefined, new Set(['dsh-doc', 'fefw-modding']))
   assert.equal(empty.skillCatalog, undefined)
+})
+
+test('discoverAgyNativeSkillNames follows symlinked skill directories', () => {
+  const outer = mkdtempSync(join(tmpdir(), 'agy-ws-skills-link-'))
+  try {
+    const target = join(outer, 'shared-skill')
+    mkdirSync(target, { recursive: true })
+    writeFileSync(join(target, 'SKILL.md'), '---\nname: linked-skill\n---\n', 'utf8')
+    const ws = join(outer, 'ws')
+    const skillsDir = join(ws, '.agents', 'skills')
+    mkdirSync(skillsDir, { recursive: true })
+    try {
+      symlinkSync(target, join(skillsDir, 'linked-dir'), 'junction')
+    } catch {
+      return
+    }
+    const found = discoverAgyNativeSkillNames([ws])
+    assert.equal(found.has('linked-skill'), true)
+  } finally {
+    rmSync(outer, { recursive: true, force: true })
+  }
 })

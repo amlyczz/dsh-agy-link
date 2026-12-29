@@ -31,6 +31,10 @@ test('load() falls back to the last-good snapshot when pool.json is torn', () =>
   const reloaded = new AccountPoolManager(dir)
   assert.deepEqual(reloaded.getAccounts().map((a) => a.id), ids)
   assert.ok(existsSync(join(dir, 'pool.json.last-good')), 'a last-good snapshot is kept next to pool.json')
+  // Subsequent writes after last-good recovery must heal pool.json cleanly while retaining the forensic copy.
+  const added = reloaded.createAccountSlot('AfterRecovery')
+  assert.ok(JSON.parse(readFileSync(join(dir, 'pool.json'), 'utf8')).accounts.some((a: { id: string }) => a.id === added.id))
+  assert.ok(readdirSync(dir).some((f) => f.startsWith('pool.json.corrupt-')), 'forensic copy of corrupt pool.json is preserved')
 })
 
 test('persist never reuses the fixed .pool.json.tmp name', () => {

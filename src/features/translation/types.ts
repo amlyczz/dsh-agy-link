@@ -70,6 +70,8 @@ export interface TranslateResult {
   durationMs: number
   /** seq of the appended session record, when the caller asked to persist. */
   recordSeq?: number | null
+  /** True when the durable session record was written; false when persist was requested but failed. */
+  persisted?: boolean
   /** Turn this result belongs to (set by the turn/message entries). */
   turn?: number
   accountId?: string

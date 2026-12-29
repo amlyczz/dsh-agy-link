@@ -396,6 +396,7 @@ export class TranslationService {
           cached: true,
           durationMs: 0,
           recordSeq: existing.seq,
+          persisted: true,
           turn,
         }
       }
@@ -411,11 +412,12 @@ export class TranslationService {
       },
       signal,
     )
-    res.turn = turn
-    if (res.ok && opts.persist !== false) {
-      res.recordSeq = await this.appendRecord(sessionId, turn, answer, res)
+    const out: TranslateResult = { ...res, turn }
+    if (out.ok && opts.persist !== false) {
+      out.recordSeq = await this.appendRecord(sessionId, turn, answer, out)
+      out.persisted = typeof out.recordSeq === 'number'
     }
-    return res
+    return out
   }
 
   /** Durable translation already stored for one turn (status route / chip). */

@@ -6,6 +6,7 @@
  */
 
 import { requestPolicy, projectStepTools, INTERNAL_TOOL_NAMES } from '../common/bridge-tools.ts'
+import { ACP_GRANT_STEP_WAIT_MS } from '../common/timeouts.ts'
 import type { PluginConfig } from '../common/types.ts'
 export { toMcpName } from '../common/bridge-tools.ts'
 import { captureTurn, isStepDispatchOpen, type BridgeStep, type TurnOwner } from './bridge-steps.ts'
@@ -139,6 +140,10 @@ function canDirectAsk(opts: McpBridgeOptions): boolean {
   return (opts.askQuestionBridge ? opts.askQuestionBridge() : true) && opts.userQuestions?.() !== undefined
 }
 
+function grantStepWaitMs(opts: McpBridgeOptions, isGrantRoute: boolean): number {
+  return opts.callRebindWaitMs ?? (isGrantRoute ? ACP_GRANT_STEP_WAIT_MS : 1_500)
+}
+
 async function resolveSessionAgent(
   req: IncomingMessage,
   resolveAgent: McpBridgeOptions['resolveAgent'],
@@ -266,7 +271,7 @@ export function startMcpBridge(opts: McpBridgeOptions): Promise<McpBridge> {
         return svc && registryGap(step, svc, requestedName) ? undefined : step
       }
       // Park on the host, where the original grant is pinned across the wait.
-      const waitForStep = () => waitForToolChange(toolChanges, res, opts.callRebindWaitMs ?? 1_500, rawRoute,
+      const waitForStep = () => waitForToolChange(toolChanges, res, grantStepWaitMs(opts, grant !== undefined), rawRoute,
         grant && (() => !!grant() && !resolveBoundStep()))
       if ((req.method === 'GET' || req.method === 'POST') && (url === '/tools' || url === '/mcp/tools')) {
         const addr = server.address()
@@ -378,7 +383,7 @@ export function startMcpBridge(opts: McpBridgeOptions): Promise<McpBridge> {
             toolChanges,
             route: rawRoute,
             ...(opts.resolveStep ? { resolveBoundStep } : {}),
-            callRebindWaitMs: opts.callRebindWaitMs ?? 1_500,
+            callRebindWaitMs: grantStepWaitMs(opts, grant !== undefined),
             ...(grant && { grant, waitForStep }),
             ...(opts.ptcConflictRetryDelaysMs ? { ptcConflictRetryDelaysMs: opts.ptcConflictRetryDelaysMs } : {}),
             audit, ...(opts.readImage ? { readImage: opts.readImage } : {}),

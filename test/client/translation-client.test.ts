@@ -553,3 +553,35 @@ test('enable/disable toggles use native segGroup segmented buttons', () => {
   assert.match(source, /config\.on/)
   assert.match(source, /config\.off/)
 })
+
+test('issue #465: persist failure enters unsaved state, opens preview dialog, and reopens without refetching', async () => {
+  let postCount = 0
+  const { slots, dom, stateLog } = mount(async (url: string, init?: unknown) => {
+    const method = (init as { method?: string } | undefined)?.method
+    if (url.includes('/plugins/agy-link/translate/state')) return { ok: true, status: 200, json: async () => ({ state: 'idle' }) }
+    if (method === 'POST' && url.includes('/plugins/agy-link/translate')) {
+      postCount++
+      return { ok: true, status: 200, json: async () => ({ ok: true, text: '大白话译文', recordSeq: null, persisted: false, model: 'gemini-helium', effort: 'low' }) }
+    }
+    return { ok: true, status: 200, json: async () => ({}) }
+  })
+  const action = slots.find((s) => s.options.name === 'conversation.chat.assistant-actions')!
+  const first = action.component({ messageId: 'm465', sessionId: 's465', t: (k: string) => k }) as ElementLike
+  ;((first.children[0] as ElementLike).props?.['onClick'] as (e: unknown) => void)({ stopPropagation() {}, preventDefault() {} })
+  await new Promise((resolve) => setImmediate(resolve))
+  await new Promise((resolve) => setImmediate(resolve))
+  assert.equal(postCount, 1)
+  const states = stateLog.flatMap((entry) => entry.calls)
+  assert.ok(states.includes('unsaved') && !states.includes('done'), 'button must settle to unsaved: ' + JSON.stringify(states))
+  const modal = dom.bodyChildren.find((n) => n.id === 'dsh-agy-link-tsl-unsaved') as { remove?: () => void } | undefined
+  assert.ok(modal, 'unsaved preview dialog must be mounted on body')
+  assert.match(JSON.stringify(modal), /大白话译文/)
+  assert.match(JSON.stringify(modal), /tsl\.unsavedNotice|未能写入会话记录/)
+  modal.remove?.()
+  const reopened = action.component({ messageId: 'm465', sessionId: 's465', t: (k: string) => k }) as ElementLike
+  const reopenedBtn = reopened.children[0] as ElementLike
+  assert.equal(reopenedBtn.props?.['data-state'], 'unsaved')
+  ;(reopenedBtn.props?.['onClick'] as (e: unknown) => void)({ stopPropagation() {}, preventDefault() {} })
+  assert.equal(postCount, 1, 're-clicking unsaved button must reopen cached text without re-calling the model')
+  assert.ok(dom.bodyChildren.some((n) => n.id === 'dsh-agy-link-tsl-unsaved'))
+})
