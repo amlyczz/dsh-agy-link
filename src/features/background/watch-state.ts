@@ -13,6 +13,8 @@ export interface PendingScheduleTimer {
   timer: NodeJS.Timeout
   /** Wall-clock deadline; long delays are re-armed in timer-safe chunks. */
   dueAt: number
+  /** True when agy's native timer is still alive (ACP, not scheduleReleased) and this local timer is only a fallback. */
+  nativeAcp?: boolean
 }
 
 export interface SessionWatchState {

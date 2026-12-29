@@ -10,7 +10,7 @@ import type {
 } from '../../common/background-types.ts'
 import type { PluginConfig } from '../../common/types.ts'
 import { findBrainDir } from '../../runtime/agy/db/paths.ts'
-import { attachAcpWatch, deferBrainNoticeForAcp, noteAcpReport, type AcpWatchHost } from './acp-watch.ts'
+import { armScheduleTimer, attachAcpWatch, deferBrainNoticeForAcp, noteAcpReport, type AcpWatchHost } from './acp-watch.ts'
 import {
   baselineSessionBrain,
   pollSessionBrainDir,
@@ -18,7 +18,6 @@ import {
   type WatchedTaskLog,
 } from './brain-poll.ts'
 import { AGY_LINK_NOTICE_KIND, agyLinkNoticeSource } from '../../common/agy-link-source.ts'
-import { armChunkedTimer } from './schedule-timer.ts'
 import {
   buildWakeupMessageText,
   extractAttemptBackgroundSignals,
@@ -258,7 +257,7 @@ export class BackgroundWakeWatcher implements BackgroundTurnObserver, AcpWatchHo
     const turnGen = st.generation
     const scheduleReleased = info.scheduleReleased === true
     for (const s of signals.schedules) {
-      this.armScheduleTimer(st, turnGen, s.stepKey, s.delayMs, s.prompt, s.timerCondition, info.transport, scheduleReleased)
+      armScheduleTimer(this, st, turnGen, s.stepKey, s.delayMs, s.prompt, s.timerCondition, info.transport, scheduleReleased)
     }
 
     if (info.transport === 'acp' && info.acpProcess && info.acpSessionId && keepsAcpAlive) {
@@ -332,36 +331,6 @@ export class BackgroundWakeWatcher implements BackgroundTurnObserver, AcpWatchHo
   reconcileBrainOnDirectReport(st: SessionWatchState): void {
     reconcileSessionBrainOnDirectReport(st, (item) => this.cancelMatchingScheduleTimers(st, item))
     this.stopPollLoopIfIdle()
-  }
-
-  private armScheduleTimer(
-    st: SessionWatchState,
-    turnGen: number,
-    key: string,
-    delayMs: number,
-    prompt: string,
-    timerCondition: string,
-    transport: string,
-    scheduleReleased = false,
-  ): void {
-    const existing = st.schedules.get(key)
-    if (existing) clearTimeout(existing.timer)
-    const effectiveDelay = Math.max(0, delayMs) + (transport === 'acp' && !scheduleReleased ? 2_000 : 0)
-    const dueAt = Date.now() + effectiveDelay
-    armChunkedTimer(dueAt, (timer) => {
-      st.schedules.set(key, { key, prompt, timerCondition, timer, dueAt })
-    }, () => {
-      st.schedules.delete(key)
-      if (this.disposed || st.generation !== turnGen) return
-      const wakeKey = `sched:${key}:${turnGen}`
-      if (st.seenWakeKeys.has(wakeKey)) return
-      st.seenWakeKeys.add(wakeKey)
-      this.enqueueWake(st, {
-        kind: 'schedule',
-        label: 'Scheduled timer',
-        detail: prompt,
-      })
-    })
   }
 
   private attachAcpWatch(

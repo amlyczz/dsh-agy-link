@@ -1,5 +1,15 @@
 # Changelog
 
+## 0.6.206 (2026-12-29)
+
+### English
+
+- **Fix(background-wakeup,acp): stop duplicate `[Background Task Wakeup]` notices after a non-released native agy timer already fired and reported (issue #467).** When a parallel non-`schedule` tool prevents `scheduleReleased` from cancelling the ACP turn, agy's native timer stays alive and runs its follow-up wave autonomously. The DSH-side local schedule timer is now explicitly marked as a fallback (`nativeAcp`): instead of firing blindly at `delayMs + 2s` (or staying armed because default `TimerCondition: 'never'` never matches `matchesTimerCondition`), it holds in 2s re-check slices (bounded at 90s past original due time) while native ACP post-turn work or a foreground turn is active, and `clearNativeScheduleFallbacks()` clears due/near-due native fallback timers and drops queued `kind: 'schedule'` notices as soon as a native ACP report is presented, wake-delivered, or confirmed on screen. Future schedules and genuine fallback wakes (when the native timer never fires) are preserved.
+
+### 中文
+
+- **修复(后台唤醒,acp)：非释放的 agy 原生定时器已触发并完成汇报后不再重复推送 `[Background Task Wakeup]`（issue #467）。** 当并行调用的非 `schedule` 工具使 ACP 回合未触发 `scheduleReleased` 时，agy 原生定时器仍存活并会在到点后自主执行后续工具与报告。DSH 本地定时器现在显式标记为兜底角色（`nativeAcp`）：不再在 `delayMs + 2s` 盲目唤醒，也不因默认 `TimerCondition: 'never'` 无法匹配 `matchesTimerCondition` 而残留；原生 ACP 波次或前台回合活动期间按 2s 分片延后（最长不超过原始到点后 90s），并在原生 ACP 报告直呈、经唤醒交付或经 `noteAcpReport` 确认落屏时由 `clearNativeScheduleFallbacks()` 统一清理已到点/临近到点的原生兜底定时器及已排队的 `kind === 'schedule'` 通知。未来到期的定时器与原生静默时的兜底唤醒均完整保留。
+
 ## 0.6.205 (2026-12-29)
 
 ### English
