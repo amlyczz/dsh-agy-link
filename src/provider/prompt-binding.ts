@@ -11,6 +11,7 @@ import type { CompactionNotice } from '../common/compaction.ts'
 import type { ManagedAccount } from '../common/pool-types.ts'
 import type { PluginConfig } from '../common/types.ts'
 import { baseSessionKey } from '../common/session-binding.ts'
+import { isPeerNotice } from '../common/source-kinds.ts'
 import type { SessionBinding, SessionStore } from '../host/sessions.ts'
 import type { ImageRefLike } from '../common/media-types.ts'
 import { resolveModelSlug } from '../domain/models/parse.ts'
@@ -117,7 +118,7 @@ function stripFencedCode(text: string): string {
 }
 
 function isCompactionArtifactMessage(m: Message, text: string): boolean {
-  if (isToolResultMessage(m)) return false
+  if (isToolResultMessage(m) || isPeerNotice(m)) return false
   const kind = (m as unknown as ForeignSource).source?.kind
   if (kind === 'compact-checkpoint') return true
   return COMPACTION_SUMMARY_BLOCK_RE.test(stripFencedCode(text))

@@ -3,10 +3,12 @@
 // spill + dual count/surface watermarks + interrupted boundary) with Gemini App
 // native direct chat (follow-ups send current user turn only, zero DSH system
 // prompt dumps, zero `.gemini-handoff/` files).
+import { isPeerNotice, peerNoticeText, type SourceLike } from './source-kinds.ts'
 
 export interface NativePromptMessage {
   readonly role?: string
   readonly content?: unknown
+  readonly source?: SourceLike
 }
 
 export interface NativePromptOptions {
@@ -124,6 +126,7 @@ function formatAttachments(attachments: readonly string[]): string {
 }
 
 function roleLabel(role: string): string {
+  if (role === 'peer') return '其他会话的代理'
   return role === 'assistant' ? '助手' : role === 'tool' ? '工具' : '用户'
 }
 
@@ -139,7 +142,8 @@ function collectTurns(messages: readonly NativePromptMessage[]): Array<{ role: s
     if (!msg || msg.role === 'system') continue
     const { text, attachments } = extractGeminiMessageParts(msg.content)
     if (!text && attachments.length === 0) continue
-    turns.push({ role: msg.role ?? 'user', text, attachments })
+    if (isPeerNotice(msg)) turns.push({ role: 'peer', text: peerNoticeText(msg.source, text), attachments })
+    else turns.push({ role: msg.role ?? 'user', text, attachments })
   }
   return turns
 }
@@ -173,8 +177,9 @@ export function buildHybridNativePrompt(
     }
   }
 
-  const header = '以下是当前会话的历史上下文，请在此基础上继续回答最后的用户消息：'
-  const currentSection = `【当前用户消息】\n${currentBody}`
+  const peer = lastTurn.role === 'peer'
+  const header = peer ? '以下是当前会话的历史上下文和代理来信：' : '以下是当前会话的历史上下文，请在此基础上继续回答最后的用户消息：'
+  const currentSection = `【${peer ? '当前代理来信' : '当前用户消息'}】\n${currentBody}`
   const priorTurns = turns.slice(0, -1)
 
   const fullEntries = priorTurns.map((t) => `${roleLabel(t.role)}：${`${t.text}${formatAttachments(t.attachments)}`.trim()}`)

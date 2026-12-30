@@ -4,6 +4,7 @@
 import type { GenerateOptions } from '@deepseek-ai/dsh-llm'
 import type { GeminiAppAccount, HandoffJobSpec } from '../../common/gemini-app-types.ts'
 import { extractGeminiMessageParts } from '../../common/gemini-app-session-prompt.ts'
+import { isPeerNotice, peerNoticeText } from '../../common/source-kinds.ts'
 import type { GeminiDesktopDriver } from '../../runtime/gemini-app/driver.ts'
 import { watchHandoffJob, type HandoffStreamEvent } from '../../runtime/gemini-app/handoff-watcher.ts'
 
@@ -21,7 +22,8 @@ export function buildTaskPrompt(options: GenerateOptions): string {
       if (text) systemParts.push(text)
       continue
     }
-    turns.push({ role: msg.role, text, attachments })
+    if (isPeerNotice(msg)) turns.push({ role: 'peer', text: peerNoticeText(msg.source, text), attachments })
+    else turns.push({ role: msg.role, text, attachments })
   }
 
   if (turns.length === 0) return ''
@@ -42,7 +44,7 @@ export function buildTaskPrompt(options: GenerateOptions): string {
   const priorTurns = turns.slice(0, -1)
   if (priorTurns.length > 0) {
     const historyLines = priorTurns.map((t) => {
-      const label = t.role === 'assistant' ? 'Assistant' : t.role === 'tool' ? 'Tool' : 'User'
+      const label = t.role === 'peer' ? 'Peer' : t.role === 'assistant' ? 'Assistant' : t.role === 'tool' ? 'Tool' : 'User'
       const attNote = t.attachments.length > 0 ? `\n[Attachments: ${t.attachments.join(', ')}]` : ''
       const body = t.text.length > 4_000 ? `${t.text.slice(0, 3_600)}\n…[truncated]` : t.text
       return `${label}: ${body}${attNote}`.trim()

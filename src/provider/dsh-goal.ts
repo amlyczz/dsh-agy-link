@@ -10,6 +10,7 @@
 // agy would report "Goal achieved" and exit, but DSH would consider the goal
 // still active and drive Round 2, Round 3... in an infinite loop.
 import type { Message, StreamChunk } from '@deepseek-ai/dsh-llm'
+import { isPeerNotice } from '../common/source-kinds.ts'
 import { bridgeCall, nextBridgeCallId, type ExcludeUnavailable } from '../runtime/dsh/host-tools.ts'
 export { resolveHostToolAccess, sdkDeclaresTool, toToolCallId, type HostToolAccess, type HostToolSupport } from '../runtime/dsh/host-tools.ts'
 import { toolCallIdOf } from './continuation.ts'
@@ -76,6 +77,7 @@ export function detectGoalContext(messages: readonly Message[]): GoalContext | n
   for (let i = messages.length - 1; i >= 0; i--) {
     const m = messages[i]
     if (!m) continue
+    if (isPeerNotice(m)) break
     const src = (m as unknown as { source?: { kind?: string; goalId?: unknown; revision?: unknown; round?: unknown } }).source
     if (src && typeof src === 'object' && src.kind === 'goal') {
       isGoal = true
@@ -167,7 +169,7 @@ export function isPlanMode(
   livePlanMode?: boolean,
 ): boolean {
   const trailing = trailingNonSyntheticMessage(messages)
-  if (trailing) {
+  if (trailing && !isPeerNotice(trailing)) {
     const text = textOf(trailing)
     // DSH rejecting a synthesized exit_plan_mode is DECISIVE: whatever the
     // history or prompt says, this session is not planning (issue #136).
@@ -187,7 +189,7 @@ export function isPlanMode(
   }
 
   const last = messages[messages.length - 1]
-  if (!last) return false
+  if (!last || isPeerNotice(last)) return false
   if (last.role !== 'user' && last.role !== 'system') return false
   return textOf(last).includes('You are in plan mode')
 }
@@ -211,6 +213,7 @@ export function isGoalToolContinuation(messages: readonly Message[]): boolean {
   for (let i = messages.length - 1; i >= spanStart; i--) {
     const m = messages[i]
     if (!m) continue
+    if (isPeerNotice(m)) return false
     const callId = toolCallIdOf(m)
     if (callId !== null && callId.startsWith('agytc-bridge-goal-')) {
       return true
@@ -253,7 +256,7 @@ export type PlanToolContinuation = 'none' | 'dismissed' | 'continue'
  */
 export function classifyPlanToolContinuation(messages: readonly Message[]): PlanToolContinuation {
   const trailing = trailingNonSyntheticMessage(messages)
-  if (!trailing) return 'none'
+  if (!trailing || isPeerNotice(trailing)) return 'none'
   const callId = toolCallIdOf(trailing)
   if (callId === null || !callId.startsWith('agytc-bridge-plan-')) return 'none'
   return isPlanDismissedResult(textOf(trailing)) ? 'dismissed' : 'continue'

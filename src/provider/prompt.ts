@@ -1,4 +1,4 @@
-import { sourceKindRulesOf, type SourceKindRules } from '../common/source-kinds.ts'
+import { isPeerNotice, sourceKindRulesOf, type SourceKindRules } from '../common/source-kinds.ts'
 import { projectStepTools } from '../common/bridge-tools.ts'
 import { NATIVE_SUBAGENTS_DISABLED_NOTICE, NATIVE_UPDATE_STEPS_DISABLED_NOTICE } from '../common/subagent-policy.ts'
 import { lastHistoryIndex } from './history-boundary.ts'
@@ -33,7 +33,7 @@ import {
 import { discoverAgyNativeSkillNames } from './workspace-skills.ts'
 import { extractLeadingAgySlash, formatWithLeadingAgySlash } from './leading-slash.ts'
 import type { PurposePolicy } from './purpose-policy.ts'
-import { currentTurnHumanMessages } from './prompt-identity.ts'
+import { currentTurnInputs } from './prompt-identity.ts'
 import {
   buildDigest,
   isForeignAssistant,
@@ -382,13 +382,12 @@ function buildChatPromptText(input: ChatPromptInput): string {
   // `trailingStart` (separated by mid-turn tool steps or an interim watermark,
   // and NOT stopped/interrupted), keep all of them together so steering never
   // drops earlier questions in the turn while leaving aux/linear prompts intact.
-  const turnTexts = !isAux && binding?.interrupted !== true && hasTurnHumanBefore(messages, trailingStart, sourceRules)
-    ? currentTurnHumanMessages(messages, 0, sourceRules).map(textOf).filter((t) => t.trim() !== '')
-    : []
+  const inputs = !isAux && binding?.interrupted !== true ? currentTurnInputs(messages, 0, sourceRules) : []
+  const turnTexts = inputs.length >= 2 && messages.indexOf(inputs[0]!) < trailingStart
+    ? inputs.map(textOf).filter(t => t.trim() !== '') : []
   const latestTask = latestUserTaskText(messages, sourceRules) || latestUserMessageAny(messages)
-  const taskText = turnTexts.length >= 2
-    ? formatMultiMessageTurnTask(turnTexts)
-    : latestTask
+  const taskText = turnTexts.length < 2 ? latestTask : inputs.some(isPeerNotice)
+    ? turnTexts.join('\n\n') : formatMultiMessageTurnTask(turnTexts)
   const dropToolPayloads = binding !== undefined
   const isBridgeToolResult = (m: Message): boolean => {
     if (!isToolResultMessage(m)) return false
@@ -415,8 +414,7 @@ function buildChatPromptText(input: ChatPromptInput): string {
     // the earlier human prompt.
     prompt = trailingJoined
   } else if (turnTexts.length >= 2) {
-    const latest = turnTexts[turnTexts.length - 1]!
-    const extraTrailing = trailingText.filter((s) => s !== latest).join('\n\n')
+    const extraTrailing = trailingText.filter((s) => !turnTexts.includes(s)).join('\n\n')
     prompt = extraTrailing === '' ? taskText : extraTrailing + '\n\n' + taskText
   } else if (taskText !== '') {
     prompt = trailingText.includes(taskText) || trailingJoined.includes(taskText)
@@ -431,18 +429,6 @@ function buildChatPromptText(input: ChatPromptInput): string {
     prompt = '[continue — the tool output for your last tool call is already in this conversation]'
   }
   return prompt
-}
-
-function hasTurnHumanBefore(
-  messages: readonly Message[],
-  trailingStart: number,
-  rules?: SourceKindRules,
-): boolean {
-  if (trailingStart <= 0) return false
-  const turnMsgs = currentTurnHumanMessages(messages, 0, rules)
-  if (turnMsgs.length < 2) return false
-  const firstIdx = messages.indexOf(turnMsgs[0]!)
-  return firstIdx >= 0 && firstIdx < trailingStart
 }
 
 function formatMultiMessageTurnTask(turnTexts: readonly string[]): string {

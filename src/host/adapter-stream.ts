@@ -16,14 +16,14 @@ import type { CallContext } from '../provider/call-context.ts'
 import type { FailoverBudget } from '../provider/failover-budget.ts'
 import type { StatusNoticeBlock } from '../provider/notices.ts'
 import type { PromptPlan } from '../provider/prompt.ts'
-import { sourceKindRulesOf } from '../common/source-kinds.ts'
+import { isPeerNotice, sourceKindRulesOf } from '../common/source-kinds.ts'
 import { promptBudgetBytes } from '../provider/prompt-budget.ts'
 import { bindingWatermarks } from '../provider/prompt-binding.ts'
 import {
   INTERRUPTION_NOTICE,
   MID_TURN_STEER_NOTICE,
   hasNewHumanTask,
-  hasSameTurnUnresolvedFollowUp,
+  currentTurnInputs,
   promptIdentity,
   withInterruptionNotice,
   withMidTurnSteerNotice,
@@ -145,7 +145,8 @@ async function preemptLiveRun(opts: {
     if (!exited) opts.log?.('previous agy run did not exit within 1.5s after producing its result — preempting it')
   }
   const wasConsumable = liveRun.hasConsumableResult
-  const sameTurnSteer = !wasConsumable && hasSameTurnUnresolvedFollowUp(opts.messages, binding)
+  const inputs = currentTurnInputs(opts.messages, 0, sourceKindRulesOf(opts.cfg))
+  const sameTurnSteer = !wasConsumable && !binding?.interrupted && inputs.length >= 2
   if (!liveRun.isSettled) {
     const liveCid = (liveRun.accountHome ?? '') === (opts.account?.dir ?? '') ? liveRun.conversationId : null
     if (!wasConsumable && !sameTurnSteer) {
@@ -181,7 +182,7 @@ async function preemptLiveRun(opts: {
     }
     if (!wasConsumable) {
       if (sameTurnSteer) {
-        if (!prompt.includes(MID_TURN_STEER_NOTICE)) {
+        if (!isPeerNotice(inputs.at(-1)) && !prompt.includes(MID_TURN_STEER_NOTICE)) {
           prompt = withMidTurnSteerNotice(prompt, promptBudgetBytes(opts.cfg))
         }
       } else if (!prompt.includes(INTERRUPTION_NOTICE)) {
@@ -229,6 +230,7 @@ export async function* acquireSessionOwnership(opts: {
   const identity = promptIdentity(prompt)
   const sourceRules = sourceKindRulesOf(opts.cfg)
   const lifecycleHop = !hasNewHumanTask(opts.messages, sourceRules)
+    && !opts.messages.slice(opts.plan.lastAssistantIdx + 1).some(isPeerNotice)
   const samePrompt = prevPrompt !== undefined && (prevPrompt.prompt === identity || lifecycleHop)
   const redriveLiveRun = async function* (run: RunRecording, from: number): AsyncGenerator<StreamChunk, void, void> {
     opts.activeSessionPrompts.set(opts.sessionKey, { prompt: identity, startedAt: now, inFlight: true })

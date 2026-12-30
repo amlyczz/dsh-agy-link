@@ -5,6 +5,8 @@ import {
   isDeclaredSyntheticSource,
   isDeclaredUserSource,
   isExternalChannelUserMessage,
+  isPeerNotice,
+  peerNoticeText,
   type SourceKindRules,
 } from '../common/source-kinds.ts'
 export { isExternalChannelUserMessage }
@@ -67,8 +69,13 @@ function sourceKindOf(m: Message): string | undefined {
   return typeof kind === 'string' ? kind : undefined
 }
 
-/** Flatten visible text, including nested tool-result payloads. */
+/** Preserve peer attribution across the plain-text prompt boundary. */
 export function textOf(m: Message): string {
+  const text = visibleText(m)
+  return isPeerNotice(m) ? peerNoticeText(m.source, text) : text
+}
+
+function visibleText(m: Message): string {
   if (typeof m.content === 'string') return m.content
   const parts: string[] = []
   const walk = (blocks: readonly unknown[] | undefined): void => {
@@ -146,7 +153,7 @@ export function snapshotSource(message: Message): string | undefined {
 }
 
 export function isSyntheticHarnessMessage(m: Message, rules?: SourceKindRules): boolean {
-  if (isToolResultMessage(m)) return false
+  if (isToolResultMessage(m) || isPeerNotice(m)) return false
   const src = (m as unknown as ForeignSource).source
   if (isDeclaredUserSource(src, rules)) return false
   if (isDeclaredSyntheticSource(src, rules)) return true
@@ -190,38 +197,22 @@ export function isSyntheticHarnessMessage(m: Message, rules?: SourceKindRules): 
 
 /** True for a real human user turn (not a tool result, not a synthetic harness snapshot). */
 export function isRealUserMessage(m: Message, rules?: SourceKindRules): boolean {
-  const role = (m as { role?: string }).role
-  if (role !== 'user') return false
+  if (m.role !== 'user' || isPeerNotice(m)) return false
   if (isToolResultMessage(m)) return false
   if (isSyntheticHarnessMessage(m, rules)) return false
   return textOf(m).trim() !== ''
 }
 
-/**
- * Latest real human turn (not a tool result, not assistant, not harness metadata).
- * This is the live task; a digest or tool-result-only trailing span must never drop it
- * (issue #35: "续跑提示词里没有任务").
- */
+/** The newest usable input may be a peer notice; memory snapshots remain context. */
+function latestTask(messages: readonly Message[], rules?: SourceKindRules): Message | undefined {
+  return messages.findLast(m => m?.role === 'user' && !isToolResultMessage(m)
+    && !isSyntheticHarnessMessage(m, rules) && !isMemorySnapshotMessage(m))
+}
+
 export function latestUserTaskText(messages: readonly Message[], rules?: SourceKindRules): string {
-  for (let i = messages.length - 1; i >= 0; i--) {
-    const m = messages[i]
-    if (m === undefined) continue
-    if (isSyntheticHarnessMessage(m, rules)) continue
-    // Memory recall snapshots injected by dsh-mnemon carry role:'user' so they
-    // flow on the first turn, but they must never hijack the live task text (#158).
-    if ((m as unknown as ForeignSource).source?.kind === 'dsh-mnemon') continue
-    if (isToolResultMessage(m) || m.role === 'assistant' || m.role === 'system') continue
-    // A memory-plugin snapshot arrives as role:user and is not marked
-    // synthetic, so it would otherwise displace the real task text. Skip it
-    // HERE only: isSyntheticHarnessMessage must keep it (the snapshot has to
-    // ride along with the first turn, issue #158).
-    if (sourceKindOf(m) === MEMORY_SNAPSHOT_SOURCE_KIND) continue
-    if (m.role === 'user') {
-      const text = textOf(m)
-      return text.trim() ? text : ''
-    }
-  }
-  return ''
+  const m = latestTask(messages, rules)
+  const text = m ? textOf(m) : ''
+  return text.trim() ? text : ''
 }
 
 /**
@@ -327,6 +318,7 @@ export function collectMediaRefs(m: Message, out: MediaRefLike[]): void {
 
 function digestLabel(m: Message): string {
   if (isToolResultMessage(m)) return 'Tool result: '
+  if (isPeerNotice(m)) return ''
   // Label it as background narration so a later turn does not mistake it for a
   // reply to whatever the user asked in the meantime.
   if (isAcpReportMessage(m)) return 'Assistant (background report): '
@@ -521,8 +513,9 @@ export function buildDigest(
     perLineCap !== undefined && utf8Bytes(line) > perLineCap
       ? trimToUtf8Bytes(line, perLineCap)
       : line
-  const taskText = stripNulBytes(latestUserTaskText(messages.slice(fromIdx), budgetOpts.sourceRules))
-  const taskLine = includeTaskLine && taskText !== '' ? 'User: ' + taskText : ''
+  const task = includeTaskLine ? latestTask(messages.slice(fromIdx), budgetOpts.sourceRules) : undefined
+  const taskText = task ? stripNulBytes(textOf(task)) : ''
+  const taskLine = task && taskText.trim() !== '' ? digestLabel(task) + taskText : ''
   const otherLines: string[] = []
   for (let i = fromIdx; i < messages.length; i++) {
     const m = messages[i]

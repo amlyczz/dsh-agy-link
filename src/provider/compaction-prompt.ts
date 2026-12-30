@@ -3,6 +3,7 @@
 // history text, applies 8:2 middle elision to tool results, and reserves the
 // first real user anchor + closing footer inside AGY_PROMPT_SAFE_BYTES.
 import type { Message } from '@deepseek-ai/dsh-llm'
+import { isPeerNotice } from '../common/source-kinds.ts'
 import { stripNulBytes } from '../runtime/agy/process.ts'
 import {
   AGY_PROMPT_SAFE_BYTES,
@@ -47,7 +48,7 @@ function formatCompactionEntries(messages: readonly Message[]): FormattedEntry[]
     if (raw.trim() === '') continue
     const safe = defuseQuotedCompactionTags(defuseQuotedSlashCommands(raw))
     const isTool = isToolResultMessage(m)
-    const label = isTool ? 'Tool result: ' : m.role === 'user' ? 'User: ' : 'Assistant: '
+    const label = isTool ? 'Tool result: ' : isPeerNotice(m) ? '' : m.role === 'user' ? 'User: ' : 'Assistant: '
     const line = isTool
       ? trimToUtf8Bytes(label + elideMiddle(safe, TOOL_LINE_CAP_BYTES), PROSE_LINE_CAP_BYTES)
       : trimToUtf8Bytes(label + safe, PROSE_LINE_CAP_BYTES)
