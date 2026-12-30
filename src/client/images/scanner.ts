@@ -498,7 +498,10 @@ export function installImageEnhancer(ctx?: any): () => void {
   const unbindBody = observeBodyMutations(
     (mutations) => {
       if (isInteractionLocked()) return;
-      if (hasRelevantMutation(mutations)) scheduleImageScan(100);
+      if (hasRelevantMutation(mutations)) {
+        rewriteMediaOrigins(getOrigin());
+        scheduleImageScan(100);
+      }
     },
     () => scanAndEnhanceImages(),
   );
