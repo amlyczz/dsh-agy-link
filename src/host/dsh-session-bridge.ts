@@ -4,7 +4,7 @@ import type { Context } from '@deepseek-ai/cordis'
 import { existsSync, readdirSync } from 'node:fs'
 import { readFile, stat } from 'node:fs/promises'
 import { join } from 'node:path'
-import { isHumanSource, type SourceKindRules } from '../common/source-kinds.ts'
+import { isHumanSource, isPeerNoticeSource, type SourceKindRules } from '../common/source-kinds.ts'
 import type { MediaRefLike } from '../common/media-types.ts'
 import { PROVIDER_ID } from '../common/types.ts'
 import { optionalService } from './optional-service.ts'
@@ -479,13 +479,13 @@ export function collectSessionCwds(sessionsSvc: unknown, ctx?: unknown): string[
   }
 }
 
-function isHumanNextStepMessage(msg: unknown, rules?: SourceKindRules): boolean {
+function isNextStepInput(msg: unknown, rules?: SourceKindRules): boolean {
   if (msg === null || typeof msg !== 'object') return false
   const source = (msg as { source?: { kind?: unknown; form?: unknown } }).source
-  return isHumanSource(source, rules)
+  return isPeerNoticeSource(source) || isHumanSource(source, rules)
 }
 
-/** True when DSH's `agent.inbox.nextStep` currently holds an un-claimed human steer message. */
+/** Wake the ACP hold for pending human or peer input, not for unrelated notices. */
 export function hasPendingHumanNextStep(
   ctx: Context,
   sessionId: string,
@@ -496,13 +496,13 @@ export function hasPendingHumanNextStep(
     const agents = (ctx.get('agents') as { get(id: unknown): { inbox?: { nextStep?: readonly unknown[] } } | undefined } | undefined)
       ?? (ctx as unknown as { agents?: { get(id: unknown): { inbox?: { nextStep?: readonly unknown[] } } | undefined } }).agents
     const nextStep = agents?.get(sessionId)?.inbox?.nextStep
-    return Array.isArray(nextStep) && nextStep.some((m) => isHumanNextStepMessage(m, rules))
+    return Array.isArray(nextStep) && nextStep.some((m) => isNextStepInput(m, rules))
   } catch {
     return false
   }
 }
 
-/** Notify `onSteer` whenever a human message is spliced into `agent.inbox` (`next-step`) for `sessionId`. */
+/** Notify the ACP hold of human or peer input in this session's next step. */
 export function subscribeHumanNextStep(
   ctx: Context,
   sessionId: string,
@@ -522,7 +522,7 @@ export function subscribeHumanNextStep(
           if (id !== sessionId) return
           const inserted = ev.data.inserted
           const rules = getRules?.()
-          if (Array.isArray(inserted) && inserted.some((m) => isHumanNextStepMessage(m, rules))) onSteer()
+          if (Array.isArray(inserted) && inserted.some((m) => isNextStepInput(m, rules))) onSteer()
         } catch {
           return
         }

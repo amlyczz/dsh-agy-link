@@ -13,7 +13,7 @@
 // typed turn must never preempt the run that produced it.
 import { extractLeadingAgySlash, formatWithLeadingAgySlash } from './leading-slash.ts'
 import { isAgyLinkNoticeSource } from '../common/agy-link-source.ts'
-import { isDeclaredUserSource, type SourceKindRules } from '../common/source-kinds.ts'
+import { isDeclaredUserSource, isPeerNotice, type SourceKindRules } from '../common/source-kinds.ts'
 import type { SessionBinding } from '../common/session-binding.ts'
 import type { Message } from '@deepseek-ai/dsh-llm'
 import {
@@ -93,6 +93,15 @@ export function currentTurnHumanMessages(
   minIndex = 0,
   rules?: SourceKindRules,
 ): Message[] {
+  return currentTurnInputs(messages, minIndex, rules).filter(m => !isPeerNotice(m))
+}
+
+/** Ordered inputs for delivery, distinct from the list of human requests. */
+export function currentTurnInputs(
+  messages: readonly Message[],
+  minIndex = 0,
+  rules?: SourceKindRules,
+): Message[] {
   let lastCompletedAssistantIdx = -1
   for (let i = messages.length - 1; i >= 0; i--) {
     const m = messages[i]
@@ -105,7 +114,7 @@ export function currentTurnHumanMessages(
   const out: Message[] = []
   for (let i = start; i < messages.length; i++) {
     const m = messages[i]
-    if (m !== undefined && isHumanTypedTurnMessage(m, rules)) out.push(m)
+    if (m !== undefined && (isPeerNotice(m) || isHumanTypedTurnMessage(m, rules))) out.push(m)
   }
   return out
 }
@@ -122,8 +131,8 @@ export function currentTurnHumanTexts(
 }
 
 /**
- * True when the current active turn already holds an earlier unresolved human
- * request before the newest human follow-up (DSH `next-step` steer while the
+ * True when the current active turn already holds an earlier unresolved
+ * input before the newest follow-up (DSH `next-step` steer while the
  * turn is still running, rather than a Stop/replacement of the whole task).
  */
 export function hasSameTurnUnresolvedFollowUp(
@@ -132,7 +141,7 @@ export function hasSameTurnUnresolvedFollowUp(
   rules?: SourceKindRules,
 ): boolean {
   if (binding?.interrupted === true) return false
-  return currentTurnHumanMessages(messages, 0, rules).length >= 2
+  return currentTurnInputs(messages, 0, rules).length >= 2
 }
 
 function findTrailingHumanCandidate(messages: readonly Message[], rules?: SourceKindRules): Message | undefined {
@@ -146,7 +155,7 @@ function findTrailingHumanCandidate(messages: readonly Message[], rules?: Source
   }
   for (let i = messages.length - 1; i > lastAssistantIdx; i--) {
     const m = messages[i]
-    if (m === undefined || m.role !== 'user') continue
+    if (m === undefined || m.role !== 'user' || isPeerNotice(m)) continue
     if (isToolResultMessage(m) || isSyntheticHarnessMessage(m, rules) || isMemorySnapshotMessage(m)) continue
     if (textOf(m).trim() !== '') return m
     // An image-only / attachment-only turn is still a human task.

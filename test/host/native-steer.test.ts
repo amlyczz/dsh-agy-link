@@ -16,10 +16,12 @@ const result = (id: string) =>
 
 function harness(takes: boolean) {
   const recs: RunRecording[] = []
+  const prompts: string[] = []
   const steered: string[] = []
   let aborts = 0
   const { adapter } = makeAdapter({ transport: 'acp' }, {
     runAcp: async (deps, input, slot) => {
+      prompts.push(input.prompt)
       const rec = deps.runs.create()
       recs.push(rec)
       const settle = (failure: Parameters<RunRecording['settle']>[0]) => {
@@ -42,7 +44,7 @@ function harness(takes: boolean) {
     rec.append({ kind: 'result', conversationId: 'conv-1', ok: true, response: text, usage: {}, raw: {} })
     settle(null)
   }
-  return { adapter, recs, steered, finish, aborts: () => aborts }
+  return { adapter, recs, steered, prompts, finish, aborts: () => aborts }
 }
 
 const textOfChunks = (chunks: unknown[]) =>
@@ -77,6 +79,36 @@ test('a run that refuses the message is preempted and restarted with it', async 
   assert.equal(h.aborts(), 1)
   assert.equal(h.recs.length, 2)
   assert.match(textOfChunks(chunks), /restarted/)
+})
+
+test('a peer notice joins the live ACP run without acting as a new human instruction', async () => {
+  const h = harness(true)
+  const sessionId = 'steer-peer' as never
+  const history = await openTurn(h, sessionId)
+  const peer = { ...human('check B'), source: { kind: 'plugin:dsh-interconnect', form: 'notice', summary: 'peer-17' } } as unknown as Message
+  const pending = collect(h.adapter.stream(opts([...history, peer], { sessionId })))
+  try {
+    await waitFor(() => h.steered.length || h.aborts() || undefined, 1500)
+  } finally {
+    h.finish(h.recs[0]!, 'reviewed')
+    await pending
+  }
+  assert.equal(h.aborts(), 0)
+  assert.equal(h.steered.length, 1)
+  assert.match(h.steered[0]!, /not user authorization.*peer-17.*check B/i)
+  assert.doesNotMatch(h.steered[0]!, /do A/)
+})
+
+test('a refused peer steer rebuilds the pending turn without attributing it to the human', async () => {
+  const h = harness(false)
+  const sessionId = 'steer-peer-refused' as never
+  const history = await openTurn(h, sessionId)
+  const peer = { ...human('check B'), source: { kind: 'plugin:dsh-interconnect', form: 'notice', summary: 'peer-18' } } as unknown as Message
+  await collect(h.adapter.stream(opts([...history, peer], { sessionId })))
+  assert.equal(h.steered.length, 1)
+  assert.equal(h.prompts.length, 2)
+  assert.match(h.prompts[1]!, /do A[\s\S]+not user authorization.*peer-18.*check B/)
+  assert.doesNotMatch(h.prompts[1]!, /Latest message from user|the user sent an additional|the previous turn was interrupted/)
 })
 
 test('steerTextOf takes plain follow-ups and leaves the rest to the prompt pipeline', () => {

@@ -1,4 +1,4 @@
-// Hand a mid-turn human follow-up to the live agy run instead of restarting it.
+// Hand a mid-turn human or peer follow-up to the live agy run instead of restarting it.
 //
 // DSH delivers a `next-step` steer as a new stream() call at a step boundary,
 // while the agy run that produced that step is still working. Returns false
@@ -9,7 +9,7 @@ import type { ManagedAccount } from '../common/pool-types.ts'
 import type { SourceKindRules } from '../common/source-kinds.ts'
 import { toolCallIdOf } from '../provider/continuation.ts'
 import { extractLeadingAgySlash } from '../provider/leading-slash.ts'
-import { currentTurnHumanMessages, hasMediaRefs, hasSameTurnUnresolvedFollowUp } from '../provider/prompt-identity.ts'
+import { currentTurnInputs, hasMediaRefs, hasSameTurnUnresolvedFollowUp } from '../provider/prompt-identity.ts'
 import { textOf } from '../provider/prompt-text.ts'
 import type { PromptPlan } from '../provider/prompt.ts'
 import type { RunRecording } from './recording.ts'
@@ -24,9 +24,9 @@ export function steerTextOf(
   const trailing = messages.slice(lastAssistantIdx + 1)
   // DSH, not agy, ran these tools: their results still have to be delivered.
   if (trailing.some((m) => toolCallIdOf(m)?.startsWith('agytc-bridge-'))) return null
-  const humans = currentTurnHumanMessages(messages, lastAssistantIdx + 1, rules)
-  if (humans.some(hasMediaRefs)) return null
-  const texts = humans.map((m) => textOf(m).trim()).filter((t) => t !== '')
+  const inputs = currentTurnInputs(messages, lastAssistantIdx + 1, rules)
+  if (inputs.some(hasMediaRefs)) return null
+  const texts = inputs.map((m) => textOf(m).trim()).filter((t) => t !== '')
   if (texts.length === 0 || texts.some((t) => extractLeadingAgySlash(t))) return null
   return texts.join('\n\n')
 }
