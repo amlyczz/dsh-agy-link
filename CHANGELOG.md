@@ -1,5 +1,15 @@
 # Changelog
 
+## 0.6.209 (2026-12-31)
+
+### English
+
+- **Fix(client,media): recover rewritten media-route images that hit loopback 401 before origin rewrite and rewrite origins ahead of the scan debounce (PR #472, thanks @davidLi17).** Recognize `/plugins/agy-link/media?path=...` URLs (loopback absolute and relative forms, strict pathname check) in failed-image alt-span matching and match by `rawTarget`/`target` when `alt` is empty so multi-image replies recover the right image via the current origin's media route; call `rewriteMediaOrigins(getOrigin())` immediately inside the batched body-mutation callback before the 100 ms image scan debounce (preserving `isInteractionLocked()` gating and `data-agy-origin-rewritten` idempotency).
+
+### 中文
+
+- **修复(client,media)：恢复在来源改写前撞上回环 401 的已改写图片，并在扫描防抖前即时改写回环来源（PR #472，感谢 @davidLi17）。** 失败图片 alt 文本匹配现在支持 `/plugins/agy-link/media?path=...` 路由 URL（回环绝对与相对路径，严格校验 pathname），并在 `alt` 为空时按 `rawTarget`/`target` 匹配避免多图回复错位，统一通过当前源受控媒体路由恢复；在合并后的 DOM 变更回调中先执行 `rewriteMediaOrigins(getOrigin())` 再进入 100ms 图片扫描防抖（保留 `isInteractionLocked()` 门禁与 `data-agy-origin-rewritten` 幂等标记）。
+
 ## 0.6.208 (2026-12-30)
 
 ### English
