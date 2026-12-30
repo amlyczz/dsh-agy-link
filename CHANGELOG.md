@@ -1,5 +1,19 @@
 # Changelog
 
+## 0.6.208 (2026-12-30)
+
+### English
+
+- **Fix(provider,host): preserve cross-session peer notices (`plugin:dsh-interconnect` `notice` and `session-message` `relay`) and separate them from human authorization (issue #469, PR #470, thanks @CaFeZn).** Keep peer sender metadata and body across standard prompts, ACP mid-turn steer/rebuild, digests/compaction, and Gemini App prompts as escaped, quoted data (`not user authorization`), preventing older human prompts from being replayed while keeping peer input excluded from `userSourceKinds` wildcards, goal detection, plan decisions, and compaction checkpoints.
+- **Feat(client,config): add `forwardSystemPrompt` toggle in Settings → Runtime Controls GUI (issue #471, thanks @Saki-chan99).** Allowlist `forwardSystemPrompt` as a boolean in `/config`, expose it in `/status` (covered by ETag) and `StatusPayload`, render the toggle row in `RuntimeControlsSection`, add 4-locale copy (`zh`, `en`, `es`, `pt-BR`), and note it in `docs/CONFIGURATION.md`. Default stays `false`.
+- **Perf(span,provider,test): fix two post-result settlement races, eliminate redundant step-field DB retries, apply 80/20 test-suite optimization, and prune low-value source-grep tests.** Wait up to 3.5s in `tryResumeContinuation` when a run already received a non-consumable `result` before `finalizeAttempt` settles (preventing missed post-tool failover); eagerly persist acknowledged `systemWatermarks` in `persistBindingOnResult` on confirmed `ok: true` results (preventing redundant snapshot resends on rapid follow-up turns). Check `findConversationDb()` before entering `stepFieldRetry`, key pending thought lookups by `stepKey`, and skip same-event re-probing in `src/provider/span.ts`. Add `scripts/run-tests.mjs` (bounded concurrency + persistent `NODE_COMPILE_CACHE`, preserving full per-file process isolation and 85/80/80 coverage thresholds), add in-process `fake-agy` mirror (`test/helpers/fake-agy-inproc.ts` via `__setAgyProcessSpawnerForTest`, keeping a real OS spawn smoke test), run `lint-ratchets.test.ts` directly in-process via exported gate runners (with `.d.mts` declarations and raw-text pre-filters in `check-hygiene.mjs`), collapse `agy-db-extract.test.ts` to 1 bounded subprocess, trim/parallelize `mcp-bridge` and async suites with `waitUntil`, delete 4 zero-import/source-grep test files (migrating `translateOr` and English-ASCII checks into `client-i18n.test.ts`), and document speed/value anti-patterns in `.spec/testing.md`.
+
+### 中文
+
+- **修复(provider,host)：保留跨会话代理来信（`plugin:dsh-interconnect` `notice` 与 `session-message` `relay`），并与当前用户授权严格隔离（issue #469，PR #470，感谢 @CaFeZn）。** 在普通提示、ACP 实时介入与重建、历史摘要/压缩及 Gemini App 提示中保留发送方与正文，作为转义后的引用数据传递（显式标注非用户授权），避免回退重放上一条用户输入；同时禁止其被 `userSourceKinds` 通配符提升为人类输入，也不得参与 goal 推断、计划审批或压缩检查点。
+- **新特性(client,config)：在设置 → 运行时控制 GUI 中增加 `forwardSystemPrompt` 开关（issue #471，感谢 @Saki-chan99）。** 在 `/config` 放行布尔校验、`/status` 透传（纳入 ETag）并同步 `StatusPayload`、在 `RuntimeControlsSection` 渲染开关行、补齐 `zh`/`en`/`es`/`pt-BR` 四语言文案，并更新 `docs/CONFIGURATION.md` 说明。默认仍为 `false`。
+- **性能与修复(span,provider,test)：修复两处结果落地竞态，消除 `span.ts` 在无 DB 或流式阶段对 `stepFieldRetry` 的冗余睡眠重试，按二八原则全面优化测试套件并精简低价值测试。** 在 `tryResumeContinuation` 中遇到已收到非可用 `result` 但尚未 settle 的运行等待最多 3.5s（修复工具后续错误跳过故障转移）；在 `persistBindingOnResult` 收到 `ok: true` 结果时同步写入已确认的 `systemWatermarks`（防止紧接着的下一轮重发快照）。调用 `stepFieldRetry` 前先判断 `findConversationDb()`，待补思维步骤改为按 `stepKey` 聚合且跳过同事件重复探测；新增 `scripts/run-tests.mjs`（有界并行 + `NODE_COMPILE_CACHE` 持久化编译缓存，保留单文件进程隔离与 85/80/80 覆盖率阈值），新增 `test/helpers/fake-agy-inproc.ts` 进程内镜像（通过 `__setAgyProcessSpawnerForTest`，并在 `adapter-stream.test.ts` 保留 1 条真实子进程冒烟测试），`lint-ratchets.test.ts` 改为进程内直调门禁脚本（补齐 `.d.mts` 声明并在 `check-hygiene.mjs` 增加正则预过滤），`agy-db-extract.test.ts` 合并为单子进程，精简并并行化 `mcp-bridge` 等慢异步测试（改用 `waitUntil`），删除 4 个低价值源码正则测试（将 `translateOr` 与英文 ASCII 校验迁入 `client-i18n.test.ts`），并在 `.spec/testing.md` 写入速度与价值红线。
+
 ## 0.6.207 (2026-12-30)
 
 ### English

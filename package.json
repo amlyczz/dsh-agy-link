@@ -1,6 +1,6 @@
 {
   "name": "dsh-agy-link",
-  "version": "0.6.207",
+  "version": "0.6.208",
   "description": "Google Antigravity (agy CLI) models for DeepSeek Harness — stream Gemini/Claude/GPT-OSS subscriptions into DSH with thinking, tool activity, token usage and in-GUI Google OAuth login.",
   "type": "module",
   "license": "SEE LICENSE IN LICENSE",
@@ -109,7 +109,7 @@
   "scripts": {
     "build": "tsdown",
     "check": "tsc --noEmit",
-    "test": "node --experimental-transform-types --test \"test/**/*.test.ts\"",
+    "test": "node scripts/run-tests.mjs",
     "test:fast": "node scripts/fast-test.mjs",
     "prepare": "npm run build",
     "prepack": "npm run build",
@@ -117,7 +117,7 @@
     "lint:budget": "node scripts/check-budgets.mjs && node scripts/check-hygiene.mjs",
     "lint:hygiene": "node scripts/check-hygiene.mjs",
     "lineup:check": "node scripts/lineup-drift.mjs",
-    "test:coverage": "node --experimental-transform-types --test --test-concurrency=1 --experimental-test-coverage --test-coverage-lines=85 --test-coverage-branches=80 --test-coverage-functions=80 \"test/**/*.test.ts\"",
+    "test:coverage": "node scripts/run-tests.mjs --coverage",
     "verify": "npm run check && npm run lint:arch && npm run lint:budget && npm run build && npm test"
   },
   "engines": {
