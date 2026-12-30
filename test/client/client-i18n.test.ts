@@ -401,3 +401,24 @@ test('REGRESSION: locale and dictionary registration is idempotent across re-syn
     if (typeof dispose === 'function') dispose()
   }
 })
+
+test('English locale stays free of CJK copy across migrated client module keys', () => {
+  for (const [key, value] of Object.entries(en)) {
+    if (!/^(image|audio|embed|file|lightbox|mermaid|compaction|question|decision)\./.test(key)) continue
+    assert.equal(/[\u4e00-\u9fff]/.test(value), false, `English copy must not contain CJK for ${key}: ${value}`)
+  }
+})
+
+test('i18n bridge falls back to English copy instead of a bare key', async () => {
+  const { translateOr, resetTranslatorForTest, bindTranslator } = await import('../../src/client/i18n-bridge.ts')
+  resetTranslatorForTest()
+  assert.equal(translateOr('lightbox.zoomIn', 'Zoom in'), 'Zoom in', 'no binding -> English default')
+  assert.equal(translateOr('file.openFailed', 'Could not open: {error}', { error: 'x' }), 'Could not open: x')
+  // A host whose locale returns the key itself must not leak the key either.
+  bindTranslator({ locale: { bind: () => (key: string) => key } })
+  assert.equal(translateOr('lightbox.zoomIn', 'Zoom in'), 'Zoom in')
+  // A working locale wins.
+  bindTranslator({ locale: { bind: () => (key: string) => (key === 'lightbox.zoomIn' ? 'Acercar' : key) } })
+  assert.equal(translateOr('lightbox.zoomIn', 'Zoom in'), 'Acercar')
+  resetTranslatorForTest()
+})

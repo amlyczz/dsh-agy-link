@@ -61,6 +61,19 @@ export async function* tryResumeContinuation(opts: {
   warnOnce: (key: string, msg: string) => void
 }): AsyncGenerator<StreamChunk, boolean, void> {
   const rec = opts.deps.runs.get(opts.continuation.runId)
+  if (rec !== undefined && !rec.isSettled && rec.hasResult && !rec.hasConsumableResult && !opts.signal?.aborted) {
+    await new Promise<void>((resolve) => {
+      const done = () => {
+        clearTimeout(timer)
+        opts.signal?.removeEventListener('abort', done)
+        resolve()
+      }
+      const timer = setTimeout(done, 3_500)
+      timer.unref?.()
+      opts.signal?.addEventListener('abort', done, { once: true })
+      void rec.whenSettled().then(done, done)
+    })
+  }
   const deadFailure = rec !== undefined && rec.isSettled ? rec.failureInfo : null
   const mirrorLive = opts.mirrorTools && opts.hasToolSupport && (opts.deps.isMirrorToolAvailable?.(opts.sessionKey) ?? true)
   const deadNoResult = rec !== undefined && rec.isSettled && deadFailure === null
@@ -68,7 +81,10 @@ export async function* tryResumeContinuation(opts: {
   const deadRevivable = deadFailure !== null && isRevivableFailure(deadFailure.code)
   if (rec !== undefined && !deadNoResult && !deadRevivable && !(deadFailure !== null && opts.claimFailover(opts.sessionKey, deadFailure.code))) {
     opts.lease?.resume()
-    yield* driveSpanImpl(
+    const telemetry: StreamChunk[] = []
+    let finish: (StreamChunk & { type: 'finish' }) | null = null
+    let emittedContent = false
+    for await (const chunk of driveSpanImpl(
       opts.deps,
       rec,
       opts.continuation.eventIndex + 1,
@@ -80,7 +96,26 @@ export async function* tryResumeContinuation(opts: {
       undefined,
       false,
       opts.sessionKey,
-    )
+    )) {
+      if (chunk.type === 'finish') { finish = chunk; continue }
+      if (chunk.type === 'usage') { telemetry.push(chunk); continue }
+      emittedContent = true
+      yield chunk
+    }
+    if (finish !== null && finish.reason.kind === 'error' && !emittedContent && rec.isSettled) {
+      const f = rec.failureInfo
+      if (f !== null && (isRevivableFailure(f.code) || opts.claimFailover(opts.sessionKey, f.code))) {
+        opts.deps.runs.forget(opts.continuation.runId)
+        opts.warnOnce(
+          'dead-continuation:' + opts.continuation.runId,
+          'agy run ' + opts.continuation.runId + ' settled in ' + f.code + ' — retrying this step instead of replaying it'
+            + (isRevivableFailure(f.code) ? ' with a fresh process' : (f.code === Err.NETWORK && opts.sharesSingleEgress() ? ' on the same account (shared egress)' : ' on another account')),
+        )
+        return false
+      }
+    }
+    for (const chunk of telemetry) yield chunk
+    if (finish !== null) yield finish
     if (!rec.isSettled && !rec.isAbortRequested && !opts.signal?.aborted) opts.lease?.hold?.(rec.whenSettled())
     return true
   }

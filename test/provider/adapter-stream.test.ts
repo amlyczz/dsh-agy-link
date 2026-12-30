@@ -15,6 +15,7 @@ import { classifyToolError } from '../../src/host/recording.ts'
 import { RunRegistry } from '../../src/host/run-registry.ts'
 import { defineAgyMirrorTool } from '../../src/host/mirror-tool.ts'
 import { collect, makeAdapter, msg, opts, runTurn, waitFor, workDir } from '../helpers/adapter-fixtures.ts'
+import { disableInProcFakeAgy, enableInProcFakeAgy } from '../helpers/fake-agy-inproc.ts'
 import { PTC_TOOLS_SDK } from '../helpers/ptc-sdk.ts'
 
 test('ok run mirrors tools natively, streams text, and persists the binding', async () => {
@@ -525,4 +526,22 @@ test('issue #233: without the tool in the tools SDK, PTC mode still emits nothin
   )
   const blocks = chunks.filter((c) => c.type === 'block-end').map((c) => (c as { block: { name: string } }).block)
   assert.equal(blocks.some((b) => b.name === 'update_goal' || b.name === 'run_code'), false)
+})
+
+test('real OS spawn smoke: fake-agy.mjs runs end-to-end through child_process', async () => {
+  const { adapter, argsFile } = makeAdapter()
+  process.env.FAKE_AGY_MODE = 'ok'
+  process.env.FAKE_AGY_ARGS_FILE = argsFile
+  disableInProcFakeAgy()
+  try {
+    const { chunks, toolCalls } = await runTurn(adapter, [msg('user', 'spawn smoke')], { sessionId: 'sess-real-spawn' as never })
+    const finish = chunks[chunks.length - 1] as { type: string; reason: { kind: string } }
+    assert.equal(finish.type, 'finish')
+    assert.equal(finish.reason.kind, 'stop')
+    assert.equal(toolCalls.length, 1)
+    const text = chunks.filter((c) => c.type === 'text-delta').map((c) => (c as unknown as { text: string }).text).join('')
+    assert.ok(text.endsWith('Hello from fake agy'), text)
+  } finally {
+    enableInProcFakeAgy()
+  }
 })

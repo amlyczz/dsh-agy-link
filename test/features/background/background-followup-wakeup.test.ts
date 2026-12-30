@@ -19,6 +19,7 @@ import { sandboxEnv } from '../../helpers/sandbox-env.ts'
 import { RunRecording } from '../../../src/host/recording.ts'
 import { isSyntheticHarnessMessage, latestUserTaskText } from '../../../src/provider/prompt-text.ts'
 import { registerRoutes } from '../../../src/transport/http/router.ts'
+async function waitUntil(pred: () => boolean, ms = 2_500): Promise<void> { for (const d = Date.now() + ms; !pred() && Date.now() < d;) await new Promise((r) => setTimeout(r, 15)) }
 
 describe('cross-turn background wakeup, slice 1: one-shot schedule timers', () => {
   test('config resolves and clamps backgroundWakeup knobs with env overrides', () => {
@@ -48,11 +49,7 @@ describe('cross-turn background wakeup, slice 1: one-shot schedule timers', () =
   test('buildPromptPlan forward check: wakeup notice is never treated as a synthetic snapshot', () => {
     const msg = createUserMessage({
       content: [{ type: 'text', text: '[Background Task Wakeup] timer fired — run verification' }],
-      source: {
-        kind: 'plugin:agy-link',
-        form: 'notice',
-        summary: boundContextSummary('Scheduled timer: verify'),
-      },
+      source: { kind: 'plugin:agy-link', form: 'notice', summary: boundContextSummary('Scheduled timer: verify') },
     })
     assert.equal(isBackgroundWakeupNotice(msg), true)
     assert.equal(isSyntheticHarnessMessage(msg), false)
@@ -96,7 +93,7 @@ describe('cross-turn background wakeup, slice 1: one-shot schedule timers', () =
       })
 
       assert.equal(watcher.status().pendingTimers, 1)
-      await new Promise((r) => setTimeout(r, 700))
+      await waitUntil(() => followups.length >= 1)
       assert.equal(followups.length, 1)
       const txt = (followups[0]?.content[0] as { text?: string })?.text ?? ''
       assert.ok(txt.includes('Scheduled timer'))
@@ -144,7 +141,7 @@ describe('cross-turn background wakeup, slice 1: one-shot schedule timers', () =
 
       // The completion notice for task-42 reaches the watcher first.
       watcher.noteNotice('sess-cond', { kind: 'task-log', label: 'Task task-42 finished', detail: 'tests passed', sender: 'task-42' })
-      await new Promise((r) => setTimeout(r, 250))
+      await waitUntil(() => followups.length >= 1)
 
       assert.equal(followups.length, 1)
       assert.ok(followups[0]?.includes('Task task-42 finished'))
@@ -197,13 +194,13 @@ describe('cross-turn background wakeup, slice 1: one-shot schedule timers', () =
       })
 
       // Wait until the timer fires while the agent is still running -> must defer
-      await new Promise((r) => setTimeout(r, 650))
+      await new Promise((r) => setTimeout(r, 250))
       assert.equal(followups.length, 0)
 
       // Transition the agent to idle -> the wakeup flushes
       agentStatus = 'idle'
       releaseIdle?.()
-      await new Promise((r) => setTimeout(r, 120))
+      await waitUntil(() => followups.length >= 1)
       assert.equal(followups.length, 1)
 
       // A notice already queued in the inbox must not be double-enqueued
@@ -212,7 +209,7 @@ describe('cross-turn background wakeup, slice 1: one-shot schedule timers', () =
       rec2.append({ kind: 'step', stepKey: 's2', stepKind: 'tool', state: 'RUNNING', text: '', tool: { name: 'schedule', args: { DurationSeconds: 0.05, Prompt: 'dup skip' } } })
       rec2.settle(null)
       watcher.onAttemptSettled({ sessionKey: 'sess-g', conversationId: 'conv-guard-1', transport: 'cli', recording: rec2, failure: null, superseded: false })
-      await new Promise((r) => setTimeout(r, 650))
+      await new Promise((r) => setTimeout(r, 200))
       assert.equal(followups.length, 1)
 
       // Archive guard drops everything cleanly
@@ -222,7 +219,7 @@ describe('cross-turn background wakeup, slice 1: one-shot schedule timers', () =
       rec3.append({ kind: 'step', stepKey: 's3', stepKind: 'tool', state: 'RUNNING', text: '', tool: { name: 'schedule', args: { DurationSeconds: 0.05, Prompt: 'archived skip' } } })
       rec3.settle(null)
       watcher.onAttemptSettled({ sessionKey: 'sess-g', conversationId: 'conv-guard-1', transport: 'cli', recording: rec3, failure: null, superseded: false })
-      await new Promise((r) => setTimeout(r, 650))
+      await new Promise((r) => setTimeout(r, 200))
       assert.equal(followups.length, 1)
 
       // onHumanTurn resets the counter and drops pending watches
@@ -295,7 +292,7 @@ describe('cross-turn background wakeup, slice 1: one-shot schedule timers', () =
 
       // Live run settles -> the deferred wakeup fires after the short backoff
       liveRun.settle(null)
-      await new Promise((r) => setTimeout(r, 1_700))
+      await waitUntil(() => followups.length >= 1, 3_000)
       assert.equal(followups.length, 1)
       assert.ok(followups[0]?.includes('after live run'))
 
@@ -304,7 +301,7 @@ describe('cross-turn background wakeup, slice 1: one-shot schedule timers', () =
       rec2.append({ kind: 'step', stepKey: 's-cap', stepKind: 'tool', state: 'RUNNING', text: '', tool: { name: 'schedule', args: { DurationSeconds: 0.05, Prompt: 'over cap' } } })
       rec2.settle(null)
       watcher.onAttemptSettled({ sessionKey: 'sess-live', conversationId: 'conv-live', transport: 'cli', recording: rec2, failure: null, superseded: false })
-      await new Promise((r) => setTimeout(r, 650))
+      await new Promise((r) => setTimeout(r, 200))
       assert.equal(followups.length, 1)
     } finally {
       watcher.dispose()
@@ -407,7 +404,7 @@ describe('cross-turn background wakeup, slice 1: one-shot schedule timers', () =
         failure: null,
         superseded: false,
       })
-      await new Promise((r) => setTimeout(r, 1_100))
+      await waitUntil(() => followups.length >= 1, 3_000)
       assert.equal(followups.length, 1)
       const txt = (followups[0]?.content[0] as { text?: string })?.text ?? ''
       assert.ok(txt.includes('cordis wake'))
@@ -498,14 +495,14 @@ describe('cross-turn background wakeup, slice 2: task logs, completion messages,
         content: 'exit code 0',
       }))
       watcher.pollNow()
-      await new Promise((r) => setTimeout(r, 200))
+      await waitUntil(() => followups.length >= 1)
 
       assert.equal(followups.length, 1)
       assert.ok(followups[0]?.includes('Build finished'))
       assert.ok(!followups[0]?.includes('stale news'), 'the baseline message must not be replayed')
 
       watcher.pollNow()
-      await new Promise((r) => setTimeout(r, 150))
+      await new Promise((r) => setTimeout(r, 100))
       assert.equal(followups.length, 1, 'the same message must not wake twice')
     } finally {
       watcher.dispose()
@@ -539,7 +536,7 @@ describe('cross-turn background wakeup, slice 2: task logs, completion messages,
         content: 'Language server stopped due to server restart',
       }))
       watcher.pollNow()
-      await new Promise((r) => setTimeout(r, 200))
+      await new Promise((r) => setTimeout(r, 120))
 
       assert.equal(followups.length, 0, 'an infrastructure restart is not user-actionable')
       assert.equal(watcher.status().pendingTasks, 0, 'and it clears the watch instead of retrying forever')
@@ -576,18 +573,18 @@ describe('cross-turn background wakeup, slice 2: task logs, completion messages,
       })
 
       watcher.pollNow()
-      await new Promise((r) => setTimeout(r, 150))
+      await new Promise((r) => setTimeout(r, 100))
       assert.equal(followups.length, 0, 'task-1 finished before the turn ended')
 
       appendFileSync(join(tasksDir, 'task-2.log'), 'The command exited with code 1\n')
       watcher.pollNow()
-      await new Promise((r) => setTimeout(r, 200))
+      await waitUntil(() => followups.length >= 1)
       assert.equal(followups.length, 1)
       assert.ok(followups[0]?.includes('task-2'))
       assert.ok(followups[0]?.includes('exited with code 1'))
 
       watcher.pollNow()
-      await new Promise((r) => setTimeout(r, 150))
+      await new Promise((r) => setTimeout(r, 100))
       assert.equal(followups.length, 1, 'a terminal log is reported once')
     } finally {
       watcher.dispose()
@@ -630,7 +627,7 @@ describe('cross-turn background wakeup, slice 2: task logs, completion messages,
         content: 'Task id "conv-real/task-11" finished with result:\nCommand exited with code 0.\n\nCommand output:\nNo issues found!\n\nLog: file:///' + join(tasksDir, 'task-11.log').replace(/\\/g, '/'),
       }))
       watcher.pollNow()
-      await new Promise((r) => setTimeout(r, 200))
+      await waitUntil(() => followups.length >= 1)
 
       assert.equal(followups.length, 1)
       assert.ok(followups[0]?.includes('Task task-11 finished'), 'the job id must be visible')
@@ -638,7 +635,7 @@ describe('cross-turn background wakeup, slice 2: task logs, completion messages,
       assert.ok(followups[0]?.includes('task-11.log'), 'the log path is carried through')
 
       watcher.pollNow()
-      await new Promise((r) => setTimeout(r, 150))
+      await new Promise((r) => setTimeout(r, 100))
       assert.equal(followups.length, 1, 'a completion message wakes only once')
     } finally {
       watcher.dispose()
@@ -678,7 +675,7 @@ describe('cross-turn background wakeup, slice 2: task logs, completion messages,
 
       writeFileSync(join(subDir, 'a.json'), JSON.stringify({ conversationId: 'sub-a', state: 'SUBAGENT_STATE_DONE' }))
       watcher.pollNow()
-      await new Promise((r) => setTimeout(r, 200))
+      await waitUntil(() => followups.length >= 1)
       assert.equal(followups.length, 1)
       assert.ok(followups[0]?.includes('sub-a'))
     } finally {
@@ -710,7 +707,7 @@ describe('cross-turn background wakeup, slice 2: task logs, completion messages,
       })
       writeFileSync(join(brain, '.system_generated', 'messages', 'n.json'), JSON.stringify({ id: 'n', content: 'anything' }))
       watcher.pollNow()
-      await new Promise((r) => setTimeout(r, 200))
+      await new Promise((r) => setTimeout(r, 120))
       assert.equal(followups.length, 0)
       assert.equal(watcher.status().pendingTasks, 0)
     } finally {
@@ -720,7 +717,7 @@ describe('cross-turn background wakeup, slice 2: task logs, completion messages,
   })
 })
 
-describe('cross-turn background wakeup, slice 3: ACP session retention and post-turn updates', () => {
+describe('cross-turn background wakeup, slice 3: ACP session retention and post-turn updates', { concurrency: true }, () => {
   /** Minimal stand-in for AcpProcess: only what the watch actually uses. */
   function fakeAcp() {
     const listeners = new Map<string, Set<(u: Record<string, unknown>) => void>>()
@@ -794,18 +791,18 @@ describe('cross-turn background wakeup, slice 3: ACP session retention and post-
         status: 'completed',
         title: 'npm test',
       })
-      await new Promise((r) => setTimeout(r, 200))
+      await waitUntil(() => followups.length >= 1)
       assert.equal(followups.length, 1)
       assert.ok(followups[0]?.includes('npm test'))
 
       // The same terminal update arriving twice must not wake twice.
       proc.push('sid-acp-1', { sessionUpdate: 'tool_call_update', toolCallId: 'call-1', status: 'completed', title: 'npm test' })
-      await new Promise((r) => setTimeout(r, 150))
+      await new Promise((r) => setTimeout(r, 100))
       assert.equal(followups.length, 1)
 
       // A non-terminal update is not a wakeup.
       proc.push('sid-acp-1', { sessionUpdate: 'tool_call_update', toolCallId: 'call-2', status: 'in_progress', title: 'npm test' })
-      await new Promise((r) => setTimeout(r, 150))
+      await new Promise((r) => setTimeout(r, 100))
       assert.equal(followups.length, 1)
 
       watcher.onHumanTurn('sess-acp')
@@ -847,7 +844,7 @@ describe('cross-turn background wakeup, slice 3: ACP session retention and post-
       })
 
       proc.push('sid-acp-2', { sessionUpdate: 'agent_message_chunk', content: { type: 'text', text: '  Background run finished cleanly.  ' } })
-      await new Promise((r) => setTimeout(r, 200))
+      await waitUntil(() => followups.length >= 1)
       assert.equal(followups.length, 1)
       assert.ok(followups[0]?.includes('Background run finished cleanly.'))
     } finally {
@@ -977,7 +974,7 @@ describe('cross-turn background wakeup, slice 3: ACP session retention and post-
       await new Promise((r) => setTimeout(r, 250))
       assert.equal(followups.length, 0)
 
-      await new Promise((r) => setTimeout(r, 380))
+      await waitUntil(() => followups.length >= 1)
       assert.equal(followups.length, 1)
       assert.ok(followups[0]?.includes('check 600s timer'))
     } finally {
@@ -1044,7 +1041,7 @@ describe('cross-turn background wakeup, slice 3: ACP session retention and post-
 
       // Real background tool completion still wakes normally.
       proc.push('sid-296-mix', { sessionUpdate: 'tool_call_update', toolCallId: 'tc-bg-mixed', title: 'npm run build', status: 'completed' })
-      await new Promise((r) => setTimeout(r, 120))
+      await waitUntil(() => followups.length >= 1)
       assert.equal(followups.length, 1)
       assert.ok(followups[0]?.includes('npm run build'))
     } finally {

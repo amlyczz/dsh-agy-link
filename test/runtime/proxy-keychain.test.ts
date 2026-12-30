@@ -1,7 +1,7 @@
 // Regression tests: global proxy plumbing, per-account keychain
 // provisioning, stdout-only idle watchdog, and the Stop-button SIGKILL
 // escalation (offline agy ignores SIGTERM forever).
-import { test } from 'node:test'
+import { describe, test } from 'node:test'
 import assert from 'node:assert/strict'
 import { existsSync, mkdtempSync, mkdirSync, writeFileSync, rmSync } from 'node:fs'
 import { tmpdir } from 'node:os'
@@ -285,6 +285,7 @@ function nodeChild(script: string): string[] {
   return ['-e', script]
 }
 
+describe('watchdog and stop escalation', { concurrency: true }, () => {
 test('watchdog: stderr chatter does NOT keep an offline run alive', async () => {
   // Child writes to stderr every 100ms for 2s — the old behavior would stay
   // "active" forever; stdout-only semantics must time it out at 400ms.
@@ -340,29 +341,6 @@ test('watchdog: stderrKeepalive opt-in preserves login-flow semantics', async ()
   assert.equal(outcome.code, 0)
 })
 
-test('watchdog: a blocked host event loop does not kill an actively writing child', async () => {
-  // libuv runs the timers phase BEFORE the poll phase. If the DSH host is
-  // blocked for longer than the idle budget (a big parse, many parallel
-  // workers), the expired watchdog used to fire before the child's queued
-  // stdout was delivered — a false timeout that also made the two keep-alive
-  // tests flake under a fully parallel `npm test`. The one-shot grace gives
-  // that data a chance to arrive. This test is deterministic: we block the
-  // loop ourselves instead of hoping the scheduler does it.
-  const p = startAgyProcess({
-    bin: process.execPath,
-    args: nodeChild('console.log("start");const t=Date.now();const i=setInterval(()=>{if(Date.now()-t>3200){clearInterval(i);process.exit(0)};console.log("progress")},20)'),
-    timeoutMs: 2000,
-  })
-  // Block past the 2s idle budget. Match the other keep-alive tests' budget so
-  // the grace also has room when a fully parallel `npm test` starves the loop
-  // a second time (a 300ms budget was too tight for the suite's own load).
-  const until = Date.now() + 2100
-  while (Date.now() < until) { /* deliberately block past the idle budget */ }
-  const outcome = await p.outcome
-  assert.equal(outcome.timedOut, false, 'queued progress must re-arm the watchdog during the grace')
-  assert.equal(outcome.code, 0)
-})
-
 test('Stop button: SIGTERM-ignoring children still die via SIGKILL escalation', async () => {
   // A wedged agy (offline dial-retry) ignores SIGTERM; the 3s escalation
   // must SIGKILL the whole group so the UI Stop button always wins.
@@ -399,4 +377,20 @@ test('Stop button: SIGTERM-ignoring children still die via SIGKILL escalation', 
   } finally {
     rmSync(dir, { recursive: true, force: true })
   }
+})
+})
+
+test('watchdog: a blocked host event loop does not kill an actively writing child', async () => {
+  // Kept outside the concurrent describe: this test intentionally blocks the
+  // event loop for 2.1s, which would starve sibling watchdog timers.
+  const p = startAgyProcess({
+    bin: process.execPath,
+    args: nodeChild('console.log("start");const t=Date.now();const i=setInterval(()=>{if(Date.now()-t>3200){clearInterval(i);process.exit(0)};console.log("progress")},20)'),
+    timeoutMs: 2000,
+  })
+  const until = Date.now() + 2100
+  while (Date.now() < until) { /* deliberately block past the idle budget */ }
+  const outcome = await p.outcome
+  assert.equal(outcome.timedOut, false, 'queued progress must re-arm the watchdog during the grace')
+  assert.equal(outcome.code, 0)
 })

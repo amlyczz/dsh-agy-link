@@ -529,6 +529,11 @@ export function persistBindingOnResult(
       ? [...new Set([...(input.binding?.sentImageIds ?? []), ...input.newlySentImageIds])]
       : undefined
   const resolvedCwd = input.binding?.cwd || input.workspaceRoot
+  const previous = input.binding?.conversationId === finalId ? input.binding : undefined
+  const acknowledged = !input.binding || previous ? input.systemWatermarks : undefined
+  const prevTokens = previous?.lastInputTokens ?? 0
+  const resInput = ev.usage?.input_tokens
+  const maybeCompacted = prevTokens >= 40_000 && typeof resInput === 'number' && resInput > 0 && resInput < prevTokens * 0.55
   deps.store.set(input.sessionAccountKey, {
     conversationId: finalId,
     lastMessageCount: Math.max(watermarkBaseline, input.messages.length),
@@ -536,6 +541,10 @@ export function persistBindingOnResult(
     updatedAt: Date.now(),
     model: input.activeModel,
     ...confirmedPrefix(input.binding, finalId),
+    ...(!maybeCompacted && acknowledged?.nextSystemHash !== undefined ? { sentSystemHash: acknowledged.nextSystemHash } : {}),
+    ...(acknowledged?.nextSnapshotHashes !== undefined ? { sentSnapshotHashes: acknowledged.nextSnapshotHashes } : {}),
+    ...(acknowledged?.nextSystemHash && acknowledged.nextPrefixDirectoryHash !== undefined ? { prefixDirectoryHash: acknowledged.nextPrefixDirectoryHash } : {}),
+    ...(acknowledged?.nextSystemHash && acknowledged.nextPrefixFilesExpireAt !== undefined ? { prefixFilesExpireAt: acknowledged.nextPrefixFilesExpireAt } : {}),
     lastInputTokens: input.binding?.conversationId === finalId ? input.binding?.lastInputTokens : undefined,
     ...(typeof input.binding?.lastContextOverheadTokens === 'number' ? { lastContextOverheadTokens: input.binding.lastContextOverheadTokens } : {}),
     ...(mergedImages && mergedImages.length > 0 ? { sentImageIds: mergedImages } : {}),

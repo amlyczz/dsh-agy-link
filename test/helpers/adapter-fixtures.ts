@@ -13,11 +13,13 @@ import { RunRegistry } from '../../src/host/run-registry.ts'
 import { defineAgyMirrorTool, parseMirrorInvocation } from '../../src/host/mirror-tool.ts'
 import { defaultConfig, type PluginConfig } from '../../src/common/types.ts'
 
+import { enableInProcFakeAgy } from './fake-agy-inproc.ts'
 import { FAKE_AGY } from './paths.ts'
 
 /** Scratch dir for every session store, argv capture and pool file. */
 export const workDir = mkdtempSync(join(tmpdir(), 'agy-adapter-'))
 process.env.DSH_AGY_CONVERSATIONS_DIR = join(workDir, 'convs')
+enableInProcFakeAgy()
 
 const fakeBin = FAKE_AGY
 

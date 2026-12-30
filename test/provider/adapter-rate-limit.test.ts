@@ -265,10 +265,11 @@ test('transport failures ask DSH for a 5s/15s/30s backoff that resets after a su
     assert.equal(await failureDelay(), 30_000, 'the schedule caps instead of escalating forever')
 
     process.env.FAKE_AGY_MODE = 'ok'
-    const ok = await collect(adapter.stream(opts([msg('user', 'hi')], { sessionId: sessionId as never })))
+    const ok = await runTurn(adapter, [msg('user', 'hi')], { sessionId: sessionId as never })
+    await adapter.activeRun(sessionId)?.whenSettled()
     // An `ok` run may cut on a mirrored tool step; what matters is that the run
     // SETTLED successfully, which is what clears the transport streak.
-    assert.notEqual((ok[ok.length - 1] as { reason: { kind: string } }).reason.kind, 'error', 'the healthy run must settle')
+    assert.notEqual((ok.chunks[ok.chunks.length - 1] as { reason: { kind: string } }).reason.kind, 'error', 'the healthy run must settle')
 
     process.env.FAKE_AGY_MODE = 'auth-network'
     assert.equal(await failureDelay(), 5_000, 'a success resets the transport streak')

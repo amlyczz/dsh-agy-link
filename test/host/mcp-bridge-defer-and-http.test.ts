@@ -37,7 +37,7 @@ async function withMockBridgeTarget(
 }
 
 test('bridge.mjs surfaces non-JSON 403/502 errors and rejects invalid 200 JSON without silent empty list', async () => {
-  await withMockBridgeTarget((path) => {
+  const checkInvalidToolsJson = withMockBridgeTarget((path) => {
     if (path === '/tools') return { status: 200, body: 'not valid json from proxy' }
     return { status: 502, body: 'Bad Gateway' }
   }, async (url) => {
@@ -60,7 +60,7 @@ test('bridge.mjs surfaces non-JSON 403/502 errors and rejects invalid 200 JSON w
     }
   })
 
-  await withMockBridgeTarget((path) => {
+  const checkNonJsonCallError = withMockBridgeTarget((path) => {
     if (path === '/tools') {
       return {
         status: 200,
@@ -89,6 +89,8 @@ test('bridge.mjs surfaces non-JSON 403/502 errors and rejects invalid 200 JSON w
       await closed
     }
   })
+
+  await Promise.all([checkInvalidToolsJson, checkNonJsonCallError])
 })
 
 test('defer signal detection prioritizes structured signals and never classifies permission denials as deferred', () => {

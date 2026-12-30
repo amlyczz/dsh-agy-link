@@ -20,7 +20,9 @@ import { EventMapper } from '../../../src/provider/mapper/event-mapper.ts'
 import { presentMirrorResult } from '../../../src/provider/mirror/present.ts'
 import { setAgyDbDir } from '../../../src/runtime/agy/db/paths.ts'
 import { snapshotOrchestration } from '../../../src/features/orchestration/live.ts'
+import { enableInProcFakeAgy } from '../../helpers/fake-agy-inproc.ts'
 import { FAKE_AGY } from '../../helpers/paths.ts'
+enableInProcFakeAgy()
 
 describe('background task visibility (tasks/*.log, messages/*.json, RUNNING cards)', () => {
   test('TaskActivityTracker tails new tasks/*.log lines and deduplicates messages across undelivered/delivered', () => {

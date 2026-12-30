@@ -5,7 +5,7 @@ import assert from 'node:assert/strict'
 import { mkdtempSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
-import { test } from 'node:test'
+import { describe, test } from 'node:test'
 import type { Message } from '@deepseek-ai/dsh-llm'
 import { defaultConfig } from '../../../src/common/types.ts'
 import { AcpProcess, AcpSessionPool, runAcpAttempt } from '../../../src/features/acp/index.ts'
@@ -20,12 +20,8 @@ import { FIXTURES_DIR } from '../../helpers/paths.ts'
 const FIXTURE = join(FIXTURES_DIR, 'mock-acp-hardening.mjs')
 
 /** Wait for the background settlement a streamed turn performs after hand-off. */
-async function waitSettled(rec: { isSettled?: boolean }, timeoutMs = 5_000): Promise<void> {
-  const deadline = Date.now() + timeoutMs
-  while (rec.isSettled !== true && Date.now() < deadline) {
-    await new Promise((r) => setTimeout(r, 20))
-  }
-}
+async function waitSettled(rec: { isSettled?: boolean }, ms = 5_000): Promise<void> { for (const d = Date.now() + ms; rec.isSettled !== true && Date.now() < d;) await new Promise((r) => setTimeout(r, 20)) }
+async function waitUntil(pred: () => boolean, ms = 2_000): Promise<void> { for (const d = Date.now() + ms; !pred() && Date.now() < d;) await new Promise((r) => setTimeout(r, 15)) }
 
 /**
  * Let taskkill reap the mock children before the temp cwd is removed. A child
@@ -306,12 +302,12 @@ function acpWatcher(opts: {
   }
   const watcher = new BackgroundWakeWatcher({
     getConfig: () => cfg,
-    coalesceMs: 20,
-    acpReportSilenceMs: 60,
-    acpReportUsageGraceMs: 60,
+    coalesceMs: 15,
+    acpReportSilenceMs: 30,
+    acpReportUsageGraceMs: 30,
     // Longer than the report silence window, exactly like the shipped defaults
     // (2.2s grace vs 700ms silence): the report must win the race.
-    acpToolGraceMs: 150,
+    acpToolGraceMs: 80,
     resolveAgent: async () => ({
       status: 'idle',
       inbox: { nextTurn: [] },
@@ -342,14 +338,15 @@ function acpWatcher(opts: {
   return { watcher, listener: () => listener, followups, presented }
 }
 
+describe('scheme A', { concurrency: true }, () => {
 test('scheme A merges a multi-chunk ACP report into one direct presentation', async () => {
   const h = acpWatcher({ present: async () => true })
   try {
     for (const chunk of ['BG_DONE', ' — build', ' finished', ' cleanly']) {
       h.listener()({ sessionUpdate: 'agent_message_chunk', content: { type: 'text', text: chunk } })
-      await new Promise((r) => setTimeout(r, 15))
+      await new Promise((r) => setTimeout(r, 10))
     }
-    await new Promise((r) => setTimeout(r, 400))
+    await waitUntil(() => h.presented.length >= 1)
     assert.equal(h.presented.length, 1, 'four chunks must collapse into one presentation')
     assert.equal(h.presented[0], 'BG_DONE — build finished cleanly')
     assert.equal(h.followups.length, 0, 'a directly presented report must not spend a model turn')
@@ -364,7 +361,7 @@ test('an armed goal still gets a real turn so the goal can advance', async () =>
   const h = acpWatcher({ present: async () => true, armedGoal: true })
   try {
     h.listener()({ sessionUpdate: 'agent_message_chunk', content: { type: 'text', text: 'SCHEDULE_FIRED' } })
-    await new Promise((r) => setTimeout(r, 400))
+    await waitUntil(() => h.followups.length >= 1)
     assert.equal(h.presented.length, 0, 'an armed goal must not be satisfied by a passive record')
     assert.equal(h.followups.length, 1)
     assert.ok(h.followups[0]?.includes('SCHEDULE_FIRED'))
@@ -379,9 +376,9 @@ test('a host that cannot write the transcript degrades to exactly one followup',
   try {
     for (const chunk of ['A', 'B', 'C']) {
       h.listener()({ sessionUpdate: 'agent_message_chunk', content: { type: 'text', text: chunk } })
-      await new Promise((r) => setTimeout(r, 15))
+      await new Promise((r) => setTimeout(r, 10))
     }
-    await new Promise((r) => setTimeout(r, 400))
+    await waitUntil(() => h.followups.length >= 1)
     assert.equal(h.followups.length, 1, 'never one wake per chunk')
     assert.ok(h.followups[0]?.includes('ABC'))
     assert.equal(h.watcher.status().directPresentations, 0)
@@ -394,9 +391,9 @@ test('a post-turn tool completion waits out the report grace window instead of r
   const h = acpWatcher({ present: async () => true })
   try {
     h.listener()({ sessionUpdate: 'tool_call_update', toolCallId: 'tc-1', title: 'dev server', status: 'completed' })
-    await new Promise((r) => setTimeout(r, 15))
+    await new Promise((r) => setTimeout(r, 10))
     h.listener()({ sessionUpdate: 'agent_message_chunk', content: { type: 'text', text: 'dev server is up' } })
-    await new Promise((r) => setTimeout(r, 400))
+    await waitUntil(() => h.presented.length >= 1)
     assert.equal(h.presented.length, 1)
     assert.equal(h.presented[0], 'dev server is up')
     assert.equal(h.followups.length, 0)
@@ -440,19 +437,20 @@ test('a wake from one background task must not drop the watch while others are s
     // A post-turn tool completion wakes the session first; the background tool
     // call itself is still outstanding, so the watch has to survive that wake.
     h.listener()({ sessionUpdate: 'tool_call_update', toolCallId: 'tc-done', title: 'timer', status: 'completed' })
-    await new Promise((r) => setTimeout(r, 400))
+    await waitUntil(() => h.followups.length >= 1)
     assert.equal(h.followups.length, 1, 'the first completion wakes once')
     assert.equal(h.watcher.status().activeWatches, 1, 'a still-running task keeps the ACP watch attached')
     assert.ok((h.watcher.status().pendingAcpTools ?? 0) >= 1)
 
     // The late report from the still-running task must still arrive.
     h.listener()({ sessionUpdate: 'agent_message_chunk', content: { type: 'text', text: 'BG_DONE' } })
-    await new Promise((r) => setTimeout(r, 400))
+    await waitUntil(() => h.presented.length >= 1)
     assert.equal(h.presented.length, 1, 'the later report is still delivered: ' + JSON.stringify(h.watcher.status()))
     assert.equal(h.presented[0], 'BG_DONE')
   } finally {
     h.watcher.dispose()
   }
+})
 })
 
 // ---- session rebuild / empty turns / identity gate -------------------------

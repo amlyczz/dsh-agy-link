@@ -55,7 +55,7 @@ async function withBridgeStdio(bridge: McpBridge, route: string, run: (rpc: (
   }
 }
 
-describe('mcpAlwaysLoadMaxBytes opt-in cap', () => {
+describe('mcpAlwaysLoadMaxBytes opt-in cap', { concurrency: true }, () => {
   it('defaults to 0 (disabled) and resolves from overrides and env', () => {
     const base = resolveConfig({}, {}, {})
     assert.equal(base.mcpAlwaysLoadMaxBytes, 0)
@@ -183,6 +183,7 @@ describe('mcpAlwaysLoadMaxBytes opt-in cap', () => {
   })
 })
 
+describe('lazy MCP bridge', { concurrency: true }, () => {
 it('notifies connected bridges when mcpEagerTools changes', () => {
   let notifications = 0
   handleRoutingConfigChange({ bridgeState: { bridge: { noteToolsChanged: () => { notifications++ } } } } as never, 'mcpEagerTools', 'read')
@@ -558,4 +559,5 @@ it('forwards explicit external MCP metadata from the admitted DSH definition ove
   const { tools } = await response.json() as { tools: McpToolDef[] }
   assert.deepEqual(tools.map(tool => tool._meta), [meta, disabled._meta])
   assert.deepEqual(tools.filter(alwaysLoad).map(tool => tool.dshName), [tool.name])
+})
 })

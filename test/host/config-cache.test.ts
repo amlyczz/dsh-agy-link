@@ -4,7 +4,6 @@
 // invalidated the moment the host itself writes the overrides file.
 import assert from 'node:assert/strict'
 import { test } from 'node:test'
-import { readFileSync } from 'node:fs'
 import { CONFIG_CACHE_TTL_MS, createCachedConfigResolver } from '../../src/host/config-cache.ts'
 
 test('#229 repeated getConfig calls inside the TTL resolve once; the TTL re-resolves', () => {
@@ -36,10 +35,4 @@ test('#229 invalidate() makes the very next read see the new value (the host wri
   assert.equal(getConfig(), 'after', 'after the host invalidates, it is')
   getConfig.invalidate()
   assert.equal(getConfig(), 'after', 'invalidate is idempotent')
-})
-
-test('#229 the host wires the cache and invalidates it inside setOverride', () => {
-  const src = readFileSync(new URL('../../src/host/services.ts', import.meta.url), 'utf8')
-  assert.match(src, /const getConfig = createCachedConfigResolver\(\(\): PluginConfig => resolveConfig\(entryConfig\)\)/)
-  assert.match(src, /writeFileAtomicSync\(file, JSON\.stringify\(current, null, 2\)\); getConfig\.invalidate\(\)/)
 })

@@ -83,19 +83,14 @@ export interface RunningProcess {
   child: ChildProcess
   outcome: Promise<RunOutcome>
   kill(reason: 'timeout' | 'abort' | 'quota'): void
-  /**
-   * Re-arm the activity watchdog, optionally on a different idle budget.
-   * Long-running tools (maven/compile, issue #33) go silent on stdout while
-   * they work — the adapter raises the budget when a tool step is ACTIVE and
-   * restores the normal budget when the tool completes.
-   */
   noteActivity(budgetMs?: number): void
-  /**
-   * Suspend/resume the `root agent idle` reaper. The attempt layer raises this
-   * while a subagent wake-up is pending, so a legitimately idle root agent is
-   * not killed after the grace window (issue #124).
-   */
   exemptIdleGrace(exempt: boolean): void
+}
+
+let testSpawner: ((opts: RunOptions) => RunningProcess | null) | null = null
+/** Test hook: intercept matching fake-agy invocations without spawning Node. */
+export function __setAgyProcessSpawnerForTest(fn: ((opts: RunOptions) => RunningProcess | null) | null): void {
+  testSpawner = fn
 }
 
 
@@ -513,6 +508,8 @@ function awaitOutcome(
 }
 
 export function startAgyProcess(opts: RunOptions): RunningProcess {
+  const fake = testSpawner?.(opts)
+  if (fake) return fake
   const started = Date.now()
   const viaCmd = IS_WIN && isCmdShim(opts.bin)
   // A `.mjs`/`.js`/`.cjs` "bin" is a NODE SCRIPT on every platform, not just

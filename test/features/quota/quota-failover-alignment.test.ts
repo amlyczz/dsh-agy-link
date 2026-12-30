@@ -35,8 +35,8 @@ import { TranslationService } from '../../../src/features/translation/service.ts
 import { AcpProcess, AcpSessionPool, runAcpAttempt } from '../../../src/features/acp/index.ts'
 import type { AttemptDeps, AttemptInput, AttemptSlot } from '../../../src/provider/attempt.ts'
 
-import { FAKE_AGY } from '../../helpers/paths.ts'
-const fakeBin = FAKE_AGY
+import { enableInProcFakeAgy } from '../../helpers/fake-agy-inproc.ts'
+import { FAKE_AGY as fakeBin } from '../../helpers/paths.ts'; enableInProcFakeAgy()
 
 function msg(role: 'user' | 'assistant' | 'system', text: string): Message {
   return { role, content: [{ type: 'text', text }] } as unknown as Message

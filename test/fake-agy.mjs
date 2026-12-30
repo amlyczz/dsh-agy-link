@@ -374,6 +374,8 @@ if (mode === 'noise') {
   emit({ event: 'init', conversation_id: conv, model: 'gemini-3-6-flash' })
   process.stdout.write('some progress noise\n')
 } else if (mode === 'real' || mode === 'real-error' || mode === 'real-denied' || mode === 'real-fail' || mode === 'real-quota' || mode === 'real-quota-partial' || mode === 'real-bare' || mode === 'quota-once') {
+  const buf = []
+  const emit = (obj) => buf.push(JSON.stringify(obj) + '\n')
   // Shapes captured from a live agy 1.1.15 binary
   // (`--output-format stream-json --mode plan --model ... --effort ...`).
   emit({ event: 'init', conversation_id: conv, init: { model: 'gemini-3-7-flash', cwd: '/tmp', tools: ['run_command', 'read_file'] } })
@@ -394,6 +396,7 @@ if (mode === 'noise') {
   // This synthetic envelope mirrors that shape without private session data.
   if (mode === 'real-denied') {
     emit({ event: 'result', result: { conversation_id: conv, status: 'SUCCESS', response: '', duration_seconds: 5, num_turns: 1, usage: { input_tokens: 100, output_tokens: 0 } } })
+    process.stdout.write(buf.join(''))
     process.exit(0)
   }
   // streamed answer: sequential text_delta fragments across ACTIVE -> DONE
@@ -427,6 +430,7 @@ if (mode === 'noise') {
   } else {
     emit({ event: 'result', result: { conversation_id: conv, status: 'ERROR', response: 'There are 2 files, 6 words total.', error: toolError, duration_seconds: 5, num_turns: 1, usage: { input_tokens: 900, output_tokens: 100, thinking_tokens: 95, cache_read_tokens: 200, total_tokens: 1000 } } })
   }
+  process.stdout.write(buf.join(''))
   process.exit(0)
 } else {
   emit({ event: 'init', conversation_id: conv, model: 'gemini-3-6-flash' })

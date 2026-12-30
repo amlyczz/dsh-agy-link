@@ -12,7 +12,7 @@ import type { CompactionNotice } from '../common/compaction.ts'
 import type { RunRecording } from '../host/recording.ts'
 import type { RunRegistry } from '../host/run-registry.ts'
 import { EventMapper } from './mapper/event-mapper.ts'
-import { readFullToolArgs, readStepThoughts } from '../runtime/agy/db/index.ts'
+import { findConversationDb, readFullToolArgs, readStepThoughts } from '../runtime/agy/db/index.ts'
 import { stepFieldRetry, type StepFieldPhase } from './step-field-retry.ts'
 import { getGitHeadContentAsync } from './mirror/git-head.ts'
 import { unwrapMcpTool } from './mirror/args.ts'
@@ -103,34 +103,40 @@ async function resolveEventThought(
   ev: AgyEvent,
   i: number,
   resolvedThoughts: Map<number, string>,
-  pendingThoughtSteps: Map<number, string>,
-): Promise<void> {
+  pendingThoughtSteps: Map<string, number[]>,
+): Promise<string | undefined> {
   const recordedThought = rec.getThoughts(i)
   if (recordedThought !== undefined) {
     resolvedThoughts.set(i, recordedThought)
-    return
+    return undefined
   }
-  if (ev.kind !== 'step') return
+  if (ev.kind !== 'step') return undefined
   const activeConvId = activeConversationId(rec, ev)
   const stepIdx = parseInt(ev.stepKey, 10)
-  if (activeConvId === null || !Number.isFinite(stepIdx)) return
-  const expected = ev.state === 'DONE' || ev.state === 'ERROR' || (ev.usage?.thinking_tokens ?? 0) > 0 || ev.stepKind === 'thinking'
+  if (activeConvId === null || !Number.isFinite(stepIdx)) return undefined
+  const expected = ev.state === 'DONE' || ev.state === 'ERROR' || (ev.usage?.thinking_tokens ?? 0) > 0
   const phase: StepFieldPhase = expected ? 1 : 0
+  const hasDb = findConversationDb(activeConvId, rec.accountHome) !== null
   try {
-    const th = await stepFieldRetry.read('thoughts', {
-      key: `${activeConvId}|${stepIdx}|thoughts`,
-      phase,
-      read: (forceRefresh) => readStepThoughts(activeConvId, stepIdx, rec.accountHome, forceRefresh),
-    })
+    const th = hasDb
+      ? await stepFieldRetry.read('thoughts', {
+          key: `${activeConvId}|${stepIdx}|thoughts`,
+          phase,
+          read: (forceRefresh) => readStepThoughts(activeConvId, stepIdx, rec.accountHome, forceRefresh),
+        })
+      : await readStepThoughts(activeConvId, stepIdx, rec.accountHome, false)
     if (th !== null && th.trim() !== '') {
       resolvedThoughts.set(i, th)
       rec.setThoughts(i, th)
     } else if ((ev.usage?.thinking_tokens ?? 0) > 0 || ev.stepKind === 'thinking') {
-      pendingThoughtSteps.set(i, ev.stepKey)
+      const list = pendingThoughtSteps.get(ev.stepKey)
+      if (list) list.push(i)
+      else pendingThoughtSteps.set(ev.stepKey, [i])
     }
   } catch {
     // DB read failure is non-fatal; fallback to token annotation.
   }
+  return ev.stepKey
 }
 
 /** Retry thought steps that were still empty when first seen. */
@@ -138,23 +144,31 @@ async function resolvePendingThoughts(
   rec: RunRecording,
   ev: AgyEvent,
   resolvedThoughts: Map<number, string>,
-  pendingThoughtSteps: Map<number, string>,
+  pendingThoughtSteps: Map<string, number[]>,
+  skipStepKey?: string,
 ): Promise<void> {
   const activeConvId = activeConversationId(rec, ev)
   if (activeConvId === null) return
-  for (const [prevI, prevStepKey] of Array.from(pendingThoughtSteps.entries())) {
+  const isFinal = ev.kind === 'result'
+  const hasDb = findConversationDb(activeConvId, rec.accountHome) !== null
+  for (const [prevStepKey, indices] of Array.from(pendingThoughtSteps.entries())) {
+    if (prevStepKey === skipStepKey) continue
     const prevStepIdx = parseInt(prevStepKey, 10)
     if (!Number.isFinite(prevStepIdx)) continue
     try {
-      const th = await stepFieldRetry.read('thoughts', {
-        key: `${activeConvId}|${prevStepIdx}|thoughts`,
-        phase: 1,
-        read: (forceRefresh) => readStepThoughts(activeConvId, prevStepIdx, rec.accountHome, forceRefresh),
-      })
+      const th = hasDb
+        ? await stepFieldRetry.read('thoughts', {
+            key: `${activeConvId}|${prevStepIdx}|thoughts`,
+            phase: isFinal ? 1 : 0,
+            read: (forceRefresh) => readStepThoughts(activeConvId, prevStepIdx, rec.accountHome, forceRefresh),
+          })
+        : await readStepThoughts(activeConvId, prevStepIdx, rec.accountHome, false)
       if (th !== null && th.trim() !== '') {
-        resolvedThoughts.set(prevI, th)
-        rec.setThoughts(prevI, th)
-        pendingThoughtSteps.delete(prevI)
+        for (const prevI of indices) {
+          resolvedThoughts.set(prevI, th)
+          rec.setThoughts(prevI, th)
+        }
+        pendingThoughtSteps.delete(prevStepKey)
       }
     } catch {
       // non-fatal
@@ -178,12 +192,15 @@ async function resolveEventToolArgs(
   const stepIdx = parseInt(ev.stepKey, 10)
   if (activeConvId !== null && Number.isFinite(stepIdx)) {
     const phase: StepFieldPhase = (ev.state === 'DONE' || ev.state === 'ERROR') ? 1 : 0
+    const hasDb = findConversationDb(activeConvId, rec.accountHome) !== null
     try {
-      const full = await stepFieldRetry.read('toolArgs', {
-        key: `${activeConvId}|${stepIdx}|toolArgs`,
-        phase,
-        read: (forceRefresh) => readFullToolArgs(activeConvId, stepIdx, rec.accountHome, forceRefresh),
-      })
+      const full = hasDb
+        ? await stepFieldRetry.read('toolArgs', {
+            key: `${activeConvId}|${stepIdx}|toolArgs`,
+            phase,
+            read: (forceRefresh) => readFullToolArgs(activeConvId, stepIdx, rec.accountHome, forceRefresh),
+          })
+        : await readFullToolArgs(activeConvId, stepIdx, rec.accountHome, false)
       if (full !== null && full.args !== undefined) {
         resolved.set(i, full.args)
         rec.setFullArgs(i, full.args)
@@ -318,14 +335,14 @@ export async function* driveSpanBody(
 
   void (async () => {
     let i = from
-    const pendingThoughtSteps = new Map<number, string>()
+    const pendingThoughtSteps = new Map<string, number[]>()
     try {
       for await (const ev of rec.eventsFrom(from)) {
         if (abortedLocally || signal?.aborted) break
         if (!skipDbEnrichment) {
-          await resolveEventThought(rec, ev, i, resolvedThoughts, pendingThoughtSteps)
+          const probedStepKey = await resolveEventThought(rec, ev, i, resolvedThoughts, pendingThoughtSteps)
           if (pendingThoughtSteps.size > 0) {
-            await resolvePendingThoughts(rec, ev, resolvedThoughts, pendingThoughtSteps)
+            await resolvePendingThoughts(rec, ev, resolvedThoughts, pendingThoughtSteps, probedStepKey)
           }
           await resolveEventToolArgs(rec, ev, i, resolved)
         }

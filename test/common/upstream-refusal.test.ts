@@ -185,7 +185,9 @@ test('single home: refusal regex literals live only in common/upstream-refusal.t
       if (!full.endsWith('.ts')) continue
       const rel = full.slice(REPO_ROOT.length + 1).split(sep).join('/')
       if (rel === allowed) continue
-      const sf = ts.createSourceFile(full, readFileSync(full, 'utf8'), ts.ScriptTarget.Latest, true)
+      const raw = readFileSync(full, 'utf8')
+      if (!phrases.test(raw)) continue
+      const sf = ts.createSourceFile(full, raw, ts.ScriptTarget.Latest, true)
       const visit = (node: ts.Node): void => {
         if (ts.isRegularExpressionLiteral(node) && phrases.test(node.text)) offenders.push(`${rel}: ${node.text}`)
         ts.forEachChild(node, visit)

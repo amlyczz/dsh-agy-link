@@ -24,9 +24,11 @@ import { streamWithEffortRetry } from '../../src/provider/retry-policy.ts'
 import { createToolWatchdog } from '../../src/provider/tool-watchdog.ts'
 import { isBackgroundStderrNoise, startAgyProcess } from '../../src/runtime/agy/process.ts'
 
+import { enableInProcFakeAgy } from '../helpers/fake-agy-inproc.ts'
 import { FAKE_AGY } from '../helpers/paths.ts'
 import { sandboxEnv } from '../helpers/sandbox-env.ts'
 const fakeBin = FAKE_AGY
+enableInProcFakeAgy()
 
 function msg(role: 'user' | 'assistant' | 'system' | 'tool', text: string, extra: Record<string, unknown> = {}): Message {
   return { role, content: [{ type: 'text', text }], ...extra } as unknown as Message

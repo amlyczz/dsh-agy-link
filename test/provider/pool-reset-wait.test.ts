@@ -98,12 +98,12 @@ function run(pool: AccountPoolManager, over: Partial<PluginConfig> = {}, extra: 
 }
 
 test('pool-reset wait: a finite reset inside the cap is waited out, then the account is picked', async () => {
-  const { pool, selects } = fakePool({ releaseAfterMs: 120 })
+  const { pool, selects } = fakePool({ releaseAfterMs: 250 })
   const started = Date.now()
   const out = await run(pool, { poolResetWaitMs: 5_000 })
   const elapsed = Date.now() - started
   assert.equal(out.account?.id, ACC.id, 'the drained account has to serve the turn after its reset')
-  assert.ok(elapsed >= 120, 'must actually wait for the reset, waited ' + elapsed + 'ms')
+  assert.ok(elapsed >= 200, 'must actually wait for the reset, waited ' + elapsed + 'ms')
   assert.ok(selects() >= 2, 'selection is retried after the wait, attempts=' + selects())
 })
 
@@ -348,14 +348,16 @@ test('pool-reset wait: a blank tick is skipped without losing the next real noti
 })
 
 test('pool-reset wait: the adapter streams the notice into the transcript while the selection is parked', async () => {
-  // The pool stays drained until its reset (60ms away), so the parked selection
-  // settles on its own instead of leaking a timer.
-  const { pool } = fakePool({ releaseAfterMs: 60 })
+  // Keep the pool parked deterministically until teardown so slow host scheduling
+  // cannot let selection slip through into a real spawn under the clamped timer.
+  let released = false
+  const { pool } = fakePool({ countdownMs: 30_000, releaseWhen: () => released })
   const { adapter } = makeAdapter({ poolResetWaitMs: 60_000 }, { pool })
   const realSetTimeout = globalThis.setTimeout
-  // Compress the two cadences under test (20s notice interval, 8s reset sleep):
-  // the point is that a parked selection yields the notice, not the wall clock.
-  globalThis.setTimeout = ((fn: () => void, ms?: number) => realSetTimeout(fn, Math.min(ms ?? 0, 10))) as typeof setTimeout
+  // Compress only the 20s notice cadence while parked so the reset sleep and
+  // any watchdog timers keep their real budgets.
+  globalThis.setTimeout = ((fn: () => void, ms?: number) =>
+    realSetTimeout(fn, !released && ms === 20_000 ? 10 : ms)) as typeof setTimeout
   const gen = adapter.stream(opts([msg('user', '还在吗')], { sessionId: 'sess-pool-wait' as never }))[Symbol.asyncIterator]()
   try {
     const first = await gen.next()
@@ -370,6 +372,7 @@ test('pool-reset wait: the adapter streams the notice into the transcript while 
     assert.match(chunk.text, /最多等 60s/)
     assert.match(chunk.text, /按 Stop 可取消/)
   } finally {
+    released = true
     await gen.return?.(undefined as never)
     globalThis.setTimeout = realSetTimeout
   }
