@@ -117,6 +117,26 @@ test('/config accepts and persists the lowQuotaCooldown boolean', async () => {
   assert.deepEqual(written, [['lowQuotaCooldown', false], ['lowQuotaCooldown', true]])
 })
 
+test('/config accepts and persists the forwardSystemPrompt boolean (#471)', async () => {
+  const written: Array<[string, unknown]> = []
+  const configWrites: Array<[string, unknown]> = []
+  const s = setup({
+    setOverride: (key: string, value: unknown) => written.push([key, value]),
+    onConfigWritten: (key: string, value: unknown) => configWrites.push([key, value]),
+  })
+  const route = s.route('/plugins/agy-link/config')
+  for (const value of [true, false]) {
+    const res = await invoke(route, fakeReq('POST', '/', { key: 'forwardSystemPrompt', value }))
+    assert.equal(res.status(), 200)
+    assert.deepEqual(res.json(), { ok: true, key: 'forwardSystemPrompt', value })
+  }
+  assert.deepEqual(written, [['forwardSystemPrompt', true], ['forwardSystemPrompt', false]])
+  assert.deepEqual(configWrites, [['forwardSystemPrompt', true], ['forwardSystemPrompt', false]])
+  const invalid = await invoke(route, fakeReq('POST', '/', { key: 'forwardSystemPrompt', value: 'yes' }))
+  assert.equal(invalid.status(), 400)
+  assert.deepEqual(written, [['forwardSystemPrompt', true], ['forwardSystemPrompt', false]])
+})
+
 test('/config accepts mcpEagerTools as a comma-separated string', async () => {
   const written: Array<[string, unknown]> = []
   const s = setup({ setOverride: (key: string, value: unknown) => written.push([key, value]) })

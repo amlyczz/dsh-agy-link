@@ -298,6 +298,8 @@ export function RuntimeControlsSection(props: RuntimeControlsProps): unknown {
 		}),
 		boolRow({ t, title: t('config.nativeUpdateSteps'), desc: t('config.nativeUpdateStepsDesc'),
 			cfgKey: 'nativeUpdateSteps', value: status.nativeUpdateSteps !== false, loadingAction, setCfg }),
+		boolRow({ t, title: t('config.forwardSystemPrompt'), desc: t('config.forwardSystemPromptDesc'),
+			cfgKey: 'forwardSystemPrompt', value: status.forwardSystemPrompt === true, loadingAction, setCfg }),
 		status.mcpBridge === true ? h(Row, {
 			left: rowCaption(t('config.mcpBridgeScope'), t('config.mcpBridgeScopeDesc')),
 			right: segGroup((['all', 'host-only'] as const).map(scope => h(Button, {

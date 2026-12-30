@@ -12,7 +12,7 @@ const TRANSLATE_DISPLAYS = new Set(['card', 'replace'])
 
 const BOOLEAN_KEYS = new Set([
   'enabled', 'sandbox', 'askTool', 'imageTool', 'mediaTool', 'researchTool', 'paidMediaFallback', 'syncAccountCustomizations', 'backgroundWakeup',
-  'mcpBridge', 'mcpNativeWeb', 'mcpSchemaDoctor', 'bootProbeEnabled', 'btwEnabled', 'slashCommandsEnabled', 'tslEnabled', 'cloakSystemPrompt',
+  'mcpBridge', 'mcpNativeWeb', 'mcpSchemaDoctor', 'bootProbeEnabled', 'btwEnabled', 'slashCommandsEnabled', 'tslEnabled', 'forwardSystemPrompt', 'cloakSystemPrompt',
   'respectExternalSignIn', 'macFileAuthOnly', 'auxNeutralWorkspace', 'builtInMediaPreviewOnly', 'enhanceMediaLinks',
   'autoWarmup', 'autoTranslate', 'translateSkipSameModel', 'translateBindConversation',
   'showHeaderBadge', 'showTranslateAction', 'showOrchestration', 'nativeSubagents', 'nativeUpdateSteps', 'showDecisionChips', 'poolWideCatalog',
@@ -157,7 +157,7 @@ function handleConfig(services: HostServices, req: unknown, res: unknown): void 
         const key = typeof body.key === 'string' ? body.key : ''
         const allowed = [
           'enabled', 'permissionMode', 'sandbox', 'agent', 'agySettings', 'transport', 'imageTool', 'mediaTool', 'researchTool', 'paidMediaFallback', 'syncAccountCustomizations', 'backgroundWakeup', 'mcpBridge', 'mcpNativeWeb', 'mcpSchemaDoctor', 'mcpBridgeScope', 'mcpConfigScope', 'mcpUseHostToolPolicy', 'mcpAlwaysLoadMaxBytes', 'mcpEagerTools', 'bootProbeEnabled', 'btwEnabled', 'slashCommandsEnabled', 'tslEnabled',
-          'cloakSystemPrompt', 'respectExternalSignIn', 'macFileAuthOnly', 'auxNeutralWorkspace',
+          'forwardSystemPrompt', 'cloakSystemPrompt', 'respectExternalSignIn', 'macFileAuthOnly', 'auxNeutralWorkspace',
           'defaultModel', 'defaultEffort',
           'orchestratorPlannerModel', 'orchestratorPlannerEffort', 'orchestratorExecutorModel', 'orchestratorExecutorEffort',
           'askTool', 'workspaceRoot', 'addDirs', 'hiddenModels',

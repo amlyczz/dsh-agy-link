@@ -151,6 +151,7 @@ export interface StatusPayload {
 	showDecisionChips?: boolean;
 	nativeSubagents?: boolean;
 	nativeUpdateSteps?: boolean;
+	forwardSystemPrompt?: boolean;
 	builtInMediaPreviewOnly?: boolean;
 	enhanceMediaLinks?: boolean;
 	poolWideCatalog?: boolean;

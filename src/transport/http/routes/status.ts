@@ -20,6 +20,7 @@ function uiAndCommandFlags(cfg: ReturnType<HostServices['getConfig']>) {
     showOrchestration: cfg.showOrchestration,
     nativeSubagents: cfg.nativeSubagents,
     nativeUpdateSteps: cfg.nativeUpdateSteps,
+    forwardSystemPrompt: cfg.forwardSystemPrompt,
     showDecisionChips: cfg.showDecisionChips,
     builtInMediaPreviewOnly: cfg.builtInMediaPreviewOnly,
     enhanceMediaLinks: cfg.enhanceMediaLinks,
