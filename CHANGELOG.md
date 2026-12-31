@@ -1,5 +1,23 @@
 # Changelog
 
+## 0.6.210 (2026-12-31)
+
+### English
+
+- **Fix(acp,bg-hold): stop premature async-hold turn closure on log-first completions, running-task heartbeats and server-restart notices (PR #474, thanks @running-syh).**
+  - **Causal barrier on already-resolved completions:** when `tasks/task-N.log` or `messages/*.json` completes a task slightly before `transcript.jsonl` flushes its `SYSTEM_MESSAGE`, `isAlreadyResolvedCompletionMessage()` now still advances `lastCausalBoundaryIdx` and `lastCompletionAtMs`, preventing an earlier pre-wait `PLANNER_RESPONSE` from being emitted as a stale post-completion reply and closing the DSH turn early.
+  - **Lagged & pending-work `PLANNER_RESPONSE` guard:** skip no-tool planner entries whose `createdAtMs` predates the latest completion by >2.5s, and never promote no-tool `PLANNER_RESPONSE` entries to `lastFinalPlannerSeq` while `hasPendingWork()` is still true.
+  - **Heartbeat protection:** ignore `NotificationTimeoutSeconds` still-running heartbeats (`isStillRunningHeartbeat`) in both transcript `SYSTEM_MESSAGE` and brain `messages/*.json` scans (genuine `Task id ".../task-N" finished` results still count even when stdout quotes the heartbeat text).
+  - **Non-sticky restart latch:** clear `serverRestarted` whenever fresh async work (task, subagent, swarm, schedule) is registered later in the same turn so newly spawned work after an earlier restart notice is still held.
+
+### 中文
+
+- **修复(acp,bg-hold)：修复日志先落盘完成、“仍在运行”心跳与重启通知导致的 async-hold 提前关回合竞态（PR #474，感谢 @running-syh）。**
+  - **已结算完成消息的因果屏障**：当 `tasks/task-N.log` 或 `messages/*.json` 先于 `transcript.jsonl` 的 `SYSTEM_MESSAGE` 将任务标为完成后，`isAlreadyResolvedCompletionMessage()` 仍推进 `lastCausalBoundaryIdx` 与 `lastCompletionAtMs`，阻止更早的等待前 `PLANNER_RESPONSE` 被当作完成后的新回复合成并提前关闭 DSH 回合。
+  - **滞后及任务在跑时的 `PLANNER_RESPONSE` 防护**：跳过 `createdAtMs` 早于最近完成时间 2.5s 以上的无工具规划条目，并在 `hasPendingWork()` 仍为真时不将无工具 `PLANNER_RESPONSE` 提升为最终回复（`lastFinalPlannerSeq`）。
+  - **心跳不误判完成**：在 transcript `SYSTEM_MESSAGE` 与 brain `messages/*.json` 两条扫描路径中均忽略 `NotificationTimeoutSeconds` 运行中心跳（`isStillRunningHeartbeat`），而带正式 `Task id ".../task-N" finished` 标记的真实完成结果即使引用了心跳文本仍正常生效。
+  - **重启标志非粘滞化**：同一回合内收到历史重启通知后，若后续新登记了任务/子代理/swarm/定时器等异步工作则重置 `serverRestarted = false`，保证新派生的后台任务仍能被正常保持等待。
+
 ## 0.6.209 (2026-12-31)
 
 ### English
