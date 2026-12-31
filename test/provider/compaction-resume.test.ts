@@ -12,6 +12,7 @@ import { join } from 'node:path'
 import type { Message } from '@deepseek-ai/dsh-llm'
 import type { AgyEvent } from '../../src/common/types.ts'
 import type { SessionBinding } from '../../src/common/session-binding.ts'
+import { RunRecording } from '../../src/host/recording.ts'
 import {
   buildResumedCompactionPrompt,
   COMPACTION_RESUME_MAX_IDLE_MS,
@@ -154,7 +155,7 @@ test('bindAcpPermissionBridge denies every tool permission prompt when compactio
   assert.equal(installedDenier, undefined)
 })
 
-test('AgyAdapter reuses warm conversation for compaction in plan mode with matching effort without mutating binding', async () => {
+test('AgyAdapter reuses warm conversation for CLI compaction in plan mode and atomically invalidates mutated binding', async () => {
   const { adapter, store } = makeAdapter({ defaultModel: 'gemini-4-neon', defaultEffort: 'high', permissionMode: 'skip' })
   const argsFile = join(workDir, 'args-compaction-resume-warm.json')
   process.env.FAKE_AGY_ARGS_FILE = argsFile
@@ -166,7 +167,6 @@ test('AgyAdapter reuses warm conversation for compaction in plan mode with match
   const afterChat = store.get(sid)
   assert.ok(afterChat?.conversationId, 'chat turn must create binding')
   assert.equal(afterChat.effort, 'high', 'chat binding must record confirmed effort')
-  const savedUpdatedAt = afterChat.updatedAt
 
   // Align lastMessageCount & context size with a warm long conversation.
   store.set(sid, { ...afterChat, lastMessageCount: 2, lastInputTokens: 60_000, cwd: workDir })
@@ -188,12 +188,140 @@ test('AgyAdapter reuses warm conversation for compaction in plan mode with match
   assert.ok(!prompt.includes('<conversation_history>'), 'resumed compaction should not re-pack full history')
   assert.ok(chunks.some((c) => c.type === 'text-delta' && c.text.trim() !== ''), 'must emit summary text')
 
-  // Main binding must remain completely untouched.
-  const afterCompact = store.get(sid)
-  assert.equal(afterCompact?.conversationId, afterChat.conversationId)
-  assert.equal(afterCompact?.lastMessageCount, 2)
-  assert.equal(afterCompact?.effort, 'high')
-  assert.equal(afterCompact?.updatedAt, savedUpdatedAt)
+  // Because CLI ran in-place without session/fork, the mutated binding must be
+  // atomically invalidated so a future turn never resumes a polluted history.
+  assert.equal(store.get(sid), undefined, 'in-place non-fork compaction must invalidate the mutated binding')
+})
+
+test('AgyAdapter forces plan mode on ACP forked compaction and keeps main binding intact', async () => {
+  const seenInputs: Array<{ permissionMode: string; compactionResume?: boolean; effort?: string }> = []
+  const { adapter, store } = makeAdapter(
+    { defaultModel: 'gemini-4-neon', defaultEffort: 'high', permissionMode: 'skip', transport: 'acp' },
+    {
+      runAcp: async (_deps, input, slot) => {
+        seenInputs.push({
+          permissionMode: input.permissionMode,
+          compactionResume: input.compactionResume,
+          effort: input.effort,
+        })
+        const rec = new RunRecording('forked-sid-1')
+        rec.append({ kind: 'init', conversationId: 'forked-sid-1', raw: { transport: 'acp', compactionForked: true } })
+        rec.append({ kind: 'step', stepKey: 's1', stepKind: 'text', text: 'Forked summary text', state: 'DONE', conversationId: 'forked-sid-1', raw: {} })
+        rec.append({ kind: 'result', conversationId: 'forked-sid-1', ok: true, response: 'Forked summary text', usage: { input_tokens: 1000, cache_read_tokens: 59000, output_tokens: 200 }, raw: {} })
+        rec.settle(null)
+        slot.releaseOnce()
+        return rec
+      },
+    },
+  )
+
+  const sid = 'sess-acp-fork-compact'
+  const origBinding: SessionBinding = {
+    conversationId: 'conv-main-acp',
+    lastMessageCount: 2,
+    updatedAt: Date.now(),
+    model: 'gemini-4-neon',
+    effort: 'high',
+    lastInputTokens: 60_000,
+    cwd: workDir,
+  }
+  store.set(sid, origBinding)
+
+  const chunks = await collect(adapter.stream(opts([
+    msg('user', 'Task A'),
+    { role: 'assistant', source: { provider: 'antigravity' }, content: [{ type: 'text', text: 'Answer A' }] } as unknown as Message,
+    msg('user', 'Summarize now.'),
+  ], { sessionId: sid as never, model: 'gemini-4-neon', purpose: 'compaction' })))
+
+  assert.equal(seenInputs.length, 1)
+  assert.equal(seenInputs[0]?.permissionMode, 'plan', 'compactionResume must force plan mode even when cfg.permissionMode is skip')
+  assert.equal(seenInputs[0]?.compactionResume, true)
+  assert.equal(seenInputs[0]?.effort, 'high')
+  assert.ok(chunks.some((c) => c.type === 'text-delta' && c.text.includes('Forked summary text')))
+  assert.deepEqual(store.get(sid), origBinding, 'ACP forked compaction must keep main session binding intact')
+})
+
+test('AgyAdapter serializes concurrent compaction and user turns on the same session', async () => {
+  let releaseFirst!: () => void
+  const firstEntered = new Promise<void>((resolve) => {
+    // resolved inside runAcp
+    releaseFirst = resolve
+  })
+  let unblockFirst!: () => void
+  const firstGate = new Promise<void>((resolve) => { unblockFirst = resolve })
+  const seenCalls: Array<{ isAux: boolean; compactionResume?: boolean; conversationId?: string }> = []
+
+  const { adapter, store } = makeAdapter(
+    { defaultModel: 'gemini-4-neon', defaultEffort: 'medium', permissionMode: 'skip', transport: 'acp' },
+    {
+      runAcp: async (_deps, input, slot) => {
+        seenCalls.push({
+          isAux: input.isAux,
+          compactionResume: input.compactionResume,
+          conversationId: input.binding?.conversationId,
+        })
+        if (input.compactionResume) {
+          releaseFirst()
+          await new Promise<void>((resolve) => {
+            if (input.signal?.aborted) { resolve(); return }
+            input.signal?.addEventListener('abort', () => resolve(), { once: true })
+            void firstGate.then(resolve)
+          })
+          const rec = new RunRecording('forked-sid-concurrent')
+          if (input.signal?.aborted) {
+            rec.settle({ kind: 'aborted', code: 'AGY_ERROR', message: 'preempted' })
+          } else {
+            rec.append({ kind: 'init', conversationId: 'forked-sid-concurrent', raw: { transport: 'acp', compactionForked: true } })
+            rec.append({ kind: 'step', stepKey: 's1', stepKind: 'text', text: 'First summary', state: 'DONE', conversationId: 'forked-sid-concurrent', raw: {} })
+            rec.append({ kind: 'result', conversationId: 'forked-sid-concurrent', ok: true, response: 'First summary', usage: {}, raw: {} })
+            rec.settle(null)
+          }
+          slot.releaseOnce()
+          return rec
+        }
+        const rec = new RunRecording('standalone-sid')
+        rec.append({ kind: 'init', conversationId: 'standalone-sid', raw: { transport: 'acp' } })
+        rec.append({ kind: 'step', stepKey: 's1', stepKind: 'text', text: 'Standalone summary', state: 'DONE', conversationId: 'standalone-sid', raw: {} })
+        rec.append({ kind: 'result', conversationId: 'standalone-sid', ok: true, response: 'Standalone summary', usage: {}, raw: {} })
+        rec.settle(null)
+        slot.releaseOnce()
+        return rec
+      },
+    },
+  )
+
+  const sid = 'sess-concurrent-compact'
+  store.set(sid, {
+    conversationId: 'conv-shared-1',
+    lastMessageCount: 2,
+    updatedAt: Date.now(),
+    model: 'gemini-4-neon',
+    effort: 'medium',
+    lastInputTokens: 60_000,
+    cwd: workDir,
+  })
+
+  const req = opts([
+    msg('user', 'Task A'),
+    { role: 'assistant', source: { provider: 'antigravity' }, content: [{ type: 'text', text: 'Answer A' }] } as unknown as Message,
+    msg('user', 'Summarize now.'),
+  ], { sessionId: sid as never, model: 'gemini-4-neon', purpose: 'compaction' })
+
+  // Start first warm compaction and wait until it enters runAcp.
+  const firstPromise = collect(adapter.stream(req))
+  await firstEntered
+
+  // Concurrent second compaction must see the ownership claim and immediately
+  // fall back to standalone compaction instead of resuming conv-shared-1.
+  const secondChunks = await collect(adapter.stream(req))
+  assert.ok(secondChunks.some((c) => c.type === 'text-delta' && c.text.includes('Standalone summary')))
+
+  unblockFirst()
+  const firstChunks = await firstPromise
+  assert.ok(firstChunks.some((c) => c.type === 'text-delta' && c.text.includes('First summary')))
+
+  const resumedCount = seenCalls.filter((c) => c.compactionResume === true).length
+  assert.equal(resumedCount, 1, 'only one concurrent compaction may claim warm resume on the same session')
 })
 
 test('AgyAdapter skips warm resume when binding is idle past TTL and uses standalone compaction', async () => {

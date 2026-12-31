@@ -290,3 +290,19 @@ export async function forkAcpSession(
   host.rememberModels(forkedSid, r)
   return { sessionId: forkedSid }
 }
+
+/** Apply config to a forked session and close it immediately if configuration fails. */
+export async function applyForkedSessionConfig(
+  host: AcpSessionOpsHost,
+  sid: string,
+  prev: AcpSessionConfigState | undefined,
+  opts: { mode: PermissionMode; model: string; effort: string },
+  signal?: AbortSignal,
+): Promise<AcpSessionConfigState> {
+  try {
+    return await applyAcpSessionConfig(host, sid, prev, opts, signal)
+  } catch (err) {
+    await host.closeSession(sid).catch(() => undefined)
+    throw err
+  }
+}

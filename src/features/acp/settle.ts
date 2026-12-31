@@ -327,7 +327,7 @@ export async function finishAcpAttempt(opts: {
     slot.releaseOnce()
     deps.clearInFlightPrompt(sessionKey, input.prompt)
     recorder.rec.settle(result.failure)
-    if (input.isAux && !input.persistBinding && !input.compactionResume && typeof proc.closeSession === 'function') {
+    if (input.isAux && !input.persistBinding && typeof proc.closeSession === 'function') {
       if (pool) await pool.retireSession(proc, sid, 'aux')
       else await proc.closeSession(sid)
     }

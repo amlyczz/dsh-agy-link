@@ -78,6 +78,8 @@ export class AgyAdapter extends LlmAdapter {
   private readonly activeRuns = new ActiveRunTracker()
   /** sessionKey -> canonical prompt + in-flight flag for duplicate debounce/steer. */
   private readonly activeSessionPrompts = new Map<string, ActiveSessionPromptEntry>()
+  /** sessionKey -> in-flight warm compaction resume guard (prevents concurrent drive on the same conversation). */
+  private readonly activeCompactionResumes = new Map<string, { abort: () => void; done: Promise<void> }>()
   /** accountId -> timestamp of last spawn for spacing throttling */
   private readonly lastAccountSpawnTime = new Map<string, number>()
   private readonly minSpawnIntervalMs = 500
@@ -316,12 +318,22 @@ export class AgyAdapter extends LlmAdapter {
     return prev
   }
 
+  private invalidateMutatedCompactionBinding(sessionKey: string, sessionAccountKey: string, conversationId: string): void {
+    const keys = sessionAccountKey !== '' && sessionAccountKey !== sessionKey
+      ? [sessionAccountKey, sessionKey]
+      : [sessionAccountKey || sessionKey]
+    for (const k of keys) {
+      if (k !== '' && this.deps.store.get(k)?.conversationId === conversationId) {
+        this.deps.store.delete(k)
+      }
+    }
+  }
+
   private async *tryResumedCompaction(opts: {
     resumed: CompactionResumePlan
     options: AgyGenerateOptions
     cfg: PluginConfig
     ctx: ReturnType<typeof resolveCallContext>
-    agyPermissionMode: PluginConfig['permissionMode']
     account: ManagedAccount | undefined
     model: string
     activeModel: string
@@ -332,8 +344,35 @@ export class AgyAdapter extends LlmAdapter {
     lease: BridgeLease | undefined
     noticeBlock: StatusNoticeBlock
   }): AsyncGenerator<StreamChunk, boolean, void> {
-    const { resumed, options, cfg, ctx, agyPermissionMode, account, model, activeModel, family, routeTier, plan, planPrompt, lease, noticeBlock } = opts
-    const resumedCtx = { ...ctx, workspaceRoot: resumed.cwd, neutralAuxWorkspace: false }
+    const { resumed, options, cfg, ctx, account, model, activeModel, family, routeTier, plan, planPrompt, lease, noticeBlock } = opts
+    const sessionKey = ctx.sessionKey
+    // Synchronous ownership check + claim closes the race window with concurrent
+    // user turns and duplicate compaction requests on the same conversation.
+    if (
+      this.activeCompactionResumes.has(sessionKey)
+      || this.activeRuns.activeAccountFor(sessionKey) !== undefined
+      || this.activeSessionPrompts.get(sessionKey)?.inFlight === true
+    ) {
+      return false
+    }
+    const resumeAbort = new AbortController()
+    const onParentAbort = () => resumeAbort.abort(options.signal?.reason)
+    if (options.signal) {
+      if (options.signal.aborted) resumeAbort.abort(options.signal.reason)
+      else options.signal.addEventListener('abort', onParentAbort, { once: true })
+    }
+    let releaseDone!: () => void
+    const done = new Promise<void>((resolve) => { releaseDone = resolve })
+    const claim = {
+      abort: () => resumeAbort.abort(new Error('preempted by concurrent session turn')),
+      done,
+    }
+    this.activeCompactionResumes.set(sessionKey, claim)
+
+    // Always force read-only 'plan' mode on warm compaction resume regardless of
+    // cfg.permissionMode so ACP cannot fall through to 'skip' or auto-approved tools.
+    const resumedCtx = { ...ctx, permissionMode: 'plan' as const, workspaceRoot: resumed.cwd, neutralAuxWorkspace: false }
+    const resumedOptions: AgyGenerateOptions = { ...options, signal: resumeAbort.signal }
     const resumedPrompt = buildResumedCompactionPrompt(options.messages, promptBudgetBytes(cfg))
     const resumedPlan: PromptPlan = {
       ...plan,
@@ -347,16 +386,17 @@ export class AgyAdapter extends LlmAdapter {
       lastAccountSpawnTime: this.lastAccountSpawnTime, minSpawnIntervalMs: this.minSpawnIntervalMs,
       sharesSingleEgress: () => this.sharesSingleEgress(),
       clearInFlightPrompt: (key: string, p: string) => this.clearInFlightPrompt(key, p),
-      options, cfg, ctx: resumedCtx, agyPermissionMode, account, model, activeModel, effort: resumed.effort,
+      options: resumedOptions, cfg, ctx: resumedCtx, agyPermissionMode: 'plan', account, model, activeModel, effort: resumed.effort,
       family, ...(routeTier === undefined ? {} : { routeTier }),
       prompt: resumedPrompt, binding: resumed.binding, plan: resumedPlan, planPrompt, lease,
       compactionResume: true,
     })
     const buffered: StreamChunk[] = []
     let hasText = false
+    let rec: RunRecording | undefined
     try {
-      const rec = yield* runAgyAttempt(attemptDeps, attemptInput, noticeBlock)
-      for await (const chunk of driveSpanImpl(this.deps, rec, 0, false, false, null, undefined, options.signal, undefined, false, ctx.sessionKey, noticeBlock.nextBlockIndex)) {
+      rec = yield* runAgyAttempt(attemptDeps, attemptInput, noticeBlock)
+      for await (const chunk of driveSpanImpl(this.deps, rec, 0, false, false, null, undefined, resumeAbort.signal, undefined, false, sessionKey, noticeBlock.nextBlockIndex)) {
         if (chunk.type === 'text-delta' && chunk.text.trim() !== '') hasText = true
         else if (chunk.type === 'block-end' && chunk.block?.type === 'text' && typeof chunk.block.text === 'string' && chunk.block.text.trim() !== '') hasText = true
         buffered.push(chunk)
@@ -376,7 +416,53 @@ export class AgyAdapter extends LlmAdapter {
       const msg = err instanceof Error ? err.message : String(err)
       this.deps.log?.(`[compaction] warm resume failed (${msg}); falling back to standalone compaction`)
       return false
+    } finally {
+      // If compaction ran in-place on the original conversation (no ACP session/fork),
+      // atomically invalidate the old binding so a future turn never resumes a
+      // conversation whose native history now has an uncounted compaction turn.
+      const firstEv = rec?.eventAt(0)
+      const forked = firstEv?.kind === 'init' && (firstEv.raw as { compactionForked?: unknown } | undefined)?.compactionForked === true
+      if (!forked && rec !== undefined && (hasText || rec.conversationId === resumed.binding.conversationId)) {
+        this.invalidateMutatedCompactionBinding(sessionKey, plan.sessionAccountKey, resumed.binding.conversationId)
+      }
+      options.signal?.removeEventListener('abort', onParentAbort)
+      if (this.activeCompactionResumes.get(sessionKey) === claim) this.activeCompactionResumes.delete(sessionKey)
+      releaseDone()
     }
+  }
+
+  private async preemptInflightCompaction(sessionKey: string): Promise<void> {
+    const inflight = this.activeCompactionResumes.get(sessionKey)
+    if (inflight === undefined) return
+    inflight.abort()
+    await Promise.race([
+      inflight.done,
+      new Promise<void>((resolve) => { const t = setTimeout(resolve, 1_500); t.unref?.() }),
+    ])
+  }
+
+  private async *maybeRunWarmCompaction(opts: {
+    options: AgyGenerateOptions
+    cfg: PluginConfig
+    ctx: ReturnType<typeof resolveCallContext>
+    account: ManagedAccount | undefined
+    model: string
+    activeModel: string
+    family: import('../common/pool-types.ts').ModelFamily
+    routeTier?: RouteTier
+    plan: PromptPlan
+    planPrompt: (fresh: boolean, cli?: boolean) => Promise<PromptPlan>
+    lease: BridgeLease | undefined
+    noticeBlock: StatusNoticeBlock
+  }): AsyncGenerator<StreamChunk, boolean, void> {
+    if (!opts.ctx.isCompaction || opts.options.signal?.aborted) return false
+    const resumed = resolveCompactionResume({
+      isCompaction: opts.ctx.isCompaction, sessionKey: opts.ctx.sessionKey,
+      sessionAccountKey: opts.plan.sessionAccountKey, activeModel: opts.activeModel,
+      messages: opts.options.messages, store: this.deps.store,
+      getActiveRun: (key: string) => this.activeRuns.promptView(key),
+    })
+    return resumed !== null && (yield* this.tryResumedCompaction({ ...opts, resumed }))
   }
 
   private async *streamAttempt(options: AgyGenerateOptions, cfg: PluginConfig, suppressEffort: boolean, lease?: BridgeLease): AsyncIterable<StreamChunk> {
@@ -451,19 +537,13 @@ export class AgyAdapter extends LlmAdapter {
     }, fresh)
     const plan = await planPrompt()
     let { prompt, binding } = plan
-    if (isCompaction && !options.signal?.aborted) {
-      const resumed = resolveCompactionResume({
-        isCompaction, sessionKey, sessionAccountKey: plan.sessionAccountKey, activeModel,
-        messages: options.messages, store: this.deps.store,
-        getActiveRun: (key: string) => this.activeRuns.promptView(key),
-      })
-      if (resumed !== null && (yield* this.tryResumedCompaction({
-        resumed, options, cfg, ctx, agyPermissionMode, account, model, activeModel, family,
-        ...(selection.routeTier === undefined ? {} : { routeTier: selection.routeTier }),
-        plan, planPrompt, lease, noticeBlock,
-      }))) return
-    }
+    if (yield* this.maybeRunWarmCompaction({
+      options, cfg, ctx, account, model, activeModel, family,
+      ...(selection.routeTier === undefined ? {} : { routeTier: selection.routeTier }),
+      plan, planPrompt, lease, noticeBlock,
+    })) return
     if (!isAux && sessionKey !== '') {
+      await this.preemptInflightCompaction(sessionKey)
       const owned = yield* acquireSessionOwnership({
         deps: this.deps, activeSessionPrompts: this.activeSessionPrompts, activeRuns: this.activeRuns,
         noticeBlock, cfg, messages: options.messages, account, activeModel, plan, prompt, binding, sessionKey, isAux,
