@@ -1,5 +1,15 @@
 # Changelog
 
+## 0.6.211 (2026-12-31)
+
+### English
+
+- **Feat(client,orchestration): render the 编排 entry as a DSH session-panel activity instead of a duplicate header pill (PR #475, thanks @elexstra).** On hosts exposing `sessionPanelActivities`, register `agy-orchestration` (order 210, after native subagents) and its `conversation.session.panel.activity.icon` island glyph: while an agy turn is live or an agy subagent is running, the session island shows the 编排 icon/count and the panel lists the active seat (tokens/calls) plus running agy subagent rows that navigate to the 编排 right-sidebar tab. Hosts without `sessionPanelActivities` keep the fallback header chip (and regain it automatically if the activity unregisters). `showOrchestration=false` or a missing right sidebar hides the activity and stops `/orchestration` polling (issue #269); non-React `orchestrationSnapshotSource(sessionId)` shares ETag/polling state with `useOrchestration`, which also stops polling when its tab is closed or disabled. Reasoning output and PTC mapping are unchanged.
+
+### 中文
+
+- **新增(client,orchestration)：将「编排」入口合并为 DSH 会话面板活动，替代重复的会话头胶囊（PR #475，感谢 @elexstra）。** 在提供 `sessionPanelActivities` 的宿主上注册 `agy-orchestration` 活动（order 210，排在原生子代理之后）及 `conversation.session.panel.activity.icon` 会话岛图标：当 AGY 回合处于 live 或存在运行中的 AGY 子代理时，会话岛显示编排图标与运行计数，活动分栏列出当前活跃席位（含调用数/token）与运行中的子代理行，点击可打开右侧「编排」页。旧宿主自动回退保留原头部按钮（活动注销后也会自动恢复）。`showOrchestration=false` 或无右侧栏时不显示该活动且不轮询 `/orchestration`（issue #269）；非 React 的 `orchestrationSnapshotSource(sessionId)` 与 `useOrchestration` 复用同一 ETag/轮询状态，`useOrchestration` 在关闭/禁用页签时同样停止轮询。不改动 reasoning 输出与 PTC 映射。
+
 ## 0.6.210 (2026-12-31)
 
 ### English
