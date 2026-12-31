@@ -69,12 +69,14 @@ export function persistInterimAcpBinding(opts: {
   const lastMessageCount = hasPriorBinding
     ? input.binding!.lastMessageCount
     : (Array.isArray(input.messages) ? input.messages.length : (existing?.lastMessageCount ?? 0))
+  const resolvedEffort = input.effort?.trim() || input.binding?.effort || existing?.effort
   deps.store.set(input.sessionAccountKey, {
     conversationId: sid,
     lastMessageCount,
     ...watermarks,
     updatedAt: Date.now(),
     model: input.activeModel,
+    ...(resolvedEffort ? { effort: resolvedEffort } : {}),
     ...confirmedPrefix(input.binding, sid),
     sentImageIds: mergeSentImageIds(input.binding?.sentImageIds ?? existing?.sentImageIds, []),
     ...(typeof inputTokens === 'number' && inputTokens > 0 ? { lastInputTokens: inputTokens } : {}),

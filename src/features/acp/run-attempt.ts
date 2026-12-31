@@ -44,6 +44,27 @@ type OpenSessionResult =
       recording: RunRecording | null
     }
 
+async function handleCompactionResumeFailed(
+  pool: AcpSessionPool,
+  deps: AttemptDeps,
+  input: AttemptInput,
+  slot: AttemptSlot,
+  proc: AcpProcess,
+  sid: string,
+  grant: ReturnType<typeof bindAttemptRoute>,
+): Promise<OpenSessionResult> {
+  if (sid) await pool.retireSession(proc, sid, 'opening')
+  grant.release()
+  return {
+    kind: 'settled',
+    recording: await settleEarlyFailure(deps, input, slot, null, {
+      kind: 'error',
+      code: Err.AGY_ERROR,
+      message: 'warm compaction resume failed: conversation could not be restored',
+    }),
+  }
+}
+
 async function openAcpSessionWithRetry(opts: {
   pool: AcpSessionPool
   deps: AttemptDeps
@@ -85,7 +106,7 @@ async function openAcpSessionWithRetry(opts: {
       })
       grant = bindAttemptRoute(proc, multiplex, mcpServers, input.bridgeRoute, deps.bindBridgeRoute, input.signal)
       const onOpening = (id: string, rebuilding: boolean) => { sid = id; if (!rebuilding) grant?.opened(id) }
-      const resumeId = input.persistBinding ? input.binding?.conversationId : undefined
+      const resumeId = (input.persistBinding || input.compactionResume) ? input.binding?.conversationId : undefined
       const sessionCwd = resumeId && input.binding?.cwd ? input.binding.cwd : workspaceRoot
       const runOpen = () => openOwnedSession({
         pool, proc, env, resumeId, sessionCwd, mergedSessionDirs, mcpServers,
@@ -100,6 +121,9 @@ async function openAcpSessionWithRetry(opts: {
       sid = opened.sessionId
       openedStatus = opened.resumeFailed ? 'rebuilt' : opened.status
       if (opened.resumeFailed) {
+        if (input.compactionResume) {
+          return handleCompactionResumeFailed(pool, deps, input, slot, proc, sid, grant)
+        }
         const rebuilt = await rebuildAcpSession({ deps, input, proc, previousSid: sid, onOpening, workspaceRoot, openedCwd: sessionCwd, ...(mcpServers ? { mcpServers } : {}) })
         sid = rebuilt.sid
         grant.opened(sid)

@@ -357,6 +357,7 @@ export function buildAttemptDispatch(opts: {
   plan: PromptPlan
   planPrompt: (fresh: boolean, cli?: boolean) => Promise<PromptPlan>
   lease: BridgeLease | undefined
+  compactionResume?: boolean
 }): { attemptDeps: AttemptDeps; attemptInput: AttemptInput } {
   const { deps, options, cfg, ctx } = opts
   const attemptDeps: AttemptDeps = {
@@ -415,6 +416,7 @@ export function buildAttemptDispatch(opts: {
     effort: opts.effort,
     addDirs: opts.plan.addDirs,
     persistBinding: opts.plan.persistBinding,
+    ...(opts.compactionResume ? { compactionResume: true } : {}),
     binding: opts.binding,
     messages: options.messages,
     newlySentImageIds: opts.plan.newlySentImageIds,

@@ -266,6 +266,7 @@ export async function settleAcpOutcome(opts: {
     messages: input.messages,
     model: input.model,
     activeModel: input.activeModel,
+    ...(input.effort === undefined ? {} : { effort: input.effort }),
     superseded: deps.isSuperseded(input.sessionKey, rec),
     systemWatermarks: input.systemWatermarks,
     acpResultUsage: true,
@@ -326,7 +327,7 @@ export async function finishAcpAttempt(opts: {
     slot.releaseOnce()
     deps.clearInFlightPrompt(sessionKey, input.prompt)
     recorder.rec.settle(result.failure)
-    if (input.isAux && !input.persistBinding && typeof proc.closeSession === 'function') {
+    if (input.isAux && !input.persistBinding && !input.compactionResume && typeof proc.closeSession === 'function') {
       if (pool) await pool.retireSession(proc, sid, 'aux')
       else await proc.closeSession(sid)
     }

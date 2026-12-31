@@ -168,7 +168,7 @@ function createAcpPromptContext(opts: RunAcpPromptOpts): AcpPromptContext {
         noteActivity: () => { ctx.keepaliveTurn?.(); ctx.keepaliveHold?.() },
       })
     : null
-  ctx.usageTailer = !input.isAux && sid !== ''
+  ctx.usageTailer = (!input.isAux || input.compactionResume === true) && sid !== ''
     ? new AcpTranscriptUsageTailer(sid, recorder.rec.accountHome)
     : null
   ctx.bgWait = createBackgroundWaitMonitor(ctx.subTracker, recorder, () => ctx.holdTracker)

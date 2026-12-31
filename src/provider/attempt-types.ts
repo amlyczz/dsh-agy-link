@@ -58,6 +58,8 @@ export interface AttemptContextInput {
   cliPromptPlan?: (fresh: boolean) => Promise<PromptPlan>
   freshPromptPlan?: () => Promise<PromptPlan>
   persistBinding: boolean
+  /** True when a read-only compaction call temporarily borrows the main conversationId without mutating its binding. */
+  compactionResume?: boolean
   binding: SessionBinding | undefined
   sessionAccountKey: string
 }

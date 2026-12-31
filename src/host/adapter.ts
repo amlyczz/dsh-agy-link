@@ -18,7 +18,9 @@ import { deliverContext } from '../provider/context-delivery.ts'
 export { calcPromptTokens, mergeSentImageIds } from '../provider/finalize.ts'
 import { selectSessionAccountWithWait } from '../provider/session-selection.ts'
 import { StatusNoticeBlock } from '../provider/notices.ts'
-import { buildPromptPlan } from '../provider/prompt.ts'
+import { buildPromptPlan, type PromptPlan } from '../provider/prompt.ts'
+import { buildResumedCompactionPrompt, resolveCompactionResume, type CompactionResumePlan } from '../provider/compaction-resume.ts'
+import { promptBudgetBytes } from '../provider/prompt-budget.ts'
 import { isRealHumanTurnStart, promptIdentity } from '../provider/prompt-identity.ts'
 import { logOnce } from '../provider/log-once.ts'
 export { hasNewHumanTask } from '../provider/prompt-identity.ts'
@@ -314,6 +316,69 @@ export class AgyAdapter extends LlmAdapter {
     return prev
   }
 
+  private async *tryResumedCompaction(opts: {
+    resumed: CompactionResumePlan
+    options: AgyGenerateOptions
+    cfg: PluginConfig
+    ctx: ReturnType<typeof resolveCallContext>
+    agyPermissionMode: PluginConfig['permissionMode']
+    account: ManagedAccount | undefined
+    model: string
+    activeModel: string
+    family: import('../common/pool-types.ts').ModelFamily
+    routeTier?: RouteTier
+    plan: PromptPlan
+    planPrompt: (fresh: boolean, cli?: boolean) => Promise<PromptPlan>
+    lease: BridgeLease | undefined
+    noticeBlock: StatusNoticeBlock
+  }): AsyncGenerator<StreamChunk, boolean, void> {
+    const { resumed, options, cfg, ctx, agyPermissionMode, account, model, activeModel, family, routeTier, plan, planPrompt, lease, noticeBlock } = opts
+    const resumedCtx = { ...ctx, workspaceRoot: resumed.cwd, neutralAuxWorkspace: false }
+    const resumedPrompt = buildResumedCompactionPrompt(options.messages, promptBudgetBytes(cfg))
+    const resumedPlan: PromptPlan = {
+      ...plan,
+      prompt: resumedPrompt,
+      addDirs: [resumed.cwd],
+      binding: resumed.binding,
+      persistBinding: false,
+    }
+    const { attemptDeps, attemptInput } = buildAttemptDispatch({
+      deps: this.deps, activeRuns: this.activeRuns, failover: this.failover, spawnLimiter: this.spawnLimiter,
+      lastAccountSpawnTime: this.lastAccountSpawnTime, minSpawnIntervalMs: this.minSpawnIntervalMs,
+      sharesSingleEgress: () => this.sharesSingleEgress(),
+      clearInFlightPrompt: (key: string, p: string) => this.clearInFlightPrompt(key, p),
+      options, cfg, ctx: resumedCtx, agyPermissionMode, account, model, activeModel, effort: resumed.effort,
+      family, ...(routeTier === undefined ? {} : { routeTier }),
+      prompt: resumedPrompt, binding: resumed.binding, plan: resumedPlan, planPrompt, lease,
+      compactionResume: true,
+    })
+    const buffered: StreamChunk[] = []
+    let hasText = false
+    try {
+      const rec = yield* runAgyAttempt(attemptDeps, attemptInput, noticeBlock)
+      for await (const chunk of driveSpanImpl(this.deps, rec, 0, false, false, null, undefined, options.signal, undefined, false, ctx.sessionKey, noticeBlock.nextBlockIndex)) {
+        if (chunk.type === 'text-delta' && chunk.text.trim() !== '') hasText = true
+        else if (chunk.type === 'block-end' && chunk.block?.type === 'text' && typeof chunk.block.text === 'string' && chunk.block.text.trim() !== '') hasText = true
+        buffered.push(chunk)
+      }
+      if (!hasText) {
+        this.deps.log?.('[compaction] warm resume produced no summary text; falling back to standalone compaction')
+        return false
+      }
+      yield* noticeBlock.close()
+      for (const chunk of buffered) yield chunk
+      return true
+    } catch (err) {
+      if (options.signal?.aborted) throw err
+      if (err instanceof LlmError && (err.code === 'RATE_LIMIT' || err.code === 'QUOTA' || err.code === 'AUTH' || err.code === 'ELIGIBILITY')) {
+        throw err
+      }
+      const msg = err instanceof Error ? err.message : String(err)
+      this.deps.log?.(`[compaction] warm resume failed (${msg}); falling back to standalone compaction`)
+      return false
+    }
+  }
+
   private async *streamAttempt(options: AgyGenerateOptions, cfg: PluginConfig, suppressEffort: boolean, lease?: BridgeLease): AsyncIterable<StreamChunk> {
     const ctx = resolveCallContext({
       options, cfg, bin: this.deps.bin(),
@@ -386,6 +451,18 @@ export class AgyAdapter extends LlmAdapter {
     }, fresh)
     const plan = await planPrompt()
     let { prompt, binding } = plan
+    if (isCompaction && !options.signal?.aborted) {
+      const resumed = resolveCompactionResume({
+        isCompaction, sessionKey, sessionAccountKey: plan.sessionAccountKey, activeModel,
+        messages: options.messages, store: this.deps.store,
+        getActiveRun: (key: string) => this.activeRuns.promptView(key),
+      })
+      if (resumed !== null && (yield* this.tryResumedCompaction({
+        resumed, options, cfg, ctx, agyPermissionMode, account, model, activeModel, family,
+        ...(selection.routeTier === undefined ? {} : { routeTier: selection.routeTier }),
+        plan, planPrompt, lease, noticeBlock,
+      }))) return
+    }
     if (!isAux && sessionKey !== '') {
       const owned = yield* acquireSessionOwnership({
         deps: this.deps, activeSessionPrompts: this.activeSessionPrompts, activeRuns: this.activeRuns,

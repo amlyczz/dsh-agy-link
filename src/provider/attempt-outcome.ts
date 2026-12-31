@@ -490,6 +490,7 @@ export async function handleAttemptOutcome(
       messages: input.messages,
       model: input.model,
       activeModel: input.activeModel,
+      ...(input.effort === undefined ? {} : { effort: input.effort }),
       superseded,
       systemWatermarks: input.systemWatermarks,
       newlySentImageIds: input.newlySentImageIds,
