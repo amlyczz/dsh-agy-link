@@ -27,6 +27,14 @@ export {
 
 export const TERMINAL_TASK_LOG_RE = /(?:The command exited with code \d+|Command exited with code \d+|\[exit code \d+\]|\[command timed out)/i
 export const SERVER_RESTART_RE = /stopped due to server restart/i
+export const TASK_COMPLETION_CONTENT_RE = /\b(?:finished|completed|exited|failed|canceled|cancelled|timed out)\b/i
+const TASK_STILL_RUNNING_RE = /\b(?:Background command is still running|Notification timeout reached)\b/i
+
+/** True for `NotificationTimeoutSeconds` progress heartbeats (task is still running, not finished). */
+export function isStillRunningHeartbeat(content: string): boolean {
+  if (/Task id\s+"[^"]*?task-\d+"\s+finished/i.test(content)) return false
+  return TASK_STILL_RUNNING_RE.test(content)
+}
 
 export function isDaemonInput(input: Record<string, unknown>): boolean {
   for (const k of ['IsDaemon', 'is_daemon']) {
