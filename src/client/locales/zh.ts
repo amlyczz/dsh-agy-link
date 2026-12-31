@@ -484,7 +484,7 @@ export const zh = {
   'convs.cleaned': '清理完成',
   'convs.compacted': '索引压缩完成',
   'convs.error': '检查失败，请确认 CLI 环境可用',
-  'orch.btn': '编排',
+  'orch.btn': '编排', 'orch.activity': '编排', 'orch.seatPlanner': '规划', 'orch.seatExecutor': '执行', 'orch.seatUnknown': '模型', 'orch.unavailable': '宿主暂未提供编排数据，可能需要重启 DSH',
   'authMode.poolFallback': '统一混合池（OAuth / Credits / Key / App）',
   'authMode.poolFallbackDesc': '合并 Google 账号、AI Credits、API Key 与 Gemini App；「手动顺次」按卡片顺序切换，「快过期优先」先用免费额度再兜底。',
   'config.authMode': '路由策略',

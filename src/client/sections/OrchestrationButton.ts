@@ -10,7 +10,11 @@
 // snapshot itself is unavailable. The standalone count pill is therefore not
 // rendered next to it on hosts that can open the page.
 
-import { h } from '../react.ts'
+import { h, useEffect, useState } from '../react.ts'
+import {
+  isOrchestrationActivityAvailable,
+  subscribeOrchestrationActivityAvailability,
+} from '../orchestration/activity.ts'
 import { uiIcon } from '../icons.ts'
 import { Button } from '../ui/Button.ts'
 import { isUiVisible, useAgyStatus } from '../status.ts'
@@ -45,12 +49,16 @@ export interface OrchestrationButtonProps {
  */
 export function OrchestrationButton(props: OrchestrationButtonProps): unknown {
   const { status } = useAgyStatus()
+  const [activityAvailable, setActivityAvailable] = useState(isOrchestrationActivityAvailable())
+  useEffect(() => subscribeOrchestrationActivityAvailability(() => {
+    setActivityAvailable(isOrchestrationActivityAvailable())
+  }), [])
   const sessionId = typeof props.sessionId === 'string' ? props.sessionId : ''
   // Pass the visibility decision INTO the hook: calling it unconditionally kept
   // a 1.2s/5s `/orchestration` poll alive while the chip itself was hidden
   // (issue #269). `enabled` is a hook dependency, so flipping the toggle starts
   // or stops the loop without remounting.
-  const visible = isUiVisible(status, 'showOrchestration') && canOpenOrchestrationTab(status)
+  const visible = !activityAvailable && isUiVisible(status, 'showOrchestration') && canOpenOrchestrationTab(status)
   const { snapshot, unavailable } = useOrchestration(sessionId, visible)
   if (!visible) return null
   const liveRunning = Math.max(0, Math.floor(props.liveRunning ?? 0))

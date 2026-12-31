@@ -23,6 +23,7 @@ import { isRealSubagentItem, SubagentControl, type SubagentItem } from '../../sr
 import { OrchestrationPanel, OrchestrationTabTitle } from '../../src/client/orchestration/Panel.ts'
 import { resetOrchestrationDataForTests, UNAVAILABLE_AFTER_FAILURES } from '../../src/client/orchestration/data.ts'
 import type { OrchestrationSnapshot } from '../../src/client/orchestration/types.ts'
+import { installOrchestrationActivity } from '../../src/client/orchestration/activity.ts'
 
 const h = (React as { createElement: (type: unknown, props?: unknown, ...children: unknown[]) => unknown }).createElement
 
@@ -324,4 +325,53 @@ test('orchestration tab title renders vector SVG icon instead of Unicode diamond
   assert.match(view.container.textContent ?? '', /编排/)
   assert.equal(/[◈◐]/.test(view.container.textContent ?? ''), false, 'tab title omits Unicode ◈/◐ glyphs')
   await view.unmount()
+})
+
+test('session panel: the registered 编排 activity replaces the header chip', async () => {
+  installDom()
+  setServicesContext({ sidebarRight: { openTab: () => {} } })
+  stubFetch(() => ({ ok: true, status: 200, json: async () => ({ ok: true, orchestration: snapshot() }) }))
+  const activities: unknown[] = []
+  const cleanups: Array<() => void> = []
+  const scope = {
+    sessionPanelActivities: {
+      register: (activity: unknown) => {
+        activities.push(activity)
+        return () => { activities.pop() }
+      },
+    },
+    slots: {
+      inject: (_name: string, callback: () => () => void) => callback(),
+      register: () => () => {},
+    },
+    effect: (fn: () => (() => void) | void) => {
+      const cleanup = fn()
+      if (typeof cleanup === 'function') cleanups.push(cleanup)
+    },
+  }
+  const rawDispose = installOrchestrationActivity({
+    inject: (_deps: string[], callback: (inner: typeof scope) => void) => {
+      callback(scope)
+      return { dispose: () => { for (const cleanup of cleanups.reverse()) cleanup() } }
+    },
+  }, { bind: () => (key: string) => key })
+  let disposed = false
+  const dispose = (): void => {
+    if (disposed) return
+    disposed = true
+    rawDispose()
+  }
+
+  try {
+    const view = await mount(h(OrchestrationButton, { t: ((k: string) => k) as never, sessionId: 's1', liveRunning: 2 }))
+    assert.equal(activities.length, 1, 'the session panel accepted one activity')
+    assert.equal(view.container.querySelector('.agy-orchestration-btn'), null, 'no duplicate header chip while the activity exists')
+
+    await act(() => { dispose() })
+    await act(async () => { await wait(20) })
+    assert.ok(view.container.querySelector('.agy-orchestration-btn'), 'the fallback chip returns once the activity is gone')
+    await view.unmount()
+  } finally {
+    dispose()
+  }
 })

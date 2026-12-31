@@ -486,7 +486,7 @@ export const es: AgyDictionary = {
   'convs.cleaned': 'Limpieza completada',
   'convs.compacted': 'Índice compactado',
   'convs.error': 'Error al escanear; comprueba el CLI',
-  'orch.btn': 'Orq.',
+  'orch.btn': 'Orq.', 'orch.activity': 'Orquestación', 'orch.seatPlanner': 'Planificador', 'orch.seatExecutor': 'Ejecutor', 'orch.seatUnknown': 'Modelo', 'orch.unavailable': 'Este host no proporciona datos de orquestación; puede ser necesario reiniciar DSH',
   'authMode.poolFallback': 'Pool Mixto Unificado (OAuth / Credits / Key / App)',
   'authMode.poolFallbackDesc': 'Combina Google, AI Credits, API Keys y Gemini App: Secuencia manual sigue el orden de tarjetas; Vencimiento primero gasta la cuota gratuita antes del respaldo.',
   'config.authMode': 'Estrategia de enrutamiento',
