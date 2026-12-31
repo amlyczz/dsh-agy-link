@@ -1,5 +1,5 @@
 import assert from 'node:assert/strict'
-import { appendFileSync, mkdirSync, mkdtempSync, rmSync } from 'node:fs'
+import { appendFileSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { test } from 'node:test'
@@ -196,6 +196,240 @@ test('holdAcpAsyncTurnIfNeeded emits synthetic post-tool transcript reply after 
 
     await holdPromise
     assert.deepEqual(syntheticEmits, ['Final verified answer.'])
+  } finally {
+    rmSync(root, { recursive: true, force: true })
+  }
+})
+
+test('AcpAsyncHoldTracker keeps causal barrier when task-N.log finishes before [pre-wait PLANNER_RESPONSE, SYSTEM_MESSAGE] flushes', () => {
+  const { root, brainDir, transcriptPath } = makeBrainDir('agy-hold-log-first-')
+  try {
+    let clock = Date.parse('2026-12-31T03:14:09Z')
+    const tracker = new AcpAsyncHoldTracker({ sid: 'sid-order', brainDir, now: () => clock })
+    tracker.noteEvent({
+      kind: 'step',
+      stepKey: 'cmd-202',
+      stepKind: 'tool',
+      state: 'COMPLETED',
+      text: 'Tool is running as a background task with task id: sid-order/task-202',
+      tool: {
+        name: 'run_command',
+        args: { CommandLine: 'verify' },
+        output: 'Tool is running as a background task with task id: sid-order/task-202',
+      },
+    })
+    const waveSeq = tracker.beginAutonomousWave()
+
+    // Poll 1: task-202.log finishes on disk BEFORE transcript.jsonl flushes s203/s204.
+    writeFileSync(join(brainDir, '.system_generated', 'tasks', 'task-202.log'), 'Command exited with code 0.\n')
+    tracker.refreshFromDisk()
+    assert.equal(tracker.hasPendingWork(), false)
+    assert.equal(tracker.hasUnansweredCompletion(), true)
+
+    // Poll 2: transcript.jsonl flushes pre-wait PLANNER_RESPONSE followed by already-resolved SYSTEM_MESSAGE.
+    clock = Date.parse('2026-12-31T03:14:11Z')
+    appendFileSync(
+      transcriptPath,
+      [
+        JSON.stringify({
+          type: 'PLANNER_RESPONSE',
+          status: 'DONE',
+          created_at: '2026-12-31T03:14:03Z',
+          content: 'Launched verify gate. Waiting for results.',
+          tool_calls: [],
+        }),
+        JSON.stringify({
+          type: 'SYSTEM_MESSAGE',
+          created_at: '2026-12-31T03:14:11Z',
+          content: '[Message] sender=sid-order/task-202 content=Task id "sid-order/task-202" finished with result: ok',
+        }),
+      ].join('\n') + '\n',
+    )
+    tracker.refreshFromDisk()
+    assert.equal(tracker.hasUnansweredCompletion(), true, 'already-resolved SYSTEM_MESSAGE must still block earlier pre-wait PLANNER_RESPONSE')
+    assert.equal(tracker.sawNewFinalPlannerSince(waveSeq), false, 'pre-wait PLANNER_RESPONSE must not settle the wave')
+
+    // Poll 3: real post-completion reply arrives.
+    clock = Date.parse('2026-12-31T03:14:20Z')
+    appendFileSync(
+      transcriptPath,
+      JSON.stringify({
+        type: 'PLANNER_RESPONSE',
+        status: 'DONE',
+        created_at: '2026-12-31T03:14:20Z',
+        content: 'Verification passed cleanly.',
+        tool_calls: [],
+      }) + '\n',
+    )
+    tracker.refreshFromDisk()
+    assert.equal(tracker.hasUnansweredCompletion(), false)
+    assert.equal(tracker.sawNewFinalPlannerSince(waveSeq), true)
+    assert.equal(tracker.latestPlannerContent(), 'Verification passed cleanly.')
+  } finally {
+    rmSync(root, { recursive: true, force: true })
+  }
+})
+
+test('AcpAsyncHoldTracker rejects lagged pre-completion PLANNER_RESPONSE arriving before SYSTEM_MESSAGE and ignores interim text while pending', () => {
+  const { root, brainDir, transcriptPath } = makeBrainDir('agy-hold-lagged-ts-')
+  try {
+    let clock = Date.parse('2026-12-31T03:08:28Z')
+    const tracker = new AcpAsyncHoldTracker({ sid: 'sid-order', brainDir, now: () => clock })
+    tracker.noteEvent({
+      kind: 'step',
+      stepKey: 'cmd-142',
+      stepKind: 'tool',
+      state: 'COMPLETED',
+      text: 'Tool is running as a background task with task id: sid-order/task-142',
+      tool: {
+        name: 'run_command',
+        args: { CommandLine: 'dotnet test' },
+        output: 'Tool is running as a background task with task id: sid-order/task-142',
+      },
+    })
+    const waveSeq = tracker.beginAutonomousWave()
+
+    // Interim PLANNER_RESPONSE while task-142 is still pending must not mark lastFinalPlannerSeq.
+    appendFileSync(
+      transcriptPath,
+      JSON.stringify({
+        type: 'PLANNER_RESPONSE',
+        status: 'DONE',
+        created_at: '2026-12-31T03:08:25Z',
+        content: 'Running the full test suite now.',
+        tool_calls: [],
+      }) + '\n',
+    )
+    tracker.refreshFromDisk()
+    assert.equal(tracker.hasPendingWork(), true)
+    assert.equal(tracker.sawNewFinalPlannerSince(waveSeq), false)
+
+    // task-142 finishes at 03:08:44Z via log.
+    clock = Date.parse('2026-12-31T03:08:44Z')
+    writeFileSync(join(brainDir, '.system_generated', 'tasks', 'task-142.log'), 'Command exited with code 0.\n')
+    tracker.refreshFromDisk()
+    assert.equal(tracker.hasUnansweredCompletion(), true)
+
+    // A second pre-completion PLANNER_RESPONSE (created 16s earlier) flushes alone before SYSTEM_MESSAGE.
+    appendFileSync(
+      transcriptPath,
+      JSON.stringify({
+        type: 'PLANNER_RESPONSE',
+        status: 'DONE',
+        created_at: '2026-12-31T03:08:28Z',
+        content: 'Added JIT warmup. Running tests...',
+        tool_calls: [],
+      }) + '\n',
+    )
+    tracker.refreshFromDisk()
+    assert.equal(tracker.hasUnansweredCompletion(), true)
+    assert.equal(tracker.sawNewFinalPlannerSince(waveSeq), false)
+
+    // Real post-completion reply at 03:08:46Z succeeds.
+    clock = Date.parse('2026-12-31T03:08:46Z')
+    appendFileSync(
+      transcriptPath,
+      JSON.stringify({
+        type: 'PLANNER_RESPONSE',
+        status: 'DONE',
+        created_at: '2026-12-31T03:08:46Z',
+        content: 'All 111 tests passed.',
+        tool_calls: [],
+      }) + '\n',
+    )
+    tracker.refreshFromDisk()
+    assert.equal(tracker.hasUnansweredCompletion(), false)
+    assert.equal(tracker.sawNewFinalPlannerSince(waveSeq), true)
+    assert.equal(tracker.latestPlannerContent(), 'All 111 tests passed.')
+  } finally {
+    rmSync(root, { recursive: true, force: true })
+  }
+})
+
+test('AcpAsyncHoldTracker does not complete a running task on NotificationTimeoutSeconds still-running heartbeats', () => {
+  const { root, brainDir, transcriptPath } = makeBrainDir('agy-hold-heartbeat-')
+  try {
+    const tracker = new AcpAsyncHoldTracker({ sid: 'sid-order', brainDir })
+    tracker.noteEvent({
+      kind: 'step',
+      stepKey: 'cmd-161',
+      stepKind: 'tool',
+      state: 'COMPLETED',
+      text: 'Tool is running as a background task with task id: sid-order/task-161',
+      tool: {
+        name: 'run_command',
+        args: { CommandLine: 'python bench.py' },
+        output: 'Tool is running as a background task with task id: sid-order/task-161',
+      },
+    })
+    assert.equal(tracker.hasPendingWork(), true)
+
+    // Heartbeat delivered both in transcript.jsonl and .system_generated/messages/.
+    appendFileSync(
+      transcriptPath,
+      JSON.stringify({
+        type: 'SYSTEM_MESSAGE',
+        content: '[Message] sender=sid-order/task-161 content=Background command is still running after 60s: python bench.py',
+      }) + '\n',
+    )
+    writeFileSync(
+      join(brainDir, '.system_generated', 'messages', 'msg-hb-1.json'),
+      JSON.stringify({
+        id: 'msg-hb-1',
+        sender: 'sid-order/task-161',
+        content: 'Notification timeout reached — Background command is still running after 60s',
+      }),
+    )
+    tracker.refreshFromDisk()
+    assert.equal(tracker.hasPendingWork(), true, 'heartbeat must not clear pending task')
+    assert.deepEqual(tracker.activePendingTaskIds(), ['task-161'])
+    assert.equal(tracker.hasUnansweredCompletion(), false)
+
+    // Real completion still works even if command output quotes the phrase "still running".
+    appendFileSync(
+      transcriptPath,
+      JSON.stringify({
+        type: 'SYSTEM_MESSAGE',
+        content: '[Message] sender=sid-order/task-161 content=Task id "sid-order/task-161" finished with result: note: Background command is still running in logs',
+      }) + '\n',
+    )
+    tracker.refreshFromDisk()
+    assert.equal(tracker.hasPendingWork(), false)
+    assert.equal(tracker.hasUnansweredCompletion(), true)
+  } finally {
+    rmSync(root, { recursive: true, force: true })
+  }
+})
+
+test('AcpAsyncHoldTracker clears sticky serverRestarted latch when a new background task starts later in the same turn', () => {
+  const { root, brainDir, transcriptPath } = makeBrainDir('agy-hold-restart-latch-')
+  try {
+    const tracker = new AcpAsyncHoldTracker({ sid: 'sid-order', brainDir })
+
+    // Historical restart notice arrives at the beginning of the turn.
+    appendFileSync(
+      transcriptPath,
+      JSON.stringify({
+        type: 'SYSTEM_MESSAGE',
+        content: '[Message] sender=system content=[Notice] All your subagents and background tasks have been stopped due to server restart.',
+      }) + '\n',
+    )
+    tracker.refreshFromDisk()
+    assert.equal(tracker.shouldHold(), false)
+
+    // Later in the same turn, a fresh background task spawns on disk.
+    appendFileSync(
+      transcriptPath,
+      JSON.stringify({
+        type: 'GENERIC',
+        status: 'RUNNING',
+        content: 'Created At: 2026-12-31T09:51:15+08:00\nTool is running as a background task with task id: sid-order/task-161\nTask Description: python bench.py',
+      }) + '\n',
+    )
+    tracker.refreshFromDisk()
+    assert.equal(tracker.hasPendingWork(), true, 'new task after prior restart notice must be held')
+    assert.equal(tracker.shouldHold(), true)
+    assert.deepEqual(tracker.activePendingTaskIds(), ['task-161'])
   } finally {
     rmSync(root, { recursive: true, force: true })
   }

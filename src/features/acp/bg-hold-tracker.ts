@@ -18,6 +18,7 @@ import {
   hasCronInput,
   isDaemonInput,
   isFailedToolEvent,
+  isStillRunningHeartbeat,
   matchesPreHoldResponse,
   normalizeCommandText,
   parseBackgroundHandoff,
@@ -30,6 +31,7 @@ import {
   SERVER_RESTART_RE,
   stringListArg,
   swarmSpawnedNames,
+  TASK_COMPLETION_CONTENT_RE,
   TERMINAL_TASK_LOG_RE,
   updateDaemonCommandsFromPlanner,
   type PendingScheduleEntry,
@@ -88,6 +90,7 @@ export class AcpAsyncHoldTracker {
   private serverRestarted = false
   private seq = 0
   private lastCompletionSeq = 0
+  private lastCompletionAtMs = 0
   private lastPlannerSeq = 0
   private lastFinalPlannerSeq = 0
   private lastPlannerContent = ''
@@ -163,6 +166,7 @@ export class AcpAsyncHoldTracker {
       if (failed || active) return true
       const action = (pick(input, 'Action', 'action') ?? '').toLowerCase()
       if (action === 'add') {
+        this.serverRestarted = false
         this.swarmWaitCalledInWave = true
         for (const w of swarmSpawnedNames(input, ev.stepKey)) {
           this.pendingSwarmWorkers.add(w); this.completedSwarmWorkers.delete(`swarm:${w.toLowerCase()}`)
@@ -180,23 +184,23 @@ export class AcpAsyncHoldTracker {
     }
     if (name === 'swarm_wait') {
       if (failed) { this.openAsyncTools.delete(ev.stepKey); return true }
-      if (active) { this.openAsyncTools.set(ev.stepKey, ''); return true }
-      this.openAsyncTools.delete(ev.stepKey); this.pendingSwarmWait = true; this.completedSwarmWait = false; this.swarmWaitCalledInWave = true
+      if (active) { this.serverRestarted = false; this.openAsyncTools.set(ev.stepKey, ''); return true }
+      this.openAsyncTools.delete(ev.stepKey); this.serverRestarted = false; this.pendingSwarmWait = true; this.completedSwarmWait = false; this.swarmWaitCalledInWave = true
       return true
     }
     if (name === 'invoke_subagent') {
       if (failed) { this.openAsyncTools.delete(ev.stepKey); return true }
-      if (active) { this.openAsyncTools.set(ev.stepKey, ''); return true }
+      if (active) { this.serverRestarted = false; this.openAsyncTools.set(ev.stepKey, ''); return true }
       this.openAsyncTools.delete(ev.stepKey); this.sawSubagentSpawnInTurn = true
       const subId = extractSubagentIdFromText(output)
-      if (subId && !this.killedSubagents.has(subId) && !this.completedSubagents.has(subId)) this.pendingSubagents.add(subId)
+      if (subId && !this.killedSubagents.has(subId) && !this.completedSubagents.has(subId)) { this.serverRestarted = false; this.pendingSubagents.add(subId) }
       return true
     }
     if (name === 'send_message') {
       if (failed || active) return true
       const recipient = pick(input, 'Recipient', 'recipient')?.trim()
       if (recipient && !this.killedSubagents.has(recipient) && this.knownSubagentIds().has(recipient)) {
-        this.completedSubagents.delete(recipient); this.pendingSubagents.add(recipient)
+        this.serverRestarted = false; this.completedSubagents.delete(recipient); this.pendingSubagents.add(recipient)
       }
       return true
     }
@@ -220,6 +224,7 @@ export class AcpAsyncHoldTracker {
       if (duration <= 0) return
       const prompt = normalizeCommandText(pick(input, 'Prompt', 'prompt') ?? '')
       const schedToken = parseBackgroundHandoff(output, this.sid)?.taskToken ?? extractTaskToken(output)
+      this.serverRestarted = false
       this.resolvedSchedules.delete(ev.stepKey)
       this.pendingSchedules.set(schedToken ?? ev.stepKey, {
         stepKey: ev.stepKey, ...(schedToken ? { taskToken: schedToken } : {}), ...(prompt !== '' ? { prompt } : {}),
@@ -257,10 +262,11 @@ export class AcpAsyncHoldTracker {
     }
     if (failed) { this.openAsyncTools.delete(ev.stepKey); return }
     if (!CMD_OR_WORKFLOW_TOOLS.has(name) && bgArgToken === undefined) return
-    if (active) { if (cmd !== '') this.daemonCommands.delete(cmd); this.openAsyncTools.set(ev.stepKey, cmd); return }
+    if (active) { if (cmd !== '') this.daemonCommands.delete(cmd); this.serverRestarted = false; this.openAsyncTools.set(ev.stepKey, cmd); return }
     this.openAsyncTools.delete(ev.stepKey)
     const taskToken = handoff?.taskToken ?? (ev.state === 'RUNNING' ? bgArgToken : undefined)
     if (taskToken && !this.daemonTasks.has(taskToken) && !this.killedTasks.has(taskToken) && !this.completedTasks.has(taskToken)) {
+      this.serverRestarted = false
       this.pendingTasks.add(taskToken)
     }
   }
@@ -283,6 +289,12 @@ export class AcpAsyncHoldTracker {
     resolveScheduleByToken(this.pendingSchedules, this.resolvedSchedules, this.resolvedScheduleTokens, token)
   }
 
+  private recordCompletion(label: string, eventTimeMs?: number): void {
+    this.lastCompletionSeq = ++this.seq
+    this.lastCompletionAtMs = Math.max(this.lastCompletionAtMs, eventTimeMs ?? this.now())
+    this.completedLabels.push(label)
+  }
+
   private markTaskCompleted(taskToken: string, senderOrLabel?: string, eventTimeMs?: number): boolean {
     if (this.daemonTasks.has(taskToken) || this.killedTasks.has(taskToken)) return false
     const wasPendingTask = this.pendingTasks.delete(taskToken)
@@ -291,8 +303,7 @@ export class AcpAsyncHoldTracker {
     this.completedTasks.add(taskToken)
     const cancelled = this.cancelMatchingSchedules(senderOrLabel ?? taskToken, eventTimeMs)
     if ((!alreadyDone && (wasPendingTask || wasPendingSchedule)) || cancelled > 0) {
-      this.lastCompletionSeq = ++this.seq
-      this.completedLabels.push(!alreadyDone && (wasPendingTask || wasPendingSchedule) ? taskToken : 'schedule')
+      this.recordCompletion(!alreadyDone && (wasPendingTask || wasPendingSchedule) ? taskToken : 'schedule', eventTimeMs)
       return true
     }
     return false
@@ -309,6 +320,7 @@ export class AcpAsyncHoldTracker {
       this.openAsyncTools.clear()
       return true
     }
+    if (isStillRunningHeartbeat(content)) return false
 
     const taskFromSender = sender ? /(?:^|\/)(task-\d+)$/i.exec(sender.trim())?.[1]?.toLowerCase() : undefined
     const taskFromContent =
@@ -334,8 +346,7 @@ export class AcpAsyncHoldTracker {
       for (const subId of matchedSubIds) {
         if (this.pendingSubagents.delete(subId)) {
           this.completedSubagents.add(subId)
-          this.lastCompletionSeq = ++this.seq
-          this.completedLabels.push(`subagent ${subId}`)
+          this.recordCompletion(`subagent ${subId}`, eventTimeMs)
           this.cancelMatchingSchedules(sender ?? subId, eventTimeMs)
           changed = true
         }
@@ -358,24 +369,30 @@ export class AcpAsyncHoldTracker {
         matchedWorker = true
       }
       const hadWait = this.pendingSwarmWait
-      if (hadWait) {
-        this.pendingSwarmWait = false
-        this.completedSwarmWait = true
-      }
+      if (hadWait) { this.pendingSwarmWait = false; this.completedSwarmWait = true }
       if (matchedWorker || hadWait) {
-        this.lastCompletionSeq = ++this.seq
-        this.completedLabels.push(senderLeaf || 'swarm')
+        this.recordCompletion(senderLeaf || 'swarm', eventTimeMs)
         this.cancelMatchingSchedules(sender, eventTimeMs)
         changed = true
       }
     }
 
     if (sender && this.cancelMatchingSchedules(sender, eventTimeMs) > 0) {
-      this.lastCompletionSeq = ++this.seq
-      this.completedLabels.push('schedule')
+      this.recordCompletion('schedule', eventTimeMs)
       changed = true
     }
     return changed
+  }
+
+  private isAlreadyResolvedCompletionMessage(sender: string | undefined, content: string): boolean {
+    if (SERVER_RESTART_RE.test(content) || isStillRunningHeartbeat(content)) return false
+    const taskToken = (sender ? /(?:^|\/)(task-\d+)$/i.exec(sender.trim())?.[1] : undefined)?.toLowerCase()
+      ?? /Task id\s+"[^"]*?(task-\d+)"\s+finished/i.exec(content)?.[1]?.toLowerCase()
+    if (taskToken) {
+      return this.completedTasks.has(taskToken) && !this.daemonTasks.has(taskToken) && !this.killedTasks.has(taskToken) && TASK_COMPLETION_CONTENT_RE.test(content)
+    }
+    const senderLeaf = sender ? (sender.includes('/') ? sender.slice(sender.lastIndexOf('/') + 1) : sender).trim() : ''
+    return senderLeaf !== '' && this.completedSubagents.has(senderLeaf)
   }
 
   private pollPendingTaskLogs(): boolean {
@@ -422,18 +439,23 @@ export class AcpAsyncHoldTracker {
             if (classified?.kind === 'daemon') this.markDaemonTask(classified.token)
             else if (classified?.kind === 'schedule') {
               reconcileTranscriptSchedule(classified, { pendingSchedules: this.pendingSchedules, resolvedSchedules: this.resolvedSchedules, resolvedScheduleTokens: this.resolvedScheduleTokens, daemonTasks: this.daemonTasks, killedTasks: this.killedTasks, completedTasks: this.completedTasks, nowMs })
+              if (this.pendingSchedules.size > 0) this.serverRestarted = false
             } else if (classified?.kind === 'task' && !this.killedTasks.has(classified.token) && !this.completedTasks.has(classified.token) && !this.resolvedScheduleTokens.has(classified.token)) {
-              this.pendingTasks.add(classified.token); lastCausalBoundaryIdx = idx
+              this.serverRestarted = false; this.pendingTasks.add(classified.token); lastCausalBoundaryIdx = idx
             }
           } else if (entry.content.includes('Created the following subagent')) {
             const subId = extractSubagentIdFromText(entry.content)
             if (subId && !this.baselineSubagents.has(subId) && !this.killedSubagents.has(subId) && !this.completedSubagents.has(subId)) {
-              this.sawSubagentSpawnInTurn = true; this.pendingSubagents.add(subId); lastCausalBoundaryIdx = idx
+              this.serverRestarted = false; this.sawSubagentSpawnInTurn = true; this.pendingSubagents.add(subId); lastCausalBoundaryIdx = idx
             }
           }
         } else if (entry.type === 'SYSTEM_MESSAGE') {
           const sender = /sender=([^\s\n>]+)/i.exec(entry.content)?.[1]?.trim()
           if (this.resolveCompletionSignal(sender, entry.content, entry.createdAtMs)) lastCausalBoundaryIdx = idx
+          else if (this.isAlreadyResolvedCompletionMessage(sender, entry.content)) {
+            lastCausalBoundaryIdx = idx
+            this.lastCompletionAtMs = Math.max(this.lastCompletionAtMs, entry.createdAtMs ?? nowMs)
+          }
         }
       }
     }
@@ -449,14 +471,14 @@ export class AcpAsyncHoldTracker {
       if (this.pendingSubagents.has(subId) && state !== '' && state !== 'SUBAGENT_STATE_ALIVE') {
         this.pendingSubagents.delete(subId)
         this.completedSubagents.add(subId)
-        this.lastCompletionSeq = ++this.seq
-        this.completedLabels.push(`subagent ${subId}`)
+        this.recordCompletion(`subagent ${subId}`, nowMs)
         this.cancelMatchingSchedules(subId)
         changed = true
       }
     }
 
     for (const msg of readUnseenBrainMessages(this.brainDir, this.seenMessageKeys)) {
+      if (isStillRunningHeartbeat(msg.content)) continue
       if (this.resolveCompletionSignal(msg.sender, msg.content)) changed = true
       else if (msg.taskFromMsg && this.markTaskCompleted(msg.taskFromMsg, msg.sender ?? msg.taskFromMsg)) changed = true
     }
@@ -465,10 +487,7 @@ export class AcpAsyncHoldTracker {
 
     if (expirePendingSchedules(this.pendingSchedules, this.resolvedSchedules, this.resolvedScheduleTokens, this.now()) > 0) {
       changed = true
-      if (this.holdEntered) {
-        this.lastCompletionSeq = ++this.seq
-        this.completedLabels.push('schedule')
-      }
+      if (this.holdEntered) this.recordCompletion('schedule', nowMs)
     }
 
     if (entries.length > 0) {
@@ -482,8 +501,11 @@ export class AcpAsyncHoldTracker {
               continue
             }
           }
+          if (entry.toolCallsCount === 0 && entry.createdAtMs !== undefined && this.lastCompletionAtMs > 0 && entry.createdAtMs + 2_500 < this.lastCompletionAtMs) {
+            continue
+          }
           this.lastPlannerSeq = ++this.seq
-          if (entry.toolCallsCount === 0) {
+          if (entry.toolCallsCount === 0 && !this.hasPendingWork(nowMs)) {
             this.lastFinalPlannerSeq = this.lastPlannerSeq
             this.lastPlannerContent = entry.content
           }
