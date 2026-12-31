@@ -177,8 +177,65 @@ async function poll(): Promise<void> {
 }
 
 /**
+ * Subscribe a non-React consumer to one session's orchestration snapshot and
+ * drive the shared poll loop for as long as any listener remains.
+ */
+function acquireOrchestration(sessionId: string, listener: () => void): () => void {
+  listeners.add(listener)
+  if (sessionId !== '' && sessionId !== currentSession) {
+    currentSession = sessionId
+    failures = 0
+    disabledByHost = false
+    lastEtag = null
+    lastSnapshotJson = null
+    clearDeferredEmit()
+    state = { snapshot: null, loaded: false, unavailable: false }
+    emit()
+  }
+  if (sessionId !== '' && sessionId === currentSession && !inFlight) void poll()
+  let active = true
+  return () => {
+    if (!active) return
+    active = false
+    listeners.delete(listener)
+    if (listeners.size === 0) {
+      if (timer !== null) {
+        clearTimeout(timer)
+        timer = null
+      }
+      currentSession = ''
+      failures = 0
+      lastEtag = null
+      lastSnapshotJson = null
+      clearDeferredEmit()
+      state = { snapshot: null, loaded: false, unavailable: false }
+    }
+  }
+}
+
+/** Non-React view of one session's orchestration snapshot, used by the session panel activity. */
+export interface OrchestrationSnapshotSource {
+  getSnapshot(): OrchestrationSnapshot | null
+  isUnavailable(): boolean
+  subscribe(listener: () => void): () => void
+}
+
+export function orchestrationSnapshotSource(sessionId: string): OrchestrationSnapshotSource {
+  const own = (): boolean => sessionId !== '' && sessionId === currentSession
+  return {
+    getSnapshot: () => {
+      return own() ? state.snapshot : null
+    },
+    isUnavailable: () => {
+      return own() ? state.unavailable : false
+    },
+    subscribe: (listener) => acquireOrchestration(sessionId, listener),
+  }
+}
+
+/**
  * Subscribe to one session's orchestration snapshot.
- * @param sessionId - the conversation's DSH session id; `''` means "not connected".
+ * @param sessionId - the conversation's DSH session id; '' means "not connected".
  * @returns the snapshot (null until the first answer), whether the first load
  *   has given up, and a manual refresh.
  */
@@ -190,43 +247,17 @@ export function useOrchestration(sessionId: string, enabled = true): {
 } {
   const [, setTick] = useState(0)
   useEffect(() => {
-    // A caller that knows the feature is switched off must not poll at all: the
-    // chip used to run this hook before its visibility check, so a disabled
-    // orchestration page still cost the host a snapshot every 1.2s (issue #269).
+    // A disabled feature must not poll `/orchestration` at all (issue #269);
+    // `enabled` is a dependency so toggling starts or stops the loop live.
     if (enabled === false) return undefined
     const listener = (): void => setTick((n) => n + 1)
-    listeners.add(listener)
-    if (sessionId !== '' && sessionId !== currentSession) {
-      currentSession = sessionId
-      failures = 0
-      disabledByHost = false
-      lastEtag = null
-      lastSnapshotJson = null
-      clearDeferredEmit()
-      state = { snapshot: null, loaded: false, unavailable: false }
-      emit()
-    }
-    if (sessionId !== '' && sessionId === currentSession && !inFlight) void poll()
-    return () => {
-      listeners.delete(listener)
-      if (listeners.size === 0) {
-        if (timer !== null) {
-          clearTimeout(timer)
-          timer = null
-        }
-        currentSession = ''
-        failures = 0
-        lastEtag = null
-        lastSnapshotJson = null
-        clearDeferredEmit()
-        state = { snapshot: null, loaded: false, unavailable: false }
-      }
-    }
+    return acquireOrchestration(sessionId, listener)
   }, [sessionId, enabled])
+  const own = sessionId !== '' && sessionId === currentSession
   return {
-    snapshot: state.snapshot,
-    loaded: state.loaded,
-    unavailable: state.unavailable,
+    snapshot: own ? state.snapshot : null,
+    loaded: own ? state.loaded : false,
+    unavailable: own ? state.unavailable : false,
     refresh: () => {
       failures = 0
       lastEtag = null

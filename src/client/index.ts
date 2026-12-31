@@ -15,6 +15,7 @@ import { installSidebarMediaPreviews } from './images/sidebar-preview.ts';
 import { closeActiveLightbox } from './images/lightbox.ts';
 import { setServicesContext } from './services.ts';
 import { installOrchestrationTab } from './orchestration/tab.ts';
+import { installOrchestrationActivity } from './orchestration/activity.ts';
 import { installAgentEmbedRenderer } from './embed.ts';
 import { installDecisionChips } from './decisions.ts';
 import { installTranslationUi } from './translate.ts';
@@ -157,6 +158,7 @@ export function apply(ctx: ClientContext): void {
 	});
 	try { installAgyToolView(ctx); } catch (err) { console.warn('[dsh-agy-link] agy tool view registration failed:', err); }
 	try { installOrchestrationTab(ctx); } catch (err) { console.warn('[dsh-agy-link] orchestration tab registration failed:', err); }
+	try { ctx.effect(() => installOrchestrationActivity(ctx, locale), 'agy-link: orchestration activity'); } catch (err) { console.warn('[dsh-agy-link] orchestration activity unavailable:', err); }
 	ctx.effect(() => installAutoExpandReasoning());
 	ctx.effect(() => installMermaidRendering());
 	ctx.effect(() => installImageEnhancer(ctx));

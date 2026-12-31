@@ -150,6 +150,22 @@ export interface StatusPayload {
 	showOrchestration?: boolean;
 	showDecisionChips?: boolean;
 	nativeSubagents?: boolean;
+	/** Live agy-internal subagents per session, as returned by /status. */
+	subagents?: readonly {
+		session: string;
+		total: number;
+		running: number;
+		items: readonly {
+			conversationId: string;
+			role: string;
+			typeName: string;
+			state?: string;
+			running: boolean;
+			lastAction: string;
+			startedAt: number;
+			lastAt: number;
+		}[];
+	}[];
 	nativeUpdateSteps?: boolean;
 	forwardSystemPrompt?: boolean;
 	builtInMediaPreviewOnly?: boolean;
