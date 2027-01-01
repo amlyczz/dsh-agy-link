@@ -694,7 +694,7 @@ test('EventMapper with mediaBaseUrl streams rewritten image markdown in text ste
   assert.ok(textChunk.text.includes('test.png'))
 })
 
-test('EventMapper emits update_goal tool-call when in goal continuation round', () => {
+test('EventMapper emits update_goal tool-call on goal continuation round with completion marker', () => {
   const m = new EventMapper({
     runId: 'r_goal',
     cutOnTool: true,
@@ -708,8 +708,8 @@ test('EventMapper emits update_goal tool-call when in goal continuation round', 
 
   const chunks = mapAll(m, [
     { kind: 'init', conversationId: 'c1', raw: {} },
-    { kind: 'step', stepKey: '1', stepKind: 'text', text: 'All tasks completed successfully!' },
-    { kind: 'result', conversationId: 'c1', ok: true, response: 'All tasks completed successfully!', usage: {} },
+    { kind: 'step', stepKey: '1', stepKind: 'text', text: 'All tasks completed successfully!\n<!-- GOAL_COMPLETE -->' },
+    { kind: 'result', conversationId: 'c1', ok: true, response: 'All tasks completed successfully!\n<!-- GOAL_COMPLETE -->', usage: {} },
   ])
 
   const tc = chunks.find((c) => c.type === 'block-end' && (c as { block?: { type: string; name: string } }).block?.name === 'update_goal') as any
@@ -723,7 +723,7 @@ test('EventMapper emits update_goal tool-call when in goal continuation round', 
   assert.equal(fin.reason.kind, 'tool-calls')
 })
 
-test('EventMapper emits update_goal tool-call even when result envelope ok: false has non-empty response', () => {
+test('EventMapper never synthesizes update_goal when result envelope ok: false even with marker (issue #476)', () => {
   const m = new EventMapper({
     runId: 'r_goal_err',
     cutOnTool: true,
@@ -737,26 +737,21 @@ test('EventMapper emits update_goal tool-call even when result envelope ok: fals
 
   const chunks = mapAll(m, [
     { kind: 'init', conversationId: 'c1', raw: {} },
-    { kind: 'step', stepKey: '1', stepKind: 'text', text: 'Work is finished!' },
+    { kind: 'step', stepKey: '1', stepKind: 'text', text: 'Work is finished!\n<!-- GOAL_COMPLETE -->' },
     {
       kind: 'result',
       conversationId: 'c1',
       ok: false,
-      response: 'Work is finished!',
+      response: 'Work is finished!\n<!-- GOAL_COMPLETE -->',
       error: 'API error: EOF',
       usage: {},
     },
   ])
 
-  const tc = chunks.find((c) => c.type === 'block-end' && (c as { block?: { type: string; name: string } }).block?.name === 'update_goal') as any
-  assert.ok(tc, 'Should emit update_goal tool-call despite ok: false')
-  const args = JSON.parse(tc.block.arguments)
-  assert.equal(args.goal_id, 'goal-failover')
-  assert.equal(args.revision, 1)
-  assert.equal(args.action, 'complete')
-
+  const hasGoalCall = chunks.some((c: any) => c.type === 'block-end' && c.block?.name === 'update_goal')
+  assert.equal(hasGoalCall, false, 'ok:false turn must not complete the goal even if the marker appears')
   const fin = chunks.find((c) => c.type === 'finish') as any
-  assert.equal(fin.reason.kind, 'tool-calls')
+  assert.equal(fin.reason.kind, 'stop')
 })
 
 test('EventMapper emits exit_plan_mode tool-call when in plan mode', () => {
