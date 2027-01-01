@@ -186,6 +186,7 @@ so they are gated more strictly than the console routes:
   is the self-correction that stops a false positive from locking a session forever.
 - **Stable active plan mode is `{ active:true, pending:false }` (issue #319)**：`resolveSessionPlanMode()` 必须返回 `pending || active`，不能把 `pending:false` 当作关闭。否则宿主 UI 显示计划模式，插件却按配置的 `skip` 启动 agy。
 - **ACP plan mode is a fail-closed safety contract (issue #319)**: if `session/set_mode` cannot apply `plan`, `applyAcpSessionConfig()` throws before `session/prompt`. The plugin must never continue in an unknown or writable ACP mode while the host displays Plan Mode.
+- **Goal completion bridge is marker-gated, never turn-end unconditional (issue #476)**: 在 `<goal_round>` 轮次且 `supportsGoalUpdate` 可用时，`buildPromptPlan` 在本轮 live prompt 末尾（历史摘要之前）拼接固定的 `GOAL_ROUND_COMPLETION_HINT` 协议尾注，告知 agy「工作未完成就正常结束回合且不输出标记；整个目标已验证完成才调用 `update_goal`（若暴露）或在末行单独输出 `<!-- GOAL_COMPLETE -->`」。`mapResultEvent` 仅在 `ev.ok === true`、实时 `resolveGoalContext()` 仍返回活跃目标、且 `hasGoalCompleteMarker()` 在 `ev.response` 或流式正文命中**独立成行且在围栏代码块外**的 `<!-- GOAL_COMPLETE -->` 时才合成 `update_goal(action:'complete')`（沿用 `agytc-bridge-goal-` 前缀与 `run_code`/`direct` 形态）；其余情况一律 `finish(stop)` 交由 DSH `goal-round-driver` 续跑。普通人类回合不注入尾注也不合成目标完成（tests: `test/provider/goal-completion-marker.test.ts`, `test/integration/dsh-goal.test.ts`, `test/provider/adapter-stream.test.ts`）。
 
 ## agy protobuf step parser (`src/runtime/agy/db/extract.ts`, issue #116)
 

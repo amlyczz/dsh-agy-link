@@ -33,7 +33,7 @@ import { ActiveRunTracker, type LiveSessionAccount } from './active-runs.ts'
 import type { RunRecording } from './recording.ts'
 import { findEntry, resolveModelSlug, type ModelCatalog } from './models.ts'
 import { detectSystemProxy } from './wincred.ts'
-import { classifyPlanToolContinuation, isGoalToolContinuation, isPlanMode, resolveGoalContext } from './dsh-goal.ts'
+import { classifyPlanToolContinuation, GOAL_ROUND_COMPLETION_HINT, isGoalToolContinuation, isPlanMode, resolveGoalContext } from './dsh-goal.ts'
 import { classifyAskToolContinuation } from './dsh-ask.ts'
 import { resolveBridgeToolSupport } from './host-tools.ts'
 import {
@@ -375,6 +375,7 @@ export class AgyAdapter extends LlmAdapter {
 
     const planPrompt = (fresh = false, cli = false) => buildPromptPlan({
       bridgeServer: cli ? undefined : lease?.serverName, routingTools: lease?.bridgeTools, options, cfg, ctx, policy, account, model, activeModel,
+      goalCompletionHint: !isAux && bridgeTools.goalUpdate && goalContext !== null ? GOAL_ROUND_COMPLETION_HINT : undefined,
       deps: {
         store: this.deps.store,
         ...(this.deps.readImage === undefined ? {} : { readImage: this.deps.readImage }),

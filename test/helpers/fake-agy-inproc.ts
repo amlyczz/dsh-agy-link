@@ -387,8 +387,9 @@ function runFakeInProc(opts: RunOptions): RunningProcess | null {
     push({ event: 'step_update', idx: 2, step_type: 'tool', tool_info: { name: 'read_file', parameters: { path: '/tmp/x' } } })
     push({ event: 'step_update', idx: 2, step_type: 'tool', tool_info: { name: 'read_file', parameters: { path: '/tmp/x' }, output: 'file contents here' } })
     push({ event: 'step_update', idx: 3, step_type: 'text', text: 'Hello' })
-    push({ event: 'step_update', idx: 3, step_type: 'text', text: 'Hello from fake agy' })
-    push({ event: 'result', result: { conversation_id: conv, status: 'DONE', response: 'Hello from fake agy', usage: { input_tokens: 10, output_tokens: 5, thinking_tokens: 2, cache_read_tokens: 3 } } })
+    const reply = env.FAKE_AGY_REPLY ?? 'Hello from fake agy'
+    push({ event: 'step_update', idx: 3, step_type: 'text', text: reply })
+    push({ event: 'result', result: { conversation_id: conv, status: 'DONE', response: reply, usage: { input_tokens: 10, output_tokens: 5, thinking_tokens: 2, cache_read_tokens: 3 } } })
     writeStdout(lines.join(''))
     return finish(0)
   }

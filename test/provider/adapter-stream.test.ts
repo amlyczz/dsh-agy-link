@@ -420,7 +420,7 @@ test('stale completed goal: a later human turn no longer re-emits update_goal', 
 })
 
 test('goal round with a live active goal emits update_goal with the live revision', async () => {
-  process.env.FAKE_AGY_MODE = 'ok'
+  process.env.FAKE_AGY_MODE = 'ok'; process.env.FAKE_AGY_REPLY = 'Verified all objectives.\n<!-- GOAL_COMPLETE -->'
   const { adapter } = makeAdapter({}, { sessionGoal: () => ({ goalId: 'goal-live', revision: 5 }) })
   const messages: Message[] = [
     {
@@ -438,6 +438,7 @@ test('goal round with a live active goal emits update_goal with the live revisio
       }),
     ),
   )
+  delete process.env.FAKE_AGY_REPLY
   const end = chunks.find(
     (c) => c.type === 'block-end' && (c as { block?: { name?: string } }).block?.name === 'update_goal',
   ) as unknown as { block: { id: string; arguments: string } } | undefined
@@ -482,7 +483,7 @@ test('chat diagnostics identify disabled settings, deduplicate reordered tools, 
 // bridge never completed the goal and DSH kept dispatching <goal_round> (73
 // idle rounds observed). The completion now travels through run_code.
 test('issue #233: a goal round in PTC mode completes the goal through run_code, never a direct update_goal', async () => {
-  process.env.FAKE_AGY_MODE = 'ok'
+  process.env.FAKE_AGY_MODE = 'ok'; process.env.FAKE_AGY_REPLY = 'Verified all objectives.\n<!-- GOAL_COMPLETE -->'
   // The mirror is off so this single hop reaches the result: with it on, PTC
   // cuts the span at the first tool step and the completion travels on the
   // continuation hop — the same code path the direct-mode tests cover.
@@ -503,6 +504,7 @@ test('issue #233: a goal round in PTC mode completes the goal through run_code, 
       }),
     ),
   )
+  delete process.env.FAKE_AGY_REPLY
   const blocks = chunks.filter((c) => c.type === 'block-end').map((c) => (c as { block: { name: string; id: string; arguments: string } }).block)
   assert.equal(blocks.some((b) => b.name === 'update_goal'), false, 'a direct call is rejected by the PTC executor')
   const wrapped = blocks.find((b) => b.name === 'run_code' && b.id.startsWith('agytc-bridge-goal-'))

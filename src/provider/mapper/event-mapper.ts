@@ -18,7 +18,7 @@ import type { LlmFailure, StreamChunk } from '@deepseek-ai/dsh-llm'
 import { appendCapped, StreamHistory } from '../../common/stream-cap.ts'
 import { isAgyFailureBanner, isAgyQuotaBannerLine, isNonConsumableResultError, type AgyEvent, type RawUsage } from '../../common/types.ts'
 import { type CompactionNotice, renderCompactionMarker } from '../../common/compaction.ts'
-import { buildGoalCompleteToolCallBlock, buildPlanExitToolCallBlock, type GoalContext, type HostToolSupport } from '../dsh-goal.ts'
+import { buildGoalCompleteToolCallBlock, buildPlanExitToolCallBlock, hasGoalCompleteMarker, type GoalContext, type HostToolSupport } from '../dsh-goal.ts'
 import { askSynthesisChunks, trailingAskQuestions, type AskStepLike } from '../dsh-ask.ts'
 import { composeThinkingText } from './thoughts.ts'
 import { sanitizeStreamedUrls, splitPendingEmbedFragment, splitPendingMarkdownLink, splitPendingWarn, stripQuotaBannerLines, suffixDelta } from './text.ts'
@@ -434,7 +434,16 @@ export class EventMapper {
     const activeGoal = this.opts.goalContext?.goalId
       ? (this.opts.resolveGoalContext ? this.opts.resolveGoalContext() : this.opts.goalContext)
       : null
-    if (this.opts.supportsGoalUpdate && activeGoal?.goalId) {
+    // Never auto-complete a failed turn or a round that left work for the next
+    // goal round (issue #476). agy is told the standalone marker protocol in
+    // the <goal_round> prompt tail (GOAL_ROUND_COMPLETION_HINT); DSH's round
+    // driver resumes automatically on finish(stop) while the goal stays active.
+    if (
+      ev.ok
+      && this.opts.supportsGoalUpdate
+      && activeGoal?.goalId
+      && (hasGoalCompleteMarker(ev.response) || hasGoalCompleteMarker(this.totalTextOutput.text))
+    ) {
       for (const ch of buildGoalCompleteToolCallBlock(activeGoal, this.blockIdx, this.opts.supportsGoalUpdate === 'run_code' ? 'run_code' : 'direct')) yield ch
       this.blockIdx++
       yield { type: 'finish', reason: { kind: 'tool-calls' }, ...replay }

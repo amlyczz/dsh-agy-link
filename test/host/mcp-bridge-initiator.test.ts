@@ -185,7 +185,7 @@ describe('EventMapper live goal re-check at turn end', () => {
       resolveGoalContext: () => ({ goalId: 'goal-1', revision: 3 }),
       supportsGoalUpdate: 'direct',
     })
-    const chunks = [...mapper.map({ type: 'result', text: 'Done', conversationId: 'c1', usage: {} } as never, 0)]
+    const chunks = [...mapper.map({ kind: 'result', ok: true, response: 'Done\n<!-- GOAL_COMPLETE -->', conversationId: 'c1', usage: {} } as never, 0)]
     const callBlock = chunks.find((c) => c.type === 'block-end' && c.block.type === 'tool-call')
     assert.ok(callBlock && callBlock.type === 'block-end' && callBlock.block.type === 'tool-call', 'expected synthetic update_goal tool-call')
     assert.equal(callBlock.block.name, 'update_goal')

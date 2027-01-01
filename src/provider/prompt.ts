@@ -50,6 +50,8 @@ import {
 export interface PromptPlanInput {
   bridgeServer?: string
   routingTools?: AgyGenerateOptions['tools']
+  /** Goal-round completion protocol tail (already formatted by dsh-goal), appended to the live prompt. */
+  goalCompletionHint?: string
   options: AgyGenerateOptions
   cfg: PluginConfig
   ctx: CallContext
@@ -208,7 +210,7 @@ export async function buildPromptPlan(input: PromptPlanInput, freshConversation 
   if (catalogTail && !isImage && !isAux && deps.getActiveRun(sessionKey)?.isSettled !== false) {
     throw new LlmError('request carries no user text or images to forward to agy', Err.AGY_ERROR)
   }
-  let prompt = branch.prompt
+  let prompt = input.goalCompletionHint !== undefined ? `${branch.prompt}\n\n${input.goalCompletionHint}` : branch.prompt
   const leadingSlash = !isAux && !isImage && !isTranslateSession ? extractLeadingAgySlash(prompt) : null
   if (leadingSlash) prompt = leadingSlash.rest
 

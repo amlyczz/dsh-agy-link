@@ -6,9 +6,13 @@
 // The harness continues driving <goal_round> until the agent explicitly
 // marks the goal complete via the `update_goal` tool. Because agy is an
 // isolated agent with its own native tools (run_command, view_file, etc.),
-// it never calls DSH's external host tools directly. Without this bridge,
-// agy would report "Goal achieved" and exit, but DSH would consider the goal
-// still active and drive Round 2, Round 3... in an infinite loop.
+// it cannot always call DSH's external host tools directly (default mcpBridge
+// is false). Without this bridge, agy would report "Goal achieved" in prose
+// and exit, and DSH would drive Round 2, Round 3... up to maxGoalRounds (#233).
+// Instead of blindly completing every round (which broke multi-round goals in
+// #476), the bridge teaches agy the standalone `<!-- GOAL_COMPLETE -->` marker
+// and only synthesizes `update_goal(complete)` on an `ev.ok` turn whose output
+// carries that marker on its own line outside code fences.
 import type { Message, StreamChunk } from '@deepseek-ai/dsh-llm'
 import { isPeerNotice } from '../common/source-kinds.ts'
 import { bridgeCall, nextBridgeCallId, type ExcludeUnavailable } from '../runtime/dsh/host-tools.ts'
@@ -22,6 +26,40 @@ export interface GoalContext {
   round?: number
   maxRounds?: number
   objective?: string
+}
+
+/**
+ * Standalone HTML-comment marker agy ends a goal-round reply with ONLY when the
+ * whole objective is verified complete. HTML comments stay invisible in
+ * rendered Markdown and never collide with DSH's user-role `<goal_complete>`
+ * wrap-up notice (issue #476).
+ */
+export const GOAL_COMPLETE_MARKER = '<!-- GOAL_COMPLETE -->'
+
+/** Fixed protocol tail appended to `<goal_round>` turns so agy knows how to complete or yield. */
+export const GOAL_ROUND_COMPLETION_HINT =
+  '[dsh-agy-link goal bridge] This <goal_round> turn runs inside agy, which may not have DSH\'s `update_goal` tool. ' +
+  'Leave the goal ACTIVE whenever work remains or you are reporting partial progress: end your reply normally WITHOUT the completion marker below. ' +
+  `Only when the WHOLE objective is verified complete, either call DSH's \`update_goal\` tool (if exposed to you) or end your final reply with the standalone HTML-comment line ${GOAL_COMPLETE_MARKER} (invisible in Markdown). ` +
+  'Never emit that marker on a failed, partial, or blocked attempt.'
+
+const GOAL_COMPLETE_LINE_RE = /^[ \t]*<!--[ \t]+GOAL_COMPLETE[ \t]+-->[ \t]*$/
+
+/** True when a standalone `<!-- GOAL_COMPLETE -->` line appears outside fenced code blocks. */
+export function hasGoalCompleteMarker(text: string | undefined): boolean {
+  if (text === undefined || text === '' || !text.includes('GOAL_COMPLETE')) return false
+  let fence: string | null = null
+  for (const line of text.split(/\r?\n/)) {
+    const fenceMatch = /^[ \t]*(`{3,}|~{3,})/.exec(line)
+    if (fenceMatch) {
+      const ch = fenceMatch[1]![0]!
+      if (fence === null) fence = ch
+      else if (fence === ch) fence = null
+      continue
+    }
+    if (fence === null && GOAL_COMPLETE_LINE_RE.test(line)) return true
+  }
+  return false
 }
 
 function parseGoalRoundText(text: string): { goalId?: string; revision?: number; round?: number; maxRounds?: number; objective?: string } | null {
