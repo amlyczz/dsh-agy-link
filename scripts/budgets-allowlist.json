@@ -24,6 +24,6 @@
     "test/integration/dsh-goal.test.ts": 644,
     "test/integration/orchestrator-settings.test.ts": 649,
     "test/provider/adapter-continuation.test.ts": 795,
-    "test/provider/mapper.test.ts": 911
+    "test/provider/mapper.test.ts": 906
   }
 }
