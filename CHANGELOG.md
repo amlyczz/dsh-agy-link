@@ -1,5 +1,19 @@
 # Changelog
 
+## 0.6.212 (2027-01-01)
+
+### English
+
+- **Fix(goal,provider): stop auto-completing DSH goals on partial-progress or failed turns; gate `update_goal` synthesis on an explicit marker (issue #476).** Previously `mapResultEvent` synthesized `update_goal(action: 'complete')` at the end of every `<goal_round>` turn whenever `supportsGoalUpdate` and an active goal were present — including `ev.ok === false` envelopes with a non-empty response and replies that explicitly left work for the next round, prematurely killing multi-round goals driven by `@deepseek-ai/dsh-goal-round-driver`. Now:
+  - Only `ev.ok === true` turns whose output (`response` or streamed text) contains a standalone `<!-- GOAL_COMPLETE -->` HTML-comment line outside fenced code blocks emit synthetic `update_goal(complete)` (still using the live revision and `direct`/`run_code` bridge shape, and still skipped if the goal was already transitioned mid-turn via MCP). Unmarked rounds finish normally with `finish(stop)` so DSH's round driver keeps driving active goals.
+  - Goal-round live prompts (only when `update_goal` bridge support is active) append a fixed, deterministic `GOAL_ROUND_COMPLETION_HINT` explaining the marker protocol, placed before any history digest and leaving prior conversation prefixes byte-identical for KV-cache hits. Teaching agy the marker avoids re-introducing the #233 no-marker infinite goal loop while eliminating premature completion. Ordinary human turns never receive the hint or synthesize goal completions. `<!-- GOAL_COMPLETE -->` is an HTML comment, so it stays invisible in rendered Markdown.
+
+### 中文
+
+- **修复(goal,provider)：不再对阶段汇报或失败回合自动完成 DSH 目标，`update_goal` 代调改为显式完成标记门控（issue #476）。** 此前 `mapResultEvent` 只要发现 `supportsGoalUpdate` 且存在活跃目标，就在每个 `<goal_round>` 回合结束时无条件合成 `update_goal(action: 'complete')`——即使回合 `ev.ok === false`（只要 `response` 非空）或模型明确说明「工作未完成、保持目标活跃」，导致 `@deepseek-ai/dsh-goal-round-driver` 多轮目标被提前强制完结。现在：
+  - 仅当 `ev.ok === true` 且输出（`response` 或流式正文）在围栏代码块之外含有**独立成行**的 `<!-- GOAL_COMPLETE -->` HTML 注释标记时，才合成 `update_goal(complete)`（继续使用实时 revision 与 `direct`/`run_code` 形态；若回合中已通过 MCP 变更目标状态仍跳过）。无标记回合正常以 `finish(stop)` 结束，交给 DSH 驱动器继续推进活跃目标。
+  - 在 `<goal_round>` 轮次且 `update_goal` 桥接可用时，向本轮实时提示词尾部（历史摘要之前）拼接固定常量 `GOAL_ROUND_COMPLETION_HINT` 说明标记协议，不改动历史消息字节，保持上游 KV 缓存前缀命中。通过「教会 agy 标记协议」既消除了误完成，又避免了 #233 无标记导致的空轮死循环。普通人类回合不注入该尾注、不合成目标完成；`<!-- GOAL_COMPLETE -->` 为 HTML 注释，在 Markdown 渲染中不可见。
+
 ## 0.6.211 (2026-12-31)
 
 ### English
