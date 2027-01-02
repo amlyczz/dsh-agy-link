@@ -2,6 +2,7 @@
 // exposes bindings through a filtered toolSet. Registry-based DSH exposes
 // run_code alone and authorizes its nested calls against the captured step.
 import type { MediaRefLike } from '../common/media-types.ts'
+import { INTERNAL_TOOL_NAMES } from '../common/bridge-tools.ts'
 
 export type PtcStepSchemas = Array<{ name: string; description: string; parameters: Record<string, unknown>; _meta?: Record<string, unknown> }>
 
@@ -19,6 +20,19 @@ export interface PtcStepLike {
 export interface PtcToolsServiceView {
   schemas?(scope?: unknown, toolSet?: PtcStepToolSet): PtcStepSchemas
   getAll?(scope?: unknown): ReadonlyArray<PtcStepSchemas[number]>
+  /** DSH 0.3+/0.4 ToolsService public base-root reader (returns the PtcToolRegistry on PTC presets). */
+  selectBaseRoot?(scope?: unknown): unknown
+}
+
+/** Minimal structural surface of DSH's public PtcToolRegistry methods (never touches private fields). */
+interface PtcBindingRegistryLike {
+  declaredBy(toolStep: object): boolean
+  bindings(scope: unknown, toolStep: object): ReadonlyArray<{
+    name?: unknown
+    description?: unknown
+    parameters?: Record<string, unknown>
+  }>
+  binding(name: string, scope: unknown, toolStep: object): unknown
 }
 
 /** Project public root entries only. Execution callbacks and registry metadata stay in DSH. */
@@ -43,19 +57,76 @@ function liveRegistryEntries(step: PtcStepLike, getAll: NonNullable<PtcToolsServ
   })
 }
 
+/**
+ * Locate the host PTC registry that owns this exact `toolStep`, or null on hosts
+ * without the public API (or non-PTC roots). Uses only public `ToolsService.selectBaseRoot`
+ * and `PtcToolRegistry.declaredBy`; `declaredBy` checks that the step declares
+ * this registry's `run_code` root entry (issue #478).
+ */
+function ptcRegistryForStep(step: PtcStepLike, svc?: PtcToolsServiceView): PtcBindingRegistryLike | null {
+  if (!step.toolStep || typeof step.toolStep !== 'object' || typeof svc?.selectBaseRoot !== 'function') return null
+  try {
+    const root = svc.selectBaseRoot(step.agent) as Partial<PtcBindingRegistryLike> | null | undefined
+    if (!root || typeof root.bindings !== 'function' || typeof root.binding !== 'function' || typeof root.declaredBy !== 'function') return null
+    return root.declaredBy(step.toolStep) ? (root as PtcBindingRegistryLike) : null
+  } catch {
+    return null
+  }
+}
+
+/**
+ * Project the step's PTC program bindings (`bindings(agent, toolStep)`, pinned
+ * by the host's `declaredBindings` WeakMap — the same list `<tools:sdk>` renders
+ * for the model) into public JSON-schema descriptors. Never exposes `run_code`
+ * itself or the recursive bridge helpers; returns null when not a PTC step and
+ * [] (fail closed) if the host registry throws.
+ */
+function ptcBindingSchemas(step: PtcStepLike, svc?: PtcToolsServiceView): PtcStepSchemas | null {
+  const registry = ptcRegistryForStep(step, svc)
+  if (!registry || !step.toolStep) return null
+  let defs: ReadonlyArray<{ name?: unknown; description?: unknown; parameters?: Record<string, unknown> }>
+  try {
+    defs = registry.bindings(step.agent, step.toolStep)
+  } catch {
+    return []
+  }
+  const out: PtcStepSchemas = []
+  for (const d of defs) {
+    if (!d || typeof d.name !== 'string' || d.name === '' || d.name === 'run_code' || INTERNAL_TOOL_NAMES.has(d.name)) continue
+    out.push({
+      name: d.name,
+      description: typeof d.description === 'string' ? d.description : '',
+      parameters: d.parameters && typeof d.parameters === 'object' ? d.parameters : { type: 'object' },
+    })
+  }
+  return out
+}
+
 /** A replacement needs a new step. An intentionally filtered catalog does not. */
 export function registryGap(step: PtcStepLike, svc: PtcToolsServiceView, target?: string): boolean {
+  const ptc = ptcRegistryForStep(step, svc)
+  if (ptc && step.toolStep) {
+    if (target === undefined || target === 'run_code' || INTERNAL_TOOL_NAMES.has(target)) return false
+    try { return ptc.binding(target, step.agent, step.toolStep) === undefined } catch { return true }
+  }
   if (!svc.getAll || !step.schemas.length) return false
   const live = liveRegistryEntries(step, svc.getAll.bind(svc))
   return !live.length || (target !== undefined && step.schemas.some(t => t.name === target) && !live.some(t => t.name === target))
 }
 
-/** Only legacy toolSet hosts apply the bridge's denylist to the program's SDK bindings. */
+/**
+ * Project the exact schemas this bridge step may call. On PTC root steps the
+ * schemas are the step's PTC program bindings; dispatch wraps each into a
+ * bridge-generated single-tool `run_code` call (`resolveBridgeCallTarget`) so
+ * raw `run_code` stays hidden and DSH's PTC pipeline checks per-tool admission.
+ */
 export function resolveStepSchemas(
   step: PtcStepLike | undefined,
   svc: PtcToolsServiceView | undefined,
 ): PtcStepSchemas {
   if (!step) return []
+  const ptc = ptcBindingSchemas(step, svc)
+  if (ptc !== null) return ptc
   const entries = svc?.getAll ? liveRegistryEntries(step, svc.getAll.bind(svc)) : legacySchemas(step, svc)
   return step.toolStep || svc?.getAll ? entries.filter(tool => tool.name !== 'run_code') : entries
 }

@@ -90,7 +90,7 @@
 | --- | --- |
 | 🎨 **官方专属品牌与 4 标签控制台** | `assets/icon.svg` 矢量微标自适应深浅主题；顶部 `AGY · 别名` 徽标弹窗与「设置 → 插件 → Antigravity」共用 **账号与配额 / 模型与编排 / 功能与界面 / 运行与生态** 4 标签控制台（活跃卡片按钉选模型族显示品牌色边框），窄屏自动切换全屏抽屉并支持触控重排 |
 | 📋 **按账号真实模型目录与编排器配置** | 同步 `agy 1.6.x`（含 `Gemini Helium`、`Gemini 4 Neon / Carbon / Hydrogen`、统一折叠的 `Orchestrator` 行与 `Claude Opus/Sonnet 5.5`）模型目录，提供允许清单勾选（`selectedModels`）、`poolWideCatalog` 并集路由、动态思考档自愈，以及 Orchestrator 规划（Planner）/ 执行（Executor）独立模型配置 |
-| 🛡️ **4 档权限、OS 沙箱、反向 MCP 桥与提问直连** | 支持 `skip`、`auto`、`accept-edits`、`plan`（`/aplan` 单次只读守卫）与 `--sandbox`；`mcpBridge` 支持 `global/workspace/both/acp`（ACP 会话级直传）、`host-only` 基础工具过滤（含 Windows `win_bash`）、`mcpNativeWeb`（放行 AGY 原生联网）、标准 MCP 工具桥接（DSH PTC 模式下隐藏并拒绝原始 `run_code` 程序）、超长工具名自动压缩与独立 `mcpSchemaDoctor`；`askQuestionBridge` 将 CLI `ask_question` 与 MCP `ask_user_question` 直接桥接至 DSH 原生交互提问卡片。详见[桥接配置](docs/CONFIGURATION.md) |
+| 🛡️ **4 档权限、OS 沙箱、反向 MCP 桥与提问直连** | 支持 `skip`、`auto`、`accept-edits`、`plan`（`/aplan` 单次只读守卫）与 `--sandbox`；`mcpBridge` 支持 `global/workspace/both/acp`（ACP 会话级直传）、`host-only` 基础工具过滤（含 Windows `win_bash`）、`mcpNativeWeb`（放行 AGY 原生联网）、标准 MCP 工具桥接（支持 DSH PTC 下按步骤投影已授权工具绑定，同时隐藏并拒绝原始 `run_code` 程序）、超长工具名自动压缩与独立 `mcpSchemaDoctor`；`askQuestionBridge` 将 CLI `ask_question` 与 MCP `ask_user_question` 直接桥接至 DSH 原生交互提问卡片。详见[桥接配置](docs/CONFIGURATION.md) |
 | ⚡ **默认持久化 `agy acp`、原生插话与多目录工作区** | 默认开启持久化 `agy acp` stdio JSON-RPC 会话池，支持 **ACP 原生轮内插话（steer，直接并入运行中回合不中断重跑）**、非守护后台任务/子代理/Swarm 自动异步保活、**DSH v0.4 多文件夹工作区** 与 **SSH/WSL Execution Host（`host: 'independent'`）**、跨会话 `conversationId` 冲突防线，以及兼容 `dsh-live-compact` 局部修剪与 `@restregular/dsh-memory` 记忆召回的暖缓存保留；流前异常无缝回退 `cli` |
 | 🃏 **全链路工具卡片与 Generative UI** | 镜像 Terminal / Diff / Read / Search / MCP（含 `alwaysLoad` 阈值调控与直调拆解）卡片，并为 `swarm`、`run_workflow`、`schedule`、`manage_task`、子代理与 `image-generator` 提供专属卡片；工具结果会剥离 agy 状态信封、解出 MCP `CallToolResult` 载荷（含内联图片）；内置流式超长 URL 熔断防卡顿与 `<agent-embed>` 严格 CSP 沙箱微件 |
 | 🧭 **Orchestrator 编排页（右栏）** | 新增「编排」页与会话面板入口（合并进「显示会话面板」功能区，运行中时等同原生子智能体在会话岛/活动分栏中的显示）：两个席位卡（planner / executor 及其模型、调用次数、最近上下文）、planner 的计划（Markdown 渲染）、`update_steps` 待办、子代理与后台任务、按席位着色的工具步骤流，以及本轮 token 与真实上下文窗口；支持 `showOrchestration` / `nativeSubagents` 一键显隐与禁用 |
@@ -305,9 +305,9 @@ DSH 切换模型前会先用当前会话原本的模型执行上下文压缩；�
 ### 超长消息尾部内容被模型忽略或截断（#223）？
 `agy` 单条提示词物理上限约 `192 KB`（其自身系统提示、工具声明与 Skill 也会计入该预算）。插件默认 `promptMaxBytes` 为 `150000` 字节；若仍被截断，可继续调低该配置（最小 `16000`）。
 
-### 为什么反向 MCP 桥在 DSH 0.3 的 PTC 模式下没有列出工具？
+### 反向 MCP 桥在 DSH PTC 模式下如何工作（为什么看不到原始 `run_code`）？
 
-DSH 0.3 的 PTC 只公开程序入口 `run_code`。从 DSH 0.2.3 开始，使用 `toolStep` 的宿主自行决定程序内部的可用工具，反向桥无法保证屏蔽 `agy_ask`、`agy_tool`、`agy_image` 等递归调用。因此桥接端始终隐藏并拒绝外部提交的原始程序，即使开放所有工具也一样。要让 AGY 单独发现和调用 DSH 工具，请使用标准模式。DSH 0.2.2 继续通过过滤后的 `toolSet` 限制程序内调用。
+DSH PTC 模式的根工具列表只声明程序入口 `run_code`，真实工具作为该步骤的**程序内绑定（program bindings）**声明在 PTC SDK 中。桥接端通过宿主公开的 `ToolsService.selectBaseRoot()` 与 `PtcToolRegistry.bindings(agent, toolStep)` 读取**当前 `ToolStep` 已固定**的绑定 schema（与模型在 `<tools:sdk>` 中看到的列表同源，绝不暴露未声明给本步骤的绑定），投影给 AGY 单独发现与调用。AGY 调用某个绑定时，桥接端在宿主侧生成只含 `tools["<绑定名>"](参数)` 的单工具包装程序，经 `tools.execute` 连同原 `toolStep` 交给宿主 PTC 执行管线做逐工具准入、权限与审批检查。原始 `run_code` 仍始终对 AGY 隐藏并拒绝，`mcpBridgeScope`、`mcpToolAllowlist` 以及 `agy_ask`/`agy_tool`/`agy_image` 递归黑名单对发现与调用同时生效。若宿主较旧、未暴露上述公开接口，则继续安全回退（PTC 下不投影绑定，可切标准模式）。DSH 0.2.2 继续通过过滤后的 `toolSet` 限制程序内调用。
 
 ### 外置第三方 MCP 报错 `missing field: items`？
 插件会自动包装 `~/.gemini/config/mcp_config.json` 中的第三方 `stdio` 服务并修补缺少 `items` 的数组声明；但 `url` 形式（HTTP / SSE）的服务无法包装，建议移除 `agy` 侧重复外置配置并统一经由 DSH MCP 桥暴露。
