@@ -1,5 +1,21 @@
 # Changelog
 
+## 0.6.213 (2027-01-02)
+
+### English
+
+- **Feat(mcp-bridge,ptc): expose authorized PTC step bindings to AGY via host-wrapped single-tool calls while keeping raw `run_code` blocked (issue #478).** On DSH PTC presets (DSH 0.3+/0.4), the root registry declares only `run_code` and the step's real tools are program bindings, so previously the reverse MCP bridge projected zero tools to AGY (SSHManager, Notion MCP, etc. were undiscoverable). Now:
+  - `resolveStepSchemas()` reads the captured step's pinned bindings via public `ToolsService.selectBaseRoot()` and `PtcToolRegistry.declaredBy()`/`bindings(agent, toolStep)` (the same binding set rendered into `<tools:sdk>` for the model), never unpinned scope bindings. Older hosts lacking those public APIs fail closed to the prior projection.
+  - Bridged calls reuse `resolveBridgeCallTarget()` → `buildPtcCallProgram()` to wrap `tools["<binding>"](JSON args)` into a single-purpose `run_code` program executed via `tools.execute` with the captured `toolStep` and `runInInitiator`, so the host PTC `ToolExecutionPipeline` enforces per-call binding admission and DSH permission/approval checks. Arguments are serialized with `JSON.stringify` (no code injection).
+  - Raw `run_code` remains omitted from `/tools` and rejected on `/call`; `mcpBridgeScope` (`host-only` basic-tool filter), `mcpToolAllowlist`, and the `INTERNAL_TOOL_NAMES` denylist (`agy_ask`, `agy_tool`, `agy_image`) apply to both PTC discovery and dispatch; `registryGap` and `routingTools` (prompt routing hint) share the same projection.
+
+### 中文
+
+- **新增(mcp-bridge,ptc)：通过宿主包装的单工具调用向 AGY 暴露当前步骤已授权的 PTC 工具绑定，同时继续禁止原始 `run_code`（issue #478）。** 在 DSH PTC 预设（DSH 0.3+/0.4）下，根注册表只声明 `run_code`，真正的工具是该步骤的程序内绑定（program bindings），此前反向 MCP 桥在 PTC 下向 AGY 投影 0 个工具（无法发现或调用 SSHManager、Notion MCP 等已授权工具）。现在：
+  - `resolveStepSchemas()` 通过公开接口 `ToolsService.selectBaseRoot()` 与 `PtcToolRegistry.declaredBy()`/`bindings(agent, toolStep)` 读取**当前捕获步骤已固定**的绑定 schema（与渲染给模型的 `<tools:sdk>` 同源，绝不包含未钉到本步骤的作用域绑定）；较旧、未提供这些公开接口的宿主安全回退为原有投影。
+  - 桥接调用复用 `resolveBridgeCallTarget()` → `buildPtcCallProgram()`，将 `tools["<绑定名>"](JSON 参数)` 包装成单一用途的 `run_code` 程序，携带原 `toolStep` 并通过 `runInInitiator` 经 `tools.execute` 交给宿主 PTC 执行管线执行，由宿主逐工具做准入与权限/审批检查；参数以 `JSON.stringify` 序列化，杜绝代码注入。
+  - 原始 `run_code` 依然不在 `/tools` 暴露且在 `/call` 拒绝；`mcpBridgeScope`（`host-only` 基础工具过滤）、`mcpToolAllowlist` 与 `INTERNAL_TOOL_NAMES` 递归黑名单（`agy_ask`、`agy_tool`、`agy_image`）对发现与调用同时生效；`registryGap` 与提示词路由 `routingTools` 共用同一投影。
+
 ## 0.6.212 (2027-01-01)
 
 ### English
