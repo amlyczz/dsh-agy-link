@@ -1,5 +1,15 @@
 # Changelog
 
+## 0.6.214 (2027-01-02)
+
+### English
+
+- **Fix(client,media): make sidebar video/audio/extended-image previewers follow the `enhanceMediaLinks` toggle (PR #480, closes #479, thanks @IdLeoO).** Previously turning off **Enhance local media links** left agy-link's sidebar document preview definitions and renderers registered, so MP4s could still default to agy-link's "video preview" alongside other installed previewers (notably confusing in SSH workspaces). `sidebar-preview.ts` now tracks `enhanceMediaLinks` from the shared status snapshot (`getStatusSnapshot`/`subscribeStatusSnapshot`) via an idempotent `followMediaSetting` helper: disabling the toggle unregisters all three preview definitions and their `sidebar.right.tab.document` renderers, re-enabling restores them without duplicate registrations, and unmount/disposal unsubscribes cleanly. Defaults to enabled; chat-link handling behavior and renderer code are unchanged.
+
+### 中文
+
+- **修复(client,media)：让侧栏视频、音频和扩展图片预览器遵循「增强本地媒体链接」（`enhanceMediaLinks`）开关（PR #480，关闭 #479，感谢 @IdLeoO）。** 此前关闭「增强本地媒体链接」后，agy-link 的侧栏预览定义与渲染器仍保持注册，打开 MP4 时仍可能默认选用 agy-link 的视频预览器（与已安装的其他播放器竞争，SSH 工作区下尤为明显）。现在 `sidebar-preview.ts` 通过共享状态快照（`getStatusSnapshot`/`subscribeStatusSnapshot`）用幂等的 `followMediaSetting` 实时跟随该开关：关闭即注销全部 3 个预览定义与 `sidebar.right.tab.document` 渲染组件，重新开启恢复注册且不重复叠加，卸载时干净退订。默认仍开启；聊天链接处理逻辑本身不变。
+
 ## 0.6.213 (2027-01-02)
 
 ### English

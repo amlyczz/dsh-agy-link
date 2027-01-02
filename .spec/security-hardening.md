@@ -134,7 +134,7 @@ so they are gated more strictly than the console routes:
     (`isDisallowedAbsoluteTarget`), eliminating both outbound Windows SMB/NTLM credential leaks
     and filesystem existence oracles.
   - `collectWorkspaceRoots()` includes `config.addDirs` and active DSH sessions' multi-folder workspace environment directories (`workspaceRegistry.environments`): directories explicitly granted to the agent for work are also valid media/open targets. This does not widen to arbitrary paths; all realpath, sensitive-file and cross-origin guards still apply.
-  - `enhanceMediaLinks` (default `true`) controls client-side routing of local image/video/audio/file links to DSH's native right sidebar preview and context menu (falling back to the lightbox only when no sidebar exists), plus native file-type glyph recovery for un-rewritten `file://` links. When `false`, the scanner leaves links completely untouched for DSH's native handling (issue #344).
+  - `enhanceMediaLinks` (default `true`) controls client-side routing of local image/video/audio/file links to DSH's native right sidebar preview and context menu (falling back to the lightbox only when no sidebar exists), plus native file-type glyph recovery for un-rewritten `file://` links, and registration of agy-link's video/audio/extended-image sidebar preview definitions and renderers (issue #479). When `false`, the scanner leaves links untouched for DSH's native handling (issue #344) and sidebar previews unregister until re-enabled.
   - Sensitive credential files across both `SENSITIVE_PATH_RE` and `SECRET_FILE_RE`
     (`.env`, `.npmrc`, `*.pem`, `*.key`, `antigravity-oauth-token`, `.primary-credential.json`,
     `.ssh`, `Keychains`, `key4.db`) are unconditionally blocked (`403`).
