@@ -325,7 +325,8 @@ export class SessionStore {
     removedSnapshot: StoreSnapshot['removed'],
   ): void {
     for (const [key, entry] of removedSnapshot) {
-      if (isDeepStrictEqual(merged[key], entry.baseline)) delete merged[key]
+      const normalizedBaseline = entry.baseline === undefined ? undefined : JSON.parse(JSON.stringify(entry.baseline))
+      if (isDeepStrictEqual(merged[key], normalizedBaseline)) delete merged[key]
     }
     let index = buildConversationIndex(merged)
     for (const [key, entry] of dirtySnapshot) {

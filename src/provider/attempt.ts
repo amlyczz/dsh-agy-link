@@ -273,7 +273,9 @@ export function buildSpawnArgs(
 ): SpawnPlan {
   const prompt = sanitizeAndTrimPrompt(input.prompt, input.cfg, log)
   const activeModelForArgs = input.activeModel === '' ? input.cfg.defaultModel : input.activeModel
-  const conversationId = input.persistBinding && input.binding !== undefined ? input.binding.conversationId : undefined
+  const conversationId = (input.persistBinding || input.compactionResume) && input.binding !== undefined
+    ? input.binding.conversationId
+    : undefined
   const effectiveAgySettings = resolveEffectiveAgySettings(input)
   const mergedAddDirs = Array.from(
     new Set([...input.addDirs, ...(input.cfg.addDirs ?? [])].map((d) => d.trim()).filter(Boolean)),
@@ -540,6 +542,7 @@ export function persistBindingOnResult(
     ...watermarks,
     updatedAt: Date.now(),
     model: input.activeModel,
+    ...(input.effort?.trim() ? { effort: input.effort.trim() } : previous?.effort ? { effort: previous.effort } : {}),
     ...confirmedPrefix(input.binding, finalId),
     ...(!maybeCompacted && acknowledged?.nextSystemHash !== undefined ? { sentSystemHash: acknowledged.nextSystemHash } : {}),
     ...(acknowledged?.nextSnapshotHashes !== undefined ? { sentSnapshotHashes: acknowledged.nextSnapshotHashes } : {}),

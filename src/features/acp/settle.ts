@@ -266,6 +266,7 @@ export async function settleAcpOutcome(opts: {
     messages: input.messages,
     model: input.model,
     activeModel: input.activeModel,
+    ...(input.effort === undefined ? {} : { effort: input.effort }),
     superseded: deps.isSuperseded(input.sessionKey, rec),
     systemWatermarks: input.systemWatermarks,
     acpResultUsage: true,

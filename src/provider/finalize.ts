@@ -89,6 +89,8 @@ export interface FinalizeInput {
   model: string
   /** Active model recorded on the binding. */
   activeModel: string
+  /** Reasoning effort used for this attempt (persisted on the binding). */
+  effort?: string
   /** True when a newer run already owns the session — this closure's write is stale. */
   superseded: boolean
   /** Attachment ids forwarded during THIS attempt (success-path watermark merge). */
@@ -213,12 +215,14 @@ function writeSuccessBinding(input: FinalizeInput): void {
   const contextOverheadTokens = previous === undefined && firstMeasuredInputTokens !== undefined && typeof input.prompt === 'string'
     ? Math.max(0, firstMeasuredInputTokens - estimatePromptTokens(input.prompt))
     : previous?.lastContextOverheadTokens ?? input.binding?.lastContextOverheadTokens
+  const resolvedEffort = input.effort?.trim() || previous?.effort
   input.store.set(input.sessionAccountKey, {
     conversationId: finalId,
     lastMessageCount: Math.max(watermarkBaseline, input.messages.length),
     ...watermarks,
     updatedAt: Date.now(),
     model: input.activeModel,
+    ...(resolvedEffort ? { effort: resolvedEffort } : {}),
     sentImageIds: mergeSentImageIds(input.binding?.sentImageIds, input.newlySentImageIds),
     sentSystemHash: compacted ? undefined : acknowledged?.nextSystemHash ?? previous?.sentSystemHash,
     sentSnapshotHashes: acknowledged?.nextSnapshotHashes ?? previous?.sentSnapshotHashes,
@@ -486,6 +490,7 @@ function persistFailureBinding(input: FinalizeInput, failure: AttemptFailure): v
       ...bindingWatermarks(input.messages, input.binding),
       updatedAt: Date.now(),
       model: input.activeModel,
+      ...(input.binding?.effort ? { effort: input.binding.effort } : {}),
       // Images are only "delivered" when the run actually consumed
       // them. A killed run used to mark its staged screenshots as sent,
       // so re-sending the same image after a Stop was silently deduped

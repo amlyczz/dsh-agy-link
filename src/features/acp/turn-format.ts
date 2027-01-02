@@ -64,7 +64,7 @@ export function mergeAddDirs(...lists: ReadonlyArray<readonly string[] | undefin
 export function bindAcpPermissionBridge(
   proc: Pick<AcpProcess, 'setPermissionHandler' | 'setPermissionDenier'>,
   sid: string,
-  input: Pick<AttemptInput, 'permissionMode' | 'sessionKey' | 'signal' | 'isAux'> & { cfg?: Partial<Pick<AttemptInput['cfg'], 'nativeSubagents' | 'nativeUpdateSteps'>> },
+  input: Pick<AttemptInput, 'permissionMode' | 'sessionKey' | 'signal' | 'isAux' | 'compactionResume'> & { cfg?: Partial<Pick<AttemptInput['cfg'], 'nativeSubagents' | 'nativeUpdateSteps'>> },
   deps: Pick<AttemptDeps, 'requestApproval' | 'hostOwnsMcpApproval' | 'log'>,
   rejections?: Set<string>,
 ): () => void {
@@ -72,7 +72,9 @@ export function bindAcpPermissionBridge(
   // Combine both tool denials into ONE per-session predicate (permissionDeniers is a single-entry map per sid).
   const denySubagents = input.cfg?.nativeSubagents === false
   const denyUpdateSteps = input.cfg?.nativeUpdateSteps === false
-  if (!input.isAux && (denySubagents || denyUpdateSteps) && typeof proc.setPermissionDenier === 'function') {
+  if (input.compactionResume === true && typeof proc.setPermissionDenier === 'function') {
+    cleanups.push(proc.setPermissionDenier(sid, () => true))
+  } else if (!input.isAux && (denySubagents || denyUpdateSteps) && typeof proc.setPermissionDenier === 'function') {
     cleanups.push(proc.setPermissionDenier(sid, (toolName) =>
       (denySubagents && isRestrictedNativeSubagentTool(toolName)) || (denyUpdateSteps && isRestrictedNativeStepTool(toolName))))
   }

@@ -47,6 +47,8 @@ export interface SessionBinding {
   lastSpineKey?: string
   updatedAt: number
   model?: string
+  /** Last confirmed reasoning effort for this conversation (preserved by warm compaction resume to avoid cache busts). */
+  effort?: string
   /**
    * Attachment ids already forwarded to this agy conversation. Images ride
    * as staged files referenced from the prompt; without this watermark every

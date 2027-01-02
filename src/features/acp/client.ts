@@ -22,11 +22,8 @@ import {
 import { runAcpTurn, type AcpPromptOptions } from './turn.ts'
 import { collectAdvertisedModels, extractCurrentModelId, prefillSessionConfigFromCurrentModel, type AcpAdvertisedModel } from './session-models.ts'
 import {
-  AcpRpcError,
-  applyAcpSessionConfig,
-  forkAcpSession,
-  sessionFingerprint, type OpenOptions,
-  restoreAcpSession,
+  AcpRpcError, applyAcpSessionConfig, applyForkedSessionConfig, forkAcpSession,
+  sessionFingerprint, type OpenOptions, restoreAcpSession,
   type AcpOpenSessionResult,
   type AcpProcessOptions,
   type AcpSessionConfigState,
@@ -500,17 +497,20 @@ export class AcpProcess extends EventEmitter {
   }
 
   async forkSession(opts: {
-    sessionId: string
-    cwd: string
-    addDirs?: readonly string[]
-    signal?: AbortSignal
-    mcpServers?: readonly AcpStdioMcpServer[]
+    sessionId: string; cwd: string; addDirs?: readonly string[]; signal?: AbortSignal
+    mcpServers?: readonly AcpStdioMcpServer[]; mode?: PermissionMode; model?: string; effort?: string
   }): Promise<{ sessionId: string; planTier?: AccountPlanTier } | null> {
     await this.ensureInitialized(opts.signal)
     if (!this.supportsSessionFork) return null
     const forked = await forkAcpSession(this.sessionOpsHost(), opts)
     if (!forked) return null
     this.openSessions.add(forked.sessionId); this.sessionMcpFingerprints.set(forked.sessionId, sessionFingerprint(opts))
+    if (opts.mode !== undefined || opts.model !== undefined || opts.effort !== undefined) {
+      const reqModel = opts.model?.trim() ?? '', reqEffort = opts.effort?.trim() ?? ''
+      const prev = this.sessionConfigs.get(forked.sessionId)
+        ?? prefillSessionConfigFromCurrentModel(this.sessionCurrentModels.get(forked.sessionId), this.sessionModels.get(forked.sessionId), reqModel, reqEffort)
+      this.sessionConfigs.set(forked.sessionId, await applyForkedSessionConfig(this.sessionOpsHost(), forked.sessionId, prev, { mode: opts.mode ?? this.opts.permissionMode, model: reqModel, effort: reqEffort }, opts.signal))
+    }
     return { ...forked, ...(this.observedTier !== undefined ? { planTier: this.observedTier } : {}) }
   }
 

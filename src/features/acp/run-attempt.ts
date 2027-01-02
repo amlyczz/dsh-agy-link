@@ -38,11 +38,70 @@ type OpenSessionResult =
       prompt: string
       openedStatus: OpenedSessionStatus
       grant: ReturnType<typeof bindAttemptRoute>
+      compactionForked: boolean
     }
   | {
       kind: 'settled'
       recording: RunRecording | null
     }
+
+async function handleCompactionResumeFailed(
+  pool: AcpSessionPool,
+  deps: AttemptDeps,
+  input: AttemptInput,
+  slot: AttemptSlot,
+  proc: AcpProcess,
+  sid: string,
+  grant: ReturnType<typeof bindAttemptRoute>,
+): Promise<OpenSessionResult> {
+  if (sid) await pool.retireSession(proc, sid, 'opening')
+  grant.release()
+  return {
+    kind: 'settled',
+    recording: await settleEarlyFailure(deps, input, slot, null, {
+      kind: 'error',
+      code: Err.AGY_ERROR,
+      message: 'warm compaction resume failed: conversation could not be restored',
+    }),
+  }
+}
+
+async function maybeForkForCompaction(opts: {
+  pool: AcpSessionPool
+  deps: AttemptDeps
+  input: AttemptInput
+  proc: AcpProcess
+  sid: string
+  sessionCwd: string
+  mergedSessionDirs: readonly string[]
+  mcpServers?: readonly AcpStdioMcpServer[]
+  env: NodeJS.ProcessEnv
+  grant: ReturnType<typeof bindAttemptRoute>
+  onSessionOpened?: (proc: AcpProcess, sid: string, env: NodeJS.ProcessEnv) => void
+}): Promise<{ sid: string; forked: boolean }> {
+  const { pool, deps, input, proc, sid, sessionCwd, mergedSessionDirs, mcpServers, env, grant, onSessionOpened } = opts
+  if (!input.compactionResume || !proc.canForkSession || typeof proc.forkSession !== 'function') return { sid, forked: false }
+  const forked = await proc.forkSession({
+    sessionId: sid,
+    cwd: sessionCwd,
+    addDirs: mergedSessionDirs,
+    ...(mcpServers ? { mcpServers } : {}),
+    model: resolveModelSlug(input.activeModel || input.cfg.defaultModel),
+    ...(input.effort ? { effort: input.effort } : {}),
+    mode: input.permissionMode,
+    ...(input.signal ? { signal: input.signal } : {}),
+  }).catch((err) => {
+    const msg = err instanceof Error ? err.message : String(err)
+    if (input.signal?.aborted || /plan mode could not be enabled/i.test(msg)) throw err
+    deps.log?.(`[compaction] ACP session/fork failed (${msg}); continuing on in-place plan session`)
+    return null
+  })
+  if (!forked) return { sid, forked: false }
+  grant.opened(forked.sessionId)
+  onSessionOpened?.(proc, forked.sessionId, env)
+  await pool.retireSession(proc, sid, 'aux').catch(() => undefined)
+  return { sid: forked.sessionId, forked: true }
+}
 
 async function openAcpSessionWithRetry(opts: {
   pool: AcpSessionPool
@@ -63,6 +122,7 @@ async function openAcpSessionWithRetry(opts: {
   let sid = ''
   let prompt = input.prompt
   let openedStatus: OpenedSessionStatus = 'created'
+  let compactionForked = false
   let identityRetried = false
   let authRetried = false
   let grant: ReturnType<typeof bindAttemptRoute> | undefined
@@ -85,7 +145,7 @@ async function openAcpSessionWithRetry(opts: {
       })
       grant = bindAttemptRoute(proc, multiplex, mcpServers, input.bridgeRoute, deps.bindBridgeRoute, input.signal)
       const onOpening = (id: string, rebuilding: boolean) => { sid = id; if (!rebuilding) grant?.opened(id) }
-      const resumeId = input.persistBinding ? input.binding?.conversationId : undefined
+      const resumeId = (input.persistBinding || input.compactionResume) ? input.binding?.conversationId : undefined
       const sessionCwd = resumeId && input.binding?.cwd ? input.binding.cwd : workspaceRoot
       const runOpen = () => openOwnedSession({
         pool, proc, env, resumeId, sessionCwd, mergedSessionDirs, mcpServers,
@@ -100,18 +160,27 @@ async function openAcpSessionWithRetry(opts: {
       sid = opened.sessionId
       openedStatus = opened.resumeFailed ? 'rebuilt' : opened.status
       if (opened.resumeFailed) {
+        if (input.compactionResume) {
+          return handleCompactionResumeFailed(pool, deps, input, slot, proc, sid, grant)
+        }
         const rebuilt = await rebuildAcpSession({ deps, input, proc, previousSid: sid, onOpening, workspaceRoot, openedCwd: sessionCwd, ...(mcpServers ? { mcpServers } : {}) })
         sid = rebuilt.sid
         grant.opened(sid)
         onSessionOpened?.(proc, sid, env)
         prompt = rebuilt.prompt
+      } else if (input.compactionResume) {
+        const res = await maybeForkForCompaction({
+          pool, deps, input, proc, sid, sessionCwd, mergedSessionDirs, env, grant,
+          ...(mcpServers ? { mcpServers } : {}), ...(onSessionOpened ? { onSessionOpened } : {}),
+        })
+        sid = res.sid; compactionForked = res.forked
       }
       pool.assertGeneration?.(proc)
       const verifiedTier = opened.planTier ?? proc.observedPlanTier
       if (account && verifiedTier !== undefined) deps.pool?.setAccountPlanTier?.(account.id, verifiedTier, 'acp')
       const acpModels = Array.isArray(proc.advertisedModels) && proc.advertisedModels.length > 0 ? proc.advertisedModels : proc.advertisedModelIds
       if (Array.isArray(acpModels) && acpModels.length > 0) deps.onAcpModels?.(acpModels, account?.id)
-      return { kind: 'opened', proc, sid, prompt, openedStatus, grant }
+      return { kind: 'opened', proc, sid, prompt, openedStatus, grant, compactionForked }
     } catch (err) {
       grant?.revoke()
       const msg = err instanceof Error ? err.message : String(err)
@@ -210,7 +279,7 @@ export async function runAcpAttempt(
     mcpServers, onSessionOpened, onSessionOpening,
   })
   if (opened.kind === 'settled') return opened.recording
-  const { proc, sid, prompt, openedStatus, grant } = opened
+  const { proc, sid, prompt, openedStatus, grant, compactionForked } = opened
 
   let promptPromise: Promise<AcpPromptOutcome>
   let recorder!: ReturnType<typeof createAttemptRecorder>
@@ -235,7 +304,11 @@ export async function runAcpAttempt(
     // Fallback path returns `null` keeping the slot held so CLI -p re-runs on the same account.
     handoff = slot.armHandoff()
 
-    const initEv = { kind: 'init' as const, conversationId: sid, raw: { transport: 'acp' } }
+    const initEv = {
+      kind: 'init' as const,
+      conversationId: sid,
+      raw: { transport: 'acp', ...(compactionForked ? { compactionForked: true } : {}) },
+    }
     recorder.rec.append(initEv)
     input.agyOnEvent?.(initEv)
 
