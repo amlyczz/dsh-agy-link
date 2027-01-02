@@ -5,6 +5,7 @@
 // `sidebar.right.tab.document` React slot renderers. DSH's own PreviewFrame
 // owns the 38px header bar (path, reload, OpenPathAction with "Show file location"),
 // so these bodies render only the media stage and wire native `useContextMenu`.
+import { getStatusSnapshot, subscribeStatusSnapshot } from '../status.ts';
 import { NS } from '../locales.ts';
 import { h, useEffect, useState } from '../react.ts';
 import { translateOr } from '../i18n-bridge.ts';
@@ -407,6 +408,26 @@ function runDisposers(disposers: readonly (() => void)[], label: string): void {
   }
 }
 
+// Keep host injections stable across toggles, including when DSH reinjects a service.
+function followMediaSetting(register: () => () => void): () => void {
+  let dispose: (() => void) | undefined;
+  const sync = () => {
+    if (getStatusSnapshot()?.enhanceMediaLinks !== false) {
+      dispose ??= register();
+    } else {
+      dispose?.();
+      dispose = undefined;
+    }
+  };
+  sync();
+  const unsubscribe = subscribeStatusSnapshot(sync);
+  return () => {
+    unsubscribe();
+    dispose?.();
+    dispose = undefined;
+  };
+}
+
 function registerPreviewDefinitions(ctx: SidebarPreviewContextLike): () => void {
   const registerAll = (scope: SidebarPreviewContextLike): (() => void) => {
     const previews = readClientService<DocumentPreviewsServiceLike>(scope, 'documentPreviews');
@@ -424,11 +445,12 @@ function registerPreviewDefinitions(ctx: SidebarPreviewContextLike): () => void 
   };
 
   if (typeof ctx.inject !== 'function') {
-    return registerAll(ctx);
+    return followMediaSetting(() => registerAll(ctx));
   }
   const fiber = ctx.inject(['documentPreviews'], (scope) => {
-    if (typeof scope.effect !== 'function') return registerAll(scope);
-    scope.effect(() => registerAll(scope), 'agy-link: sidebar documentPreviews');
+    const setup = () => followMediaSetting(() => registerAll(scope));
+    if (typeof scope.effect !== 'function') return setup();
+    scope.effect(setup, 'agy-link: sidebar documentPreviews');
     return undefined;
   }) as { dispose?: () => unknown } | undefined;
 
@@ -455,9 +477,10 @@ export function installSidebarMediaPreviews(ctx: SidebarPreviewContextLike): () 
     const AudioRenderer = createSidebarMediaRenderer(ctx, 'audio');
     const ImageRenderer = createSidebarMediaRenderer(ctx, 'image');
 
-    const slotDisposers: Array<() => void> = [];
+    let disposed = false;
+    let cleanup = () => {};
     try {
-      slots.inject('sidebar.right.tab.document', () => {
+      const registerSlots = () => {
         const d1 = slots.register!(
           { name: 'sidebar.right.tab.document', key: SIDEBAR_VIDEO_ID, locale: NS },
           VideoRenderer,
@@ -470,15 +493,21 @@ export function installSidebarMediaPreviews(ctx: SidebarPreviewContextLike): () 
           { name: 'sidebar.right.tab.document', key: SIDEBAR_IMAGE_COMPAT_ID, locale: NS },
           ImageRenderer,
         );
-        const cleanup = (): void => runDisposers([d3, d2, d1], 'sidebar document slot dispose failed');
-        slotDisposers.push(cleanup);
+        return () => runDisposers([d3, d2, d1], 'sidebar document slot dispose failed');
+      };
+      slots.inject('sidebar.right.tab.document', () => {
+        if (disposed) return () => {};
+        cleanup = followMediaSetting(registerSlots);
         return cleanup;
       });
     } catch (err) {
       console.warn('[dsh-agy-link] sidebar document slot registration failed:', err);
     }
 
-    disposers.push(() => runDisposers(slotDisposers.splice(0), 'sidebar document slot teardown failed'));
+    disposers.push(() => {
+      disposed = true;
+      cleanup();
+    });
   }
 
   return () => runDisposers(disposers.reverse(), 'sidebar preview teardown failed');
