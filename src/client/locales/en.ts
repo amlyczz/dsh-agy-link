@@ -403,7 +403,7 @@ export const en: AgyDictionary = {
   'config.builtInMediaPreviewOnly': 'Built-in media preview only',
   'config.builtInMediaPreviewOnlyDesc': 'Off by default. Hides host OS Open / Show file location fallback actions so images, videos, and audio stay inside DSH. Remote browsers (e.g. Cloudflare Tunnel) enforce this automatically.',
   'config.enhanceMediaLinks': 'Enhance local media links',
-  'config.enhanceMediaLinksDesc': "On by default. Route local image/video/audio/file links to DSH's native right sidebar and context menu (falling back to the lightbox only when no sidebar exists). Turn off to leave links untouched for DSH.",
+  'config.enhanceMediaLinksDesc': "On by default. Route local image/video/audio/file links to DSH's native right sidebar and context menu (falling back to the lightbox only when no sidebar exists). Turn off to unregister agy-link sidebar previews for video, audio and extended image formats and let DSH handle links.",
   'lightbox.sidebarChip': 'Sidebar',
   'lightbox.sidebarTitle': 'Open in the DSH right sidebar',
   'lightbox.downloadChip': 'Download',

@@ -436,3 +436,47 @@ test('lightbox suspends background scanners while open and tears down through Es
   assert.equal(isOverlaySuspended(), false, 'plugin dispose must release suspension')
   assert.equal(document.querySelector('.agy-lightbox-backdrop'), null, 'plugin dispose must remove the overlay immediately')
 })
+
+test('sidebar previews follow media settings without duplicate registrations or leaks', () => {
+  const active = new Set<unknown>()
+  let mountSlots!: () => () => void
+  let releaseSlots!: () => void
+  let registrations = 0
+  const register = (entry: Record<string, unknown>) => {
+    registrations++
+    active.add(entry)
+    return () => { active.delete(entry) }
+  }
+  publishStatusSnapshot({ enhanceMediaLinks: false })
+  const dispose = installSidebarMediaPreviews({
+    get: () => ({ register }),
+    slots: {
+      inject: (_, mount) => {
+        mountSlots = mount
+        releaseSlots = mount()
+      },
+      register,
+    },
+  })
+  try {
+    assert.equal(registrations, 0)
+    publishStatusSnapshot({ enhanceMediaLinks: true })
+    publishStatusSnapshot({ enhanceMediaLinks: true })
+    assert.equal(active.size, 6)
+    assert.equal(registrations, 6)
+    releaseSlots()
+    assert.equal(active.size, 3)
+    mountSlots()
+    assert.equal(active.size, 6)
+    publishStatusSnapshot({ enhanceMediaLinks: false })
+    assert.equal(active.size, 0)
+    publishStatusSnapshot({ enhanceMediaLinks: true })
+    assert.equal(active.size, 6)
+  } finally {
+    dispose()
+  }
+  mountSlots()
+  publishStatusSnapshot({ enhanceMediaLinks: false })
+  publishStatusSnapshot({ enhanceMediaLinks: true })
+  assert.equal(active.size, 0)
+})

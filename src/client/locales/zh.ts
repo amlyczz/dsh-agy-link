@@ -401,7 +401,7 @@ export const zh = {
   'config.builtInMediaPreviewOnly': '仅使用内置媒体预览',
   'config.builtInMediaPreviewOnlyDesc': '开启后隐藏外部打开 / 显示文件位置（仅在无右侧栏回退预览中生效），所有媒体仅留在 DSH 内；远程访问自动强制开启。',
   'config.enhanceMediaLinks': '增强本地媒体链接',
-  'config.enhanceMediaLinksDesc': '默认开启。统一将本地图片/视频/音频与文件链接路由到 DSH 原生右侧栏预览并挂载右键菜单（无侧栏时回退灯箱）；关闭后交由 DSH 原生处理。',
+  'config.enhanceMediaLinksDesc': '默认开启。统一将本地图片/视频/音频与文件链接路由到 DSH 原生右侧栏预览并挂载右键菜单（无侧栏时回退灯箱）；关闭后会注销 agy-link 的视频、音频和扩展图片侧栏预览器，链接交由 DSH 处理。',
   'lightbox.sidebarChip': '侧栏预览',
   'lightbox.sidebarTitle': '在 DSH 右侧栏中预览',
   'lightbox.downloadChip': '下载',

@@ -403,7 +403,7 @@ export const es: AgyDictionary = {
   'config.builtInMediaPreviewOnly': 'Solo vista previa multimedia integrada',
   'config.builtInMediaPreviewOnlyDesc': 'Desactivado por defecto. Oculta las acciones alternativas de abrir/mostrar ubicación en el sistema host para mantener los medios dentro de DSH. Los navegadores remotos (p. ej. Cloudflare Tunnel) lo aplican automáticamente.',
   'config.enhanceMediaLinks': 'Mejorar enlaces multimedia locales',
-  'config.enhanceMediaLinksDesc': 'Activado por defecto. Abre enlaces locales de imagen/video/audio/archivo en la barra lateral derecha nativa de DSH con menú contextual (usa el visor solo si no hay barra lateral). Desactívalo para dejar el manejo nativo de DSH.',
+  'config.enhanceMediaLinksDesc': 'Activado por defecto. Abre enlaces locales de imagen/video/audio/archivo en la barra lateral derecha nativa de DSH con menú contextual (usa el visor solo si no hay barra lateral). Al desactivarlo, se retiran los visores de vídeo, audio y formatos de imagen adicionales de agy-link y DSH gestiona los enlaces.',
   'lightbox.sidebarChip': 'Barra lateral',
   'lightbox.sidebarTitle': 'Abrir en la barra lateral derecha de DSH',
   'lightbox.downloadChip': 'Descargar',
